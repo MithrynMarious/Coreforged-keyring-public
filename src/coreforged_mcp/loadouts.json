@@ -1,0 +1,12 @@
+{
+  "loadouts": {
+    "default": {
+      "description": "KeyRing only — minimal setup",
+      "plugins": ["keyring"]
+    },
+    "full": {
+      "description": "All installed plugins",
+      "plugins": ["keyring"]
+    }
+  }
+}

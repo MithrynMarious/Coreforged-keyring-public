@@ -1,0 +1,11 @@
+{
+  "name": "keyring",
+  "version": "0.1.0",
+  "description": "Sovereign secrets — API keys never enter agent context",
+  "type": "native",
+  "module": "server",
+  "mcp_attr": "mcp",
+  "default": true,
+  "author": "CoreForged LLC",
+  "homepage": "https://coreforged.com/products/keyring"
+}

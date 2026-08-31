@@ -1,0 +1,414 @@
+"""CoreforgedMCP Gateway — docking station for MCP plugins.
+
+One server, one .mcp.json entry. Plugins dock their tools here instead of
+running as separate processes. Each user controls which plugins load via
+COREFORGED_PLUGINS (explicit list) or COREFORGED_LOADOUT (named profile).
+
+Two plugin types:
+  - "native"  — Python/FastMCP modules imported in-process
+  - "proxy"   — External MCP servers spawned as subprocesses, tools bridged
+
+Cross-platform: Windows, Mac, Linux.
+
+Usage:
+  # Default plugins
+  coreforged-mcp run
+
+  # Specific plugins
+  COREFORGED_PLUGINS=keyring python -m coreforged_mcp.gateway
+
+  # Named loadout
+  COREFORGED_LOADOUT=analytics python -m coreforged_mcp.gateway
+
+  # In .mcp.json
+  {
+    "coreforged": {
+      "command": "coreforged-mcp",
+      "args": ["run"],
+      "env": {"COREFORGED_LOADOUT": "analytics"}
+    }
+  }
+"""
+
+import atexit
+import json
+import importlib.util
+import logging
+import os
+import subprocess
+import sys
+import time
+import threading
+
+from mcp.server.fastmcp import FastMCP
+
+logging.basicConfig(
+    stream=sys.stderr, level=logging.INFO,
+    format="[coreforged] %(message)s",
+)
+log = logging.getLogger("coreforged")
+
+GATEWAY_VERSION = "0.1.0"
+
+gateway = FastMCP(
+    "coreforged",
+    instructions=(
+        "CoreforgedMCP — unified gateway for MCP plugins. "
+        "Docked plugins expose their tools through this single server. "
+        "Use coreforged_status to see which plugins are loaded and healthy."
+    ),
+)
+
+_plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+_user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
+_plugin_status: dict[str, dict] = {}
+_proxy_processes: dict[str, subprocess.Popen] = {}
+_active_loadout: str | None = None
+_loadouts: dict = {}
+
+
+def _discover_plugins() -> dict[str, dict]:
+    """Discover all available plugins from bundled and user directories.
+
+    Plugins are discovered by finding plugin.json manifests in:
+    1. src/coreforged_mcp/plugins/  (bundled with the package)
+    2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
+    """
+    registry = {}
+
+    for search_dir in [_plugin_dir, _user_plugin_dir]:
+        if not os.path.isdir(search_dir):
+            continue
+        for entry in os.listdir(search_dir):
+            if entry.startswith("_"):
+                continue
+            plugin_path = os.path.join(search_dir, entry)
+            manifest_path = os.path.join(plugin_path, "plugin.json")
+            if not os.path.isfile(manifest_path):
+                continue
+            try:
+                with open(manifest_path, encoding="utf-8") as f:
+                    manifest = json.load(f)
+                manifest["_plugin_dir"] = plugin_path
+                manifest["_source"] = "bundled" if search_dir == _plugin_dir else "user"
+                registry[manifest.get("name", entry)] = manifest
+            except (json.JSONDecodeError, OSError) as e:
+                log.warning("Bad plugin manifest at %s: %s", manifest_path, e)
+
+    return registry
+
+
+def _load_loadouts() -> dict:
+    """Load loadout profiles from bundled and user config."""
+    global _loadouts
+
+    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
+    user = os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")
+
+    for path in [bundled, user]:
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                _loadouts.update(data.get("loadouts", {}))
+            except (json.JSONDecodeError, OSError) as e:
+                log.warning("Failed to read %s: %s", path, e)
+
+    return _loadouts
+
+
+def _resolve_plugins(registry: dict) -> list[str]:
+    """Determine which plugins to load.
+
+    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > defaults.
+    """
+    global _active_loadout
+
+    explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
+    if explicit:
+        requested = [p.strip() for p in explicit.split(",") if p.strip()]
+        unknown = [p for p in requested if p not in registry]
+        if unknown:
+            log.warning("Unknown plugins ignored: %s", ", ".join(unknown))
+        return [p for p in requested if p in registry]
+
+    loadout_name = os.environ.get("COREFORGED_LOADOUT", "").strip()
+    if loadout_name and loadout_name in _loadouts:
+        _active_loadout = loadout_name
+        profile = _loadouts[loadout_name]
+        plugins = profile.get("plugins", [])
+        log.info("Loadout '%s': %s", loadout_name, profile.get("description", ""))
+        return [p for p in plugins if p in registry]
+    elif loadout_name:
+        log.warning("Unknown loadout '%s', falling back to defaults", loadout_name)
+
+    return [name for name, entry in registry.items() if entry.get("default", False)]
+
+
+def _dock_native_plugin(name: str, manifest: dict) -> dict:
+    """Import a native plugin and dock its tools onto the gateway."""
+    plugin_path = manifest["_plugin_dir"]
+    module_name = manifest.get("module", "server")
+    mcp_attr = manifest.get("mcp_attr", "mcp")
+
+    stashed = {}
+    collision_prefixes = ("tools", "config", "models", "adapters")
+    for mod_name in list(sys.modules):
+        if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
+            stashed[mod_name] = sys.modules.pop(mod_name)
+
+    sys.path.insert(0, plugin_path)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            f"_coreforged_plugin_{name}",
+            os.path.join(plugin_path, f"{module_name}.py"),
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot find {module_name}.py in {plugin_path}")
+
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[f"_coreforged_plugin_{name}"] = mod
+        spec.loader.exec_module(mod)
+
+        plugin_mcp = getattr(mod, mcp_attr, None)
+        if plugin_mcp is None:
+            raise AttributeError(f"Module has no '{mcp_attr}' attribute")
+
+        docked_tools = 0
+        if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
+            for tool_name, tool_obj in plugin_mcp._tool_manager._tools.items():
+                try:
+                    gateway.add_tool(
+                        tool_obj.fn, name=tool_obj.name, description=tool_obj.description,
+                    )
+                    docked_tools += 1
+                except Exception as e:
+                    log.warning("Failed to dock tool %s from %s: %s", tool_name, name, e)
+
+        return {"tools": docked_tools}
+    finally:
+        for mod_name in list(sys.modules):
+            if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
+                actual = sys.modules.pop(mod_name)
+                sys.modules[f"_coreforged_{name}_{mod_name}"] = actual
+        sys.modules.update(stashed)
+
+
+def _jsonrpc_request(req_id: int, method: str, params: dict | None = None) -> bytes:
+    msg = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        msg["params"] = params
+    return json.dumps(msg).encode("utf-8") + b"\n"
+
+
+def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
+    result = [None]
+    def _read():
+        try:
+            line = proc.stdout.readline()
+            if line:
+                result[0] = json.loads(line.decode("utf-8"))
+        except Exception:
+            pass
+    t = threading.Thread(target=_read, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    return result[0]
+
+
+def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
+    """Spawn a proxy MCP server and dock its tools."""
+    cmd = manifest["command"]
+    if sys.platform == "win32" and cmd[0] == "npx":
+        cmd = ["cmd", "/c"] + cmd
+
+    env = os.environ.copy()
+    for env_var, value in manifest.get("env", {}).items():
+        env[env_var] = value
+
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env,
+    )
+    _proxy_processes[name] = proc
+
+    init_req = _jsonrpc_request(1, "initialize", {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "coreforged-gateway", "version": GATEWAY_VERSION},
+    })
+    proc.stdin.write(init_req)
+    proc.stdin.flush()
+
+    resp = _jsonrpc_read(proc)
+    if not resp or "result" not in resp:
+        raise RuntimeError(f"Proxy {name} failed initialization: {resp}")
+
+    notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8") + b"\n"
+    proc.stdin.write(notif)
+    proc.stdin.flush()
+
+    list_req = _jsonrpc_request(2, "tools/list", {})
+    proc.stdin.write(list_req)
+    proc.stdin.flush()
+
+    resp = _jsonrpc_read(proc)
+    if not resp or "result" not in resp:
+        raise RuntimeError(f"Proxy {name} failed tools/list: {resp}")
+
+    tools = resp["result"].get("tools", [])
+    docked = 0
+    for tool in tools:
+        tool_name = tool["name"]
+        tool_desc = tool.get("description", "")
+
+        def _make_fn(pname, tname, tdesc):
+            async def proxy_fn(**kwargs) -> str:
+                p = _proxy_processes.get(pname)
+                if p is None or p.poll() is not None:
+                    return json.dumps({"error": f"Proxy {pname} is not running"})
+                req_id = int(time.time() * 1000) % 1_000_000
+                req = _jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": kwargs})
+                p.stdin.write(req)
+                p.stdin.flush()
+                r = _jsonrpc_read(p, timeout=60.0)
+                if not r:
+                    return json.dumps({"error": f"Proxy {pname} timed out on {tname}"})
+                if "error" in r:
+                    return json.dumps({"error": r["error"]})
+                result = r.get("result", {})
+                content = result.get("content", [])
+                texts = [c.get("text", "") for c in content if c.get("type") == "text"]
+                return "\n".join(texts) if texts else json.dumps(result)
+            proxy_fn.__name__ = tname
+            proxy_fn.__doc__ = tdesc
+            return proxy_fn
+
+        try:
+            gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc)
+            docked += 1
+        except Exception as e:
+            log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
+
+    return {"tools": docked}
+
+
+def _cleanup_proxies():
+    for name, proc in _proxy_processes.items():
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log.info("Proxy %s terminated", name)
+
+atexit.register(_cleanup_proxies)
+
+
+def load_gateway():
+    """Discover plugins, load loadouts, dock everything."""
+    _load_loadouts()
+    registry = _discover_plugins()
+    plugins = _resolve_plugins(registry)
+    log.info("Loading plugins: %s", ", ".join(plugins))
+
+    for name in plugins:
+        manifest = registry[name]
+        plugin_type = manifest.get("type", "native")
+        t0 = time.time()
+        try:
+            if plugin_type == "proxy":
+                result = _dock_proxy_plugin(name, manifest)
+            else:
+                result = _dock_native_plugin(name, manifest)
+            elapsed = time.time() - t0
+
+            _plugin_status[name] = {
+                "status": "docked",
+                "type": plugin_type,
+                "tools": result["tools"],
+                "load_time_ms": round(elapsed * 1000),
+                "description": manifest.get("description", ""),
+                "source": manifest.get("_source", "unknown"),
+            }
+            log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
+
+        except Exception as e:
+            elapsed = time.time() - t0
+            _plugin_status[name] = {
+                "status": "failed",
+                "type": plugin_type,
+                "error": str(e),
+                "load_time_ms": round(elapsed * 1000),
+                "description": manifest.get("description", ""),
+            }
+            log.error("  %s: FAILED — %s", name, e)
+
+
+@gateway.tool()
+def coreforged_status() -> dict:
+    """Gateway status. Shows version, docked plugins, tool counts."""
+    total_tools = sum(
+        p.get("tools", 0) for p in _plugin_status.values() if p["status"] == "docked"
+    )
+    return {
+        "version": GATEWAY_VERSION,
+        "plugins": _plugin_status,
+        "total_tools": total_tools,
+        "available_plugins": list(_discover_plugins().keys()),
+    }
+
+
+@gateway.tool()
+def coreforged_loadout_info() -> dict:
+    """Active loadout profile details."""
+    if _active_loadout and _active_loadout in _loadouts:
+        profile = _loadouts[_active_loadout]
+        return {
+            "loadout": _active_loadout,
+            "description": profile.get("description", ""),
+            "plugins_loaded": list(_plugin_status.keys()),
+        }
+    return {
+        "loadout": None,
+        "message": "No loadout active. Using default plugins.",
+        "available_loadouts": {
+            name: prof.get("description", "") for name, prof in _loadouts.items()
+        },
+    }
+
+
+@gateway.tool()
+def coreforged_loadout_list() -> dict:
+    """List all available loadouts."""
+    return {
+        name: {
+            "description": profile.get("description", ""),
+            "plugins": profile.get("plugins", []),
+        }
+        for name, profile in _loadouts.items()
+    }
+
+
+@gateway.tool()
+def coreforged_plugin_list() -> dict:
+    """List all discovered plugins and their dock status."""
+    registry = _discover_plugins()
+    result = {}
+    for name, manifest in registry.items():
+        status = _plugin_status.get(name, {"status": "not loaded"})
+        result[name] = {
+            "description": manifest.get("description", ""),
+            "default": manifest.get("default", False),
+            "status": status.get("status", "not loaded"),
+            "tools": status.get("tools", 0),
+            "source": manifest.get("_source", "unknown"),
+        }
+    return result
+
+
+load_gateway()
+
+if __name__ == "__main__":
+    gateway.run()

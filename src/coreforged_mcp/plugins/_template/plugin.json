@@ -1,0 +1,10 @@
+{
+  "name": "my-plugin",
+  "version": "0.1.0",
+  "description": "What this plugin does in one line",
+  "type": "native",
+  "module": "server",
+  "mcp_attr": "mcp",
+  "default": false,
+  "author": "Your Name"
+}
