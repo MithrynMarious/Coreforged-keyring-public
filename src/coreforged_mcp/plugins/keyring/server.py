@@ -20,16 +20,31 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
+from crypto import decrypt_store, migrate_to_encrypted, write_secrets
+from allowlist import check_domain, KNOWN_SERVICE_DOMAINS
+from agent_identity import resolve_caller
+
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
 
+_USER_KEYRING_DIR = os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
+
+
+def _resolve_path(filename):
+    """Check user keyring dir first, fall back to plugin dir."""
+    user = os.path.join(_USER_KEYRING_DIR, filename)
+    if os.path.exists(user):
+        return user
+    return os.path.join(_KEYRING_DIR, filename)
+
+
 SECRETS_PATH = os.environ.get(
     "KEYRING_SECRET_STORE",
-    os.path.join(_KEYRING_DIR, ".secrets.json"),
+    _resolve_path(".secrets.json"),
 )
-MANIFEST_PATH = os.path.join(_KEYRING_DIR, "secret_manifest.json")
-PERMISSIONS_PATH = os.path.join(_KEYRING_DIR, "permissions.json")
-LEDGER_PATH = os.path.join(_KEYRING_DIR, "checkout_ledger.jsonl")
+MANIFEST_PATH = _resolve_path("secret_manifest.json")
+PERMISSIONS_PATH = _resolve_path("permissions.json")
+LEDGER_PATH = os.path.join(_USER_KEYRING_DIR, "checkout_ledger.jsonl")
 
 mcp = FastMCP(
     "keyring",
@@ -49,16 +64,40 @@ def _load_json(path: str) -> dict:
         return json.load(f)
 
 
+def _load_secrets() -> dict:
+    """Load secrets, handling both encrypted and plaintext formats."""
+    if not os.path.exists(SECRETS_PATH):
+        return {}
+    migrate_to_encrypted(SECRETS_PATH)
+    with open(SECRETS_PATH, encoding="utf-8") as f:
+        return decrypt_store(f.read())
+
+
 def _get_secret(name: str) -> str | None:
     """Read a secret value. DC-1: value used only for API calls, never returned."""
-    secrets = _load_json(SECRETS_PATH)
+    secrets = _load_secrets()
     return secrets.get(name)
 
 
-def _check_permission(agent_id: str, secret_name: str) -> bool:
+def _check_permission(caller_id: str, secret_name: str) -> bool:
     perms = _load_json(PERMISSIONS_PATH)
-    allowed = perms.get(agent_id, perms.get("_default", []))
+    allowed = perms.get(caller_id, perms.get("_default", []))
     return "*" in allowed or secret_name in allowed
+
+
+def _resolve_caller_identity(
+    agent_id: str | None = None,
+    did: str | None = None,
+    agentmail_inbox: str | None = None,
+):
+    """Resolve and verify caller identity."""
+    secrets = _load_secrets()
+    return resolve_caller(
+        agent_id=agent_id,
+        did=did,
+        agentmail_inbox=agentmail_inbox,
+        keyring_secrets=secrets,
+    )
 
 
 def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | None):
@@ -125,6 +164,8 @@ def keyring_authenticated_request(
     body: dict | None = None,
     purpose: str | None = None,
     agent_id: str | None = None,
+    did: str | None = None,
+    agentmail_inbox: str | None = None,
 ) -> dict:
     """Make an authenticated API call using a managed secret. The key never appears in the response.
 
@@ -138,13 +179,20 @@ def keyring_authenticated_request(
                 auth_type ('bearer'|'header'|'basic'|'query').
         body: JSON body for POST/PUT.
         purpose: Why this request is being made (logged).
-        agent_id: Caller identity.
+        agent_id: Caller identity string (verified via did or agentmail_inbox when provided).
+        did: DID (did:key:...) for cryptographic identity verification.
+        agentmail_inbox: AgentMail inbox address for identity verification.
     """
     import urllib.request
     import urllib.error
     import urllib.parse
 
-    caller = agent_id or "default"
+    identity = _resolve_caller_identity(agent_id, did, agentmail_inbox)
+    caller = identity.agent_id
+
+    if not identity.is_verified:
+        if caller == "_admin" or caller == "admin":
+            return {"error": "Identity verification required for admin access. Provide did or agentmail_inbox."}
 
     if not _check_permission(caller, secret_name):
         return {"error": f"Agent '{caller}' does not have permission to access '{secret_name}'."}
@@ -158,16 +206,27 @@ def keyring_authenticated_request(
     base_url = (params or {}).pop("base_url", None)
     auth_type = (params or {}).pop("auth_type", "bearer")
 
+    KNOWN_BASES = {
+        "github": "https://api.github.com",
+        "stripe": "https://api.stripe.com/v1",
+        "openai": "https://api.openai.com/v1",
+        "anthropic": "https://api.anthropic.com/v1",
+        "ga4": "https://analyticsdata.googleapis.com/v1beta",
+        "agentmail": "https://api.agentmail.to",
+        "polar": "https://api.polar.sh/v1",
+        "linear": "https://api.linear.app",
+    }
+
     if not base_url:
-        known = {
-            "github": "https://api.github.com",
-            "stripe": "https://api.stripe.com/v1",
-        }
-        base_url = known.get(service)
+        base_url = KNOWN_BASES.get(service)
         if not base_url:
             return {
                 "error": f"No base_url for service '{service}'. Pass base_url in params.",
             }
+
+    domain_error = check_domain(base_url, service)
+    if domain_error:
+        return {"error": domain_error}
 
     url = f"{base_url}/{endpoint.lstrip('/')}" if endpoint else base_url
     if params:

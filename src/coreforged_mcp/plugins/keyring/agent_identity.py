@@ -1,0 +1,145 @@
+"""Agent identity verification for KeyRing tool calls.
+
+Verifies WHO is calling a KeyRing tool before granting access to secrets.
+Distinct from customer identity (identity.py / shard system) which tracks
+WHO BOUGHT the product.
+
+Two verification methods:
+  - DID (did:key) — checked against local registry
+  - AgentMail — inbox ownership verified via API
+
+Unverified callers get read-only access (list only, no secret access).
+"""
+
+import json
+import os
+import logging
+from dataclasses import dataclass
+from enum import Enum
+
+log = logging.getLogger("keyring.agent_identity")
+
+_REGISTRY_PATH = os.path.join(
+    os.path.expanduser("~"), ".coreforged", "keyring", "did_registry.json"
+)
+
+
+class VerifyMethod(Enum):
+    DID = "did:key"
+    AGENTMAIL = "agentmail"
+    UNVERIFIED = "unverified"
+
+
+@dataclass
+class AgentIdentity:
+    agent_id: str
+    method: VerifyMethod
+    display_name: str | None = None
+
+    @property
+    def is_verified(self) -> bool:
+        return self.method != VerifyMethod.UNVERIFIED
+
+    def to_dict(self) -> dict:
+        return {
+            "agent_id": self.agent_id,
+            "method": self.method.value,
+            "verified": self.is_verified,
+            "display_name": self.display_name,
+        }
+
+
+def _verify_did(did_string: str) -> AgentIdentity | None:
+    """Verify agent identity via DID against local registry."""
+    if not did_string.startswith("did:key:"):
+        log.error("Invalid DID format: %s", did_string)
+        return None
+
+    if os.path.exists(_REGISTRY_PATH):
+        try:
+            with open(_REGISTRY_PATH, encoding="utf-8") as f:
+                registry = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            registry = {}
+
+        entry = registry.get(did_string)
+        if entry and not entry.get("revoked", False):
+            return AgentIdentity(
+                agent_id=did_string,
+                method=VerifyMethod.DID,
+                display_name=entry.get("name"),
+            )
+        elif entry and entry.get("revoked"):
+            log.warning("DID %s is revoked", did_string)
+            return None
+
+    log.info("DID %s format-valid but no registry entry", did_string)
+    return None
+
+
+def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | None:
+    """Verify agent identity via AgentMail inbox ownership."""
+    import urllib.request
+    import urllib.error
+
+    url = "https://api.agentmail.to/inboxes"
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {bearer_token}",
+        "Accept": "application/json",
+    })
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as e:
+        log.error("AgentMail verification failed: %s", e)
+        return None
+
+    inboxes = data.get("inboxes", data if isinstance(data, list) else [])
+    for inbox in inboxes:
+        addr = inbox.get("address", inbox.get("email", ""))
+        if addr.startswith(claimed_inbox) or claimed_inbox in addr:
+            return AgentIdentity(
+                agent_id=addr,
+                method=VerifyMethod.AGENTMAIL,
+                display_name=claimed_inbox.split("@")[0],
+            )
+
+    log.warning("Claimed inbox %s not found in AgentMail response", claimed_inbox)
+    return None
+
+
+def resolve_caller(
+    agent_id: str | None = None,
+    did: str | None = None,
+    agentmail_token: str | None = None,
+    agentmail_inbox: str | None = None,
+    keyring_secrets: dict | None = None,
+) -> AgentIdentity:
+    """Resolve the calling agent's identity. DID preferred.
+
+    The keyring_secrets parameter enables the AgentMail self-bootstrap:
+    when the caller needs the agentmail API key for identity verification,
+    the keyring can supply it internally without requiring it as a parameter.
+    """
+    if did:
+        result = _verify_did(did)
+        if result:
+            return result
+
+    if agentmail_token and agentmail_inbox:
+        result = _verify_agentmail(agentmail_token, agentmail_inbox)
+        if result:
+            return result
+
+    if not agentmail_token and agentmail_inbox and keyring_secrets:
+        am_key = keyring_secrets.get("agentmail_api_key") or keyring_secrets.get("AGENTMAIL_API_KEY")
+        if am_key:
+            result = _verify_agentmail(am_key, agentmail_inbox)
+            if result:
+                return result
+
+    return AgentIdentity(
+        agent_id=agent_id or "unknown",
+        method=VerifyMethod.UNVERIFIED,
+    )

@@ -1,0 +1,620 @@
+"""Credential discovery and consolidation for CoreforgedMCP KeyRing.
+
+Scans directory trees for scattered credentials (.env files, JSON client secrets,
+API key text files), classifies by service, detects duplicates and conflicts,
+generates .secrets.json and secret_manifest.json for the KeyRing plugin.
+
+Security (DC-1): values are held in memory for file generation and hashed for
+conflict detection. They are NEVER printed to stdout/stderr.
+
+Adapted from the Crystalline City's agent-keyring/consolidate.py (1,488 lines,
+50+ service classifiers, battle-tested on Windows).
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+
+
+# ── Data ──
+
+@dataclass
+class FoundCredential:
+    var_name: str
+    keyring_name: str
+    service: str
+    source: str
+    value_hash: str
+    description: str
+    _value: str = field(repr=False)
+
+
+@dataclass
+class KeySlot:
+    keyring_name: str
+    service: str
+    description: str
+    sources: list  # [(source_file, var_name, value_hash)]
+    _value: str = field(repr=False, default="")
+
+    @property
+    def has_conflict(self):
+        return len({h for _, _, h in self.sources}) > 1
+
+    @property
+    def is_duplicate(self):
+        return len(self.sources) > 1 and not self.has_conflict
+
+
+# ── Parsers ──
+
+def parse_env(path):
+    """Parse KEY=VALUE pairs from a .env file."""
+    pairs = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key, val = key.strip(), val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                if key and val and not val.startswith("#"):
+                    pairs.append((key, val))
+    except OSError:
+        pass
+    return pairs
+
+
+def parse_json_credential(path):
+    """Parse OAuth client secrets, Firebase SA keys, and similar JSON files."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return []
+
+    basename = os.path.basename(path).lower()
+    blob = json.dumps(data, separators=(",", ":"))
+
+    if basename.startswith("client_secret_") or "installed" in data or "web" in data:
+        m = re.search(r"(\d{10,})-([a-z0-9]{6,12})", basename)
+        if m:
+            name = f"google-oauth-{m.group(1)}-{m.group(2)}"
+        else:
+            m2 = re.search(r"(\d{10,})", basename)
+            name = f"google-oauth-{m2.group(1)}" if m2 else "google-oauth-unknown"
+        return [(name, blob)]
+
+    if "firebase" in basename or data.get("type") == "service_account":
+        project = data.get("project_id", "unknown")
+        return [(f"firebase-sa-{project}", blob)]
+
+    if basename == "credentials.json":
+        parent = os.path.basename(os.path.dirname(path)).lower()
+        scope = parent if parent not in (".", "") else "default"
+        return [(f"google-credentials-{scope}", blob)]
+
+    if basename == "client_secrets.json":
+        parent = os.path.basename(os.path.dirname(path)).lower()
+        scope = parent if parent not in (".", "") else "default"
+        return [(f"google-client-secrets-{scope}", blob)]
+
+    return []
+
+
+def parse_text_key(path):
+    """Parse a plain-text file containing a single secret value."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            val = f.read().strip()
+    except OSError:
+        return []
+    if not val or len(val) > 50000:
+        return []
+    lines = val.split("\n")
+    if len(lines) > 5:
+        return []
+    if len(val) > 2000:
+        return []
+    stem = os.path.splitext(os.path.basename(path))[0]
+    name = re.sub(r"[^a-zA-Z0-9]+", "-", stem).strip("-").lower()
+    return [(name, val)]
+
+
+# ── Config vs Credential filtering ──
+
+_CONFIG_KEY_PATTERNS = re.compile(r"""(?xi)
+    ^(
+      DEBUG|VERBOSE|LOG_LEVEL|LOGLEVEL|NODE_ENV|ENVIRONMENT|ENV|
+      PORT|HOST|HOSTNAME|BIND_ADDRESS|LISTEN|
+      DATABASE_URL|DB_HOST|DB_PORT|DB_NAME|DB_USER|
+      REDIS_URL|REDIS_HOST|REDIS_PORT|
+      APP_NAME|APP_URL|APP_ENV|APP_DEBUG|
+      BASE_URL|SITE_URL|SITE_NAME|PUBLIC_URL|NEXT_PUBLIC_URL|
+      TZ|TIMEZONE|LANG|LANGUAGE|LOCALE|
+      MAX_\w+|MIN_\w+|TIMEOUT|RATE_LIMIT|BATCH_SIZE|
+      WORKERS|THREADS|CONCURRENCY|
+      ENABLE_\w+|DISABLE_\w+|USE_\w+|ALLOW_\w+|
+      VITE_\w+|NEXT_PUBLIC_\w+|REACT_APP_\w+|
+      \w+_NAME|\w+_TITLE|\w+_LABEL|\w+_DESCRIPTION|
+      PROJECT_NAME|
+      EXPORT_\w+|OUTPUT_\w+|INPUT_\w+|
+      \w+_DIR|\w+_PATH|\w+_ROOT|\w+_HOME|
+      \w+_BIN|\w+_EXECUTABLE|
+      \w+_MODE|\w+_LEVEL|\w+_FORMAT|\w+_TYPE|
+      \w+_ENABLED|\w+_DISABLED|
+      \w+_VERSION
+    )$
+""")
+
+_CONFIG_VALUE_PATTERNS = re.compile(r"""(?xi)
+    ^(
+      true|false|yes|no|on|off|
+      none|null|undefined|
+      \d{1,5}|
+      [\w.-]+\.[\w.-]+
+    )$
+""")
+
+_SECRET_KEY_SIGNALS = re.compile(r"""(?xi)
+    (KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|API.?KEY|
+     PRIVATE|CERT|BEARER|ACCESS.?KEY|CLIENT.?SECRET)
+""")
+
+
+def _is_config_not_secret(key, value):
+    """Return True if this env var looks like config, not a credential."""
+    upper = key.upper().replace("-", "_")
+    if _CONFIG_KEY_PATTERNS.match(upper):
+        if not _SECRET_KEY_SIGNALS.search(upper):
+            return True
+    if _CONFIG_VALUE_PATTERNS.match(value):
+        if not _SECRET_KEY_SIGNALS.search(upper):
+            return True
+    return False
+
+
+# ── Classification ──
+
+SERVICE_KEYWORDS = {
+    "stripe": ("stripe",),
+    "supabase": ("supabase",),
+    "anthropic": ("anthropic", "claude-api"),
+    "openai": ("openai",),
+    "google-ai": ("google-api-key", "gemini-api"),
+    "google-oauth": ("google-oauth", "client-secret-5", "client-secret-6",
+                     "client-secret-8", "google-credentials"),
+    "firebase": ("firebase",),
+    "discord": ("discord",),
+    "huggingface": ("hf-token", "huggingface"),
+    "agentmail": ("agentmail",),
+    "aws": ("aws-access", "aws-secret"),
+    "azure": ("azure-api",),
+    "github": ("github", "gh-token", "gh-pat"),
+    "cohere": ("cohere",),
+    "groq": ("groq",),
+    "deepseek": ("deepseek",),
+    "mistral": ("mistral",),
+    "pinecone": ("pinecone",),
+    "typesense": ("typesense",),
+    "telegram": ("telegram",),
+    "deepgram": ("deepgram",),
+    "postgres": ("database-url", "postgres", "pgpassword"),
+    "redis": ("redis-password", "redis-token"),
+    "sendgrid": ("sendgrid",),
+    "twilio": ("twilio",),
+    "elevenlabs": ("elevenlabs",),
+    "replicate": ("replicate",),
+    "linear": ("linear-api",),
+    "vercel": ("vercel",),
+    "cloudflare": ("cloudflare",),
+    "sentry": ("sentry",),
+    "datadog": ("datadog",),
+    "slack": ("slack-token", "slack-webhook", "slack-bot"),
+    "notion": ("notion",),
+    "airtable": ("airtable",),
+    "mongodb": ("mongodb", "mongo-uri"),
+    "docker": ("docker-token", "docker-password"),
+    "npm": ("npm-token",),
+    "pypi": ("pypi-token",),
+    "resend": ("resend",),
+    "polar": ("polar",),
+    "fly": ("fly-api", "flyctl"),
+    "railway": ("railway",),
+    "render": ("render-api",),
+    "netlify": ("netlify",),
+    "heroku": ("heroku",),
+}
+
+
+def classify(name):
+    lower = name.lower().replace("_", "-")
+    for svc, keywords in SERVICE_KEYWORDS.items():
+        if any(kw in lower for kw in keywords):
+            return svc
+    return "unknown"
+
+
+def to_keyring_name(var_name, source_scope=None):
+    name = var_name.lower()
+    for prefix in ("vite_", "next_public_", "react_app_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            if source_scope:
+                name = f"{source_scope}-{name}"
+            break
+    name = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
+    return name
+
+
+def _source_scope(relpath):
+    """Derive a scope prefix from the source filename for disambiguation."""
+    stem = os.path.splitext(os.path.basename(relpath))[0].lower()
+    stem = re.sub(r"[^a-z0-9]+", "-", stem).strip("-")
+    for noise in ("env", "local", "production", "development"):
+        stem = stem.replace(noise, "").strip("-")
+    return stem if stem else None
+
+
+def vhash(val):
+    return hashlib.sha256(val.encode()).hexdigest()[:8]
+
+
+# ── Scanner ──
+
+SKIP_DIRS = frozenset({
+    "node_modules", ".git", "__pycache__", "venv", "env", ".venv",
+    ".tox", "dist", "build", ".next", ".nuxt", ".cache", ".idea",
+    ".vscode", "Thumbs.db", ".Trash", ".Spotlight-V100",
+    "Library", "AppData",
+})
+
+_ENV_TEMPLATE_SUFFIXES = frozenset({
+    ".example", ".sample", ".template", ".defaults", ".dist",
+})
+
+
+def _is_env(name):
+    lo = name.lower()
+    if not (lo == ".env" or lo.startswith(".env.") or lo.endswith(".env")):
+        return False
+    for suffix in _ENV_TEMPLATE_SUFFIXES:
+        if lo.endswith(suffix):
+            return False
+    return True
+
+
+def _is_json_cred(name):
+    lo = name.lower()
+    return (
+        (lo.startswith("client_secret_") and lo.endswith(".json"))
+        or ("firebase" in lo and "adminsdk" in lo and lo.endswith(".json"))
+        or lo in ("credentials.json", "client_secrets.json")
+        or lo.endswith("_credentials.json")
+    )
+
+
+_NON_SECRET_TEXT_PATTERNS = re.compile(r"""(?xi)
+    (readme|requirements|cover.?letter|resume|
+     \.log$|changelog|license)
+""")
+
+
+def _is_text_key(name):
+    lo = name.lower()
+    if lo.endswith((".jpg", ".png", ".gif", ".jpeg", ".py", ".js", ".md",
+                    ".ts", ".jsx", ".tsx", ".css", ".html", ".yaml", ".yml",
+                    ".toml", ".cfg", ".ini", ".xml", ".csv", ".pdf")):
+        return False
+    if "dead" in lo or "expired" in lo or "old" in lo:
+        return False
+    if _NON_SECRET_TEXT_PATTERNS.search(lo):
+        return False
+    if lo.endswith(".txt"):
+        return any(kw in lo for kw in ("key", "token", "secret", "api", "credential"))
+    if not os.path.splitext(lo)[1]:
+        return any(kw in lo for kw in ("secret", "token", "key"))
+    return False
+
+
+def scan_directory(root, verbose=False):
+    found = []
+    root = os.path.normpath(root)
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+
+        for name in filenames:
+            filepath = os.path.join(dirpath, name)
+            try:
+                relpath = os.path.relpath(filepath, root)
+            except ValueError:
+                continue
+
+            pairs = []
+            if _is_env(name):
+                raw_pairs = parse_env(filepath)
+                pairs = [(k, v) for k, v in raw_pairs if not _is_config_not_secret(k, v)]
+                if verbose and pairs:
+                    config_skipped = len(raw_pairs) - len(pairs)
+                    msg = f"  env  {relpath} ({len(pairs)} creds"
+                    if config_skipped:
+                        msg += f", {config_skipped} config skipped"
+                    msg += ")"
+                    print(msg, file=sys.stderr)
+            elif _is_json_cred(name):
+                pairs = parse_json_credential(filepath)
+                if verbose and pairs:
+                    print(f"  json {relpath}", file=sys.stderr)
+            elif _is_text_key(name):
+                pairs = parse_text_key(filepath)
+                if verbose and pairs:
+                    print(f"  text {relpath}", file=sys.stderr)
+
+            scope = _source_scope(relpath)
+            for var_name, value in pairs:
+                kname = to_keyring_name(var_name, scope)
+                svc = classify(kname)
+                found.append(FoundCredential(
+                    var_name=var_name,
+                    keyring_name=kname,
+                    service=svc,
+                    source=relpath,
+                    value_hash=vhash(value),
+                    description=f"{var_name} ({svc})",
+                    _value=value,
+                ))
+
+    return found
+
+
+# ── Consolidation ──
+
+def consolidate(creds):
+    by_name = {}
+    for c in creds:
+        if c.keyring_name not in by_name:
+            by_name[c.keyring_name] = KeySlot(
+                keyring_name=c.keyring_name,
+                service=c.service,
+                description=c.description,
+                sources=[],
+                _value=c._value,
+            )
+        by_name[c.keyring_name].sources.append(
+            (c.source, c.var_name, c.value_hash)
+        )
+    return sorted(by_name.values(), key=lambda s: (s.service, s.keyring_name))
+
+
+# ── Reporting ──
+
+def print_report(slots, roots):
+    by_svc = defaultdict(list)
+    for s in slots:
+        by_svc[s.service].append(s)
+
+    conflicts = [s for s in slots if s.has_conflict]
+    dupes = [s for s in slots if s.is_duplicate]
+
+    total_occ = sum(len(s.sources) for s in slots)
+    total_files = len({src for s in slots for src, _, _ in s.sources})
+
+    W = 60
+    print(f"\n{'=' * W}")
+    print(f" CREDENTIAL SCAN")
+    print(f" Scanned: {', '.join(roots)}")
+    print(f"{'=' * W}")
+    print(f" {len(slots)} unique keys | {total_occ} occurrences | {total_files} files")
+    print()
+
+    for svc in sorted(by_svc.keys()):
+        svc_slots = by_svc[svc]
+        print(f"  {svc.upper()} ({len(svc_slots)})")
+        for s in svc_slots:
+            srcs = ", ".join(src for src, _, _ in s.sources)
+            flag = "  ** CONFLICT" if s.has_conflict else ""
+            print(f"    {s.keyring_name:<40} <- {srcs}{flag}")
+        print()
+
+    if conflicts:
+        print(f"{'~' * W}")
+        print(f" CONFLICTS -- {len(conflicts)} keys with different values")
+        print(f"{'~' * W}")
+        for s in conflicts:
+            print(f"\n  {s.keyring_name}:")
+            by_hash = defaultdict(list)
+            for src, var, h in s.sources:
+                by_hash[h].append(src)
+            for h, srcs in by_hash.items():
+                print(f"    hash {h}: {', '.join(srcs)}")
+        print(f"\n  Consolidation uses the first source found.")
+        print()
+
+    if dupes:
+        dupe_summary = ", ".join(
+            f"{s.keyring_name} ({len(s.sources)})" for s in dupes[:5]
+        )
+        print(f"  Duplicates: {len(dupes)} keys in multiple files, same value")
+        print(f"    {dupe_summary}{'...' if len(dupes) > 5 else ''}")
+        print()
+
+
+# ── Generators ──
+
+def gen_secrets(slots):
+    return {s.keyring_name: s._value for s in slots}
+
+
+def gen_manifest(slots):
+    today = date.today().isoformat()
+    entries = {}
+    for s in slots:
+        entries[s.keyring_name] = {
+            "description": s.description,
+            "service": s.service,
+            "sources": [src for src, _, _ in s.sources],
+            "added": today,
+        }
+    return {
+        "_comment": "Secret names, descriptions, and service mappings. NO VALUES.",
+        "secrets": entries,
+    }
+
+
+def gen_permissions_template(slots):
+    return {
+        "_comment": "Agent-to-secret ACL. Edit agent IDs and allowed lists.",
+        "_admin": ["*"],
+        "_default": [],
+    }
+
+
+# ── Platform-aware defaults ──
+
+def default_scan_dirs():
+    """Return reasonable default directories to scan for credentials."""
+    home = os.path.expanduser("~")
+    candidates = [home]
+
+    if sys.platform == "win32":
+        for sub in ("projects", "Documents", "source", "repos", "dev"):
+            p = os.path.join(home, sub)
+            if os.path.isdir(p):
+                candidates.append(p)
+    elif sys.platform == "darwin":
+        for sub in ("projects", "Developer", "Documents", "dev", "code", "src"):
+            p = os.path.join(home, sub)
+            if os.path.isdir(p):
+                candidates.append(p)
+        config = os.path.join(home, ".config")
+        if os.path.isdir(config):
+            candidates.append(config)
+    else:
+        for sub in ("projects", "dev", "code", "src", "Documents"):
+            p = os.path.join(home, sub)
+            if os.path.isdir(p):
+                candidates.append(p)
+        config = os.path.join(home, ".config")
+        if os.path.isdir(config):
+            candidates.append(config)
+
+    return candidates
+
+
+# ── Target paths ──
+
+KEYRING_DIR = os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
+SECRETS_PATH = os.path.join(KEYRING_DIR, ".secrets.json")
+MANIFEST_PATH = os.path.join(KEYRING_DIR, "secret_manifest.json")
+PERMISSIONS_PATH = os.path.join(KEYRING_DIR, "permissions.json")
+
+
+# ── CLI commands ──
+
+def cmd_scan(args):
+    """Scan directories for credentials and print a report."""
+    dirs = args.dir or default_scan_dirs()
+    creds = []
+    for d in dirs:
+        d = os.path.expanduser(d)
+        if not os.path.isdir(d):
+            if args.dir:
+                print(f"Skip (not a directory): {d}", file=sys.stderr)
+            continue
+        if args.verbose:
+            print(f"Scanning {d}...", file=sys.stderr)
+        creds.extend(scan_directory(d, verbose=args.verbose))
+
+    if not creds:
+        print("No credentials found.")
+        return
+
+    slots = consolidate(creds)
+    print_report(slots, dirs)
+
+    conflicts = [s for s in slots if s.has_conflict]
+    if conflicts:
+        print(f"  Run `coreforged-mcp consolidate` to load these onto your KeyRing.")
+        print(f"  {len(conflicts)} conflict(s) will need manual resolution.")
+    else:
+        print(f"  Run `coreforged-mcp consolidate` to load these onto your KeyRing.")
+
+
+def cmd_consolidate(args):
+    """Scan, consolidate, and write secrets to the KeyRing store."""
+    dirs = args.dir or default_scan_dirs()
+    creds = []
+    for d in dirs:
+        d = os.path.expanduser(d)
+        if not os.path.isdir(d):
+            if args.dir:
+                print(f"Skip (not a directory): {d}", file=sys.stderr)
+            continue
+        if args.verbose:
+            print(f"Scanning {d}...", file=sys.stderr)
+        creds.extend(scan_directory(d, verbose=args.verbose))
+
+    if not creds:
+        print("No credentials found.")
+        return
+
+    slots = consolidate(creds)
+    print_report(slots, dirs)
+
+    conflicts = [s for s in slots if s.has_conflict]
+    if conflicts and not args.force:
+        print(f"  {len(conflicts)} conflict(s) found. Resolve before consolidating,")
+        print(f"  or use --force to pick the first value found.")
+        return
+
+    if args.dry_run:
+        print(f"DRY RUN -- would write to {KEYRING_DIR}:")
+        print(f"  .secrets.json        ({len(slots)} keys)")
+        print(f"  secret_manifest.json ({len(slots)} entries)")
+        print(f"  permissions.json     (template)")
+        return
+
+    os.makedirs(KEYRING_DIR, exist_ok=True)
+
+    existing_secrets = {}
+    if os.path.exists(SECRETS_PATH):
+        with open(SECRETS_PATH, encoding="utf-8") as f:
+            existing_secrets = json.load(f)
+
+    new_secrets = gen_secrets(slots)
+    merged = {**existing_secrets, **new_secrets}
+    added = len(merged) - len(existing_secrets)
+
+    with open(SECRETS_PATH, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2)
+
+    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
+        json.dump(gen_manifest(slots), f, indent=2)
+
+    if not os.path.exists(PERMISSIONS_PATH):
+        with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
+            json.dump(gen_permissions_template(slots), f, indent=2)
+
+    W = 60
+    print(f"\n{'=' * W}")
+    print(f" CONSOLIDATION COMPLETE")
+    print(f"{'=' * W}")
+    print(f"  KeyRing store: {KEYRING_DIR}")
+    print(f"  Total keys:    {len(merged)} ({added} new, {len(existing_secrets)} existing)")
+    print(f"  Manifest:      {len(slots)} entries")
+    if conflicts:
+        print(f"  Conflicts:     {len(conflicts)} (first value used with --force)")
+    print()
+    print(f"  Your KeyRing is loaded. Restart CoreforgedMCP to use the new secrets.")
+    print()

@@ -145,6 +145,37 @@ def cmd_unclaim(args):
         print("No identity to remove.")
 
 
+def cmd_allow_domain(args):
+    """Add a domain to the KeyRing allowlist."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    from allowlist import add_domain
+    print(add_domain(args.domain))
+
+
+def cmd_remove_domain(args):
+    """Remove a domain from the KeyRing allowlist."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    from allowlist import remove_domain
+    print(remove_domain(args.domain))
+
+
+def cmd_list_domains(args):
+    """List all allowed domains for KeyRing requests."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    from allowlist import list_domains
+    domains = list_domains()
+    print("Known service domains:")
+    for svc, domain in sorted(domains["known_services"].items()):
+        print(f"  {svc}: {domain}")
+    user = domains["user_added"]
+    if user:
+        print(f"\nUser-added domains ({len(user)}):")
+        for d in user:
+            print(f"  {d}")
+    else:
+        print("\nNo user-added domains.")
+
+
 def _cmd_scan(args):
     from coreforged_mcp.consolidate import cmd_scan
     cmd_scan(args)
@@ -183,6 +214,14 @@ def main():
 
     sub.add_parser("unclaim", help="Remove identity (factory reset)")
 
+    allow_domain = sub.add_parser("allow-domain", help="Add a domain to the KeyRing allowlist")
+    allow_domain.add_argument("domain", help="Domain to allow (e.g. api.example.com)")
+
+    remove_domain = sub.add_parser("remove-domain", help="Remove a domain from the KeyRing allowlist")
+    remove_domain.add_argument("domain", help="Domain to remove")
+
+    sub.add_parser("list-domains", help="List all allowed domains for KeyRing requests")
+
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
     scan.add_argument("--verbose", action="store_true", help="Show files as they are scanned")
@@ -205,6 +244,9 @@ def main():
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
+        "allow-domain": cmd_allow_domain,
+        "remove-domain": cmd_remove_domain,
+        "list-domains": cmd_list_domains,
         "scan": _cmd_scan,
         "consolidate": _cmd_consolidate,
     }

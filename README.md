@@ -29,11 +29,12 @@ This adds CoreforgedMCP to your `.mcp.json`. Restart Claude Code — you're runn
 
 ### KeyRing (bundled)
 
-Your API keys never enter the conversation. The keyring retrieves the secret, makes the authenticated API call, and returns only the response data. Every checkout is logged.
+Your API keys never enter the conversation. Secrets are encrypted at rest (Fernet/AES-128-CBC + HMAC-SHA256) with a machine-local master key. The keyring retrieves and decrypts the secret, makes the authenticated API call, and returns only the response data. Every checkout is logged. Outbound requests are restricted to an allowlist of known service domains.
 
 ```
 Agent: "Call the GitHub API with my token"
-  → KeyRing retrieves token from encrypted store
+  → KeyRing decrypts token from encrypted store
+  → KeyRing validates target domain against allowlist
   → KeyRing makes the API call
   → KeyRing returns the response data
   → Token never appears in tool results or context
@@ -171,6 +172,11 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | `coreforged-mcp status` | Show discovered plugins and loadouts |
 | `coreforged-mcp init` | Add CoreforgedMCP to `.mcp.json` |
 | `coreforged-mcp install-plugin <path> [--key KEY]` | Install a plugin from a zip |
+| `coreforged-mcp claim <shard>` | Claim an identity shard from your activation page |
+| `coreforged-mcp scan [--dir DIR]` | Discover credentials in your filesystem |
+| `coreforged-mcp consolidate [--dir DIR]` | Scan and load credentials onto your KeyRing |
+| `coreforged-mcp allow-domain <domain>` | Add a domain to the KeyRing request allowlist |
+| `coreforged-mcp list-domains` | Show all allowed domains |
 
 ## Available Plugins
 
