@@ -328,9 +328,31 @@ def load_gateway():
     _load_loadouts()
     registry = _discover_plugins()
     plugins = _resolve_plugins(registry)
-    log.info("Loading plugins: %s", ", ".join(plugins))
 
+    # License gate: check paid plugins before docking
+    licensed_plugins = []
     for name in plugins:
+        manifest = registry[name]
+        if manifest.get("license_required", False):
+            try:
+                from coreforged_mcp.licensing import check_plugin_license
+                result = check_plugin_license(name, manifest)
+                if not result["allowed"]:
+                    _plugin_status[name] = {
+                        "status": "license_failed",
+                        "type": manifest.get("type", "native"),
+                        "error": result.get("message", result["reason"]),
+                        "description": manifest.get("description", ""),
+                    }
+                    log.warning("  %s: license check failed — %s", name, result.get("message", result["reason"]))
+                    continue
+            except Exception as e:
+                log.warning("  %s: license check error — %s (allowing)", name, e)
+        licensed_plugins.append(name)
+
+    log.info("Loading plugins: %s", ", ".join(licensed_plugins))
+
+    for name in licensed_plugins:
         manifest = registry[name]
         plugin_type = manifest.get("type", "native")
         t0 = time.time()

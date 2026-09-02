@@ -88,6 +88,29 @@ def cmd_install_plugin(args):
         if args.key:
             manifest_data["license_key"] = args.key
 
+        if manifest_data.get("license_required", False):
+            if not args.key:
+                print(f"Error: plugin '{plugin_name}' requires a license key.", file=sys.stderr)
+                print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
+                sys.exit(1)
+
+            from coreforged_mcp.licensing import validate_key, activate_key, _machine_label
+            print(f"Validating license key for '{plugin_name}'...")
+            result = validate_key(args.key, manifest_data.get("organization_id"))
+            if not result["valid"]:
+                print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
+                if result.get("error"):
+                    print(f"  Detail: {result['error']}", file=sys.stderr)
+                sys.exit(1)
+
+            print("License valid. Activating on this machine...")
+            act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
+            if act.get("activated"):
+                print("Activated.")
+            else:
+                print(f"Warning: activation failed — {act.get('error', 'unknown')}", file=sys.stderr)
+                print("The plugin will install but may hit activation limits.", file=sys.stderr)
+
         dest = os.path.join(user_dir, plugin_name)
         if os.path.exists(dest):
             shutil.rmtree(dest)
@@ -176,6 +199,12 @@ def cmd_list_domains(args):
         print("\nNo user-added domains.")
 
 
+def cmd_setup(args):
+    """Run the setup wizard."""
+    from coreforged_mcp.setup_wizard import run_setup
+    run_setup(auto=args.auto)
+
+
 def _cmd_scan(args):
     from coreforged_mcp.consolidate import cmd_scan
     cmd_scan(args)
@@ -203,6 +232,9 @@ def main():
     sub.add_parser("run", help="Start the gateway server")
     sub.add_parser("status", help="Show discovered plugins and loadouts")
     sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
+
+    setup_parser = sub.add_parser("setup", help="Guided first-time setup wizard")
+    setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
 
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
@@ -241,6 +273,7 @@ def main():
         "run": cmd_run,
         "status": cmd_status,
         "init": cmd_init,
+        "setup": cmd_setup,
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
