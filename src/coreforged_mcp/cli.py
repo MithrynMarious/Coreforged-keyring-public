@@ -15,9 +15,14 @@ def cmd_run(args):
 def cmd_status(args):
     """Show gateway status without starting the server."""
     from coreforged_mcp.gateway import _discover_plugins, _plugin_status, _loadouts, _load_loadouts
+    from coreforged_mcp.identity import load_identity, format_identity_line
     _load_loadouts()
     registry = _discover_plugins()
     print(f"CoreforgedMCP v{_get_version()}")
+
+    identity = load_identity()
+    print(f"Identity: {format_identity_line(identity)}")
+
     print(f"Discovered plugins: {len(registry)}")
     for name, manifest in registry.items():
         source = manifest.get("_source", "?")
@@ -108,6 +113,48 @@ def cmd_install_plugin(args):
     print("Restart Claude Code to load the new plugin.")
 
 
+def cmd_claim(args):
+    """Claim an identity shard from the activation page."""
+    from coreforged_mcp.identity import claim, load_identity
+    existing = load_identity()
+    if existing and not args.force:
+        print(
+            f"Already registered to: {existing.get('email_masked', '?')} "
+            f"— {existing.get('product', '?').title()}"
+        )
+        print("Use --force to replace the current identity, or 'unclaim' first.")
+        sys.exit(1)
+
+    try:
+        identity = claim(args.shard)
+    except ValueError as e:
+        print(f"Claim failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Claimed! Registered to: {identity['email_masked']} — {identity['product'].title()}")
+    if identity.get("capabilities"):
+        print(f"Capabilities: {', '.join(identity['capabilities'])}")
+
+
+def cmd_unclaim(args):
+    """Remove identity (factory reset)."""
+    from coreforged_mcp.identity import unclaim
+    if unclaim():
+        print("Identity removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
+    else:
+        print("No identity to remove.")
+
+
+def _cmd_scan(args):
+    from coreforged_mcp.consolidate import cmd_scan
+    cmd_scan(args)
+
+
+def _cmd_consolidate(args):
+    from coreforged_mcp.consolidate import cmd_consolidate
+    cmd_consolidate(args)
+
+
 def _get_version():
     from coreforged_mcp import __version__
     return __version__
@@ -119,6 +166,7 @@ def main():
         description="CoreforgedMCP — one MCP server to dock them all",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {_get_version()}")
+    parser.add_argument("--quiet", action="store_true", help="Suppress first-run welcome")
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("run", help="Start the gateway server")
@@ -129,13 +177,36 @@ def main():
     install.add_argument("path", help="Path to plugin .zip file")
     install.add_argument("--key", help="License key for paid plugins")
 
+    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
+    claim_parser.add_argument("shard", help="Identity shard (starts with crgf_shard_)")
+    claim_parser.add_argument("--force", action="store_true", help="Replace existing identity")
+
+    sub.add_parser("unclaim", help="Remove identity (factory reset)")
+
+    scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
+    scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
+    scan.add_argument("--verbose", action="store_true", help="Show files as they are scanned")
+
+    consolidate = sub.add_parser("consolidate", help="Scan and load credentials onto your KeyRing")
+    consolidate.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
+    consolidate.add_argument("--verbose", action="store_true", help="Show files as they are scanned")
+    consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
+    consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
+
     args = parser.parse_args()
+
+    from coreforged_mcp.welcome import show_welcome
+    show_welcome(quiet=args.quiet)
 
     commands = {
         "run": cmd_run,
         "status": cmd_status,
         "init": cmd_init,
         "install-plugin": cmd_install_plugin,
+        "claim": cmd_claim,
+        "unclaim": cmd_unclaim,
+        "scan": _cmd_scan,
+        "consolidate": _cmd_consolidate,
     }
 
     if args.command in commands:

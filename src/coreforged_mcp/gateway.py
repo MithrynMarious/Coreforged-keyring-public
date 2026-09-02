@@ -65,6 +65,7 @@ _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
+_identity: dict | None = None
 
 
 def _discover_plugins() -> dict[str, dict]:
@@ -306,8 +307,24 @@ def _cleanup_proxies():
 atexit.register(_cleanup_proxies)
 
 
+def _load_identity():
+    """Load identity shard on startup if claimed."""
+    global _identity
+    try:
+        from coreforged_mcp.identity import load_identity
+        _identity = load_identity()
+        if _identity:
+            log.info("Identity: %s — %s",
+                     _identity.get("email_masked", "?"),
+                     _identity.get("product", "?").title())
+    except Exception as e:
+        log.warning("Failed to load identity: %s", e)
+        _identity = None
+
+
 def load_gateway():
     """Discover plugins, load loadouts, dock everything."""
+    _load_identity()
     _load_loadouts()
     registry = _discover_plugins()
     plugins = _resolve_plugins(registry)
@@ -348,16 +365,26 @@ def load_gateway():
 
 @gateway.tool()
 def coreforged_status() -> dict:
-    """Gateway status. Shows version, docked plugins, tool counts."""
+    """Gateway status. Shows version, docked plugins, tool counts, and identity."""
     total_tools = sum(
         p.get("tools", 0) for p in _plugin_status.values() if p["status"] == "docked"
     )
-    return {
+    result = {
         "version": GATEWAY_VERSION,
         "plugins": _plugin_status,
         "total_tools": total_tools,
         "available_plugins": list(_discover_plugins().keys()),
     }
+    if _identity:
+        result["identity"] = {
+            "registered": True,
+            "product": _identity.get("product", "unknown"),
+            "email_masked": _identity.get("email_masked", ""),
+            "capabilities": _identity.get("capabilities", []),
+        }
+    else:
+        result["identity"] = {"registered": False}
+    return result
 
 
 @gateway.tool()
