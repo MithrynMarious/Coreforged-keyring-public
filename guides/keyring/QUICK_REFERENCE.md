@@ -1,0 +1,98 @@
+# KeyRing Quick Reference
+
+## Install
+
+```bash
+pip install coreforged-mcp
+coreforged-mcp init          # wire to .mcp.json in current directory
+coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
+```
+
+## CLI Commands
+
+| Command | What It Does |
+|---------|-------------|
+| `coreforged-mcp run` | Start the gateway |
+| `coreforged-mcp status` | Show plugins, identity, loadouts |
+| `coreforged-mcp init` | Add gateway to `.mcp.json` |
+| `coreforged-mcp setup [--auto]` | Guided first-time setup |
+| `coreforged-mcp scan [--dir DIR]` | Find credentials on your system |
+| `coreforged-mcp consolidate [--dir DIR]` | Scan + load onto KeyRing |
+| `coreforged-mcp health` | Secret health dashboard |
+| `coreforged-mcp rotate-key [--dry-run]` | Rotate master encryption key |
+| `coreforged-mcp claim <shard>` | Claim identity shard |
+| `coreforged-mcp allow-domain <domain>` | Add domain to allowlist |
+| `coreforged-mcp remove-domain <domain>` | Remove user-added domain |
+| `coreforged-mcp list-domains` | Show all allowed domains |
+
+## Key Paths
+
+| What | Where |
+|------|-------|
+| Config directory | `~/.coreforged/` |
+| Encrypted secrets | `~/.coreforged/keyring/.secrets.json` |
+| Master key (BACK THIS UP) | `~/.coreforged/keyring/.master_key` |
+| Domain allowlist | `~/.coreforged/keyring/allowed_domains.json` |
+| Checkout ledger | `~/.coreforged/keyring/checkout_ledger.jsonl` |
+| Identity | `~/.coreforged/identity.json` |
+| MCP config (Claude Code) | `.mcp.json` (project root) |
+| MCP config (Claude Desktop, Win) | `%APPDATA%\Claude\claude_desktop_config.json` |
+| MCP config (Claude Desktop, Mac) | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+
+## MCP Config Entry
+
+```json
+{
+  "mcpServers": {
+    "coreforged": {
+      "command": "coreforged-mcp",
+      "args": ["run"]
+    }
+  }
+}
+```
+
+## Secrets File Format (before encryption)
+
+```json
+{
+  "openai-api-key": {
+    "value": "sk-...",
+    "service": "openai",
+    "description": "OpenAI API key"
+  },
+  "github-pat": {
+    "value": "ghp_...",
+    "service": "github",
+    "description": "GitHub personal access token"
+  }
+}
+```
+
+First read auto-encrypts with Fernet. After that, the file is opaque.
+
+## Agent MCP Tools
+
+| Tool | What It Does |
+|------|-------------|
+| `keyring_list_available` | See secret names + descriptions (never values) |
+| `keyring_authenticated_request` | Make API call with a managed credential |
+| `keyring_checkout_history` | Review audit trail |
+| `keyring_agent_affinity` | Analyze agent-service usage patterns |
+| `keyring_expiration_check` | Check for expiring credentials |
+
+## Supported Services (40+)
+
+**AI/ML:** OpenAI, Anthropic, Google AI, HuggingFace, Cohere, Groq, DeepSeek, Mistral, Replicate, ElevenLabs, Deepgram
+
+**Cloud:** AWS, Azure, GCP, Cloudflare, Vercel, Netlify, Heroku, Fly.io, Railway, Render
+
+**Comms:** Slack, Discord, Telegram, Twilio, SendGrid, Resend, AgentMail
+
+**Data:** Supabase, Firebase, PostgreSQL, MongoDB, Redis, Pinecone, Typesense, Airtable
+
+**Dev:** GitHub, Linear, Sentry, Datadog, Docker, npm, PyPI
+
+**Payment:** Stripe, Polar
+
+Generic adapter handles unlisted services (bearer, header, basic, query auth).

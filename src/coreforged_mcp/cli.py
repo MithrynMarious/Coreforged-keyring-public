@@ -228,6 +228,35 @@ def _cmd_consolidate(args):
     cmd_consolidate(args)
 
 
+def cmd_health(args):
+    """Show secret health dashboard — expired, stale, missing credentials."""
+    from coreforged_mcp.health import run_health_check, format_health_report
+    from coreforged_mcp.menu import record_tool_use, get_menu
+
+    result = run_health_check()
+    print(format_health_report(result))
+
+    record_tool_use("health")
+    menu = get_menu("health")
+    if menu:
+        print(menu)
+
+
+def cmd_rotate_key(args):
+    """Rotate the master encryption key with automatic backup."""
+    from coreforged_mcp.rotate import rotate_master_key, format_rotation_report
+    from coreforged_mcp.menu import record_tool_use, get_menu
+
+    result = rotate_master_key(dry_run=args.dry_run)
+    print(format_rotation_report(result))
+
+    if result["status"] == "rotated":
+        record_tool_use("rotate")
+        menu = get_menu("rotate")
+        if menu:
+            print(menu)
+
+
 def cmd_decode(args):
     """Decrypt a .guidebook file using identity shard."""
     from coreforged_mcp.guidebook_decode import decode_guide, load_auto_identity
@@ -293,6 +322,10 @@ def main():
     remove_domain.add_argument("domain", help="Domain to remove")
 
     sub.add_parser("list-domains", help="List all allowed domains for KeyRing requests")
+    sub.add_parser("health", help="Secret health dashboard — expired, stale, missing credentials")
+
+    rotate = sub.add_parser("rotate-key", help="Rotate the master encryption key")
+    rotate.add_argument("--dry-run", action="store_true", help="Show what would happen without rotating")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
@@ -327,6 +360,8 @@ def main():
         "list-domains": cmd_list_domains,
         "scan": _cmd_scan,
         "consolidate": _cmd_consolidate,
+        "health": cmd_health,
+        "rotate-key": cmd_rotate_key,
         "decode": cmd_decode,
     }
 
