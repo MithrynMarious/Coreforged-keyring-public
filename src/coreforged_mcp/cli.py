@@ -215,6 +215,33 @@ def _cmd_consolidate(args):
     cmd_consolidate(args)
 
 
+def cmd_decode(args):
+    """Decrypt a .guidebook file using identity shard."""
+    from coreforged_mcp.guidebook_decode import decode_guide, load_auto_identity
+    import sys as _sys
+
+    if args.shard and args.product:
+        shard, product_slug = args.shard, args.product
+    else:
+        identity = load_auto_identity()
+        if identity is None:
+            print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
+            print("or pass --shard and --product explicitly.")
+            _sys.exit(1)
+        shard = args.shard or identity[0]
+        product_slug = args.product or identity[1]
+
+    if len(shard) != 64:
+        print(f"Shard must be 64 hex characters, got {len(shard)}")
+        _sys.exit(1)
+
+    with open(args.guidebook, encoding="utf-8") as f:
+        source = f.read()
+
+    decoded = decode_guide(source, shard, product_slug)
+    _sys.stdout.buffer.write(decoded.encode("utf-8"))
+
+
 def _get_version():
     from coreforged_mcp import __version__
     return __version__
@@ -264,6 +291,11 @@ def main():
     consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
     consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
 
+    decode = sub.add_parser("decode", help="Decrypt a .guidebook file using your identity shard")
+    decode.add_argument("guidebook", help="Path to .guidebook file")
+    decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
+    decode.add_argument("--product", help="Product slug (default: from identity)")
+
     args = parser.parse_args()
 
     from coreforged_mcp.welcome import show_welcome
@@ -282,6 +314,7 @@ def main():
         "list-domains": cmd_list_domains,
         "scan": _cmd_scan,
         "consolidate": _cmd_consolidate,
+        "decode": cmd_decode,
     }
 
     if args.command in commands:
