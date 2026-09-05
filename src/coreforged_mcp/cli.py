@@ -158,6 +158,19 @@ def cmd_claim(args):
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
+    from coreforged_mcp.guidebook_decode import auto_decode_guides
+    decoded = auto_decode_guides(identity["shard"], identity["product"])
+    if decoded:
+        ok = [r for r in decoded if r["status"] == "decoded"]
+        skip = [r for r in decoded if r["status"] != "decoded"]
+        if ok:
+            print(f"\nDecoded {len(ok)} guide(s):")
+            for r in ok:
+                print(f"  {r['file']} → {r['output']}")
+        if skip:
+            for r in skip:
+                print(f"  Skipped {r['file']}: {r['status']}")
+
 
 def cmd_unclaim(args):
     """Remove identity (factory reset)."""

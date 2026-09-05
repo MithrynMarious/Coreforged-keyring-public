@@ -145,6 +145,46 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
     return "\n".join(output)
 
 
+GUIDES_DIR = os.path.join(os.path.expanduser("~"), ".coreforged", "guides")
+
+
+def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
+    """Decode all .guidebook/.seidrbook files in ~/.coreforged/guides/.
+
+    Returns a list of result dicts with keys: file, status, output.
+    Decoded content is written alongside the encrypted file with a .md extension.
+    """
+    if not os.path.isdir(GUIDES_DIR):
+        return []
+
+    results = []
+    for fname in sorted(os.listdir(GUIDES_DIR)):
+        if not fname.endswith((".guidebook", ".seidrbook")):
+            continue
+
+        src_path = os.path.join(GUIDES_DIR, fname)
+        out_path = os.path.join(GUIDES_DIR, fname.rsplit(".", 1)[0] + ".md")
+
+        try:
+            with open(src_path, encoding="utf-8") as f:
+                source = f.read()
+
+            decoded = decode_guide(source, shard, product_slug)
+
+            if "[DECRYPTION FAILED" in decoded:
+                results.append({"file": fname, "status": "wrong_shard"})
+                continue
+
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(decoded)
+
+            results.append({"file": fname, "status": "decoded", "output": os.path.basename(out_path)})
+        except Exception as e:
+            results.append({"file": fname, "status": "error", "error": str(e)})
+
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Decrypt g{UI}debook Layer 3 sections",
