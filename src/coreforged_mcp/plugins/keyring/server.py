@@ -117,6 +117,23 @@ def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | 
         log.warning("Failed to write checkout ledger")
 
 
+def _log_denial(agent_id: str, secret_name: str, service: str, reason: str):
+    import datetime
+    entry = {
+        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "status": "denied",
+        "agent": agent_id,
+        "secret": secret_name,
+        "service": service,
+        "reason": reason,
+    }
+    try:
+        with open(LEDGER_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        log.warning("Failed to write denial to checkout ledger")
+
+
 @mcp.tool()
 def keyring_list_available(agent_id: str | None = None) -> dict:
     """List secrets the calling agent can access. Returns names and descriptions — never values.
@@ -193,13 +210,16 @@ def keyring_authenticated_request(
 
     if not identity.is_verified:
         if caller == "_admin" or caller == "admin":
+            _log_denial(caller, secret_name, service, "unverified_admin")
             return {"error": "Identity verification required for admin access. Provide did or agentmail_inbox."}
 
     if not _check_permission(caller, secret_name):
+        _log_denial(caller, secret_name, service, "permission_denied")
         return {"error": f"Agent '{caller}' does not have permission to access '{secret_name}'."}
 
     secret = _get_secret(secret_name)
     if secret is None:
+        _log_denial(caller, secret_name, service, "secret_not_found")
         return {"error": f"Secret '{secret_name}' not found in store."}
 
     _log_checkout(caller, secret_name, service, purpose)

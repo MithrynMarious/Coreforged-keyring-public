@@ -27,9 +27,16 @@ This adds CoreforgedMCP to your `.mcp.json`. Restart Claude Code — you're runn
 - **Plugin discovery** — drop a plugin into `~/.coreforged/plugins/` and it auto-loads
 - **Cross-platform** — Windows, Mac, Linux
 
-### KeyRing (bundled)
+### KeyRing — Free Secret Management
 
-Your API keys never enter the conversation. Secrets are encrypted at rest (Fernet/AES-128-CBC + HMAC-SHA256) with a machine-local master key. The keyring retrieves and decrypts the secret, makes the authenticated API call, and returns only the response data. Every checkout is logged. Outbound requests are restricted to an allowlist of known service domains.
+Your API keys never enter the conversation. KeyRing is bundled with the gateway:
+
+```bash
+pip install coreforged-mcp
+coreforged-mcp setup     # creates keyring, wires MCP config
+```
+
+Secrets are encrypted at rest (Fernet/AES-128-CBC + HMAC-SHA256) with a machine-local master key. The keyring retrieves and decrypts the secret, makes the authenticated API call, and returns only the response data. Every checkout is logged. Outbound requests are restricted to an allowlist of known service domains.
 
 ```
 Agent: "Call the GitHub API with my token"
@@ -39,6 +46,8 @@ Agent: "Call the GitHub API with my token"
   → KeyRing returns the response data
   → Token never appears in tool results or context
 ```
+
+Get KeyRing free at [coreforged.com/products/keyring](https://coreforged.com/products/keyring).
 
 ## Usage
 
@@ -182,7 +191,7 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 
 | Plugin | Source | What It Does |
 |--------|--------|-------------|
-| **KeyRing** | Bundled | Sovereign secrets — API keys never enter context |
+| **KeyRing** | [Free](https://coreforged.com/products/keyring) | Sovereign secrets — API keys never enter context |
 | Digital Analytics | [coreforged.com](https://coreforged.com) | GA4 + Search Console + PageSpeed |
 | SEO Bundle | [coreforged.com](https://coreforged.com) | Keyword research + SERP analysis |
 

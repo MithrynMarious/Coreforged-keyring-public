@@ -1,16 +1,10 @@
-# AGENTS.md — CoreforgedMCP (PUBLIC PRODUCT)
+# AGENTS.md — CoreforgedMCP
 
-> **This is the PUBLIC product repo.** It contains the gateway engine, plugin discovery
-> system, KeyRing (bundled), and the plugin template. No City-specific code.
+> **This is the product repo.** It contains the gateway engine, plugin discovery
+> system, KeyRing (bundled), and the plugin template.
 >
-> The **internal City gateway** lives at `C:/CrystallineCity/claudecode/tools/coreforged-mcp/`.
-> That version has hardcoded `PLUGIN_REGISTRY` entries pointing to City plugins (shemot,
-> forgemind, harp, finance) and City-specific loadouts (19 profiles with construct/rune
-> combos). It is NOT this repo.
->
-> **Do not merge these two.** This repo uses `plugin.json` manifest discovery
-> (`~/.coreforged/plugins/`). The internal version uses hardcoded paths into
-> `claudecode/tools/`. Same architecture, different plugin loading mechanisms.
+> This repo uses `plugin.json` manifest discovery (`~/.coreforged/plugins/`).
+> Plugins are loaded dynamically — no hardcoded paths.
 
 ## Architecture
 
@@ -33,15 +27,6 @@ Directories starting with _ are excluded from discovery (_template is safe)
 |------|-----|----------|
 | **Native** | Python module imported in-process via `importlib` | Python tools, zero overhead |
 | **Proxy** | External MCP server spawned as subprocess, JSON-RPC bridge | Node.js, Go, Rust servers |
-
-## Business Model
-
-- **Gateway:** free, open source (MIT), GitHub `coreforged/coreforged-mcp`
-- **KeyRing:** bundled, listed price with permanent promo code (lead magnet → CRM capture)
-- **Paid plugins:** Digital Analytics, SEO Bundle, Paid Keywords — sold on coreforged.com
-  with license keys, installed via `coreforged-mcp install-plugin <zip> --key <LICENSE>`
-
-Marketing strategy and funnel details: `C:/CrystallineCity/business/marketing/AGENTS.md`
 
 ## Key Files
 
@@ -93,10 +78,9 @@ KeyRing ships with four layers. See `INTENT.md` for the product model.
 |-------------|--------|
 | AGENTS.md (this file) | Ships |
 | INTENT.md (product intent) | Ships |
-| Welcome / first-run banner (Sierra-style) | Ships |
+| Welcome / first-run banner | Ships |
 | MCP server welcome announcement | Ships |
 | Onboarding project (7-step AFM for agents) | Ships |
-| Menu system (re-triggered on tool success) | Ships |
 | Activation celebration (website) | Ships |
 
 ## Getting Started (Agent Workflow)
@@ -129,5 +113,4 @@ After setup or any ring modification:
 - Plugins must gate `mcp.run()` behind `if __name__ == "__main__"`
 - Plugin tool names must be globally unique — collisions are silently skipped
 - `load_gateway()` runs at import time — plugin init must be synchronous
-- No City-specific imports — this repo must work for anyone who `pip install`s it
 - **DC-1:** No secret value may appear in tool results, conversation context, or logs
