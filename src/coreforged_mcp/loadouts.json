@@ -4,9 +4,13 @@
       "description": "KeyRing only — minimal setup",
       "plugins": ["keyring"]
     },
+    "analytics": {
+      "description": "KeyRing + Digital Analytics — full analytics stack",
+      "plugins": ["keyring", "digital-analytics"]
+    },
     "full": {
       "description": "All installed plugins",
-      "plugins": ["keyring"]
+      "plugins": ["keyring", "digital-analytics"]
     }
   }
 }
