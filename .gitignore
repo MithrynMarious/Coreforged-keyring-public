@@ -13,3 +13,4 @@ venv/
 *.zip
 !staging/assemble.py
 !staging/MANIFEST.md
+!staging/welcome.html
