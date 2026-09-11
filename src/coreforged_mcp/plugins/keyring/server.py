@@ -23,6 +23,7 @@ if _KEYRING_DIR not in sys.path:
 from crypto import decrypt_store, migrate_to_encrypted, write_secrets
 from allowlist import check_domain, KNOWN_SERVICE_DOMAINS
 from agent_identity import resolve_caller
+from notes import read_section, append_to_section, read_all as read_all_notes
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -293,6 +294,163 @@ def keyring_checkout_history(
         "entries": entries[-limit:],
         "truncated": len(entries) > limit,
     }
+
+
+@mcp.tool()
+def keyring_usage(service: str) -> dict:
+    """Get usage recipes and notes for a service on your KeyRing.
+
+    Returns structured recipes (auth patterns, curl commands) from the skeleton
+    and freeform notes from KEYRING_NOTES.md — what works, what doesn't, gotchas.
+
+    Args:
+        service: Service name (e.g. 'supabase', 'stripe', 'github').
+    """
+    manifest = _load_json(MANIFEST_PATH)
+    secrets = manifest.get("secrets", {})
+
+    matching_keys = {
+        name: info for name, info in secrets.items()
+        if info.get("service", "") == service
+    }
+
+    notes_text = read_section(service)
+
+    known_recipes = _SERVICE_RECIPES.get(service)
+
+    return {
+        "service": service,
+        "keys_on_ring": list(matching_keys.keys()),
+        "recipes": known_recipes,
+        "notes": notes_text,
+        "notes_file": "~/.coreforged/KEYRING_NOTES.md",
+    }
+
+
+@mcp.tool()
+def keyring_add_note(
+    service: str,
+    subsection: str,
+    text: str,
+) -> dict:
+    """Record a usage note for a service — what worked, a gotcha, or a failed approach.
+
+    Appends to the service's section in KEYRING_NOTES.md. Future agents will see
+    this note when they call keyring_usage for the same service.
+
+    Args:
+        service: Service name (e.g. 'supabase', 'stripe').
+        subsection: One of 'What Works', 'Gotchas', or 'What Doesn\\'t Work'.
+        text: The note to record (one line, no leading bullet).
+    """
+    valid = {"What Works", "Gotchas", "What Doesn't Work"}
+    if subsection not in valid:
+        return {"error": f"subsection must be one of: {', '.join(sorted(valid))}"}
+    ok = append_to_section(service, subsection, text)
+    if not ok:
+        return {
+            "error": f"No notes section for '{service}'. "
+                     "Run `coreforged-mcp consolidate` to create it.",
+        }
+    return {"status": "appended", "service": service, "subsection": subsection}
+
+
+_SERVICE_RECIPES = {
+    "supabase": {
+        "auth_pattern": "Authorization: Bearer {key}",
+        "base_url": "https://{project_ref}.supabase.co",
+        "commands": {
+            "storage_upload": (
+                "curl -X POST {base_url}/storage/v1/object/{bucket}/{path} "
+                "-H 'Authorization: Bearer {key}' -H 'x-upsert: true' "
+                "--data-binary @{file}"
+            ),
+            "storage_list": (
+                "curl {base_url}/storage/v1/bucket "
+                "-H 'Authorization: Bearer {key}'"
+            ),
+            "rpc_call": (
+                "curl -X POST {base_url}/rest/v1/rpc/{function} "
+                "-H 'Authorization: Bearer {key}' "
+                "-H 'Content-Type: application/json' -d '{body}'"
+            ),
+            "edge_function": (
+                "curl -X POST {base_url}/functions/v1/{function_name} "
+                "-H 'Authorization: Bearer {key}' "
+                "-H 'Content-Type: application/json' -d '{body}'"
+            ),
+        },
+    },
+    "stripe": {
+        "auth_pattern": "Authorization: Bearer {key}",
+        "base_url": "https://api.stripe.com/v1",
+        "commands": {
+            "list_customers": (
+                "curl https://api.stripe.com/v1/customers "
+                "-H 'Authorization: Bearer {key}'"
+            ),
+            "create_checkout": (
+                "curl -X POST https://api.stripe.com/v1/checkout/sessions "
+                "-H 'Authorization: Bearer {key}' "
+                "-d 'mode=payment' -d 'success_url={url}'"
+            ),
+        },
+    },
+    "github": {
+        "auth_pattern": "Authorization: Bearer {key}",
+        "base_url": "https://api.github.com",
+        "commands": {
+            "list_repos": (
+                "curl -H 'Authorization: Bearer {key}' "
+                "https://api.github.com/user/repos"
+            ),
+            "create_issue": (
+                "curl -X POST -H 'Authorization: Bearer {key}' "
+                "https://api.github.com/repos/{owner}/{repo}/issues "
+                "-d '{\"title\": \"{title}\"}'"
+            ),
+        },
+    },
+    "agentmail": {
+        "auth_pattern": "Authorization: Bearer {key}",
+        "base_url": "https://api.agentmail.to",
+        "commands": {
+            "list_inboxes": (
+                "curl -H 'Authorization: Bearer {key}' "
+                "https://api.agentmail.to/api/v0/inboxes"
+            ),
+        },
+    },
+    "firebase": {
+        "auth_pattern": "Service account JSON (not a Bearer token)",
+        "note": "Firebase SA keys are JSON blobs used by the Admin SDK, not curl headers",
+    },
+    "anthropic": {
+        "auth_pattern": "x-api-key: {key}",
+        "base_url": "https://api.anthropic.com/v1",
+        "commands": {
+            "messages": (
+                "curl -X POST https://api.anthropic.com/v1/messages "
+                "-H 'x-api-key: {key}' -H 'anthropic-version: 2023-06-01' "
+                "-H 'Content-Type: application/json' "
+                "-d '{\"model\":\"claude-sonnet-4-20250514\",\"max_tokens\":1024,"
+                "\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
+            ),
+        },
+    },
+    "openai": {
+        "auth_pattern": "Authorization: Bearer {key}",
+        "base_url": "https://api.openai.com/v1",
+        "commands": {
+            "chat": (
+                "curl -X POST https://api.openai.com/v1/chat/completions "
+                "-H 'Authorization: Bearer {key}' "
+                "-H 'Content-Type: application/json' "
+                "-d '{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
+            ),
+        },
+    },
+}
 
 
 def main():

@@ -520,6 +520,38 @@ MANIFEST_PATH = os.path.join(KEYRING_DIR, "secret_manifest.json")
 PERMISSIONS_PATH = os.path.join(KEYRING_DIR, "permissions.json")
 
 
+def _update_notes(slots):
+    """Create blank KEYRING_NOTES.md sections for each service discovered."""
+    try:
+        from coreforged_mcp.plugins.keyring.notes import add_section
+    except ImportError:
+        try:
+            plugin_dir = os.path.join(
+                os.path.dirname(__file__), "plugins", "keyring"
+            )
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "notes", os.path.join(plugin_dir, "notes.py")
+            )
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            add_section = mod.add_section
+        except Exception:
+            return 0
+
+    by_service = defaultdict(list)
+    for s in slots:
+        by_service[s.service].append(s.keyring_name)
+
+    added = 0
+    for service, key_names in sorted(by_service.items()):
+        if service == "unknown":
+            continue
+        if add_section(service, key_names):
+            added += 1
+    return added
+
+
 # ── CLI commands ──
 
 def cmd_scan(args):
@@ -606,6 +638,8 @@ def cmd_consolidate(args):
         with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
             json.dump(gen_permissions_template(slots), f, indent=2)
 
+    notes_added = _update_notes(slots)
+
     W = 60
     print(f"\n{'=' * W}")
     print(f" CONSOLIDATION COMPLETE")
@@ -613,6 +647,8 @@ def cmd_consolidate(args):
     print(f"  KeyRing store: {KEYRING_DIR}")
     print(f"  Total keys:    {len(merged)} ({added} new, {len(existing_secrets)} existing)")
     print(f"  Manifest:      {len(slots)} entries")
+    if notes_added:
+        print(f"  Notes:         {notes_added} new service section(s) in KEYRING_NOTES.md")
     if conflicts:
         print(f"  Conflicts:     {len(conflicts)} (first value used with --force)")
     print()
