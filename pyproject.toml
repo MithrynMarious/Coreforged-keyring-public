@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coreforged-mcp"
-version = "0.1.1"
+version = "0.1.6"
 description = "MCP gateway that docks multiple servers behind one endpoint with named loadout profiles"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,7 +46,7 @@ where = ["src"]
 include = ["coreforged_mcp*"]
 
 [tool.setuptools.package-data]
-"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json"]
+"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json", "guides/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
