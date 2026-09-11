@@ -122,7 +122,15 @@ def cmd_install_plugin(args):
             rel = member[len(prefix):].lstrip("/") if prefix else member
             if not rel or rel.endswith("/"):
                 continue
+            if ".." in rel.split("/") or ".." in rel.split("\\"):
+                print(f"  Rejected: path traversal in '{rel}'", file=sys.stderr)
+                sys.exit(1)
             target = os.path.join(dest, rel)
+            real_target = os.path.realpath(target)
+            real_dest = os.path.realpath(dest)
+            if not real_target.startswith(real_dest + os.sep) and real_target != real_dest:
+                print(f"  Rejected: path escape in '{rel}'", file=sys.stderr)
+                sys.exit(1)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as out:
                 out.write(zf.read(member))
@@ -348,7 +356,7 @@ def cmd_dashboard(args):
     # Find the dashboard template
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     template_candidates = [
-        os.path.join(pkg_dir, "dashboard_template.html"),
+        os.path.join(pkg_dir, "templates", "keyring-dashboard.html"),
         os.path.join(os.path.dirname(os.path.dirname(pkg_dir)), "staging", "keyring-dashboard.html"),
     ]
     template_path = None

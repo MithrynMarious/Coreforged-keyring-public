@@ -25,12 +25,10 @@ classifiers = [
 
 dependencies = [
     "mcp[cli]>=1.0.0,<2",
+    "cryptography>=41.0",
 ]
 
 [project.optional-dependencies]
-crypto = ["cryptography>=41.0"]
-keyring = ["coreforged-mcp[crypto]"]
-all = ["coreforged-mcp[crypto]"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
 [project.urls]
@@ -46,7 +44,7 @@ where = ["src"]
 include = ["coreforged_mcp*"]
 
 [tool.setuptools.package-data]
-"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json", "guides/*/*.md"]
+"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json", "guides/*/*.md", "templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

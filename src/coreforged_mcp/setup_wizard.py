@@ -161,7 +161,8 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     print("  Paste the secret value below. It will be stored in your KeyRing")
     print("  and never displayed again.")
     try:
-        value = input("  Secret value: ").strip()
+        import getpass
+        value = getpass.getpass("  Secret value: ").strip()
     except (EOFError, KeyboardInterrupt):
         print("\n  Skipped.")
         return False

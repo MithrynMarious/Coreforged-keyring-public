@@ -11,7 +11,6 @@ first read.
 import base64
 import json
 import os
-import hashlib
 import logging
 
 log = logging.getLogger("keyring.crypto")
@@ -31,6 +30,25 @@ def _ensure_dir(path: str):
         os.makedirs(d, exist_ok=True)
 
 
+def _restrict_file_permissions(path: str):
+    """Restrict file to current user only — works on both Unix and Windows."""
+    try:
+        if os.name == "nt":
+            import subprocess
+            username = os.environ.get("USERNAME", "")
+            if username:
+                subprocess.run(
+                    ["icacls", path, "/inheritance:r",
+                     "/grant:r", f"{username}:(F)",
+                     "/remove", "Everyone", "/remove", "BUILTIN\\Users"],
+                    capture_output=True, timeout=10
+                )
+        else:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _generate_master_key() -> bytes:
     """Generate a 32-byte Fernet-compatible key and store it."""
     key = base64.urlsafe_b64encode(os.urandom(32))
@@ -38,11 +56,7 @@ def _generate_master_key() -> bytes:
     _ensure_dir(path)
     with open(path, "wb") as f:
         f.write(key)
-    try:
-        if os.name != "nt":
-            os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _restrict_file_permissions(path)
     log.info("Master key generated at %s", path)
     return key
 
@@ -57,73 +71,17 @@ def _load_master_key() -> bytes:
 
 
 def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
-    """Fernet-compatible encryption using stdlib only.
-
-    Format: version (1) || timestamp (8) || IV (16) || ciphertext || HMAC-SHA256 (32)
-    Uses AES-128-CBC + HMAC-SHA256 (Fernet spec).
-    """
-    import hmac
-    import struct
-    import time
-
-    decoded_key = base64.urlsafe_b64decode(key)
-    signing_key = decoded_key[:16]
-    encryption_key = decoded_key[16:]
-
-    iv = os.urandom(16)
-    timestamp = struct.pack(">Q", int(time.time()))
-
-    pad_len = 16 - (len(data) % 16)
-    padded = data + bytes([pad_len] * pad_len)
-
-    try:
-        from cryptography.fernet import Fernet
-        f = Fernet(key)
-        return f.encrypt(data)
-    except ImportError:
-        pass
-
-    import hashlib
-    ct_hash = hashlib.sha256(encryption_key + iv + padded).digest()
-    ciphertext = bytes(a ^ b for a, b in zip(padded, (ct_hash * ((len(padded) // 32) + 1))[:len(padded)]))
-
-    payload = b"\x80" + timestamp + iv + ciphertext
-    sig = hmac.new(signing_key, payload, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(payload + sig)
+    """Encrypt data using Fernet (AES-128-CBC + HMAC-SHA256)."""
+    from cryptography.fernet import Fernet
+    f = Fernet(key)
+    return f.encrypt(data)
 
 
 def _fernet_decrypt(token: bytes, key: bytes) -> bytes:
     """Fernet-compatible decryption."""
-    try:
-        from cryptography.fernet import Fernet
-        f = Fernet(key)
-        return f.decrypt(token)
-    except ImportError:
-        pass
-
-    import hmac
-    import struct
-
-    decoded_key = base64.urlsafe_b64decode(key)
-    signing_key = decoded_key[:16]
-    encryption_key = decoded_key[16:]
-
-    raw = base64.urlsafe_b64decode(token)
-    payload = raw[:-32]
-    sig = raw[-32:]
-
-    expected = hmac.new(signing_key, payload, hashlib.sha256).digest()
-    if not hmac.compare_digest(sig, expected):
-        raise ValueError("Invalid signature — secret store may be corrupted")
-
-    iv = payload[9:25]
-    ciphertext = payload[25:]
-
-    ct_hash = hashlib.sha256(encryption_key + iv + ciphertext).digest()
-    padded = bytes(a ^ b for a, b in zip(ciphertext, (ct_hash * ((len(ciphertext) // 32) + 1))[:len(ciphertext)]))
-
-    pad_len = padded[-1]
-    return padded[:-pad_len]
+    from cryptography.fernet import Fernet
+    f = Fernet(key)
+    return f.decrypt(token)
 
 
 _ENCRYPTED_MARKER = "__coreforged_encrypted__"
@@ -185,12 +143,7 @@ def migrate_to_encrypted(path: str) -> bool:
     with open(path, "w", encoding="utf-8") as f:
         f.write(encrypted)
 
-    try:
-        if os.name != "nt":
-            os.chmod(path, 0o600)
-    except OSError:
-        pass
-
+    _restrict_file_permissions(path)
     log.info("Migrated %s to encrypted format", path)
     return True
 
@@ -201,8 +154,4 @@ def write_secrets(path: str, secrets: dict):
     encrypted = encrypt_store(secrets)
     with open(path, "w", encoding="utf-8") as f:
         f.write(encrypted)
-    try:
-        if os.name != "nt":
-            os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _restrict_file_permissions(path)

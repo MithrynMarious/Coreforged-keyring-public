@@ -1,0 +1,746 @@
+<title>KeyRing Dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --color-bg: #1C1C1E;
+  --color-surface: #2A2A2D;
+  --color-surface-raised: #333336;
+  --color-border: #3E3E42;
+  --color-fg: #E8E5DF;
+  --color-muted: #918E88;
+  --color-accent: #D4AF37;
+  --color-accent-dim: rgba(212,175,55,0.12);
+  --color-accent-fg: #1C1C1E;
+  --color-success: #5CB85C;
+  --color-success-dim: rgba(92,184,92,0.12);
+  --color-warning: #F0AD4E;
+  --color-warning-dim: rgba(240,173,78,0.12);
+  --color-danger: #E25555;
+  --color-danger-dim: rgba(226,85,85,0.12);
+  --color-slot: #6B8CCE;
+  --color-slot-dim: rgba(107,140,206,0.12);
+  --color-cat-bg: rgba(212,175,55,0.06);
+  --font-display: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', monospace;
+  --radius: 6px;
+  --radius-sm: 3px;
+  --radius-lg: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --color-bg: #F5F2EB;
+    --color-surface: #FFFFFF;
+    --color-surface-raised: #F0EDE6;
+    --color-border: #D8D4CC;
+    --color-fg: #1C1C1E;
+    --color-muted: #6B6860;
+    --color-accent: #B8941E;
+    --color-accent-dim: rgba(184,148,30,0.08);
+    --color-accent-fg: #FFFFFF;
+    --color-success: #2E7D32;
+    --color-success-dim: rgba(46,125,50,0.08);
+    --color-warning: #E68A00;
+    --color-warning-dim: rgba(230,138,0,0.08);
+    --color-danger: #C62828;
+    --color-danger-dim: rgba(198,40,40,0.08);
+    --color-slot: #4A6FA5;
+    --color-slot-dim: rgba(74,111,165,0.08);
+    --color-cat-bg: rgba(184,148,30,0.04);
+  }
+}
+
+:root[data-theme="light"] {
+  --color-bg: #F5F2EB;
+  --color-surface: #FFFFFF;
+  --color-surface-raised: #F0EDE6;
+  --color-border: #D8D4CC;
+  --color-fg: #1C1C1E;
+  --color-muted: #6B6860;
+  --color-accent: #B8941E;
+  --color-accent-dim: rgba(184,148,30,0.08);
+  --color-accent-fg: #FFFFFF;
+  --color-success: #2E7D32;
+  --color-success-dim: rgba(46,125,50,0.08);
+  --color-warning: #E68A00;
+  --color-warning-dim: rgba(230,138,0,0.08);
+  --color-danger: #C62828;
+  --color-danger-dim: rgba(198,40,40,0.08);
+  --color-slot: #4A6FA5;
+  --color-slot-dim: rgba(74,111,165,0.08);
+  --color-cat-bg: rgba(184,148,30,0.04);
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-body);
+  line-height: 1.5;
+  padding: 24px;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-bottom: 28px;
+  border-bottom: 2px solid var(--color-accent);
+  padding-bottom: 16px;
+}
+.header h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.6rem, 1.2rem + 2vw, 2.2rem);
+  font-weight: 400;
+  margin: 0;
+  letter-spacing: -0.01em;
+  color: var(--color-accent);
+}
+.header .subtitle {
+  font-size: 0.85rem;
+  color: var(--color-muted);
+}
+.header .gen-stamp {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.stat-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.stat-card .label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+  margin-bottom: 4px;
+}
+.stat-card .value {
+  font-family: var(--font-mono);
+  font-size: 1.6rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.stat-card .value.gold { color: var(--color-accent); }
+.stat-card .value.green { color: var(--color-success); }
+.stat-card .value.blue { color: var(--color-slot); }
+.stat-card .value.red { color: var(--color-danger); }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.filter-btn {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 5px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 100px;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.filter-btn:hover { border-color: var(--color-accent); color: var(--color-fg); }
+.filter-btn.active {
+  background: var(--color-accent-dim);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.search-box {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  padding: 5px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  width: 220px;
+}
+.search-box::placeholder { color: var(--color-muted); }
+.search-box:focus { outline: none; border-color: var(--color-accent); }
+
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface-raised);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-muted);
+  padding: 10px 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid var(--color-border);
+  z-index: 2;
+}
+thead th:hover { color: var(--color-accent); }
+thead th .sort-arrow { font-size: 0.6rem; margin-left: 4px; opacity: 0.4; }
+thead th .sort-arrow.active { opacity: 1; color: var(--color-accent); }
+tbody tr {
+  border-bottom: 1px solid var(--color-border);
+  transition: background 0.1s;
+}
+tbody tr:last-child { border-bottom: none; }
+tbody tr:hover:not(.cat-row) { background: var(--color-accent-dim); }
+td { padding: 8px 12px; vertical-align: middle; }
+td.key-name {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+td.service-cell { white-space: nowrap; }
+td.date-cell {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--color-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+td.count-cell {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.cat-row td {
+  background: var(--color-cat-bg);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+.cat-row:hover td { background: var(--color-accent-dim); }
+.cat-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-accent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cat-label .cat-count {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--color-muted);
+  font-weight: 500;
+}
+.cat-label .cat-toggle {
+  font-size: 0.6rem;
+  color: var(--color-muted);
+  transition: transform 0.2s;
+}
+.cat-label .cat-toggle.collapsed { transform: rotate(-90deg); }
+.cat-slot-note {
+  font-size: 0.68rem;
+  color: var(--color-slot);
+  font-style: italic;
+  margin-left: auto;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 100px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.badge-active { background: var(--color-success-dim); color: var(--color-success); }
+.badge-slot { background: var(--color-slot-dim); color: var(--color-slot); }
+.badge-cataloged { background: var(--color-accent-dim); color: var(--color-accent); }
+.badge-unknown { background: var(--color-surface-raised); color: var(--color-muted); }
+.badge-fresh { background: var(--color-success-dim); color: var(--color-success); }
+.badge-aging { background: var(--color-warning-dim); color: var(--color-warning); }
+.badge-overdue { background: var(--color-danger-dim); color: var(--color-danger); }
+.badge-exposed {
+  background: var(--color-danger-dim);
+  color: var(--color-danger);
+  animation: pulse-glow 2s ease-in-out infinite;
+}
+@keyframes pulse-glow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+.help-btn {
+  width: 24px; height: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s, color 0.15s;
+}
+.help-btn:hover { border-color: var(--color-accent); color: var(--color-accent); }
+.help-btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+.empty-state {
+  text-align: center;
+  padding: 48px 24px;
+  color: var(--color-muted);
+  font-size: 0.88rem;
+}
+
+.panel-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  z-index: 100;
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+}
+.panel-overlay.open { opacity: 1; pointer-events: auto; }
+.panel {
+  position: fixed;
+  top: 0; right: 0; bottom: 0;
+  width: min(480px, 90vw);
+  background: var(--color-bg);
+  border-left: 1px solid var(--color-border);
+  z-index: 101;
+  transform: translateX(100%);
+  transition: transform 0.25s cubic-bezier(0.16,1,0.3,1);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.panel.open { transform: translateX(0); }
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+.panel-header h2 {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 400;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-close {
+  width: 32px; height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 1.1rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.panel-close:hover { border-color: var(--color-danger); color: var(--color-danger); }
+.panel-close:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.panel-body {
+  padding: 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+.panel-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.panel-meta-item {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.panel-meta-item .pm-label {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+}
+.panel-meta-item .pm-value {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+}
+.panel-section-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-accent);
+  margin: 20px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+.runbook {
+  font-size: 0.84rem;
+  line-height: 1.65;
+  color: var(--color-fg);
+}
+.runbook strong { color: var(--color-accent); font-weight: 600; }
+.runbook a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
+.runbook ol, .runbook ul { padding-left: 20px; margin: 8px 0; }
+.runbook li { margin-bottom: 4px; }
+.runbook code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  background: var(--color-surface-raised);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+}
+
+.vis-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  margin-top: 10px;
+  text-align: right;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+@media (max-width: 640px) {
+  body { padding: 12px; }
+  .header { flex-wrap: wrap; }
+  .header .gen-stamp { margin-left: 0; width: 100%; }
+  .search-box { width: 100%; margin-left: 0; margin-top: 4px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+
+<div class="header">
+  <h1>KeyRing</h1>
+  <span class="subtitle">Agent Credential Audit</span>
+  <span class="gen-stamp" id="genStamp"></span>
+</div>
+
+<div class="stats" id="stats"></div>
+
+<div class="controls">
+  <button class="filter-btn active" data-filter="all">All</button>
+  <button class="filter-btn" data-filter="active">Active</button>
+  <button class="filter-btn" data-filter="slot">Default Slots</button>
+  <button class="filter-btn" data-filter="attention">Needs Attention</button>
+  <input class="search-box" type="text" placeholder="Search keys..." id="searchBox">
+</div>
+
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th data-col="name">Key Name <span class="sort-arrow" id="sort-name"></span></th>
+        <th data-col="service">Service <span class="sort-arrow" id="sort-service"></span></th>
+        <th data-col="status">Status <span class="sort-arrow" id="sort-status"></span></th>
+        <th data-col="health">Health <span class="sort-arrow" id="sort-health"></span></th>
+        <th data-col="added">Added <span class="sort-arrow" id="sort-added"></span></th>
+        <th data-col="access_count">Uses <span class="sort-arrow" id="sort-access_count"></span></th>
+        <th style="width:40px"></th>
+      </tr>
+    </thead>
+    <tbody id="tableBody"></tbody>
+  </table>
+</div>
+<div class="vis-count" id="visCount"></div>
+
+<div class="panel-overlay" id="panelOverlay"></div>
+<div class="panel" id="panel">
+  <div class="panel-header">
+    <h2 id="panelTitle">Key Details</h2>
+    <button class="panel-close" id="panelClose">&times;</button>
+  </div>
+  <div class="panel-body" id="panelBody"></div>
+</div>
+
+<script>
+const KEYS = [];
+
+const DS = ".secrets";
+
+const CATEGORIES = {
+  "AI & Language Models": ["anthropic","openai","groq","mistral","deepseek","cohere","google-ai","replicate","huggingface","elevenlabs","deepgram"],
+  "Cloud & Infrastructure": ["aws","gcp","azure","vercel","cloudflare","docker","npm"],
+  "Databases & Storage": ["supabase","postgres","mongodb","redis","pinecone","typesense","firebase"],
+  "Communication": ["discord","slack","telegram","sendgrid","twilio"],
+  "Analytics & Monitoring": ["ga4","google-oauth","datadog","sentry"],
+  "Development & Publishing": ["github","linear","notion","airtable","pypi"],
+  "Payments": ["stripe","polar"],
+  "City Services": ["morningwatch","agentmail","pinax"],
+  "Additional": []
+};
+
+const SERVICE_TO_CAT = {};
+for (const [cat, svcs] of Object.entries(CATEGORIES)) {
+  for (const s of svcs) SERVICE_TO_CAT[s] = cat;
+}
+
+function getCat(k) {
+  if (SERVICE_TO_CAT[k.service]) return SERVICE_TO_CAT[k.service];
+  return "Additional";
+}
+
+const RUNBOOKS = {
+  agentmail: '<strong>Where to find it:</strong> <a href="https://agentmail.to/dashboard" target="_blank">AgentMail Dashboard</a> &gt; API Keys<br><br><ol><li>Log in at agentmail.to/dashboard</li><li>Navigate to API Keys in the left sidebar</li><li>Click "Create New Key" \u2014 name it descriptively</li><li>Copy the key immediately \u2014 it won\u2019t be shown again</li><li>Save to <code>'+DS+'/agentmail_api_key.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Old key stays active until you delete it. Create new key first, verify it works, then delete old.',
+  stripe: '<strong>Where to find it:</strong> <a href="https://dashboard.stripe.com/apikeys" target="_blank">Stripe Dashboard</a><br><br><ol><li>Log in at dashboard.stripe.com</li><li>Navigate to Developers &gt; API Keys</li><li>For test mode: toggle to "Test mode", copy the test secret key</li><li>For live mode: click "Reveal live key" (requires 2FA)</li><li>Save to <code>'+DS+'/stripe.env</code> as <code>STRIPE_SECRET_KEY=sk_...</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Rolling invalidates the old key immediately.',
+  ga4: '<strong>Where to find it:</strong> <a href="https://console.cloud.google.com/apis/credentials" target="_blank">Google Cloud Console</a><br><br><ol><li>Go to console.cloud.google.com &gt; APIs &amp; Services &gt; Credentials</li><li>Find the OAuth 2.0 Client ID or Service Account used for GA4</li><li>For OAuth: download the client secrets JSON</li><li>For Service Account: click the account &gt; Keys &gt; Add Key &gt; JSON</li><li>Save to <code>'+DS+'/ga4_credentials.json</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Create alongside old one, delete old after verifying.',
+  supabase: '<strong>Where to find it:</strong> <a href="https://supabase.com/dashboard" target="_blank">Supabase Dashboard</a> &gt; Project Settings &gt; API<br><br><ol><li>Log in at supabase.com/dashboard</li><li>Select the project</li><li>Go to Settings &gt; API</li><li>Copy the <code>anon</code> or <code>service_role</code> key</li><li>Save to <code>'+DS+'/supabase.env</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Rotating the JWT secret rotates ALL keys \u2014 coordinate with deployments.<br><br><strong>Management API:</strong> Account &gt; Access Tokens &gt; generate, save to <code>'+DS+'/supabase_access_token.txt</code>.',
+  anthropic: '<strong>Where to find it:</strong> <a href="https://console.anthropic.com/settings/keys" target="_blank">Anthropic Console</a><br><br><ol><li>Log in at console.anthropic.com</li><li>Go to Settings &gt; API Keys</li><li>Click "Create Key"</li><li>Copy immediately \u2014 shown only once</li><li>Save to <code>'+DS+'/anthropic_api_key.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Create new first, verify, then delete old.',
+  github: '<strong>Where to find it:</strong> <a href="https://github.com/settings/tokens" target="_blank">GitHub Settings</a><br><br><ol><li>Settings &gt; Developer settings &gt; Fine-grained tokens</li><li>Click "Generate new token"</li><li>Set expiration, select repos and permissions</li><li>Copy immediately</li><li>Save to <code>'+DS+'/github_pat.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Fine-grained tokens expire. Set a calendar reminder.',
+  discord: '<strong>Where to find it:</strong> <a href="https://discord.com/developers/applications" target="_blank">Discord Developer Portal</a><br><br><ol><li>Select the bot application (e.g. Bifrost)</li><li>Go to Bot &gt; Token &gt; Reset Token</li><li>Copy immediately</li><li>Save to <code>'+DS+'/bifrost.env</code> as <code>DISCORD_TOKEN=...</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Resetting invalidates old token immediately. Bot disconnects until updated.',
+  firebase: '<strong>Where to find it:</strong> <a href="https://console.firebase.google.com" target="_blank">Firebase Console</a> &gt; Project Settings &gt; Service accounts<br><br><ol><li>Select the project</li><li>Project Settings &gt; Service accounts</li><li>Click "Generate new private key"</li><li>Save JSON to <code>'+DS+'/firebase_sa_key.json</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> New key works alongside old. Delete old from IAM after verifying.',
+  polar: '<strong>Where to find it:</strong> <a href="https://polar.sh/dashboard" target="_blank">Polar Dashboard</a> &gt; Settings &gt; Personal Access Tokens<br><br><ol><li>Settings &gt; Personal Access Tokens</li><li>Create new token with needed scopes</li><li>Copy immediately</li><li>Save to <code>'+DS+'/polar_sh_org_token.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol><strong>Rotation note:</strong> Old token stays active until deleted.',
+  telegram: '<strong>Where to find it:</strong> Telegram &gt; @BotFather<br><br><ol><li>Message @BotFather</li><li>Send <code>/mybots</code> and select the bot</li><li>"API Token" to view, or <code>/revoke</code> to regenerate</li><li>Stored in Windows Credential Manager under <code>herald/HERALD_BOT_TOKEN</code></li></ol><strong>Rotation note:</strong> Revoking invalidates old token immediately.',
+  pypi: '<strong>Where to find it:</strong> <a href="https://pypi.org/manage/account/#api-tokens" target="_blank">PyPI Account Settings</a><br><br><ol><li>Account Settings &gt; API tokens</li><li>"Add API token" \u2014 scope to project if possible</li><li>Copy (starts with <code>pypi-</code>)</li><li>Save to <code>'+DS+'/pypi_token.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol>',
+  huggingface: '<strong>Where to find it:</strong> <a href="https://huggingface.co/settings/tokens" target="_blank">HuggingFace Settings</a><br><br><ol><li>Settings &gt; Access Tokens</li><li>Create new token with needed permissions</li><li>Save to <code>'+DS+'/HF_token.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li></ol>',
+  morningwatch: '<strong>Where generated:</strong> HMAC signing keys from MorningWatch setup.<br><br><ol><li>Run <code>python -m tools.morningwatch.station_setup &lt;station_name&gt;</code></li><li>Key generated and stored automatically</li><li>If lost, re-run setup</li></ol><strong>Rotation note:</strong> Requires re-signing pending bundles.',
+  _generic: '<strong>Generic recovery steps:</strong><br><br><ol><li>Find the service\u2019s developer dashboard or API settings</li><li>Look for "API Keys," "Access Tokens," or "Credentials"</li><li>Generate a new key/token</li><li>Save to <code>'+DS+'/&lt;service_name&gt;.txt</code></li><li>Run <code>python tools/keyring/consolidate.py ingest</code></li><li>Update <code>secret_manifest.json</code> with description and service</li></ol><strong>After rotation:</strong> Always verify the new key works before deleting the old one via <code>keyring_authenticated_request</code>.'
+};
+
+let currentFilter = 'all';
+let searchTerm = '';
+let collapsedCats = new Set(Object.keys(CATEGORIES).slice(1));
+
+function init() {
+  document.getElementById('genStamp').textContent = 'Generated ' + new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  renderStats();
+  renderTable();
+  bindEvents();
+}
+
+function renderStats() {
+  const provisioned = KEYS.filter(k => k.status === 'active' || k.status === 'cataloged').length;
+  const slots = KEYS.filter(k => k.status === 'slot').length;
+  const attention = KEYS.filter(k => k.exposed || k.rotation_status === 'aging' || k.rotation_status === 'overdue').length;
+  const categories = new Set(KEYS.map(getCat)).size;
+  const el = document.getElementById('stats');
+  el.innerHTML = [
+    { label: 'Provisioned', value: provisioned, cls: 'green' },
+    { label: 'Default Slots', value: slots, cls: 'blue' },
+    { label: 'Categories', value: categories, cls: 'gold' },
+    { label: 'Needs Attention', value: attention, cls: attention > 0 ? 'red' : 'green' },
+  ].map(s => '<div class="stat-card"><div class="label">'+s.label+'</div><div class="value '+s.cls+'">'+s.value+'</div></div>').join('');
+}
+
+function getFiltered() {
+  let rows = KEYS;
+  if (currentFilter === 'active') rows = rows.filter(k => k.status === 'active' || k.status === 'cataloged');
+  else if (currentFilter === 'slot') rows = rows.filter(k => k.status === 'slot');
+  else if (currentFilter === 'attention') rows = rows.filter(k => k.exposed || k.rotation_status === 'aging' || k.rotation_status === 'overdue');
+  if (searchTerm) {
+    const q = searchTerm.toLowerCase();
+    rows = rows.filter(k => k.name.toLowerCase().includes(q) || k.service.toLowerCase().includes(q) || (k.description && k.description.toLowerCase().includes(q)));
+  }
+  return rows;
+}
+
+function groupByCategory(rows) {
+  const groups = {};
+  const catOrder = Object.keys(CATEGORIES);
+  for (const k of rows) {
+    const cat = getCat(k);
+    if (!groups[cat]) groups[cat] = [];
+    groups[cat].push(k);
+  }
+  // Sort within each group by name
+  for (const cat of Object.keys(groups)) {
+    groups[cat].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  // Return in category order, Additional last
+  const ordered = [];
+  for (const cat of catOrder) {
+    if (cat !== 'Additional' && groups[cat]) ordered.push([cat, groups[cat]]);
+  }
+  if (groups['Additional']) ordered.push(['Additional', groups['Additional']]);
+  return ordered;
+}
+
+function statusBadge(s) {
+  const cls = { active: 'badge-active', slot: 'badge-slot', cataloged: 'badge-cataloged' }[s] || 'badge-unknown';
+  const label = s === 'slot' ? 'default slot' : s;
+  return '<span class="badge '+cls+'">'+label+'</span>';
+}
+
+function healthBadge(k) {
+  if (k.exposed) return '<span class="badge badge-exposed">EXPOSED</span>';
+  const cls = { fresh: 'badge-fresh', aging: 'badge-aging', overdue: 'badge-overdue' }[k.rotation_status] || 'badge-fresh';
+  return '<span class="badge '+cls+'">'+k.rotation_status+'</span>';
+}
+
+function renderTable() {
+  const tbody = document.getElementById('tableBody');
+
+  if (KEYS.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">' +
+      '<div style="padding:2rem;text-align:center">' +
+      '<h3 style="color:var(--color-accent);margin-bottom:1rem">No keys loaded</h3>' +
+      '<p>This dashboard ships empty to protect your privacy.</p>' +
+      '<p style="margin-top:0.5rem">To populate with your own KeyRing data, run:</p>' +
+      '<pre style="background:var(--color-surface);padding:0.75rem 1.5rem;border-radius:6px;display:inline-block;margin-top:0.5rem;font-family:\'JetBrains Mono\',monospace;color:var(--color-accent)">coreforged-mcp dashboard</pre>' +
+      '</div></td></tr>';
+    document.getElementById('visCount').textContent = 'No keys loaded — run coreforged-mcp dashboard to populate';
+    return;
+  }
+
+  const rows = getFiltered();
+  const groups = groupByCategory(rows);
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No keys match the current filter.</td></tr>';
+    document.getElementById('visCount').textContent = 'Showing 0 of ' + KEYS.length + ' keys';
+    return;
+  }
+
+  let html = '';
+  let visibleCount = 0;
+  for (const [cat, keys] of groups) {
+    const slotCount = keys.filter(k => k.status === 'slot').length;
+    const activeCount = keys.filter(k => k.status === 'active' || k.status === 'cataloged').length;
+    const isCollapsed = collapsedCats.has(cat);
+    const slotNote = slotCount > 0 && slotCount === keys.length ? slotCount + ' default slots' : (slotCount > 0 ? activeCount + ' provisioned, ' + slotCount + ' slots' : activeCount + ' provisioned');
+
+    html += '<tr class="cat-row" data-cat="'+esc(cat)+'">'
+      + '<td colspan="7"><div class="cat-label">'
+      + '<span class="cat-toggle '+(isCollapsed ? 'collapsed' : '')+'">\u25BC</span>'
+      + esc(cat)
+      + '<span class="cat-count">('+keys.length+')</span>'
+      + '<span class="cat-slot-note">'+slotNote+'</span>'
+      + '</div></td></tr>';
+
+    if (!isCollapsed) {
+      for (const k of keys) {
+        visibleCount++;
+        html += '<tr data-cat-member="'+esc(cat)+'">'
+          +'<td class="key-name">'+esc(k.name)+'</td>'
+          +'<td class="service-cell">'+esc(k.service)+'</td>'
+          +'<td>'+statusBadge(k.status)+'</td>'
+          +'<td>'+healthBadge(k)+'</td>'
+          +'<td class="date-cell">'+(k.added || '\u2014')+'</td>'
+          +'<td class="count-cell">'+k.access_count+'</td>'
+          +'<td><button class="help-btn" data-key="'+esc(k.name)+'" title="Recovery instructions">?</button></td>'
+          +'</tr>';
+      }
+    } else {
+      visibleCount += keys.length;
+    }
+  }
+  tbody.innerHTML = html;
+  document.getElementById('visCount').textContent = 'Showing ' + rows.length + ' of ' + KEYS.length + ' keys across ' + groups.length + ' categories';
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+function openPanel(keyName) {
+  const k = KEYS.find(r => r.name === keyName);
+  if (!k) return;
+  document.getElementById('panelTitle').textContent = k.name;
+  const svc = k.service !== 'unknown' ? k.service : null;
+  const runbook = (svc && RUNBOOKS[svc]) ? RUNBOOKS[svc] : RUNBOOKS._generic;
+  document.getElementById('panelBody').innerHTML =
+    '<div class="panel-meta">'
+    +'<div class="panel-meta-item"><div class="pm-label">Service</div><div class="pm-value">'+esc(k.service)+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Status</div><div class="pm-value">'+statusBadge(k.status)+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Health</div><div class="pm-value">'+healthBadge(k)+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Age</div><div class="pm-value">'+k.age_days+'d</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Added</div><div class="pm-value">'+(k.added || '\u2014')+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Expires</div><div class="pm-value">'+(k.expires || 'No expiry')+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Last Used</div><div class="pm-value">'+(k.last_accessed || 'Never')+'</div></div>'
+    +'<div class="panel-meta-item"><div class="pm-label">Total Uses</div><div class="pm-value">'+k.access_count+'</div></div>'
+    +'</div>'
+    +(k.exposed ? '<div style="background:var(--color-danger-dim);border:1px solid var(--color-danger);border-radius:var(--radius);padding:10px 14px;margin-bottom:16px;font-size:0.84rem;color:var(--color-danger);font-weight:500;">This key has been flagged as potentially exposed. Rotate immediately.</div>' : '')
+    +(k.description ? '<div style="font-size:0.84rem;color:var(--color-muted);margin-bottom:16px;">'+esc(k.description)+'</div>' : '')
+    +'<div class="panel-section-title">Recovery Runbook'+(svc ? '' : ' (Generic)')+'</div>'
+    +'<div class="runbook">'+runbook+'</div>';
+  document.getElementById('panel').classList.add('open');
+  document.getElementById('panelOverlay').classList.add('open');
+}
+
+function closePanel() {
+  document.getElementById('panel').classList.remove('open');
+  document.getElementById('panelOverlay').classList.remove('open');
+}
+
+function bindEvents() {
+  document.querySelectorAll('.filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentFilter = btn.dataset.filter;
+      renderTable();
+    });
+  });
+
+  document.getElementById('searchBox').addEventListener('input', e => {
+    searchTerm = e.target.value;
+    renderTable();
+  });
+
+  document.getElementById('tableBody').addEventListener('click', e => {
+    const catRow = e.target.closest('.cat-row');
+    if (catRow) {
+      const cat = catRow.dataset.cat;
+      if (collapsedCats.has(cat)) collapsedCats.delete(cat);
+      else collapsedCats.add(cat);
+      renderTable();
+      return;
+    }
+    const btn = e.target.closest('.help-btn');
+    if (btn) openPanel(btn.dataset.key);
+  });
+
+  document.getElementById('panelClose').addEventListener('click', closePanel);
+  document.getElementById('panelOverlay').addEventListener('click', closePanel);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
+}
+
+init();
+</script>

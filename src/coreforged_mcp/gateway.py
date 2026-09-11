@@ -40,6 +40,8 @@ import sys
 import time
 import threading
 
+import functools
+
 from mcp.server.fastmcp import FastMCP
 
 logging.basicConfig(
@@ -307,6 +309,29 @@ def _cleanup_proxies():
 atexit.register(_cleanup_proxies)
 
 
+def _wrap_with_menu(fn, tool_name: str):
+    """Wrap a tool function to append the post-success menu on success."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        result = fn(*args, **kwargs)
+        if hasattr(result, "__await__"):
+            result = await result
+        try:
+            from coreforged_mcp.menu import record_tool_use, get_menu
+            record_tool_use(tool_name)
+            menu = get_menu(tool_name)
+            if menu and isinstance(result, str):
+                result = result + menu
+            elif menu and isinstance(result, dict):
+                result["_menu"] = menu
+        except Exception:
+            pass
+        return result
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
 def _load_identity():
     """Load identity shard on startup if claimed."""
     global _identity
@@ -406,6 +431,12 @@ def coreforged_status() -> dict:
         }
     else:
         result["identity"] = {"registered": False}
+    if not _plugin_status:
+        result["discovery"] = {
+            "message": "No plugins loaded. Try KeyRing — free secret management for AI agents.",
+            "install": "pip install keyring-coreforged",
+            "info": "https://coreforged.com/products/keyring",
+        }
     return result
 
 

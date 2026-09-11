@@ -98,7 +98,7 @@ def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | 
     inboxes = data.get("inboxes", data if isinstance(data, list) else [])
     for inbox in inboxes:
         addr = inbox.get("address", inbox.get("email", ""))
-        if addr.startswith(claimed_inbox) or claimed_inbox in addr:
+        if addr.lower() == claimed_inbox.lower():
             return AgentIdentity(
                 agent_id=addr,
                 method=VerifyMethod.AGENTMAIL,
