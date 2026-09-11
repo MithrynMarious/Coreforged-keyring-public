@@ -26,6 +26,8 @@ KNOWN_SERVICE_DOMAINS = {
     "supabase": "supabase.co",
     "google": "googleapis.com",
     "ga4": "analyticsdata.googleapis.com",
+    "search-console": "searchconsole.googleapis.com",
+    "pagespeed": "pagespeedonline.googleapis.com",
     "firebase": "firebase.googleapis.com",
     "slack": "slack.com",
     "discord": "discord.com",

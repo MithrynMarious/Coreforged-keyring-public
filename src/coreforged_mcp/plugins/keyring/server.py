@@ -233,6 +233,8 @@ def keyring_authenticated_request(
         "openai": "https://api.openai.com/v1",
         "anthropic": "https://api.anthropic.com/v1",
         "ga4": "https://analyticsdata.googleapis.com/v1beta",
+        "search-console": "https://searchconsole.googleapis.com/v1",
+        "pagespeed": "https://pagespeedonline.googleapis.com/pagespeedonline/v5",
         "agentmail": "https://api.agentmail.to",
         "polar": "https://api.polar.sh/v1",
         "linear": "https://api.linear.app",
