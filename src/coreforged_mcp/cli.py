@@ -228,8 +228,24 @@ def cmd_list_domains(args):
 
 def cmd_setup(args):
     """Run the setup wizard."""
+    plugin_name = getattr(args, "plugin", None)
+    if plugin_name:
+        _run_plugin_setup(plugin_name, auto=args.auto)
+        return
     from coreforged_mcp.setup_wizard import run_setup
     run_setup(auto=args.auto)
+
+
+def _run_plugin_setup(plugin_name: str, auto: bool = False):
+    """Dispatch setup to a plugin's own setup module."""
+    import importlib
+    module_name = f"coreforged_mcp.plugins.{plugin_name}.setup"
+    try:
+        mod = importlib.import_module(module_name)
+    except ImportError:
+        print(f"Plugin '{plugin_name}' does not have a setup module.")
+        return
+    mod.run_setup(auto=auto)
 
 
 def _cmd_scan(args):
@@ -410,6 +426,7 @@ def main():
 
     setup_parser = sub.add_parser("setup", help="Guided first-time setup wizard")
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
+    setup_parser.add_argument("--plugin", type=str, default=None, help="Run setup for a specific plugin (e.g. digital-analytics)")
 
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
