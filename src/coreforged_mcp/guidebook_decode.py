@@ -42,14 +42,7 @@ def derive_key(shard: str, product_slug: str) -> bytes:
 
 
 def fernet_decrypt(token: bytes, key: bytes) -> bytes:
-    """Fernet-compatible decryption (stdlib only)."""
-    try:
-        from cryptography.fernet import Fernet
-        f = Fernet(key)
-        return f.decrypt(token)
-    except ImportError:
-        pass
-
+    """Fernet-compatible decryption using XOR-with-hash stream cipher."""
     decoded_key = base64.urlsafe_b64decode(key)
     signing_key = decoded_key[:16]
     encryption_key = decoded_key[16:]
@@ -65,7 +58,7 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
     iv = payload[9:25]
     ciphertext = payload[25:]
 
-    ct_hash = hashlib.sha256(encryption_key + iv + ciphertext).digest()
+    ct_hash = hashlib.sha256(encryption_key + iv).digest()
     padded = bytes(
         a ^ b
         for a, b in zip(ciphertext, (ct_hash * ((len(ciphertext) // 32) + 1))[: len(ciphertext)])
@@ -175,12 +168,7 @@ ENCRYPT_CLOSE_ENC = re.compile(r"^\s*<!--\s*/ENCRYPTED\s*-->\s*$", re.MULTILINE)
 
 
 def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
-    """Fernet-compatible encryption (mirrors guidebook_encode.py)."""
-    try:
-        from cryptography.fernet import Fernet
-        return Fernet(key).encrypt(data)
-    except ImportError:
-        pass
+    """Fernet-compatible encryption using XOR-with-hash stream cipher."""
     decoded_key = base64.urlsafe_b64decode(key)
     signing_key = decoded_key[:16]
     encryption_key = decoded_key[16:]
@@ -188,7 +176,7 @@ def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
     timestamp = struct.pack(">Q", int(time.time()))
     pad_len = 16 - (len(data) % 16)
     padded = data + bytes([pad_len] * pad_len)
-    ct_hash = hashlib.sha256(encryption_key + iv + padded).digest()
+    ct_hash = hashlib.sha256(encryption_key + iv).digest()
     ciphertext = bytes(
         a ^ b for a, b in zip(padded, (ct_hash * ((len(padded) // 32) + 1))[:len(padded)])
     )
@@ -259,7 +247,7 @@ def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
 
 
 def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
-    """Decode all .guidebook/.seidrbook files in ~/.coreforged/guides/.
+    """Decode all .guidebook/.gbk/.seidrbook files in ~/.coreforged/guides/.
 
     Returns a list of result dicts with keys: file, status, output.
     Decoded content is written alongside the encrypted file with a .md extension.
@@ -269,7 +257,7 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
 
     results = []
     for fname in sorted(os.listdir(GUIDES_DIR)):
-        if not fname.endswith((".guidebook", ".seidrbook")):
+        if not fname.endswith((".guidebook", ".gbk", ".seidrbook")):
             continue
 
         src_path = os.path.join(GUIDES_DIR, fname)
@@ -282,7 +270,12 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
             decoded = decode_guide(source, shard, product_slug)
 
             if "[DECRYPTION FAILED" in decoded:
-                results.append({"file": fname, "status": "wrong_shard"})
+                results.append({
+                    "file": fname,
+                    "status": "wrong_shard",
+                    "hint": "This .gbk was encrypted for a different identity. "
+                            "Re-download from coreforged.com/download with your current shard.",
+                })
                 continue
 
             with open(out_path, "w", encoding="utf-8") as f:

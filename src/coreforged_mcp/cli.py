@@ -169,10 +169,13 @@ def cmd_claim(args):
         if ok:
             print(f"\nDecoded {len(ok)} guide(s):")
             for r in ok:
-                print(f"  {r['file']} → {r['output']}")
+                print(f"  {r['file']} -> {r['output']}")
         if skip:
             for r in skip:
+                hint = r.get("hint", "")
                 print(f"  Skipped {r['file']}: {r['status']}")
+                if hint:
+                    print(f"    {hint}")
 
 
 def cmd_unclaim(args):

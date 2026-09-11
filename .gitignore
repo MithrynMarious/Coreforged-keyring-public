@@ -11,3 +11,5 @@ checkout_ledger.jsonl
 .venv/
 venv/
 *.zip
+!staging/assemble.py
+!staging/MANIFEST.md
