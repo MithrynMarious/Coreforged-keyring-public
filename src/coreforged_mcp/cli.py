@@ -290,6 +290,98 @@ def cmd_decode(args):
     _sys.stdout.buffer.write(decoded.encode("utf-8"))
 
 
+def cmd_dashboard(args):
+    """Generate a personalized KeyRing dashboard from your ring data."""
+    from coreforged_mcp.menu import record_tool_use, get_menu
+    from datetime import date
+
+    output = args.output or os.path.join(
+        os.path.expanduser("~"), ".coreforged", "keyring-dashboard.html"
+    )
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+
+    # Read key metadata from the manifest (DC-1 safe — no secret values)
+    manifest_candidates = [
+        os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", "secret_manifest.json"),
+        os.path.join(os.path.dirname(__file__), "plugins", "keyring", "secret_manifest.json"),
+    ]
+    manifest = None
+    for mp in manifest_candidates:
+        if os.path.isfile(mp):
+            with open(mp, encoding="utf-8") as f:
+                manifest = json.load(f)
+            if manifest.get("secrets"):
+                break
+
+    if not manifest or not manifest.get("secrets"):
+        print("  No keyring data found. Run 'coreforged-mcp setup' and")
+        print("  'coreforged-mcp consolidate' to populate your ring first.")
+        sys.exit(1)
+
+    secrets = manifest["secrets"]
+    today = date.today()
+    keys_data = []
+    for name in sorted(secrets):
+        info = secrets[name]
+        added = info.get("added", "unknown")
+        age_days = -1
+        if added and added != "unknown":
+            try:
+                age_days = (today - date.fromisoformat(added)).days
+            except ValueError:
+                pass
+        keys_data.append({
+            "name": name,
+            "service": info.get("service", "unknown"),
+            "description": info.get("description", name),
+            "status": info.get("status", "unknown"),
+            "added": added,
+            "last_accessed": info.get("last_accessed", "never"),
+            "access_count": info.get("access_count", 0),
+            "rotation_status": info.get("rotation_status", "fresh"),
+            "age_days": age_days,
+            "expires": info.get("expires"),
+            "exposed": info.get("exposed", False),
+            "exposure_events": info.get("exposure_events", 0),
+        })
+
+    # Find the dashboard template
+    pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    template_candidates = [
+        os.path.join(pkg_dir, "dashboard_template.html"),
+        os.path.join(os.path.dirname(os.path.dirname(pkg_dir)), "staging", "keyring-dashboard.html"),
+    ]
+    template_path = None
+    for candidate in template_candidates:
+        if os.path.isfile(candidate):
+            template_path = candidate
+            break
+
+    if not template_path:
+        print("  Dashboard template not found.")
+        print("  Reinstall coreforged-mcp or check your installation.")
+        sys.exit(1)
+
+    with open(template_path, encoding="utf-8") as f:
+        html = f.read()
+
+    keys_json = json.dumps(keys_data, separators=(",", ":"))
+    html = html.replace("const KEYS = [];", f"const KEYS = {keys_json};", 1)
+
+    with open(output, "w", encoding="utf-8") as f:
+        f.write(html)
+
+    print(f"  Dashboard generated: {len(keys_data)} keys")
+    print(f"  Output: {output}")
+    print()
+    print("  Open in your browser to view.")
+
+    record_tool_use("dashboard")
+    menu = get_menu("dashboard")
+    if menu:
+        print(menu)
+
+
 def _get_version():
     from coreforged_mcp import __version__
     return __version__
@@ -348,6 +440,9 @@ def main():
     decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
     decode.add_argument("--product", help="Product slug (default: from identity)")
 
+    dashboard = sub.add_parser("dashboard", help="Generate personalized KeyRing dashboard")
+    dashboard.add_argument("--output", help="Output path (default: ~/.coreforged/keyring-dashboard.html)")
+
     args = parser.parse_args()
 
     from coreforged_mcp.welcome import show_welcome
@@ -369,6 +464,7 @@ def main():
         "health": cmd_health,
         "rotate-key": cmd_rotate_key,
         "decode": cmd_decode,
+        "dashboard": cmd_dashboard,
     }
 
     if args.command in commands:
