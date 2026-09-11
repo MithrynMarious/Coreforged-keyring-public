@@ -23,6 +23,7 @@ import os
 import re
 import struct
 import sys
+import time
 
 
 CIPHERTEXT_OPEN = re.compile(r"<!--\s*CIPHERTEXT:(\d+)\s*-->")
@@ -74,8 +75,30 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
     return padded[:-pad_len]
 
 
+def _load_shard_from_keyring() -> tuple[str, str] | None:
+    """Try loading shard + product from the product keyring's encrypted store."""
+    keyring_path = os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", ".secrets.json")
+    if not os.path.exists(keyring_path):
+        return None
+    try:
+        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+        with open(keyring_path, encoding="utf-8") as f:
+            secrets = decrypt_store(f.read())
+        shard = secrets.get("identity-shard", "")
+        product = secrets.get("identity-product", "")
+        if shard and product:
+            return shard, product
+    except Exception:
+        pass
+    return None
+
+
 def load_auto_identity() -> tuple[str, str] | None:
-    """Load shard and product from ~/.coreforged/identity.json."""
+    """Load shard and product. Tries keyring first, falls back to identity.json."""
+    kr = _load_shard_from_keyring()
+    if kr:
+        return kr
+
     if not os.path.isfile(IDENTITY_FILE):
         return None
     try:
@@ -146,6 +169,93 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
 
 
 GUIDES_DIR = os.path.join(os.path.expanduser("~"), ".coreforged", "guides")
+
+ENCRYPT_OPEN_ENC = re.compile(r"^\s*<!--\s*ENCRYPTED:\s*shard-required\s*-->\s*$", re.MULTILINE)
+ENCRYPT_CLOSE_ENC = re.compile(r"^\s*<!--\s*/ENCRYPTED\s*-->\s*$", re.MULTILINE)
+
+
+def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
+    """Fernet-compatible encryption (mirrors guidebook_encode.py)."""
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(key).encrypt(data)
+    except ImportError:
+        pass
+    decoded_key = base64.urlsafe_b64decode(key)
+    signing_key = decoded_key[:16]
+    encryption_key = decoded_key[16:]
+    iv = os.urandom(16)
+    timestamp = struct.pack(">Q", int(time.time()))
+    pad_len = 16 - (len(data) % 16)
+    padded = data + bytes([pad_len] * pad_len)
+    ct_hash = hashlib.sha256(encryption_key + iv + padded).digest()
+    ciphertext = bytes(
+        a ^ b for a, b in zip(padded, (ct_hash * ((len(padded) // 32) + 1))[:len(padded)])
+    )
+    payload = b"\x80" + timestamp + iv + ciphertext
+    sig = hmac.new(signing_key, payload, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(payload + sig)
+
+
+def encode_guide(source: str, shard: str, product_slug: str) -> str:
+    """Encrypt Layer 3 sections in a cleartext guide. Mirrors guidebook_encode.py."""
+    key = derive_key(shard, product_slug)
+    fp = hashlib.sha256(f"wm:{shard}:{product_slug}".encode()).hexdigest()[:16]
+    lines = source.split("\n")
+    output = []
+    section_buf = []
+    in_encrypted = False
+    section_count = 0
+    for line in lines:
+        if ENCRYPT_OPEN_ENC.search(line) and not in_encrypted:
+            in_encrypted = True
+            section_buf = []
+            output.append(line)
+            continue
+        if ENCRYPT_CLOSE_ENC.search(line) and in_encrypted:
+            in_encrypted = False
+            section_count += 1
+            cleartext = "\n".join(section_buf).encode("utf-8")
+            ct = _fernet_encrypt(cleartext, key)
+            output.append(f"<!-- CIPHERTEXT:{section_count} -->")
+            output.append(ct.decode("ascii"))
+            output.append(f"<!-- /CIPHERTEXT:{section_count} -->")
+            output.append(f"<!-- WATERMARK: {fp} -->")
+            output.append(line)
+            section_buf = []
+            continue
+        if in_encrypted:
+            section_buf.append(line)
+        else:
+            output.append(line)
+    return "\n".join(output)
+
+
+def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
+    """Ensure .gbk/.guidebook files are in ~/.coreforged/guides/ for decoding.
+
+    Returns the number of guidebooks found and ready for decoding.
+    The .gbk file must be downloaded from coreforged.com/download —
+    it is encrypted server-side with the customer's shard. The bundled
+    GUIDE.md in the package is redacted (encrypted sections stripped).
+    """
+    os.makedirs(GUIDES_DIR, exist_ok=True)
+    ready = 0
+
+    for fname in sorted(os.listdir(GUIDES_DIR)):
+        if fname.endswith((".guidebook", ".gbk", ".seidrbook")):
+            ready += 1
+
+    if ready == 0:
+        print(
+            "\n  No guidebook files found in ~/.coreforged/guides/."
+            "\n  Download your encoded guidebook from https://coreforged.com/download"
+            "\n  using your identity shard, then place the .gbk file in:"
+            f"\n    {GUIDES_DIR}"
+            "\n  Then run: coreforged-mcp claim YOUR_SHARD\n"
+        )
+
+    return ready
 
 
 def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:

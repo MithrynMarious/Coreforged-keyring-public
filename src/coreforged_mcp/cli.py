@@ -138,12 +138,12 @@ def cmd_install_plugin(args):
 
 def cmd_claim(args):
     """Claim an identity shard from the activation page."""
-    from coreforged_mcp.identity import claim, load_identity
+    from coreforged_mcp.identity import claim, load_identity, _friendly_product
     existing = load_identity()
     if existing and not args.force:
         print(
             f"Already registered to: {existing.get('email_masked', '?')} "
-            f"— {existing.get('product', '?').title()}"
+            f"— {_friendly_product(existing.get('product', '?'))}"
         )
         print("Use --force to replace the current identity, or 'unclaim' first.")
         sys.exit(1)
@@ -154,11 +154,14 @@ def cmd_claim(args):
         print(f"Claim failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"Claimed! Registered to: {identity['email_masked']} — {identity['product'].title()}")
+    print(f"Claimed! Registered to: {identity['email_masked']} — {_friendly_product(identity['product'])}")
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
-    from coreforged_mcp.guidebook_decode import auto_decode_guides
+    from coreforged_mcp.guidebook_decode import deploy_guides, auto_decode_guides
+    deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
+    if deployed:
+        print(f"\nFound {deployed} guidebook(s) ready for decoding.")
     decoded = auto_decode_guides(identity["shard"], identity["product"])
     if decoded:
         ok = [r for r in decoded if r["status"] == "decoded"]
@@ -258,7 +261,7 @@ def cmd_rotate_key(args):
 
 
 def cmd_decode(args):
-    """Decrypt a .guidebook file using identity shard."""
+    """Decrypt a .gbk/.guidebook file using identity shard."""
     from coreforged_mcp.guidebook_decode import decode_guide, load_auto_identity
     import sys as _sys
 
@@ -310,7 +313,7 @@ def main():
     install.add_argument("--key", help="License key for paid plugins")
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
-    claim_parser.add_argument("shard", help="Identity shard (starts with crgf_shard_)")
+    claim_parser.add_argument("shard", help="Identity shard (64-char hex from your activation page)")
     claim_parser.add_argument("--force", action="store_true", help="Replace existing identity")
 
     sub.add_parser("unclaim", help="Remove identity (factory reset)")
@@ -337,8 +340,8 @@ def main():
     consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
     consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
 
-    decode = sub.add_parser("decode", help="Decrypt a .guidebook file using your identity shard")
-    decode.add_argument("guidebook", help="Path to .guidebook file")
+    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file using your identity shard")
+    decode.add_argument("guidebook", help="Path to .gbk or .guidebook file")
     decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
     decode.add_argument("--product", help="Product slug (default: from identity)")
 
