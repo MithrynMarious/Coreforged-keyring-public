@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""List, bind and unbind the hosts a secret may be sent to (KEYRING-220 S-65).
+
+A secret's host binding lives in ``secret_manifest.json`` under its ``hosts`` key.
+The server refuses a caller-directed request to any host not in the list (exact, or
+a single leading ``*.`` wildcard). This is the product surface for managing those
+bindings so customers do not hand-edit the manifest; it prints what changed and
+never reads or prints a secret value — the manifest holds names and hosts only.
+
+    python -m coreforged_mcp.plugins.keyring.hostbind_cli list [secret]
+    python -m coreforged_mcp.plugins.keyring.hostbind_cli bind <secret> <host> [host ...]
+    python -m coreforged_mcp.plugins.keyring.hostbind_cli unbind <secret> [host ...]
+
+``--manifest PATH`` overrides the manifest (default: the one the server reads —
+~/.coreforged/keyring/secret_manifest.json on a consolidated install, else the one
+beside this file). ``bind --custom`` also marks the secret custom, opening the
+generic caller-directed path; a custom secret is refused a wildcard host, so a
+caller cannot pick any tenant under a wildcard.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+_KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
+if _KEYRING_DIR not in sys.path:
+    sys.path.insert(0, _KEYRING_DIR)
+
+from keyring_paths import resolve_path  # noqa: E402  (the server's own resolver)
+
+# The manifest the server reads: ~/.coreforged/keyring first (where consolidate.py
+# writes), else the plugin dir — resolved exactly as server.MANIFEST_PATH (S-65 r4).
+DEFAULT_MANIFEST = resolve_path("secret_manifest.json", _KEYRING_DIR)
+
+
+def _load(path: str) -> dict:
+    if not os.path.exists(path):
+        return {"secrets": {}}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _save(path: str, doc: dict) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def _entry(doc: dict, secret: str) -> dict | None:
+    secrets = doc.get("secrets", {})
+    if isinstance(secrets, dict):
+        return secrets.get(secret)
+    if isinstance(secrets, list):
+        for e in secrets:
+            if isinstance(e, dict) and e.get("name") == secret:
+                return e
+    return None
+
+
+def _valid_host(host: str) -> bool:
+    """A hostname or a single leading ``*.`` wildcard — no scheme, path, port,
+    userinfo, whitespace or bare-IP surprises."""
+    h = host.strip()
+    if not h or any(c in h for c in "/:@ \t") or any(ord(c) < 0x20 for c in h):
+        return False
+    if h == "localhost":
+        return True
+    if h.startswith("*."):
+        h = h[2:]
+    return bool(h) and "*" not in h and "." in h
+
+
+def cmd_list(doc: dict, args) -> int:
+    secrets = doc.get("secrets", {})
+    names = [args.secret] if args.secret else sorted(
+        secrets if isinstance(secrets, dict) else [e.get("name") for e in secrets])
+    for name in names:
+        entry = _entry(doc, name)
+        if entry is None:
+            print(f"{name}: (not in manifest)")
+            continue
+        hosts = entry.get("hosts")
+        custom = " custom" if entry.get("custom") else ""
+        print(f"{name} [{entry.get('service', '?')}{custom}]: "
+              f"{', '.join(hosts) if hosts else '(no binding)'}")
+    return 0
+
+
+def cmd_bind(doc: dict, args) -> int:
+    entry = _entry(doc, args.secret)
+    if entry is None:
+        print(f"error: '{args.secret}' is not in the manifest.", file=sys.stderr)
+        return 1
+    bad = [h for h in args.hosts if not _valid_host(h)]
+    if bad:
+        print(f"error: not valid host(s): {', '.join(bad)}", file=sys.stderr)
+        return 1
+    before = list(entry.get("hosts", []))
+    after = sorted(set(before) | set(args.hosts))
+    # A wildcard is refused whenever the secret is (or becomes) custom — not only
+    # when --custom is on this same command (S-65 r2 #10). A custom secret must be
+    # bound to exact hosts so a caller cannot pick any tenant under a wildcard.
+    will_be_custom = args.custom or bool(entry.get("custom"))
+    if will_be_custom and any("*" in h for h in after):
+        print("error: a custom secret must be bound to exact hosts, not a wildcard.",
+              file=sys.stderr)
+        return 1
+    entry["hosts"] = after
+    custom_note = "custom: unchanged"
+    if args.custom:
+        entry["custom"] = True
+        custom_note = "custom: true"
+    _save(args.manifest, doc)
+    print(f"bound {args.secret}: {before or '(none)'} -> {after} ({custom_note})")
+    return 0
+
+
+def cmd_unbind(doc: dict, args) -> int:
+    entry = _entry(doc, args.secret)
+    if entry is None:
+        print(f"error: '{args.secret}' is not in the manifest.", file=sys.stderr)
+        return 1
+    before = list(entry.get("hosts", []))
+    if args.hosts:
+        after = [h for h in before if h not in set(args.hosts)]
+        entry["hosts"] = after
+    else:
+        after = []
+        entry.pop("hosts", None)
+    _save(args.manifest, doc)
+    print(f"unbound {args.secret}: {before or '(none)'} -> {after or '(no binding)'}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Manage keyring host bindings.")
+    parser.add_argument("--manifest", default=DEFAULT_MANIFEST)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="show bindings")
+    p_list.add_argument("secret", nargs="?")
+    p_list.set_defaults(func=cmd_list)
+
+    p_bind = sub.add_parser("bind", help="add host(s) to a secret's binding")
+    p_bind.add_argument("secret")
+    p_bind.add_argument("hosts", nargs="+")
+    p_bind.add_argument("--custom", action="store_true",
+                        help="also mark the secret custom, opening the generic caller-directed "
+                             "path (off by default; refused with a wildcard host)")
+    p_bind.set_defaults(func=cmd_bind)
+
+    p_unbind = sub.add_parser("unbind", help="remove host(s), or clear the binding")
+    p_unbind.add_argument("secret")
+    p_unbind.add_argument("hosts", nargs="*")
+    p_unbind.set_defaults(func=cmd_unbind)
+
+    args = parser.parse_args(argv)
+    doc = _load(args.manifest)
+    return args.func(doc, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,26 @@
+"""Where the keyring plugin's state lives (KEYRING-220 S-65 r4).
+
+The server and the binding CLI must read and write the same manifest. A
+consolidated install keeps its state in ~/.coreforged/keyring (consolidate.py
+writes there); a bare plugin install keeps it beside the code. The user keyring
+dir's copy wins when it exists. Both callers resolve through this one function,
+so they cannot drift apart again — before, the CLI always edited the plugin-dir
+manifest, which a consolidated server never read.
+"""
+from __future__ import annotations
+
+import os
+
+
+def user_keyring_dir() -> str:
+    """~/.coreforged/keyring, resolved when called (so a moved HOME is honoured)."""
+    return os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
+
+
+def resolve_path(filename: str, plugin_dir: str) -> str:
+    """The user keyring dir's copy of ``filename`` if it exists, else the copy in
+    ``plugin_dir`` (the calling module's own directory)."""
+    user = os.path.join(user_keyring_dir(), filename)
+    if os.path.exists(user):
+        return user
+    return os.path.join(plugin_dir, filename)

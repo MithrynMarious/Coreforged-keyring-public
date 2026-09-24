@@ -27,6 +27,7 @@ _REGISTRY_PATH = os.path.join(
 class VerifyMethod(Enum):
     DID = "did:key"
     AGENTMAIL = "agentmail"
+    LAUNCH = "launch"  # identity from the server's launch configuration (KEYRING-220 S-65)
     UNVERIFIED = "unverified"
 
 
@@ -81,6 +82,7 @@ def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | 
     """Verify agent identity via AgentMail inbox ownership."""
     import urllib.request
     import urllib.error
+    from safe_http import safe_urlopen  # no-follow: the AM token never chases a redirect (S-65 r2)
 
     url = "https://api.agentmail.to/inboxes"
     req = urllib.request.Request(url, headers={
@@ -89,7 +91,10 @@ def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | 
     })
 
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with safe_urlopen(req, timeout=10) as resp:
+            if 300 <= resp.status < 400:
+                log.error("AgentMail verification got a redirect; not followed")
+                return None
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as e:
         log.error("AgentMail verification failed: %s", e)
@@ -118,10 +123,13 @@ def resolve_caller(
 ) -> AgentIdentity:
     """Resolve the calling agent's identity. DID preferred.
 
-    The keyring_secrets parameter enables the AgentMail self-bootstrap:
-    when the caller needs the agentmail API key for identity verification,
-    the keyring can supply it internally without requiring it as a parameter.
+    The S-28 self-bootstrap was removed (KEYRING-220 S-65 r2): it verified a
+    claimed inbox with the keyring's own AgentMail key, so a bare claim proved
+    nothing. ``keyring_secrets`` is accepted and ignored for call-site
+    compatibility; identity now comes from a real DID or a caller-supplied token,
+    or from the server's launch configuration, never from a bare claim.
     """
+    _ = keyring_secrets  # deliberately unused; self-bootstrap removed (S-65 r2)
     if did:
         result = _verify_did(did)
         if result:
@@ -131,13 +139,6 @@ def resolve_caller(
         result = _verify_agentmail(agentmail_token, agentmail_inbox)
         if result:
             return result
-
-    if not agentmail_token and agentmail_inbox and keyring_secrets:
-        am_key = keyring_secrets.get("agentmail_api_key") or keyring_secrets.get("AGENTMAIL_API_KEY")
-        if am_key:
-            result = _verify_agentmail(am_key, agentmail_inbox)
-            if result:
-                return result
 
     return AgentIdentity(
         agent_id=agent_id or "unknown",

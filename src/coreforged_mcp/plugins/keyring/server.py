@@ -10,6 +10,7 @@ Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 
 import json
 import os
+import re
 import sys
 import logging
 from datetime import date, timedelta
@@ -21,22 +22,22 @@ if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
 from crypto import decrypt_store, migrate_to_encrypted, write_secrets
-from allowlist import check_domain, KNOWN_SERVICE_DOMAINS
 from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
+from safe_http import safe_urlopen, redirect_location
+from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
 
-_USER_KEYRING_DIR = os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
+_USER_KEYRING_DIR = user_keyring_dir()
 
 
 def _resolve_path(filename):
-    """Check user keyring dir first, fall back to plugin dir."""
-    user = os.path.join(_USER_KEYRING_DIR, filename)
-    if os.path.exists(user):
-        return user
-    return os.path.join(_KEYRING_DIR, filename)
+    """Check user keyring dir first, fall back to plugin dir. Shared with
+    hostbind_cli through keyring_paths, so the CLI edits the manifest this server
+    reads (S-65 r4)."""
+    return _resolve_shared(filename, _KEYRING_DIR)
 
 
 SECRETS_PATH = os.environ.get(
@@ -134,18 +135,216 @@ def _log_denial(agent_id: str, secret_name: str, service: str, reason: str):
         log.warning("Failed to write denial to checkout ledger")
 
 
+# --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---
+
+# The fixed API host per known service. A known service always uses its own host;
+# a caller's base_url is dropped, never honoured (S-65 hole 1).
+KNOWN_BASES = {
+    "github": "https://api.github.com",
+    "stripe": "https://api.stripe.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com/v1",
+    "ga4": "https://analyticsdata.googleapis.com/v1beta",
+    "search-console": "https://searchconsole.googleapis.com/v1",
+    "pagespeed": "https://pagespeedonline.googleapis.com/pagespeedonline/v5",
+    "agentmail": "https://api.agentmail.to",
+    "polar": "https://api.polar.sh/v1",
+    "linear": "https://api.linear.app",
+}
+
+# This product ships no token-minting adapter (the GA4 path here sends the secret
+# as a plain Bearer token, so a service-account JSON must never travel it). Private
+# key material is therefore refused on every path — the exemption is keyed on a
+# dispatched minting adapter, and there is none (KEYRING-220 S-65 r2).
+def _service_mints_tokens(service: str) -> bool:
+    return False
+
+_CALLER_ALIASES_PATH = _resolve_path("caller_aliases.json")
+_PEM_PRIVATE_KEY = re.compile(
+    r"-----\s*BEGIN\s+(?:[A-Za-z0-9]+\s+)*PRIVATE\s+KEY(?:\s+BLOCK)?\s*-----", re.IGNORECASE)
+_METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254"}
+
+
+def _host_matches(hostname: str, allowed: str) -> bool:
+    """Exact match, or a single leading ``*.`` wildcard over one-or-more labels —
+    the same semantics as the City's hostbind.host_matches (S-65 r2). Not a suffix
+    match: 'example.com' never authorises 'sub.example.com'."""
+    hostname = (hostname or "").lower().rstrip(".")
+    allowed = (allowed or "").lower().rstrip(".")
+    if not hostname or not allowed:
+        return False
+    if allowed.startswith("*."):
+        suffix = allowed[2:]
+        return bool(suffix) and hostname.endswith("." + suffix)
+    return hostname == allowed
+
+
+def _resolve_ips(host: str) -> list[str]:
+    """Every address a host resolves to; a literal IP resolves to itself.
+    Isolated so a test can stub it. Unresolvable → empty (treated as blocked)."""
+    import ipaddress
+    import socket
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    try:
+        return [info[4][0] for info in socket.getaddrinfo(host, None)]
+    except (socket.gaierror, UnicodeError, ValueError):
+        # A label over 63 chars raises UnicodeError from the idna codec; fail
+        # closed rather than let it escape as a 500 (S-65 r2 P4).
+        return []
+
+
+def _ssrf_error(host: str) -> str | None:
+    """A reason if the host is private/loopback/link-local/reserved/metadata or
+    does not resolve; None if every resolved address is public (S-65)."""
+    import ipaddress
+    if host in _METADATA_HOSTS:
+        return f"'{host}' is a metadata address and is blocked (SSRF)."
+    ips = _resolve_ips(host)
+    if not ips:
+        return f"'{host}' does not resolve to a public address."
+    for ip in ips:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return f"'{host}' resolves to an unparseable address."
+        # Unwrap an IPv4-mapped IPv6 address (::ffff:127.0.0.1) so the embedded
+        # v4 is judged, not the wrapper (S-65 r2).
+        mapped = getattr(addr, "ipv4_mapped", None)
+        if mapped is not None:
+            addr = mapped
+        # `not is_global` also blocks CGNAT/Tailscale (100.64/10, e.g. Alibaba's
+        # 100.100.100.200) and benchmarking/documentation ranges (S-65 r2 P4).
+        if (not addr.is_global or addr.is_private or addr.is_loopback or addr.is_link_local
+                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
+            return f"'{host}' resolves to a private or reserved address and is blocked (SSRF)."
+    return None
+
+
+def _json_carries_private_key(obj) -> bool:
+    """Walk decoded JSON for a private_key field (any case, - or _), a nested one,
+    a JWK private component (kty + d), or a string value that is a PEM block."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and k.strip().lower().replace("-", "_") == "private_key" and v:
+                return True
+            if _json_carries_private_key(v):
+                return True
+        if isinstance(obj.get("kty"), str) and obj.get("d"):
+            return True
+        return False
+    if isinstance(obj, list):
+        return any(_json_carries_private_key(x) for x in obj)
+    return isinstance(obj, str) and bool(_PEM_PRIVATE_KEY.search(obj))
+
+
+def _is_private_key_material(secret: str | None) -> bool:
+    """Any PEM private-key block (any case/whitespace, PGP included), or JSON
+    (BOM-stripped, escape-decoded, walked recursively) with a private_key field or
+    a JWK private 'd' (S-64/S-65 r2/r3)."""
+    if not isinstance(secret, str):
+        return False
+    text = secret.lstrip("﻿")
+    if _PEM_PRIVATE_KEY.search(text):
+        return True
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            data = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            return False
+        return _json_carries_private_key(data)
+    return False
+
+
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+
+
+def _valid_service_name(service: str) -> bool:
+    return isinstance(service, str) and bool(_SERVICE_NAME_RE.match(service))
+
+
+def _has_forbidden_chars(text) -> bool:
+    """Whitespace/control chars in an endpoint would carry a URL-embedded secret
+    into an InvalidURL error (S-65 r2 P6a)."""
+    return isinstance(text, str) and any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in text)
+
+
+def _manifest_entry(secret_name: str) -> dict:
+    secrets = _load_json(MANIFEST_PATH).get("secrets", {})
+    base = secret_name.split(":", 1)[0]
+    if isinstance(secrets, dict):
+        entry = secrets.get(base)
+        return entry if isinstance(entry, dict) else {}
+    if isinstance(secrets, list):
+        for e in secrets:
+            if isinstance(e, dict) and e.get("name") == base:
+                return e
+    return {}
+
+
+def _host_binding(secret_name: str) -> list[str] | None:
+    hosts = _manifest_entry(secret_name).get("hosts")
+    if isinstance(hosts, list) and all(isinstance(h, str) for h in hosts):
+        return hosts
+    return None
+
+
+def _service_is_custom(secret_name: str) -> bool:
+    return bool(_manifest_entry(secret_name).get("custom"))
+
+
+def _principal_for(name: str | None) -> str:
+    """Map a launch name (or a claimed inbox/DID) to a permissions principal via
+    the alias map, case-insensitively. An unlisted name passes through unchanged."""
+    if not name:
+        return ""
+    aliases = _load_json(_CALLER_ALIASES_PATH).get("aliases", {})
+    if isinstance(aliases, dict):
+        for k, v in aliases.items():
+            if isinstance(k, str) and k.lower() == name.lower():
+                return v
+    return name
+
+
+def _launch_caller() -> str:
+    """The principal this keyring serves, from the launch configuration only:
+    COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER, else 'default' (no grants).
+    Never from a tool argument (S-65)."""
+    named = (os.environ.get("COREFORGED_CALLER", "").strip()
+             or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip()
+             or "default")
+    return _principal_for(named)
+
+
+def _claim_conflict(caller: str, agent_id, did, agentmail_inbox) -> str | None:
+    """A tool-arg claim may only agree with the launch identity, never set it."""
+    for claim in (agent_id, did, agentmail_inbox):
+        if claim and _principal_for(claim).lower() != caller.lower():
+            return (f"caller identity is set by the launch configuration ({caller}); "
+                    f"the request claimed '{claim}'.")
+    return None
+
+
 @mcp.tool()
 def keyring_list_available(agent_id: str | None = None) -> dict:
     """List secrets the calling agent can access. Returns names and descriptions — never values.
 
     Args:
-        agent_id: Identifier for the calling agent (optional).
+        agent_id: Accepted for compatibility but ignored for the access decision;
+                  identity comes from the launch configuration (S-65).
     """
     manifest = _load_json(MANIFEST_PATH)
     secrets = manifest.get("secrets", {})
     perms = _load_json(PERMISSIONS_PATH)
 
-    caller = agent_id or "default"
+    # Access is decided by the launch identity, never by the agent_id argument: a
+    # caller could otherwise pass agent_id="_admin" and enumerate every secret
+    # (S-65 r2 P8).
+    caller = _launch_caller()
     allowed = perms.get(caller, perms.get("_default", []))
 
     available = {}
@@ -205,51 +404,110 @@ def keyring_authenticated_request(
     import urllib.error
     import urllib.parse
 
-    identity = _resolve_caller_identity(agent_id, did, agentmail_inbox)
-    caller = identity.agent_id
+    # Identity is set by the launch configuration, never by a tool argument
+    # (S-65). A claimed agent_id/did/agentmail_inbox may only agree with it.
+    caller = _launch_caller()
+    conflict = _claim_conflict(caller, agent_id, did, agentmail_inbox)
+    if conflict:
+        _log_denial(caller, secret_name, service, "identity_claim_conflict")
+        return {"error": conflict}
 
-    if not identity.is_verified:
-        if caller == "_admin" or caller == "admin":
+    # Admin grants are never handed out on a bare launch default; require proof.
+    if caller in ("_admin", "admin"):
+        identity = _resolve_caller_identity(agent_id, did, agentmail_inbox)
+        if not identity.is_verified:
             _log_denial(caller, secret_name, service, "unverified_admin")
-            return {"error": "Identity verification required for admin access. Provide did or agentmail_inbox."}
+            return {"error": "Admin access requires a verified did or agentmail_inbox."}
 
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
         return {"error": f"Agent '{caller}' does not have permission to access '{secret_name}'."}
+
+    # Whitespace or a control char in the endpoint would ride into an InvalidURL
+    # error whose message can echo a secret embedded in the path (S-65 r2 P6a).
+    if _has_forbidden_chars(endpoint):
+        _log_denial(caller, secret_name, service, "bad_endpoint")
+        return {"error": "endpoint contains whitespace or control characters."}
 
     secret = _get_secret(secret_name)
     if secret is None:
         _log_denial(caller, secret_name, service, "secret_not_found")
         return {"error": f"Secret '{secret_name}' not found in store."}
 
-    _log_checkout(caller, secret_name, service, purpose)
+    # A signing key never leaves the keyring on any path (S-64). The full signing
+    # toolchain lives in the City copy; the product carries only the refusal.
+    if _manifest_entry(secret_name).get("service") == "git-signing":
+        _log_denial(caller, secret_name, service, "signing_key")
+        return {"error": f"'{secret_name}' is a signing key and never leaves the keyring."}
 
-    base_url = (params or {}).pop("base_url", None)
+    # Private-key material is refused on every path in this product: there is no
+    # token-minting adapter here (the exemption is keyed on a dispatched minting
+    # adapter, and _service_mints_tokens is always False). This also stops the GA4
+    # path from sending a raw service-account JSON as a Bearer token (S-65 r2).
+    if _is_private_key_material(secret) and not _service_mints_tokens(service):
+        _log_denial(caller, secret_name, service, "private_key_material")
+        return {"error": f"'{secret_name}' is private-key material and is not sent to any host "
+                         f"by this keyring; use a plain token, or a keyring with a minting adapter."}
+
     auth_type = (params or {}).pop("auth_type", "bearer")
+    # Popped with auth_type, before the URL is built: popped later, the header NAME
+    # rode along as a query parameter (S-65 r4).
+    auth_header = (params or {}).pop("auth_header", "X-API-Key")
+    binding = _host_binding(secret_name)
 
-    KNOWN_BASES = {
-        "github": "https://api.github.com",
-        "stripe": "https://api.stripe.com/v1",
-        "openai": "https://api.openai.com/v1",
-        "anthropic": "https://api.anthropic.com/v1",
-        "ga4": "https://analyticsdata.googleapis.com/v1beta",
-        "search-console": "https://searchconsole.googleapis.com/v1",
-        "pagespeed": "https://pagespeedonline.googleapis.com/pagespeedonline/v5",
-        "agentmail": "https://api.agentmail.to",
-        "polar": "https://api.polar.sh/v1",
-        "linear": "https://api.linear.app",
-    }
-
-    if not base_url:
-        base_url = KNOWN_BASES.get(service)
+    if service in KNOWN_BASES:
+        # Known service: fixed host. A caller's base_url is dropped (S-65 hole 1).
+        (params or {}).pop("base_url", None)
+        base_url = KNOWN_BASES[service]
+        host = urllib.parse.urlparse(base_url).hostname or ""
+        if binding is not None and not any(_host_matches(host, h) for h in binding):
+            _log_denial(caller, secret_name, service, "host_binding")
+            return {"error": f"'{secret_name}' is bound to {binding}, which excludes the "
+                             f"'{service}' host {host}."}
+    else:
+        # Caller-directed generic path: only a custom, bound secret may travel here.
+        base_url = (params or {}).pop("base_url", None)
         if not base_url:
-            return {
-                "error": f"No base_url for service '{service}'. Pass base_url in params.",
-            }
+            _log_denial(caller, secret_name, service, "no_base_url")
+            return {"error": f"No base_url for service '{service}'. Pass base_url in params."}
+        if not _service_is_custom(secret_name):
+            _log_denial(caller, secret_name, service, "not_custom")
+            return {"error": f"'{secret_name}' is not marked custom in the manifest; only a custom "
+                             f"secret may be sent to a caller-chosen destination."}
+        if binding is None:
+            _log_denial(caller, secret_name, service, "no_binding")
+            return {"error": f"'{secret_name}' has no host binding, so it cannot be sent to a "
+                             f"caller-chosen destination."}
+        # A custom secret must be bound to exact hosts; a wildcard would let a caller
+        # pick any tenant under it. Refuse at send time even if a stale manifest
+        # carries one, so hostbind_cli is not the only line of defence (S-65 r2 #10).
+        if any("*" in h for h in binding):
+            _log_denial(caller, secret_name, service, "wildcard_custom")
+            return {"error": f"'{secret_name}' is custom but its binding {binding} contains a "
+                             f"wildcard; a custom secret must be bound to exact hosts."}
+        # A malformed base_url must not escape as a 500 with no ledger line: parsing
+        # .hostname can raise ValueError (bad port, unterminated IPv6) (S-65 r2 P6b).
+        try:
+            parsed = urllib.parse.urlparse(base_url)
+            host = parsed.hostname or ""
+            scheme = (parsed.scheme or "").lower()
+        except ValueError:
+            _log_denial(caller, secret_name, service, "bad_url")
+            return {"error": "base_url could not be parsed."}
+        # A caller-directed credential travels only over TLS (S-65 r2 residual).
+        if scheme != "https":
+            _log_denial(caller, secret_name, service, "insecure_scheme")
+            return {"error": "a caller-directed base_url must use https."}
+        if not any(_host_matches(host, h) for h in binding):
+            _log_denial(caller, secret_name, service, "host_binding")
+            return {"error": f"'{host}' is not in {secret_name}'s host binding {binding}."}
+        # The binding is authoritative for a custom host; only SSRF remains.
+        ssrf = _ssrf_error(host)
+        if ssrf:
+            _log_denial(caller, secret_name, service, "ssrf")
+            return {"error": ssrf}
 
-    domain_error = check_domain(base_url, service)
-    if domain_error:
-        return {"error": domain_error}
+    _log_checkout(caller, secret_name, service, purpose)
 
     url = f"{base_url}/{endpoint.lstrip('/')}" if endpoint else base_url
     if params:
@@ -264,21 +522,30 @@ def keyring_authenticated_request(
         encoded = base64.b64encode(f"{secret}:".encode()).decode()
         headers["Authorization"] = f"Basic {encoded}"
     elif auth_type == "header":
-        header_name = (params or {}).pop("auth_header", "X-API-Key")
-        headers[header_name] = secret
+        headers[auth_header] = secret
 
     data = json.dumps(body).encode("utf-8") if body else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with safe_urlopen(req, timeout=30) as resp:
+            # A redirect is not followed (safe_http): the credential stays on the
+            # approved host. Surface the 3xx instead of chasing it.
+            if 300 <= resp.status < 400:
+                return {"status": resp.status, "redirect": redirect_location(resp),
+                        "note": "redirect not followed; credential not forwarded"}
             response_data = json.loads(resp.read().decode("utf-8"))
             return {"status": resp.status, "data": response_data}
     except urllib.error.HTTPError as e:
         body_text = e.read().decode("utf-8", errors="replace")[:500]
         return {"status": e.code, "error": body_text}
     except (urllib.error.URLError, TimeoutError) as e:
-        return {"error": str(e)}
+        # str(e) on a URLError can echo the request URL, which may carry a secret in
+        # a query string; return only the exception class (S-65 r2 P6a).
+        return {"error": f"Request failed ({type(e).__name__})."}
+    except Exception as e:
+        # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
+        return {"error": f"Request failed ({type(e).__name__})."}
 
 
 @mcp.tool()
