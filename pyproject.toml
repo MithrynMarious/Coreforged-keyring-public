@@ -33,8 +33,8 @@ test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
 [project.urls]
 Homepage = "https://coreforged.com/products/coreforged-mcp"
-Repository = "https://github.com/coreforged/coreforged-mcp"
-Documentation = "https://github.com/coreforged/coreforged-mcp#readme"
+Repository = "https://github.com/MithrynMarious/coreforged-mcp"
+Documentation = "https://github.com/MithrynMarious/coreforged-mcp#readme"
 
 [project.scripts]
 coreforged-mcp = "coreforged_mcp.cli:main"
