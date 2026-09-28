@@ -9,6 +9,7 @@ manifest, which a consolidated server never read.
 """
 from __future__ import annotations
 
+import json
 import os
 
 
@@ -24,3 +25,21 @@ def resolve_path(filename: str, plugin_dir: str) -> str:
     if os.path.exists(user):
         return user
     return os.path.join(plugin_dir, filename)
+
+
+def principal_for(name: str | None, aliases_path: str) -> str:
+    """Map a launch name (or a claimed inbox/DID) to a permissions principal through the
+    alias map at ``aliases_path``, case-insensitively. An unlisted name passes through
+    unchanged. The server and the intake command both resolve callers here (S-44), so a
+    grant lands on the principal the server checks."""
+    if not name:
+        return ""
+    aliases = {}
+    if os.path.exists(aliases_path):
+        with open(aliases_path, encoding="utf-8") as f:
+            aliases = json.load(f).get("aliases", {})
+    if isinstance(aliases, dict):
+        for k, v in aliases.items():
+            if isinstance(k, str) and k.lower() == name.lower():
+                return v
+    return name

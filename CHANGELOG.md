@@ -7,8 +7,9 @@ semantic versioning.
 
 Security release for the KeyRing plugin (KEYRING-220 S-64 + S-65). It closes the
 request-path holes reported against the shipped keyring and binds every secret to
-its host and its caller. **Upgrade is recommended for all installs.** Keyring
-plugin version: 0.1.0 → 0.2.0.
+its host and its caller. It also adds `keyring_run_cli` (S-44), which runs a credentialed
+CLI command through the product without any City code. **Upgrade is recommended for all
+installs.** Keyring plugin version: 0.1.0 → 0.2.0.
 
 ### Security — where a secret can go (S-65)
 
@@ -85,8 +86,45 @@ plugin version: 0.1.0 → 0.2.0.
 - **`keyring_list_available` derives identity from the launch caller**, not the `agent_id`
   argument; passing `agent_id="_admin"` no longer enumerates every secret.
 
+### Security: CLI bridging (S-44)
+
+`keyring_run_cli` puts a secret in a subprocess's environment. It carries these guards:
+
+- **The launch caller bounds every use.** The caller is `COREFORGED_CALLER` and must be
+  granted the adapter's secret. An `agent_id` may only agree with the caller. A launch with
+  no caller (`default`) and the admin principal are never served.
+- **A caller-chosen script is refused, however it is spelled.** An interpreter runs only
+  the scripts its adapter pins. A relative pin resolves against a root the operator names
+  in the launch environment, never the caller's `working_dir`. The script must match the
+  pin as written and with symlinks resolved, and it launches by the pin's absolute path.
+  Inline code, `..`, interpreters given by path and `.cmd`/`.bat` shims are refused.
+- **The secret reaches only the subprocess.** The command runs with `shell=False` in a
+  sanitized copy of the environment: credential-looking variables and the KeyRing's own
+  settings are removed. An adapter may not set variables that steer code (`PATH`,
+  `PYTHON*`, `NODE_*`, `HOME`, proxies). Output is returned with the secret scrubbed.
+- **Every call is ledgered.** A refusal writes a `denied` line with its reason. A run
+  writes its checkout before it starts, and a `completed` line with the exit code
+  afterwards. If the checkout line cannot be written, the command does not run.
+- **Bounded.** The timeout is 1 to 3600 seconds, and it kills the command's whole process
+  tree.
+- **Key material goes only to pinned scripts.** A service-account JSON or PEM key may be
+  injected only into a pinned script's environment. That is the one exception to "refused
+  on every path" above, and the KeyRing itself still sends key material to no host. Signing
+  keys (`git-signing`, OpenSSH) are refused.
+
 ### Added
 
+- **`keyring_run_cli`** (S-44): run a CLI tool with a managed credential in its environment.
+  This is the keyring plugin's sixth tool. `keyring_list_available` now lists the CLI
+  services the caller may use (`cli_services`). Guide: `guides/keyring/RUN_CLI.md`.
+- **CLI adapter registry.** It has one built-in adapter, `cloudsql` (ForgeMind Cloud SQL,
+  secret `forgemind-<FORGEMIND_MACHINE>-sa-key`, scripts pinned under
+  `KEYRING_FORGEMIND_ROOT`). You can add your own adapters as JSON files in
+  `~/.coreforged/keyring/cli_adapters/` with no code change and no restart.
+- **Key intake for a second machine:**
+  `python -m coreforged_mcp.plugins.keyring.intake add NAME --from-file PATH --grant CALLER`.
+  It encrypts the value into the store the server reads, records it in the manifest and
+  grants it to the caller's principal. The value is never printed. Use `--replace` to rotate.
 - **`hostbind_cli`** — a binding CLI so operators no longer hand-edit the manifest:
   `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind <secret> <host> [--custom]`.
   It refuses a wildcard host on a custom secret, and it edits the manifest the server

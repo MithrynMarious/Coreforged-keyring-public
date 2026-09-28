@@ -47,6 +47,28 @@ Agent: "Call the GitHub API with my token"
   → Token never appears in tool results or context
 ```
 
+#### CLI tools: `keyring_run_cli`
+
+Some tools read their credential from an environment variable, not an HTTP header: a
+deploy script, `twine`, `gh`. `keyring_run_cli` runs such a command with the secret in its
+environment and returns the output with the secret scrubbed out. The command never runs
+through a shell, and it is killed at its timeout. Every call is logged.
+
+- The caller comes from the launch configuration (`COREFORGED_CALLER`) and must be granted
+  the secret.
+- An interpreter runs only the scripts its adapter pins.
+- Adapters are built in (`cloudsql`) or your own JSON files in
+  `~/.coreforged/keyring/cli_adapters/`.
+
+To put a machine's own key on its ring without the value ever being printed:
+
+```bash
+python -m coreforged_mcp.plugins.keyring.intake add NAME --from-file PATH --grant CALLER
+```
+
+See [guides/keyring/RUN_CLI.md](guides/keyring/RUN_CLI.md) for adapters, the security
+model, and a second-machine walkthrough.
+
 Get KeyRing free at [coreforged.com/products/keyring](https://coreforged.com/products/keyring).
 
 ## Usage
@@ -186,6 +208,7 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | `coreforged-mcp consolidate [--dir DIR]` | Scan and load credentials onto your KeyRing |
 | `coreforged-mcp allow-domain <domain>` | Add a domain to the KeyRing request allowlist |
 | `coreforged-mcp list-domains` | Show all allowed domains |
+| `python -m coreforged_mcp.plugins.keyring.intake add NAME --from-file PATH --grant CALLER` | Put a key on the KeyRing from a file and grant it to a caller |
 
 ## Available Plugins
 

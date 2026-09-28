@@ -24,6 +24,7 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | `coreforged-mcp allow-domain <domain>` | Add domain to allowlist |
 | `coreforged-mcp remove-domain <domain>` | Remove user-added domain |
 | `coreforged-mcp list-domains` | Show all allowed domains |
+| `python -m coreforged_mcp.plugins.keyring.intake add NAME --from-file PATH --grant CALLER` | Put a key on the ring from a file and grant it to a caller (value never printed) |
 
 ## Key Paths
 
@@ -34,6 +35,7 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | Master key (BACK THIS UP) | `~/.coreforged/keyring/.master_key` |
 | Domain allowlist | `~/.coreforged/keyring/allowed_domains.json` |
 | Checkout ledger | `~/.coreforged/keyring/checkout_ledger.jsonl` |
+| Your CLI adapters | `~/.coreforged/keyring/cli_adapters/*.json` |
 | Identity | `~/.coreforged/identity.json` |
 | MCP config (Claude Code) | `.mcp.json` (project root) |
 | MCP config (Claude Desktop, Win) | `%APPDATA%\Claude\claude_desktop_config.json` |
@@ -77,6 +79,7 @@ First read auto-encrypts with Fernet. After that, the file is opaque.
 |------|-------------|
 | `keyring_list_available` | See secret names + descriptions (never values) |
 | `keyring_authenticated_request` | Make API call with a managed credential |
+| `keyring_run_cli` | Run a CLI tool with a managed credential in its environment ([RUN_CLI.md](RUN_CLI.md)) |
 | `keyring_checkout_history` | Review audit trail |
 | `keyring_agent_affinity` | Analyze agent-service usage patterns |
 | `keyring_expiration_check` | Check for expiring credentials |

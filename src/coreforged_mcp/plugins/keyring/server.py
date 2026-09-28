@@ -25,7 +25,9 @@ from crypto import decrypt_store, migrate_to_encrypted, write_secrets
 from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
 from safe_http import safe_urlopen, redirect_location
-from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir
+from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for
+import cli_bridge
+import cli_adapters
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -54,7 +56,8 @@ mcp = FastMCP(
         "KeyRing — sovereign secrets for AI agents. "
         "API keys never appear in tool results. "
         "Use keyring_list_available to see accessible secrets, "
-        "keyring_authenticated_request to make API calls with managed credentials."
+        "keyring_authenticated_request to make API calls with managed credentials, "
+        "and keyring_run_cli to run a CLI tool with a managed credential in its environment."
     ),
 )
 
@@ -102,37 +105,28 @@ def _resolve_caller_identity(
     )
 
 
-def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | None):
+def _append_ledger(entry: dict) -> bool:
+    """Append one line to the checkout ledger, creating its directory. True if written."""
     import datetime
-    entry = {
-        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "agent": agent_id,
-        "secret": secret_name,
-        "service": service,
-        "purpose": purpose,
-    }
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
     try:
+        os.makedirs(os.path.dirname(os.path.abspath(LEDGER_PATH)), exist_ok=True)
         with open(LEDGER_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+            f.write(json.dumps(line) + "\n")
+        return True
     except OSError:
         log.warning("Failed to write checkout ledger")
+        return False
 
 
-def _log_denial(agent_id: str, secret_name: str, service: str, reason: str):
-    import datetime
-    entry = {
-        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "status": "denied",
-        "agent": agent_id,
-        "secret": secret_name,
-        "service": service,
-        "reason": reason,
-    }
-    try:
-        with open(LEDGER_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
-    except OSError:
-        log.warning("Failed to write denial to checkout ledger")
+def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | None, **extra) -> bool:
+    return _append_ledger({"agent": agent_id, "secret": secret_name, "service": service,
+                           "purpose": purpose, **extra})
+
+
+def _log_denial(agent_id: str, secret_name: str, service: str, reason: str, **extra) -> bool:
+    return _append_ledger({"status": "denied", "agent": agent_id, "secret": secret_name,
+                           "service": service, "reason": reason, **extra})
 
 
 # --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---
@@ -300,14 +294,7 @@ def _service_is_custom(secret_name: str) -> bool:
 def _principal_for(name: str | None) -> str:
     """Map a launch name (or a claimed inbox/DID) to a permissions principal via
     the alias map, case-insensitively. An unlisted name passes through unchanged."""
-    if not name:
-        return ""
-    aliases = _load_json(_CALLER_ALIASES_PATH).get("aliases", {})
-    if isinstance(aliases, dict):
-        for k, v in aliases.items():
-            if isinstance(k, str) and k.lower() == name.lower():
-                return v
-    return name
+    return principal_for(name, _CALLER_ALIASES_PATH)
 
 
 def _launch_caller() -> str:
@@ -318,6 +305,9 @@ def _launch_caller() -> str:
              or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip()
              or "default")
     return _principal_for(named)
+
+
+_ADMIN_PRINCIPALS = ("_admin", "admin")
 
 
 def _claim_conflict(caller: str, agent_id, did, agentmail_inbox) -> str | None:
@@ -368,7 +358,27 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
                     pass
             available[name] = entry
 
-    return {"agent": caller, "available_secrets": available, "count": len(available)}
+    # CLI-bridgeable services (S-44): the adapters whose secret this caller is granted.
+    # keyring_run_cli never serves the admin principal, so none are listed for it.
+    registry = cli_adapters.load()
+    cli_services = {}
+    if caller not in _ADMIN_PRINCIPALS:
+        for service, cfg in sorted(registry.adapters.items()):
+            secret = cfg["secret_name"]
+            if "*" in allowed or secret in allowed:
+                cli_services[service] = {
+                    "description": cfg.get("description", ""),
+                    "secret_name": secret,
+                    "commands": cfg["allowed_commands"],
+                }
+                if secret in available:
+                    available[secret].setdefault("cli_services", []).append(service)
+
+    result = {"agent": caller, "available_secrets": available, "count": len(available),
+              "cli_services": cli_services}
+    if registry.problems:
+        result["cli_adapter_problems"] = registry.problems
+    return result
 
 
 @mcp.tool()
@@ -413,7 +423,7 @@ def keyring_authenticated_request(
         return {"error": conflict}
 
     # Admin grants are never handed out on a bare launch default; require proof.
-    if caller in ("_admin", "admin"):
+    if caller in _ADMIN_PRINCIPALS:
         identity = _resolve_caller_identity(agent_id, did, agentmail_inbox)
         if not identity.is_verified:
             _log_denial(caller, secret_name, service, "unverified_admin")
@@ -546,6 +556,130 @@ def keyring_authenticated_request(
     except Exception as e:
         # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
         return {"error": f"Request failed ({type(e).__name__})."}
+
+
+# --- KEYRING-220 S-44: run a CLI tool with a secret in its environment. ---
+
+# A caller may bound its own call more tightly; nothing runs longer than this.
+_CLI_MAX_TIMEOUT = 3600
+_OPENSSH_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----"
+
+
+def _is_text_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(a, str) and "\x00" not in a for a in value)
+
+
+@mcp.tool()
+def keyring_run_cli(
+    service: str,
+    command: list[str],
+    working_dir: str = ".",
+    timeout: int = 120,
+    purpose: str | None = None,
+    agent_id: str | None = None,
+) -> dict:
+    """Run a CLI tool with a managed secret injected into its environment. The secret never appears in the result.
+
+    The service's adapter names the secret, the variables that carry it and the commands
+    that may receive it; an interpreter runs only the scripts its adapter pins. The command
+    never runs through a shell, output that echoes the secret is scrubbed, and every call,
+    run or refused, is written to the checkout ledger.
+
+    Args:
+        service: CLI adapter name (keyring_list_available lists the ones you can use).
+        command: The command as a list, e.g. ["python", "tools/forgemind-mcp/sync.py", "status"].
+        working_dir: Directory the command runs in; a relative script resolves against it.
+        timeout: Seconds before the command and everything it started are killed (1-3600).
+        purpose: Why this command is being run (logged).
+        agent_id: Accepted only if it agrees with the launch identity (COREFORGED_CALLER);
+                  a different claim is refused.
+    """
+    # Identity is set by the launch configuration, never by a tool argument (S-65).
+    caller = _launch_caller()
+    shown = cli_bridge._redact_command(command) if _is_text_list(command) else []
+
+    def refuse(reason: str, message: str, secret_name: str = "", **extra) -> dict:
+        _log_denial(caller, secret_name, service, reason, via="run_cli", command=shown, detail=message)
+        return {"error": message, **extra}
+
+    if not _valid_service_name(service):
+        return refuse("bad_service", "invalid service name; use the adapter's lower-case name.")
+    if not _is_text_list(command) or not command:
+        return refuse("bad_command", "command must be a non-empty list of strings.")
+    if (isinstance(timeout, bool) or not isinstance(timeout, int)
+            or not 1 <= timeout <= _CLI_MAX_TIMEOUT):
+        return refuse("bad_timeout", f"timeout must be a whole number of seconds from 1 to {_CLI_MAX_TIMEOUT}.")
+    if not isinstance(working_dir, str) or "\x00" in working_dir or not os.path.isdir(working_dir):
+        return refuse("bad_working_dir", f"working_dir '{working_dir}' is not a directory.")
+
+    registry = cli_adapters.load()
+    adapter = registry.adapters.get(service)
+    if adapter is None:
+        message = f"No CLI adapter for service '{service}'."
+        if service in registry.problems:
+            message += f" {registry.problems[service]}"
+        return refuse("no_adapter", message, available_services=sorted(registry.adapters))
+    secret_name = adapter["secret_name"]
+
+    conflict = _claim_conflict(caller, agent_id, None, None)
+    if conflict:
+        return refuse("identity_claim_conflict", conflict, secret_name)
+    # This tool takes no proof of identity, so it never serves the admin principal
+    # (keyring_authenticated_request requires a verified did or inbox for it).
+    if caller in _ADMIN_PRINCIPALS:
+        return refuse("admin_caller", "keyring_run_cli does not serve the admin principal; grant "
+                      "the secret to a named caller and launch with COREFORGED_CALLER set to it.",
+                      secret_name)
+    if not _check_permission(caller, secret_name):
+        return refuse("permission_denied",
+                      f"Agent '{caller}' does not have permission to access '{secret_name}'.", secret_name)
+    # A signing key never leaves the keyring on any path (S-64).
+    if _manifest_entry(secret_name).get("service") == "git-signing":
+        return refuse("signing_key", f"'{secret_name}' is a signing key and never leaves the keyring.",
+                      secret_name)
+
+    # The command guards run before the secret is read or a checkout is written, so a
+    # refused command is ledgered as a denial, never as a checkout (S-65 r4). run_cli
+    # repeats them as defence in depth.
+    refusal = cli_bridge._check_command_allowed(command, adapter, working_dir)
+    if refusal:
+        return refuse("command_refused", refusal, secret_name)
+    _argv, _launcher, refusal = cli_bridge._launch_argv(command, adapter, working_dir)
+    if refusal:
+        return refuse("launch_refused", refusal, secret_name)
+
+    try:
+        secret = _get_secret(secret_name)
+    except Exception as e:
+        return refuse("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).",
+                      secret_name)
+    if secret is None:
+        return refuse("secret_not_found",
+                      f"Secret '{secret_name}' for service '{service}' is not on the KeyRing. Add it with "
+                      f"`python -m coreforged_mcp.plugins.keyring.intake add {secret_name} "
+                      f"--from-file <path> --grant <caller>`.", secret_name)
+    if _OPENSSH_PRIVATE_KEY in secret:
+        return refuse("signing_key", f"'{secret_name}' is a signing key and never leaves the keyring.",
+                      secret_name)
+    # Private-key material reaches only reviewed code: a script its adapter pins. A binary
+    # takes the caller's arguments, which nothing has reviewed yet (S-67).
+    if _is_private_key_material(secret) and not cli_bridge._is_interpreter(command[0]):
+        return refuse("private_key_material",
+                      f"'{secret_name}' is private-key material, which goes only to a pinned script.",
+                      secret_name)
+
+    # No ledger line, no run.
+    if not _log_checkout(caller, secret_name, service, purpose, via="run_cli", command=shown):
+        return {"error": "The checkout ledger could not be written, so the command was not run."}
+    try:
+        result = cli_bridge.run_cli(adapter_cfg=adapter, secret=secret, command=command,
+                                    working_dir=working_dir, timeout=timeout)
+    except Exception as e:
+        result = {"error": f"The command could not be run ({type(e).__name__}).", "exit_code": -1}
+    _append_ledger({"status": "completed", "agent": caller, "secret": secret_name, "service": service,
+                    "via": "run_cli", "exit_code": result.get("exit_code"),
+                    "timed_out": bool(result.get("timed_out"))})
+    return result
 
 
 @mcp.tool()

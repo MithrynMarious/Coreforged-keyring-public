@@ -1,0 +1,227 @@
+"""CLI adapter registry for keyring_run_cli (KEYRING-220 S-44).
+
+An adapter names the KeyRing secret a command needs, the environment variables that carry
+it, and the commands that may receive it. Adapters come from two places:
+
+- Built in: the modules in ``_BUILTINS``, shipped and reviewed with the package.
+- Yours: JSON files in ~/.coreforged/keyring/cli_adapters/, read on every call, so adding a
+  service needs no code change and no restart. They are data only: a Python file there is
+  ignored, because loading it would run code inside the keyring. A file may not reuse a
+  built-in's name, so a planted file cannot replace a built-in's pins.
+
+Every adapter, built in or yours, passes ``validate`` before it is used. The schema is the
+City keyring's (service, description, secret_name, env_mapping, allowed_commands,
+argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
+variable that names the directory a relative pin resolves against.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+
+_KEYRING_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _KEYRING_DIR not in sys.path:
+    sys.path.insert(0, _KEYRING_DIR)
+
+import cli_bridge  # noqa: E402
+from keyring_paths import user_keyring_dir  # noqa: E402
+
+from . import cloudsql  # noqa: E402
+
+_BUILTINS = (cloudsql,)
+
+_KEYS = {"service", "description", "secret_name", "env_mapping", "allowed_commands",
+         "argv_prefixes", "argv_prefix", "stdin_inject", "executable_pins", "pin_root_env"}
+_SERVICE = re.compile(r"^[a-z0-9_-]+$")
+_SECRET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MAX_FILE_BYTES = 64 * 1024
+
+
+@dataclass
+class Registry:
+    adapters: dict[str, dict] = field(default_factory=dict)
+    # service name (or file name) -> why that adapter is not available
+    problems: dict[str, str] = field(default_factory=dict)
+
+
+def user_adapter_dir() -> str:
+    """~/.coreforged/keyring/cli_adapters, resolved when called (so a moved HOME is honoured)."""
+    return os.path.join(user_keyring_dir(), "cli_adapters")
+
+
+def _bare_program(name) -> bool:
+    return (isinstance(name, str) and bool(name) and "/" not in name and "\\" not in name
+            and not os.path.splitdrive(name)[0] and name not in (".", ".."))
+
+
+def _plain_part(part) -> bool:
+    return _bare_program(part) and not part.startswith("-")
+
+
+def validate(cfg) -> list[str]:
+    """Why this adapter may not be used; empty when it may."""
+    if not isinstance(cfg, dict):
+        return ["an adapter is a JSON object"]
+    errs = []
+    unknown = sorted(k for k in cfg if k not in _KEYS and not str(k).startswith("_"))
+    if unknown:
+        errs.append(f"unknown keys: {', '.join(unknown)}")
+    if not (isinstance(cfg.get("service"), str) and _SERVICE.match(cfg["service"])):
+        errs.append("service must be a lower-case name (a-z, 0-9, - and _)")
+    if not isinstance(cfg.get("description", ""), str):
+        errs.append("description must be text")
+    if not (isinstance(cfg.get("secret_name"), str) and _SECRET.match(cfg["secret_name"])):
+        errs.append("secret_name must be a KeyRing secret name")
+
+    mapping = cfg.get("env_mapping")
+    if not isinstance(mapping, dict) or not mapping:
+        errs.append("env_mapping must map at least one variable")
+    else:
+        for var, template in mapping.items():
+            if not (isinstance(var, str) and _VAR.match(var)):
+                errs.append(f"'{var}' is not a variable name")
+            elif cli_bridge.unsafe_env_name(var):
+                errs.append(f"'{var}' decides which code runs or where it connects; an adapter "
+                            "may not set it")
+            if not isinstance(template, str):
+                errs.append(f"'{var}' must map to text")
+            elif template != "{secret}" and "{secret" in template:
+                errs.append(f"'{var}': only the exact value '{{secret}}' is replaced by the secret")
+
+    commands = cfg.get("allowed_commands")
+    if not (isinstance(commands, list) and commands and all(_bare_program(c) for c in commands)):
+        errs.append("allowed_commands must list programs by bare name")
+        commands = []
+
+    raw_pins = list(cfg.get("argv_prefixes") or [])
+    if cfg.get("argv_prefix"):
+        raw_pins.append(cfg["argv_prefix"])
+    if not isinstance(cfg.get("argv_prefixes", []), list):
+        errs.append("argv_prefixes must be a list of [interpreter, script] pairs")
+        raw_pins = []
+    pins = []
+    for pin in raw_pins:
+        if (isinstance(pin, list) and len(pin) == 2 and _bare_program(pin[0])
+                and isinstance(pin[1], str) and pin[1].strip()):
+            pins.append(pin)
+        else:
+            errs.append(f"pin {pin!r} must be [interpreter by bare name, script]")
+    interpreters = [c for c in commands if cli_bridge._is_interpreter(c)]
+    if interpreters and not pins:
+        errs.append(f"{interpreters} run code named on the command line; list the scripts they "
+                    "may run in argv_prefixes")
+    for interp, target in pins:
+        if cli_bridge._family(interp) == "npx":
+            continue  # an npx pin names a package, not a file
+        if ".." in re.split(r"[\\/]", target):
+            errs.append(f"pinned script '{target}' may not contain '..'")
+        elif not cli_bridge._absolute_with_drive(target) and not cfg.get("pin_root_env"):
+            errs.append(f"pinned script '{target}' is relative, so the adapter needs pin_root_env")
+
+    root_env = cfg.get("pin_root_env")
+    if root_env is not None and not (isinstance(root_env, str) and _VAR.match(root_env)):
+        errs.append("pin_root_env must be a variable name")
+    if cfg.get("stdin_inject") not in (None, True, False):
+        errs.append("stdin_inject must be true, false or null")
+
+    exec_pins = cfg.get("executable_pins")
+    if exec_pins is not None:
+        if not isinstance(exec_pins, dict):
+            errs.append("executable_pins must map a command to its pin")
+        else:
+            for family, pin in exec_pins.items():
+                ok = (isinstance(pin, dict) and isinstance(pin.get("env"), str) and _VAR.match(pin["env"])
+                      and isinstance(pin.get("windows_default"), list) and pin["windows_default"]
+                      and all(_plain_part(p) for p in pin["windows_default"]))
+                companions = pin.get("companions") or {} if isinstance(pin, dict) else {}
+                ok = ok and isinstance(companions, dict) and all(
+                    isinstance(v, str) and _VAR.match(v) and not cli_bridge.unsafe_env_name(v)
+                    and _plain_part(n) for v, n in companions.items())
+                if not ok:
+                    errs.append(f"executable pin for '{family}' needs env, windows_default (plain "
+                                "path parts) and optional companions (variable -> file name)")
+    return errs
+
+
+def _load_user(builtin: set[str]) -> Registry:
+    found = Registry()
+    folder = user_adapter_dir()
+    if not os.path.isdir(folder):
+        return found
+    seen: dict[str, str] = {}
+    for entry in sorted(os.listdir(folder)):
+        path = os.path.join(folder, entry)
+        if not os.path.isfile(path):
+            continue
+        if not entry.endswith(".json"):
+            if entry.endswith(".py"):
+                found.problems[entry] = "ignored: adapters here are JSON data, never code"
+            continue
+        try:
+            if os.path.getsize(path) > _MAX_FILE_BYTES:
+                raise ValueError("too large")
+            with open(path, encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            found.problems[entry] = f"could not be read ({type(e).__name__})"
+            continue
+        errs = validate(cfg)
+        service = cfg.get("service") if isinstance(cfg, dict) and isinstance(cfg.get("service"), str) else entry
+        if errs:
+            found.problems[service] = f"{entry}: " + "; ".join(errs)
+            continue
+        if service in builtin:
+            found.problems[f"{service} ({entry})"] = (f"{entry} reuses the built-in name '{service}' "
+                                                      "and is ignored")
+            continue
+        if service in seen:
+            # Two files claim one name: neither is used, rather than guess whose pins apply.
+            found.adapters.pop(service, None)
+            found.problems[service] = f"{seen[service]} and {entry} both define '{service}'; neither is used"
+            continue
+        seen[service] = entry
+        found.adapters[service] = {**cfg, "_origin": path}
+    return found
+
+
+def load() -> Registry:
+    """Every usable adapter, built in first, then yours; and why any others are not usable."""
+    registry = Registry()
+    for mod in _BUILTINS:
+        try:
+            cfg = mod.config()
+        except ValueError as e:
+            registry.problems[mod.SERVICE] = str(e)
+            continue
+        errs = validate(cfg)
+        if errs:
+            registry.problems[mod.SERVICE] = "; ".join(errs)
+            continue
+        registry.adapters[cfg["service"]] = {**cfg, "_origin": "built-in"}
+    user = _load_user({mod.SERVICE for mod in _BUILTINS})
+    registry.problems.update(user.problems)
+    for name, cfg in user.adapters.items():
+        if name not in registry.problems:
+            registry.adapters[name] = cfg
+    return registry
+
+
+def get_adapter(service: str) -> dict | None:
+    return load().adapters.get(service)
+
+
+def list_services() -> list[dict]:
+    return [
+        {
+            "service": cfg["service"],
+            "description": cfg.get("description", ""),
+            "allowed_commands": cfg["allowed_commands"],
+            "secret_name": cfg["secret_name"],
+        }
+        for cfg in load().adapters.values()
+    ]
