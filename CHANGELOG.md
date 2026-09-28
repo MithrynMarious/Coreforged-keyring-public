@@ -3,7 +3,7 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.1.0] — 2026-09-23 (release candidate)
+## [1.1.0] — 2026-09-27
 
 Security release for the KeyRing plugin (KEYRING-220 S-64 + S-65). It closes the
 request-path holes reported against the shipped keyring and binds every secret to
