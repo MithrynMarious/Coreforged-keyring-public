@@ -87,6 +87,35 @@ def _fernet_decrypt(token: bytes, key: bytes) -> bytes:
 _ENCRYPTED_MARKER = "__coreforged_encrypted__"
 
 
+class StoreDecryptError(Exception):
+    """A secrets store exists but could not be read.
+
+    Raised instead of ever returning {} for bad input: a caller that treats an
+    unreadable store as "empty" will happily merge new data into it and write
+    that back, silently discarding whatever the store actually held (EPIC-BIAB-261
+    S-31 H2). Every caller must refuse on this, not fall through to a write.
+    """
+
+
+def _load_master_key_for_decrypt() -> bytes:
+    """Load the master key to decrypt an EXISTING encrypted store.
+
+    Unlike _load_master_key(), this never mints a replacement: a store that is
+    already encrypted on disk means the key once existed. A missing key file
+    here means the key is lost, not that this is a fresh install -- minting a
+    new one would let a subsequent write silently re-encrypt under it,
+    discarding the only copy of whatever was encrypted under the lost key.
+    """
+    path = _master_key_path()
+    if not os.path.exists(path):
+        raise StoreDecryptError(
+            f"master key not found at {path}, but an encrypted store exists -- "
+            f"it cannot be decrypted without it"
+        )
+    with open(path, "rb") as f:
+        return f.read().strip()
+
+
 def encrypt_store(secrets: dict) -> str:
     """Encrypt a secrets dict, return string for file storage."""
     key = _load_master_key()
@@ -101,17 +130,30 @@ def encrypt_store(secrets: dict) -> str:
 
 
 def decrypt_store(raw: str) -> dict:
-    """Decrypt a secrets store file. Handles both encrypted and plaintext (migration)."""
+    """Decrypt a secrets store file. Handles both encrypted and plaintext (migration).
+
+    Raises StoreDecryptError on anything that isn't cleanly parseable and (for
+    an encrypted envelope) decryptable. Never returns {} for bad input -- see
+    StoreDecryptError's docstring for why that matters.
+    """
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
+    except json.JSONDecodeError as e:
+        raise StoreDecryptError(f"store is not valid JSON: {e}") from e
 
     if isinstance(parsed, dict) and parsed.get(_ENCRYPTED_MARKER):
-        key = _load_master_key()
-        encrypted = parsed["data"].encode("ascii")
-        plaintext = _fernet_decrypt(encrypted, key)
-        return json.loads(plaintext)
+        key = _load_master_key_for_decrypt()
+        try:
+            encrypted = parsed["data"].encode("ascii")
+            plaintext = _fernet_decrypt(encrypted, key)
+            return json.loads(plaintext)
+        except Exception as e:
+            raise StoreDecryptError(
+                f"store could not be decrypted with the current master key: {e}"
+            ) from e
+
+    if not isinstance(parsed, dict):
+        raise StoreDecryptError("store does not hold a JSON object")
 
     return parsed
 

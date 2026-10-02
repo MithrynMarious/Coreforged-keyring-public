@@ -3,6 +3,8 @@
 Bridges 'I activated on the website' to 'my CLI knows I'm a verified customer.'
 The shard is a SHA-256 hash of license_key + email + product_slug, generated
 during activation and verified against a Supabase Edge Function.
+
+Supports multiple products per customer — each product has its own shard slot.
 """
 
 import json
@@ -13,22 +15,91 @@ import urllib.error
 
 COREFORGED_DIR = os.path.join(os.path.expanduser("~"), ".coreforged")
 IDENTITY_FILE = os.path.join(COREFORGED_DIR, "identity.json")
+KEYRING_SECRETS_PATH = os.path.join(COREFORGED_DIR, "keyring", ".secrets.json")
 
-VERIFY_ENDPOINT = "https://kpczqsotqrfbkzmsgjnn.supabase.co/functions/v1/verify-shard"
+VERIFY_ENDPOINT = "https://ndklgfuimyfbtzdosfem.supabase.co/functions/v1/verify-shard"
 
 
-def load_identity() -> dict | None:
-    """Load cached identity from disk. Returns None if unclaimed."""
+def _migrate_identity(data: dict) -> dict:
+    """Migrate single-product identity.json to multi-product format."""
+    if "products" in data:
+        return data
+    if not data.get("shard") or not data.get("product"):
+        return {"products": {}}
+    slug = data["product"]
+    entry = {
+        "shard": data["shard"],
+        "email_masked": data.get("email_masked", ""),
+        "activated_at": data.get("activated_at", ""),
+        "capabilities": data.get("capabilities", []),
+    }
+    return {"products": {slug: entry}}
+
+
+def _read_identity_file() -> dict:
+    """Read and auto-migrate identity.json. Returns multi-product format."""
     if not os.path.isfile(IDENTITY_FILE):
-        return None
+        return {"products": {}}
     try:
         with open(IDENTITY_FILE, encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("shard") and data.get("product"):
-            return data
-        return None
     except (json.JSONDecodeError, OSError):
+        return {"products": {}}
+    migrated = _migrate_identity(data)
+    if migrated is not data:
+        _write_identity_file(migrated)
+    return migrated
+
+
+def _write_identity_file(data: dict):
+    os.makedirs(COREFORGED_DIR, exist_ok=True)
+    with open(IDENTITY_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def load_identity(product: str | None = None) -> dict | None:
+    """Load cached identity.
+
+    If product is given, returns that product's identity dict (with 'product' key added).
+    If product is None, returns the first registered product's identity (backward compat).
+    Returns None if no identity is registered.
+    """
+    file_data = _read_identity_file()
+    products = file_data.get("products", {})
+
+    kr_products = _load_shards_from_keyring()
+    for slug, (shard, _) in kr_products.items():
+        if slug not in products:
+            products[slug] = {"shard": shard}
+        else:
+            products[slug]["shard"] = shard
+
+    if not products:
         return None
+
+    if product:
+        entry = products.get(product)
+        if not entry:
+            return None
+        return {**entry, "product": product}
+
+    slug = next(iter(products))
+    return {**products[slug], "product": slug}
+
+
+def load_all_identities() -> dict[str, dict]:
+    """Load all registered product identities. Returns {slug: identity_dict}."""
+    file_data = _read_identity_file()
+    products = dict(file_data.get("products", {}))
+
+    kr_products = _load_shards_from_keyring()
+    for slug, (shard, _) in kr_products.items():
+        if slug not in products:
+            products[slug] = {"shard": shard}
+        else:
+            products[slug]["shard"] = shard
+
+    return products
 
 
 def verify_shard(shard: str, timeout: float = 15.0) -> dict:
@@ -70,35 +141,190 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
     return body
 
 
+def _store_shard_on_keyring(shard: str, product: str):
+    """Write an identity shard into the keyring's encrypted store (per-product).
+
+    Raises ValueError if an existing store can't be read. Callers must treat
+    that as a hard refusal -- never fall through and write identity.json as if
+    this succeeded. A store that fails to decrypt must never be silently
+    treated as empty and overwritten (EPIC-BIAB-261 S-31 H2); the broad except
+    here is deliberate so this refuses the same way regardless of whether the
+    real crypto module or a test's stand-in raised (StoreDecryptError,
+    json.JSONDecodeError, or anything else).
+    """
+    try:
+        from coreforged_mcp.plugins.keyring.crypto import decrypt_store, write_secrets
+    except ImportError:
+        return
+
+    secrets = {}
+    if os.path.exists(KEYRING_SECRETS_PATH):
+        with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
+            raw = f.read()
+        try:
+            secrets = decrypt_store(raw)
+        except Exception as e:
+            raise ValueError(
+                f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
+                f"Refusing to touch it -- nothing was changed. Run 'coreforged-mcp "
+                f"health' to check the store, or back it up and remove it to start fresh."
+            ) from e
+        if not isinstance(secrets, dict):
+            raise ValueError(
+                f"KeyRing store at {KEYRING_SECRETS_PATH} does not hold the expected "
+                f"data. Refusing to touch it -- nothing was changed."
+            )
+
+    secrets[f"identity-shard-{product}"] = shard
+    secrets[f"identity-product-{product}"] = product
+    # Keep legacy keys pointing to most recently claimed product for backward compat
+    secrets["identity-shard"] = shard
+    secrets["identity-product"] = product
+    write_secrets(KEYRING_SECRETS_PATH, secrets)
+
+
+def _remove_shard_from_keyring(product: str | None = None):
+    """Remove identity shard(s) from the keyring store."""
+    try:
+        from coreforged_mcp.plugins.keyring.crypto import decrypt_store, write_secrets
+    except ImportError:
+        return False
+
+    if not os.path.exists(KEYRING_SECRETS_PATH):
+        return False
+
+    with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
+        raw = f.read()
+    try:
+        secrets = decrypt_store(raw)
+    except Exception as e:
+        raise ValueError(
+            f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
+            f"Refusing to modify it -- nothing was changed."
+        ) from e
+
+    changed = False
+    if product:
+        for key in (f"identity-shard-{product}", f"identity-product-{product}"):
+            if key in secrets:
+                del secrets[key]
+                changed = True
+        # If removing the product that legacy keys point to, clear legacy too
+        if secrets.get("identity-product") == product:
+            secrets.pop("identity-shard", None)
+            secrets.pop("identity-product", None)
+            changed = True
+    else:
+        # Remove all identity keys
+        to_remove = [k for k in secrets if k.startswith("identity-shard") or k.startswith("identity-product")]
+        for k in to_remove:
+            del secrets[k]
+            changed = True
+
+    if changed:
+        write_secrets(KEYRING_SECRETS_PATH, secrets)
+    return changed
+
+
+def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:
+    """Load all per-product shards from the keyring. Returns {slug: (shard, product)}."""
+    try:
+        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+    except ImportError:
+        return {}
+
+    if not os.path.exists(KEYRING_SECRETS_PATH):
+        return {}
+
+    try:
+        with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
+            secrets = decrypt_store(f.read())
+    except Exception:
+        return {}
+
+    result = {}
+    # Collect per-product keys (identity-shard-{slug})
+    for key, value in secrets.items():
+        if key.startswith("identity-shard-") and value:
+            slug = key[len("identity-shard-"):]
+            product = secrets.get(f"identity-product-{slug}", slug)
+            result[slug] = (value, product)
+
+    # Fallback: legacy single-product keys
+    if not result:
+        shard = secrets.get("identity-shard", "")
+        product = secrets.get("identity-product", "")
+        if shard and product:
+            result[product] = (shard, product)
+
+    return result
+
+
 def claim(shard: str) -> dict:
     """Verify and store an identity shard.
 
+    Adds to the multi-product identity — does not overwrite other products.
     Returns the identity dict that was stored.
-    Raises ValueError if the shard is invalid.
+    Raises ValueError if the shard is invalid, or if the keyring's existing
+    store can't be read (checked BEFORE identity.json is written, so a bad
+    store refuses the whole claim instead of leaving identity.json saying
+    "claimed" while the keyring never got the shard — EPIC-BIAB-261 S-31 H2).
     """
     result = verify_shard(shard)
+    slug = result.get("product", "unknown")
 
-    identity = {
+    entry = {
         "shard": shard,
-        "product": result.get("product", "unknown"),
         "email_masked": result.get("email_masked", ""),
         "activated_at": result.get("activated_at", ""),
         "capabilities": result.get("capabilities", []),
     }
 
-    os.makedirs(COREFORGED_DIR, exist_ok=True)
-    with open(IDENTITY_FILE, "w", encoding="utf-8") as f:
-        json.dump(identity, f, indent=2)
+    _store_shard_on_keyring(shard, slug)
 
-    return identity
+    file_data = _read_identity_file()
+    file_data["products"][slug] = entry
+    _write_identity_file(file_data)
+
+    return {**entry, "product": slug}
 
 
-def unclaim() -> bool:
-    """Remove identity (factory reset). Returns True if identity existed."""
+def unclaim(product: str | None = None) -> bool:
+    """Remove identity. If product given, removes only that product. Otherwise removes all.
+
+    Returns True if any identity existed.
+    """
+    existed = False
+
     if os.path.isfile(IDENTITY_FILE):
-        os.remove(IDENTITY_FILE)
-        return True
-    return False
+        if product:
+            file_data = _read_identity_file()
+            if product in file_data.get("products", {}):
+                del file_data["products"][product]
+                _write_identity_file(file_data)
+                existed = True
+        else:
+            os.remove(IDENTITY_FILE)
+            existed = True
+
+    kr_removed = _remove_shard_from_keyring(product)
+    existed = existed or kr_removed
+
+    return existed
+
+
+_PRODUCT_DISPLAY = {
+    "coreforgedmcp-keyring": "CoreforgedMCP KeyRing",
+    "keyring": "CoreforgedMCP KeyRing",
+    "coreforgedmcp": "CoreforgedMCP",
+    "digital-analytics-manager": "Digital Analytics Manager",
+    "coreforgedmcp-digital-analytics": "Digital Analytics Manager",
+}
+
+
+def _friendly_product(slug: str) -> str:
+    """Map a product slug to its display name."""
+    return _PRODUCT_DISPLAY.get(slug.lower(), slug.replace("-", " ").title())
 
 
 def format_identity_line(identity: dict | None) -> str:
@@ -106,5 +332,18 @@ def format_identity_line(identity: dict | None) -> str:
     if identity is None:
         return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
     email = identity.get("email_masked", "unknown")
-    product = identity.get("product", "unknown").title()
+    product = _friendly_product(identity.get("product", "unknown"))
     return f"Registered to: {email} — {product}"
+
+
+def format_all_identities_line() -> str:
+    """Multi-line identity summary showing all registered products."""
+    products = load_all_identities()
+    if not products:
+        return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
+    lines = []
+    for slug, entry in products.items():
+        email = entry.get("email_masked", "unknown")
+        display = _friendly_product(slug)
+        lines.append(f"  {display}: {email}")
+    return "Registered products:\n" + "\n".join(lines)

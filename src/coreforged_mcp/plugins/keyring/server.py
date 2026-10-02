@@ -21,7 +21,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from crypto import decrypt_store, migrate_to_encrypted, write_secrets
+from crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError
 from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
 from safe_http import safe_urlopen, redirect_location
@@ -70,12 +70,32 @@ def _load_json(path: str) -> dict:
 
 
 def _load_secrets() -> dict:
-    """Load secrets, handling both encrypted and plaintext formats."""
+    """Load secrets, handling both encrypted and plaintext formats.
+
+    A store that exists but can't be read raises StoreDecryptError rather than
+    returning {} -- silently treating a broken store as "no secrets" would
+    make every lookup report "secret not found" instead of the real problem
+    (EPIC-BIAB-261 S-31 H2 class). Both read paths are covered: decrypt_store()
+    already raises its own typed StoreDecryptError, but migrate_to_encrypted()
+    runs first and has its own unguarded json.loads() on a plaintext-shaped
+    store, which otherwise raises a raw json.JSONDecodeError straight past
+    this function. Re-raising with the store's path here means a tool-level
+    catch (e.g. keyring_run_cli's `except Exception` -> refuse()) surfaces
+    something a buyer can act on, never a raw cryptography/json traceback.
+    """
     if not os.path.exists(SECRETS_PATH):
         return {}
-    migrate_to_encrypted(SECRETS_PATH)
-    with open(SECRETS_PATH, encoding="utf-8") as f:
-        return decrypt_store(f.read())
+    try:
+        migrate_to_encrypted(SECRETS_PATH)
+        with open(SECRETS_PATH, encoding="utf-8") as f:
+            raw = f.read()
+        return decrypt_store(raw)
+    except Exception as e:
+        raise StoreDecryptError(
+            f"the KeyRing store at '{SECRETS_PATH}' could not be read "
+            f"({type(e).__name__}: {e}); check that ~/.coreforged/keyring/.master_key "
+            f"is the key that encrypted it"
+        ) from None
 
 
 def _get_secret(name: str) -> str | None:

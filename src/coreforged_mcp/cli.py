@@ -15,13 +15,12 @@ def cmd_run(args):
 def cmd_status(args):
     """Show gateway status without starting the server."""
     from coreforged_mcp.gateway import _discover_plugins, _plugin_status, _loadouts, _load_loadouts
-    from coreforged_mcp.identity import load_identity, format_identity_line
+    from coreforged_mcp.identity import format_all_identities_line
     _load_loadouts()
     registry = _discover_plugins()
     print(f"CoreforgedMCP v{_get_version()}")
 
-    identity = load_identity()
-    print(f"Identity: {format_identity_line(identity)}")
+    print(f"Identity: {format_all_identities_line()}")
 
     print(f"Discovered plugins: {len(registry)}")
     for name, manifest in registry.items():
@@ -146,15 +145,7 @@ def cmd_install_plugin(args):
 
 def cmd_claim(args):
     """Claim an identity shard from the activation page."""
-    from coreforged_mcp.identity import claim, load_identity, _friendly_product
-    existing = load_identity()
-    if existing and not args.force:
-        print(
-            f"Already registered to: {existing.get('email_masked', '?')} "
-            f"— {_friendly_product(existing.get('product', '?'))}"
-        )
-        print("Use --force to replace the current identity, or 'unclaim' first.")
-        sys.exit(1)
+    from coreforged_mcp.identity import claim, load_all_identities, _friendly_product
 
     try:
         identity = claim(args.shard)
@@ -163,10 +154,16 @@ def cmd_claim(args):
         sys.exit(1)
 
     print(f"Claimed! Registered to: {identity['email_masked']} — {_friendly_product(identity['product'])}")
+
+    all_products = load_all_identities()
+    if len(all_products) > 1:
+        print(f"\nRegistered products: {len(all_products)}")
+        for slug in all_products:
+            print(f"  {_friendly_product(slug)}")
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
-    from coreforged_mcp.guidebook_decode import deploy_guides, auto_decode_guides
+    from coreforged_mcp.guidebook_decode import deploy_guides, auto_decode_guides, decode_path, ScanRefused
     deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
     if deployed:
         print(f"\nFound {deployed} guidebook(s) ready for decoding.")
@@ -185,12 +182,47 @@ def cmd_claim(args):
                 if hint:
                     print(f"    {hint}")
 
+    # Some products (e.g. Digital Analytics Manager) ship GUIDE.md/journey/*.md
+    # whole-file-encrypted directly in the product zip, not as ~/.coreforged/guides/*.gbk
+    # files. --path points at that unzipped folder (or the zip itself) explicitly; with
+    # no --path, scan the current directory too — the common case of "cd into the
+    # unzipped product folder, then run claim" then just works with zero extra flags.
+    # Safe to always run: decode_path() returns nothing when there's nothing encrypted.
+    tree_path = args.path or os.getcwd()
+    try:
+        tree_results = decode_path(tree_path, identity["shard"], identity["product"])
+    except ScanRefused as e:
+        print(f"\n{e}")
+        tree_results = None
+    if tree_results:
+        ok = [r for r in tree_results if r["status"] == "decoded"]
+        skip = [r for r in tree_results if r["status"] != "decoded"]
+        if ok:
+            print(f"\nDecrypted {len(ok)} file(s) in {tree_path}:")
+            for r in ok:
+                print(f"  {r['file']}")
+        if skip:
+            for r in skip:
+                hint = r.get("hint", "")
+                print(f"  Skipped {r['file']}: {r['status']}")
+                if hint:
+                    print(f"    {hint}")
+
 
 def cmd_unclaim(args):
-    """Remove identity (factory reset)."""
-    from coreforged_mcp.identity import unclaim
-    if unclaim():
-        print("Identity removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
+    """Remove identity. With --product, removes only that product."""
+    from coreforged_mcp.identity import unclaim, _friendly_product
+    product = getattr(args, "product", None)
+    try:
+        removed = unclaim(product)
+    except ValueError as e:
+        print(f"Unclaim failed: {e}", file=sys.stderr)
+        sys.exit(1)
+    if removed:
+        if product:
+            print(f"Removed {_friendly_product(product)}. Other registered products are unchanged.")
+        else:
+            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
     else:
         print("No identity to remove.")
 
@@ -288,8 +320,8 @@ def cmd_rotate_key(args):
 
 
 def cmd_decode(args):
-    """Decrypt a .gbk/.guidebook file using identity shard."""
-    from coreforged_mcp.guidebook_decode import decode_guide, load_auto_identity
+    """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
+    from coreforged_mcp.guidebook_decode import decode_guide, decode_path, load_auto_identity, ScanRefused
     import sys as _sys
 
     if args.shard and args.product:
@@ -306,6 +338,24 @@ def cmd_decode(args):
     if len(shard) != 64:
         print(f"Shard must be 64 hex characters, got {len(shard)}")
         _sys.exit(1)
+
+    # A directory or .zip holds many guide files (GUIDE.md + journey/*.md) — decrypt
+    # every encrypted one in place and report a summary. A single file keeps the
+    # original behavior: decrypted text goes to stdout, nothing is written to disk.
+    if os.path.isdir(args.guidebook) or args.guidebook.endswith(".zip"):
+        try:
+            results = decode_path(args.guidebook, shard, product_slug)
+        except ScanRefused as e:
+            print(f"Error: {e}", file=sys.stderr)
+            _sys.exit(1)
+        if not results:
+            print(f"No encrypted guide files found under {args.guidebook}")
+            return
+        ok = [r for r in results if r["status"] == "decoded"]
+        print(f"Decrypted {len(ok)} of {len(results)} file(s):")
+        for r in results:
+            print(f"  {r['file']}: {r['status']}")
+        return
 
     with open(args.guidebook, encoding="utf-8") as f:
         source = f.read()
@@ -434,9 +484,19 @@ def main():
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
     claim_parser.add_argument("shard", help="Identity shard (64-char hex from your activation page)")
-    claim_parser.add_argument("--force", action="store_true", help="Replace existing identity")
+    claim_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Reserved; currently has no effect (claim always updates the stored identity)",
+    )
+    claim_parser.add_argument(
+        "--path",
+        help="Directory or .zip holding the product's GUIDE.md/journey files to decrypt in place "
+             "(default: current directory — run claim from the folder you unzipped the product into)",
+    )
 
-    sub.add_parser("unclaim", help="Remove identity (factory reset)")
+    unclaim_parser = sub.add_parser("unclaim", help="Remove identity (factory reset)")
+    unclaim_parser.add_argument("--product", help="Remove only this product's identity (e.g. digital-analytics-manager)")
 
     allow_domain = sub.add_parser("allow-domain", help="Add a domain to the KeyRing allowlist")
     allow_domain.add_argument("domain", help="Domain to allow (e.g. api.example.com)")
@@ -460,8 +520,8 @@ def main():
     consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
     consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
 
-    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file using your identity shard")
-    decode.add_argument("guidebook", help="Path to .gbk or .guidebook file")
+    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your identity shard")
+    decode.add_argument("guidebook", help="Path to a .gbk/.guidebook file, or a directory/.zip to decrypt in place")
     decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
     decode.add_argument("--product", help="Product slug (default: from identity)")
 

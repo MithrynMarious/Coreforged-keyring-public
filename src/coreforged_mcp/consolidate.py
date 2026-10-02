@@ -7,7 +7,7 @@ generates .secrets.json and secret_manifest.json for the KeyRing plugin.
 Security (DC-1): values are held in memory for file generation and hashed for
 conflict detection. They are NEVER printed to stdout/stderr.
 
-Adapted from the Crystalline City's agent-keyring/consolidate.py (1,488 lines,
+Adapted from a larger internal credential-scanning implementation (1,488 lines,
 50+ service classifiers, battle-tested on Windows).
 """
 
@@ -552,6 +552,90 @@ def _update_notes(slots):
     return added
 
 
+# ── Encrypted store seam ──
+#
+# This command used to read SECRETS_PATH with a bare json.load and write it
+# with a bare json.dump. On a plaintext store that is harmless, but once the
+# store is encrypted (plugins/keyring/crypto.py wraps it in a
+# {"__coreforged_encrypted__": ...} envelope) that read silently treats the
+# envelope's own fields as "existing secrets," and the write merges new secrets
+# into the envelope as plaintext siblings of "data" -- present in the file,
+# invisible to every real reader (server.py / credentials.py decrypt only
+# "data"). The fix: never touch SECRETS_PATH directly here. Go through the same
+# crypto.decrypt_store / crypto.encrypt_store seam server.py and intake.py
+# already use, so a write here produces exactly what those readers expect.
+#
+# The pattern this follows, generally:
+#   1. Route every store write through the module that understands the store's
+#      encryption, never a raw json.dump.
+#   2. Fail closed: a write that can't go through the seam is REFUSED with that
+#      exact word, never silently downgraded to plaintext.
+# The by-path-with-dotted-fallback loader below mirrors this file's own
+# _update_notes() above, applied to plugins/keyring/crypto.py.
+
+def _crypto_module():
+    """Load plugins/keyring/crypto.py -- the module server.py and intake.py use
+    to read/write SECRETS_PATH. Unlike _update_notes()'s loader, a failure here
+    must NOT degrade gracefully: _update_notes falling through to "0 sections
+    added" loses a convenience; this loader falling through to a no-op would
+    reopen the plaintext-write defect this seam exists to close.
+    """
+    try:
+        from coreforged_mcp.plugins.keyring import crypto
+        return crypto
+    except ImportError:
+        pass
+    plugin_dir = os.path.join(os.path.dirname(__file__), "plugins", "keyring")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "coreforged_mcp_keyring_crypto", os.path.join(plugin_dir, "crypto.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _read_existing_secrets(path):
+    """(secrets dict, store existed) via the decrypt seam. Refuses -- raises --
+    rather than treating undecryptable content as an empty ring: that would make
+    the merge below think the ring is bare and happily overwrite real secrets."""
+    if not os.path.exists(path):
+        return {}, False
+    with open(path, encoding="utf-8") as f:
+        raw = f.read()
+    crypto = _crypto_module()
+    try:
+        secrets = crypto.decrypt_store(raw)
+    except Exception as e:
+        raise RuntimeError(
+            f"{path} exists but could not be decrypted ({type(e).__name__}: {e}). "
+            f"Not written -- consolidating now would overwrite secrets this run "
+            f"can no longer read. Check ~/.coreforged/keyring/.master_key."
+        ) from e
+    if not isinstance(secrets, dict):
+        raise RuntimeError(f"{path} does not hold a JSON object; not written.")
+    return secrets, True
+
+
+def _write_encrypted_secrets(path, secrets):
+    """Write SECRETS_PATH through the encrypt seam, atomically.
+
+    The atomic temp-file + os.replace is ported from intake.py's _write_store
+    (same plugin family, same target file) rather than crypto.write_secrets(),
+    which writes the target path directly -- a crash mid-write there can leave a
+    truncated store; the temp+replace pattern cannot.
+    """
+    crypto = _crypto_module()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    blob = crypto.encrypt_store(secrets)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(blob)
+    crypto._restrict_file_permissions(tmp)
+    os.replace(tmp, path)
+    crypto._restrict_file_permissions(path)
+
+
 # ── CLI commands ──
 
 def cmd_scan(args):
@@ -612,24 +696,28 @@ def cmd_consolidate(args):
 
     if args.dry_run:
         print(f"DRY RUN -- would write to {KEYRING_DIR}:")
-        print(f"  .secrets.json        ({len(slots)} keys)")
+        print(f"  .secrets.json        ({len(slots)} keys, encrypted)")
         print(f"  secret_manifest.json ({len(slots)} entries)")
         print(f"  permissions.json     (template)")
         return
 
     os.makedirs(KEYRING_DIR, exist_ok=True)
 
-    existing_secrets = {}
-    if os.path.exists(SECRETS_PATH):
-        with open(SECRETS_PATH, encoding="utf-8") as f:
-            existing_secrets = json.load(f)
+    try:
+        existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
+    except RuntimeError as e:
+        print(f"\n  REFUSED -- {e}", file=sys.stderr)
+        return
 
     new_secrets = gen_secrets(slots)
     merged = {**existing_secrets, **new_secrets}
     added = len(merged) - len(existing_secrets)
 
-    with open(SECRETS_PATH, "w", encoding="utf-8") as f:
-        json.dump(merged, f, indent=2)
+    try:
+        _write_encrypted_secrets(SECRETS_PATH, merged)
+    except RuntimeError as e:
+        print(f"\n  REFUSED -- {e}", file=sys.stderr)
+        return
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         json.dump(gen_manifest(slots), f, indent=2)
@@ -644,7 +732,7 @@ def cmd_consolidate(args):
     print(f"\n{'=' * W}")
     print(f" CONSOLIDATION COMPLETE")
     print(f"{'=' * W}")
-    print(f"  KeyRing store: {KEYRING_DIR}")
+    print(f"  KeyRing store: {KEYRING_DIR} (encrypted)")
     print(f"  Total keys:    {len(merged)} ({added} new, {len(existing_secrets)} existing)")
     print(f"  Manifest:      {len(slots)} entries")
     if notes_added:

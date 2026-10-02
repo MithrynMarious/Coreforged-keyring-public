@@ -32,7 +32,101 @@ WATERMARK_PATTERN = re.compile(r"<!--\s*WATERMARK:\s*\w+\s*-->")
 ENCRYPT_OPEN = re.compile(r"<!--\s*ENCRYPTED:\s*shard-required\s*-->")
 ENCRYPT_CLOSE = re.compile(r"<!--\s*/ENCRYPTED\s*-->")
 
+# Whole-file envelope emitted by generate-download-url/index.ts's encodeJourneyFile()
+# for GUIDE.md (when it has no inline ENCRYPTED markers) and every journey/*.md file:
+# the ENTIRE source is the one ciphertext section, wrapped in a fixed preamble/postamble.
+# Matching this exactly lets decode_guide() return pure original bytes instead of the
+# generic per-line pass leaving the wrapper comments behind as residue.
+WHOLE_FILE_ENVELOPE = re.compile(
+    r"\A<!-- GUIDEBOOK-FORMAT: afm-journey v2 -->\n"
+    r"<!-- ENCRYPTED: shard-required -->\n"
+    r"<!-- Source: [^\n]* -->\n"
+    r"<!-- CIPHERTEXT:1 -->\n"
+    r"(?P<ciphertext>.*?)\n"
+    r"<!-- /CIPHERTEXT:1 -->\n"
+    r"<!-- WATERMARK:\s*\w+\s*-->\n"
+    r"<!-- /ENCRYPTED -->\s*\Z",
+    re.DOTALL,
+)
+
+# Filename patterns the buyer zip's per-buyer encoder targets (generate-download-url/
+# index.ts's isGuideFile): exact "GUIDE.md" at the tree root, or anything under journey/.
+# Used by decode_path() to decide which files in an unzipped product directory are
+# candidates for decryption, without having to hardcode a product's exact file list.
+GUIDE_FILE_NAMES = {"GUIDE.md"}
+GUIDE_FILE_PREFIX = "journey" + os.sep
+
 IDENTITY_FILE = os.path.join(os.path.expanduser("~"), ".coreforged", "identity.json")
+
+
+class ScanRefused(Exception):
+    """decode_path()'s directory walk refused to proceed.
+
+    Raised instead of silently walking an unbounded tree: a no---path `claim`
+    defaults to the current directory, and if that happens to be the buyer's
+    home directory (or a drive/filesystem root), an unrestricted recursive walk
+    can run for tens of thousands of entries and reach into installed packages
+    (EPIC-BIAB-261 S-31 H1). Callers (cli.py) catch this and tell the user to
+    pass --path at the folder they actually mean.
+    """
+
+
+# Bounds for the directory walk in _decode_dir_in_place. A legitimate unzipped
+# product folder (GUIDE.md + a shallow journey/ directory) never comes close to
+# either limit; a home directory or repo root does almost immediately.
+_MAX_SCAN_DEPTH = 3
+_MAX_SCAN_ENTRIES = 2000
+
+_SITE_PACKAGES_MARKERS = ("site-packages", "dist-packages")
+
+
+def _is_unsafe_scan_root(path: str) -> bool:
+    """Is `path` too broad to walk recursively looking for guide files?
+
+    Catches the home directory itself and filesystem/drive roots -- the "ran
+    claim from ~ and it tried to walk the whole disk" failure mode. A
+    legitimate unzipped product folder is never one of these.
+    """
+    norm = os.path.normpath(os.path.abspath(path))
+    home = os.path.normpath(os.path.expanduser("~"))
+    if norm == home:
+        return True
+    drive, tail = os.path.splitdrive(norm)
+    if tail in (os.sep, "", "\\", "/"):
+        return True  # drive root (C:\) or POSIX root (/)
+    return False
+
+
+def _under_site_packages(path: str) -> bool:
+    """Does `path` pass through a site-packages/dist-packages directory?
+
+    Guards against the walk reaching an installed package's own bundled guide
+    templates and "decrypting" (or rewriting) them in place -- they belong to
+    the install, not to the buyer's unzipped product folder.
+    """
+    parts = {p.lower() for p in os.path.normpath(path).split(os.sep)}
+    return any(marker in parts for marker in _SITE_PACKAGES_MARKERS)
+
+
+def _is_guide_candidate(rel_path: str) -> bool:
+    """Does this path (relative to the scan root) match the known guide shape?
+
+    Mirrors generate-download-url/index.ts's isGuideFile on the encoder side:
+    exactly GUIDE_FILE_NAMES at the root, or any .md under GUIDE_FILE_PREFIX
+    (journey/), or a raw guidebook extension. Restricting the walk to these
+    candidates is what keeps a no---path `claim` from treating every .md file
+    under the scan root as fair game.
+    """
+    norm = rel_path.replace("\\", "/")
+    base = os.path.basename(norm)
+    if norm in GUIDE_FILE_NAMES:
+        return True
+    prefix = GUIDE_FILE_PREFIX.replace("\\", "/")
+    if norm.startswith(prefix) and base.endswith(".md"):
+        return True
+    if base.endswith((".guidebook", ".gbk", ".seidrbook")):
+        return True
+    return False
 
 
 def derive_key(shard: str, product_slug: str) -> bytes:
@@ -86,6 +180,33 @@ def _load_shard_from_keyring() -> tuple[str, str] | None:
     return None
 
 
+def _parse_identity_data(data: dict) -> tuple[str, str] | None:
+    """Extract (shard, product) from identity.json's content.
+
+    Understands both the legacy flat format ({"shard": ..., "product": ...})
+    and the migrated multi-product layout identity.py writes today
+    ({"products": {slug: {"shard": ...}, ...}}) — picking the first registered
+    product, matching identity.load_identity()'s own backward-compat choice.
+    Without this, a buyer whose keyring write didn't happen (crypto import
+    unavailable, or refused per S-31 H2) has ONLY the multi-product file, and
+    decode/auto-decode couldn't find their identity even though claim()
+    reported success (EPIC-BIAB-261 S-31 M1).
+    """
+    products = data.get("products")
+    if isinstance(products, dict) and products:
+        slug = next(iter(products))
+        shard = products[slug].get("shard", "")
+        if shard:
+            return shard, slug
+        return None
+
+    shard = data.get("shard", "")
+    product = data.get("product", "")
+    if shard and product:
+        return shard, product
+    return None
+
+
 def load_auto_identity() -> tuple[str, str] | None:
     """Load shard and product. Tries keyring first, falls back to identity.json."""
     kr = _load_shard_from_keyring()
@@ -97,17 +218,35 @@ def load_auto_identity() -> tuple[str, str] | None:
     try:
         with open(IDENTITY_FILE, encoding="utf-8") as f:
             data = json.load(f)
-        shard = data.get("shard", "")
-        product = data.get("product", "")
-        if shard and product:
-            return shard, product
     except (json.JSONDecodeError, OSError):
-        pass
-    return None
+        return None
+    return _parse_identity_data(data)
 
 
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
-    """Decrypt all Layer 3 sections in a .guidebook string."""
+    """Decrypt all Layer 3 sections in a .guidebook string.
+
+    Tries the whole-file envelope first (GUIDE.md/journey/*.md as the per-buyer
+    zip ships them — the entire file is one CIPHERTEXT block). On a match this
+    returns the pure original bytes with none of the wrapper comments left in.
+    Anything else falls through to the generic per-line pass below, which
+    handles inline/partial ENCRYPTED sections mixed with plaintext.
+    """
+    whole_file = WHOLE_FILE_ENVELOPE.match(source)
+    if whole_file:
+        key = derive_key(shard, product_slug)
+        ciphertext_b64 = whole_file.group("ciphertext").strip()
+        try:
+            cleartext = fernet_decrypt(ciphertext_b64.encode("ascii"), key)
+            return cleartext.decode("utf-8")
+        except (ValueError, Exception) as e:
+            print(
+                f"WARNING: whole-file decryption failed — {e}. "
+                f"Check that the shard and product slug are correct.",
+                file=sys.stderr,
+            )
+            return f"[DECRYPTION FAILED — whole-file: {e}]"
+
     key = derive_key(shard, product_slug)
 
     lines = source.split("\n")
@@ -150,6 +289,18 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             cipher_buf.append(line)
         else:
             output.append(line)
+
+    if in_ciphertext:
+        # A CIPHERTEXT section was opened but never closed -- a truncated
+        # download or a corrupted file. Report failure instead of silently
+        # dropping the unterminated section's content: without this, `output`
+        # ends here and the buffered lines simply vanish, producing a shorter
+        # "successfully decoded" file (EPIC-BIAB-261 S-31 H1 probe i).
+        failed_count += 1
+        output.append(
+            f"[DECRYPTION FAILED — section {current_section}: unclosed "
+            f"CIPHERTEXT marker (truncated or corrupted file)]"
+        )
 
     if failed_count > 0:
         print(
@@ -286,6 +437,205 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
             results.append({"file": fname, "status": "error", "error": str(e)})
 
     return results
+
+
+def _looks_encrypted(text: str) -> bool:
+    """Content-based check: does this file have a shard-encrypted section at all?
+
+    Checked by content, not filename, so this works for any product's guide
+    layout (not just GUIDE.md + journey/) and never touches a file that's
+    already plaintext (LEXICON.md, AGENTS.md, success.html, ...).
+    """
+    return "ENCRYPTED: shard-required" in text or "CIPHERTEXT:" in text
+
+
+def _atomic_write_text(path: str, text: str) -> None:
+    """Write `text` to `path` via temp-file-then-replace.
+
+    A crash or interruption mid-write can truncate a direct open(path, "w");
+    writing to a sibling temp file and os.replace()-ing it over the original
+    makes the swap atomic on both POSIX and Windows (EPIC-BIAB-261 S-31 H1).
+    """
+    import tempfile
+
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".guide-decode-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
+    """Decrypt one file at `path` and overwrite it with the cleartext.
+
+    Returns a result dict shaped like auto_decode_guides()'s entries. Never
+    writes anything when decryption fails closed — the encrypted file is left
+    untouched so a wrong shard can't destroy the only copy of the ciphertext.
+    Also never writes when nothing actually changed: `_looks_encrypted` is a
+    cheap substring pre-filter and can false-positive on a cleartext file that
+    merely mentions the marker text (e.g. documentation); rewriting a file
+    whose content didn't change still risks line-ending churn on the
+    write-mode round trip, so a no-op decode is reported `not_encrypted`
+    instead of `decoded` (EPIC-BIAB-261 S-31 H1 probe ii).
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return {"file": path, "status": "error", "error": str(e)}
+
+    if not _looks_encrypted(source):
+        return {"file": path, "status": "not_encrypted"}
+
+    decoded = decode_guide(source, shard, product_slug)
+    if "[DECRYPTION FAILED" in decoded:
+        return {
+            "file": path,
+            "status": "wrong_shard",
+            "hint": "Encrypted for a different identity shard or product. "
+                    "Re-download from coreforged.com/download with your current shard.",
+        }
+
+    if decoded == source:
+        # _looks_encrypted matched on marker text, but nothing was actually
+        # opened/decrypted (no real CIPHERTEXT section) -- not this file's job.
+        return {"file": path, "status": "not_encrypted"}
+
+    _atomic_write_text(path, decoded)
+    return {"file": path, "status": "decoded", "output": path}
+
+
+def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[dict]:
+    """Walk root_dir for known guide files and decrypt each in place.
+
+    Bounded to _MAX_SCAN_DEPTH directories deep and _MAX_SCAN_ENTRIES total
+    filesystem entries visited, restricted to the known guide filename shape
+    (GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
+    _is_guide_candidate), and skips any site-packages/dist-packages subtree.
+    Raises ScanRefused outright for a root that looks like a home directory or
+    a filesystem/drive root, and again mid-walk if the entry cap is exceeded —
+    this never silently walks the whole disk (EPIC-BIAB-261 S-31 H1 probe iii).
+    """
+    if _is_unsafe_scan_root(root_dir):
+        raise ScanRefused(
+            f"'{root_dir}' looks like a home or root directory — refusing to scan "
+            f"it recursively. Run from inside the unzipped product folder instead, "
+            f"or pass --path pointing at it directly."
+        )
+
+    results = []
+    entries_visited = 0
+    root_abs = os.path.abspath(root_dir)
+
+    for dirpath, dirnames, filenames in os.walk(root_abs):
+        if _under_site_packages(dirpath):
+            dirnames[:] = []
+            continue
+
+        rel_dir = os.path.relpath(dirpath, root_abs)
+        depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+        if depth >= _MAX_SCAN_DEPTH:
+            dirnames[:] = []  # still scan this level, just don't descend further
+
+        entries_visited += len(dirnames) + len(filenames)
+        if entries_visited > _MAX_SCAN_ENTRIES:
+            raise ScanRefused(
+                f"'{root_dir}' has more than {_MAX_SCAN_ENTRIES} entries under it — "
+                f"refusing to keep scanning. Pass --path pointing at the unzipped "
+                f"product folder instead of a larger directory."
+            )
+
+        for fname in sorted(filenames):
+            rel_path = fname if rel_dir == "." else os.path.join(rel_dir, fname)
+            if not _is_guide_candidate(rel_path):
+                continue
+            full_path = os.path.join(dirpath, fname)
+            result = _decode_file_in_place(full_path, shard, product_slug)
+            if result["status"] == "not_encrypted":
+                continue  # plain content files (LEXICON.md, AGENTS.md, ...) — not a finding
+            result["file"] = rel_path
+            if result.get("output"):
+                result["output"] = rel_path
+            results.append(result)
+    return results
+
+
+def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[dict]:
+    """Decrypt matching guide entries inside a zip, rewriting the archive in place.
+
+    Restricted to the same known guide-file shape as _decode_dir_in_place (see
+    _is_guide_candidate) — a zip can hold other .md files that aren't this
+    product's guides. zipfile has no true in-place edit, so the archive is
+    rebuilt into a sibling temp file and swapped over the original with
+    os.replace() once it's whole; if nothing inside actually needed decrypting,
+    the temp file is discarded and the original zip is left untouched.
+    """
+    import zipfile
+    import tempfile
+
+    results = []
+    any_changed = False
+    fd, tmp_path = tempfile.mkstemp(suffix=".zip", dir=os.path.dirname(os.path.abspath(zip_path)))
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as src, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if _is_guide_candidate(item.filename):
+                    try:
+                        text = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        text = None
+                    if text is not None and _looks_encrypted(text):
+                        decoded = decode_guide(text, shard, product_slug)
+                        if "[DECRYPTION FAILED" in decoded:
+                            results.append({
+                                "file": item.filename,
+                                "status": "wrong_shard",
+                                "hint": "Encrypted for a different identity shard or product.",
+                            })
+                        elif decoded != text:
+                            data = decoded.encode("utf-8")
+                            any_changed = True
+                            results.append({"file": item.filename, "status": "decoded", "output": item.filename})
+                dst.writestr(item, data)
+        if any_changed:
+            os.replace(tmp_path, zip_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return results
+
+
+def decode_path(path: str, shard: str, product_slug: str) -> list[dict]:
+    """Find and decrypt a product's encrypted guide files in place.
+
+    `path` may be:
+      - a directory (e.g. where the buyer unzipped the product download) —
+        every .md file under it with a shard-encrypted section is decrypted
+        in place, recursively (covers GUIDE.md + journey/*.md without
+        hardcoding either name);
+      - a .zip file (e.g. the downloaded product zip, not yet extracted) —
+        matching entries are decrypted and the archive is rewritten in place;
+      - a single file — decrypted in place if it has an encrypted section.
+
+    Returns a list of result dicts ({file, status, [output|error|hint]}),
+    shaped like auto_decode_guides()'s entries. A path with nothing to decrypt
+    (already plaintext, or not a guide at all) returns an empty list — this is
+    meant to be safe to call speculatively (e.g. claim scanning the cwd).
+    """
+    if not os.path.exists(path):
+        return []
+    if os.path.isdir(path):
+        return _decode_dir_in_place(path, shard, product_slug)
+    if path.endswith(".zip"):
+        return _decode_zip_in_place(path, shard, product_slug)
+    result = _decode_file_in_place(path, shard, product_slug)
+    return [] if result["status"] == "not_encrypted" else [result]
 
 
 def main():

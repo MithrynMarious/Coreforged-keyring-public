@@ -3,6 +3,40 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.1.1] — 2026-10-02
+
+The first published version with both the 1.1.0 security fixes and a working
+`claim`. **Upgrade is recommended for all installs**: on 1.1.0, `claim` targets
+a retired endpoint and fails for every buyer.
+
+### Fixed
+
+- **`claim` reaches the live verification service again.** 1.1.0 shipped a
+  retired endpoint; identity verification now targets the current host, with
+  multi-product identity support (one claim per product, all listed by `status`).
+- **`claim`/`decode` can no longer damage files.** The guide scan is restricted
+  to known guide filenames at bounded depth, refuses home/root directories and
+  oversized walks without an explicit `--path`, skips installed packages, writes
+  atomically, and never rewrites a file whose envelope doesn't parse complete and
+  decrypt valid.
+- **A corrupt secret store is refused, never replaced.** An unreadable or
+  undecryptable store now raises a clear error everywhere (claim, consolidate,
+  the keyring tools); nothing is written, and a new master key is never created
+  over an existing store.
+- **`consolidate` on an encrypted store stays encrypted.** New secrets are
+  encrypted through the same seam the keyring reads; the previous behavior could
+  write additions in plaintext beside the encrypted data where no reader found them.
+- **Buyer docs match the product.** A plain-language INSTALL, a `claim` that
+  decrypts the purchased guide in place, and corrected command names throughout.
+
+### Changed
+
+- **The wheel keeps its 1.1.0 surface.** The digital-analytics plugin's extended
+  modules ship only in the purchased download; the public package carries the
+  same nine tools as 1.1.0. DAM plugin status reports when the extended tools are
+  available. `dashboard` extra added (`pip install coreforged-mcp[dashboard]`).
+- The source distribution no longer includes the test suite.
+
 ## [1.1.0] — 2026-09-27
 
 Security release for the KeyRing plugin (KEYRING-220 S-64 + S-65). It closes the
