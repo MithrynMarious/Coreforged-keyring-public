@@ -3,6 +3,49 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.1.3] — 2026-10-03
+
+Field-test wave two: the live-site ingest findings, the dashboard-registry
+polish, and the discovery gaps the fixes surfaced.
+
+### Added
+
+- **`coreforged-mcp keyring add <name> --from-file <path>`** brings credential
+  intake in as a first-class CLI subcommand: pipx installs no longer need the
+  `python -m coreforged_mcp.plugins.keyring.intake` spelling (which still
+  works, and the guides now show both).
+- **DuckDB ships in the core install.** The DuckDB + HTML dashboard is the
+  default path, so `duckdb` moved from the `[dashboard]` extra into core
+  dependencies. The extra stays as an empty alias so existing install commands
+  keep resolving.
+
+### Fixed
+
+- **A later discovery call can no longer erase recorded answers.** Every
+  `dam_journey_discover` field is optional on every call; a blank value leaves
+  the stored answer alone, so adding one answer later
+  (`dam_journey_discover(dashboard_path="b")`) works without retyping the rest.
+- **`gcp_available` and `site_platform` are real tool parameters now.** A
+  WordPress buyer's platform answer opens the WordPress implementation step,
+  and "no Google Cloud" sticks once given instead of being reset by the next
+  call.
+- **Unanswered discovery questions stay inert.** Steps gated on a question the
+  buyer hasn't answered yet are excluded from progress counts, not counted
+  against them.
+- **Ingest reads JSON exports through files, with per-table status.** Each
+  table reports loaded/empty/failed on real exports instead of failing
+  silently.
+- **Adopted dashboards refuse a default rebuild.** A dashboard registered from
+  a site's own pipeline is never silently replaced; rebuilding it takes an
+  explicit `overwrite_external=True`.
+- **The dashboard registry records `adopted_at` separately from `built_at`**,
+  so an adopted dashboard no longer claims a build time it didn't have.
+- **`claim` skips quietly.** Directory scans collect non-matching files into
+  one summary line; the explicit `decode <path>` command stays loud.
+- **The install guide leads with pipx** on externally-managed Pythons,
+  including `pipx ensurepath`, and the dashboard menu leads with DuckDB + HTML
+  as the recommended default (Looker Studio offered, both supported).
+
 ## [1.1.2] — 2026-10-02
 
 Field-test release: every finding from the first second-machine product test

@@ -216,6 +216,19 @@ def cmd_claim(args):
     if deployed:
         print(f"\nFound {deployed} guidebook(s) ready for decoding.")
     decoded = auto_decode_guides(identity["shard"], identity["product"])
+    # Both decode_path() below and auto_decode_guides() here are SCANS -- they
+    # walk a directory looking for anything that matches, rather than
+    # targeting one file the buyer named. A scan routinely turns up old,
+    # unrelated guidebooks (a prior download still in the guides folder, a
+    # stray file from another product) that fail to decrypt for the most
+    # ordinary reason: they were never meant for this shard. Printing that as
+    # a loud per-file error block between "Claimed!" and "Decrypted N
+    # file(s)" reads as this claim going wrong, when it didn't (walkie 108
+    # F-48). Collect skips from both scans into one quiet summary line at the
+    # end instead. `coreforged-mcp decode <path>` -- an explicit target the
+    # buyer pointed at on purpose -- keeps its loud per-file error in
+    # cmd_decode(); only the implicit scans here go quiet.
+    skipped_files = []
     if decoded:
         ok = [r for r in decoded if r["status"] == "decoded"]
         skip = [r for r in decoded if r["status"] != "decoded"]
@@ -223,12 +236,7 @@ def cmd_claim(args):
             print(f"\nDecoded {len(ok)} guide(s):")
             for r in ok:
                 print(f"  {r['file']} -> {r['output']}")
-        if skip:
-            for r in skip:
-                hint = r.get("hint", "")
-                print(f"  Skipped {r['file']}: {r['status']}")
-                if hint:
-                    print(f"    {hint}")
+        skipped_files.extend(r["file"] for r in skip)
 
     # Some products (e.g. Digital Analytics Manager) ship GUIDE.md/journey/*.md
     # whole-file-encrypted directly in the product zip, not as ~/.coreforged/guides/*.gbk
@@ -249,12 +257,13 @@ def cmd_claim(args):
             print(f"\nDecrypted {len(ok)} file(s) in {tree_path}:")
             for r in ok:
                 print(f"  {r['file']}")
-        if skip:
-            for r in skip:
-                hint = r.get("hint", "")
-                print(f"  Skipped {r['file']}: {r['status']}")
-                if hint:
-                    print(f"    {hint}")
+        skipped_files.extend(r["file"] for r in skip)
+
+    if skipped_files:
+        print(
+            f"\nSkipped {len(skipped_files)} file(s) that didn't match this "
+            f"shard/product: {', '.join(skipped_files)}"
+        )
 
 
 def cmd_unclaim(args):
@@ -304,6 +313,47 @@ def cmd_list_domains(args):
             print(f"  {d}")
     else:
         print("\nNo user-added domains.")
+
+
+def cmd_keyring(args):
+    """Dispatch `coreforged-mcp keyring <command>` -- currently just `add`."""
+    if args.keyring_command == "add":
+        _cmd_keyring_add(args)
+
+
+def _cmd_keyring_add(args):
+    """Add (or --replace) a secret to the KeyRing and grant it to a caller.
+
+    Delegates to plugins/keyring/intake.py's cmd_add -- the exact function
+    `python -m coreforged_mcp.plugins.keyring.intake add` dispatches to -- so
+    the crypto, storage and never-echo-value behavior are identical, not
+    reimplemented. This entrypoint exists because a pipx-installed gateway has
+    no system `coreforged_mcp` on PYTHONPATH: `python -m coreforged_mcp...`
+    raises ModuleNotFoundError there, while `coreforged-mcp` (this script)
+    always runs inside whatever environment it was installed into and can
+    reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches intake.py
+    the same way cmd_allow_domain/cmd_remove_domain/cmd_list_domains already
+    reach plugins/keyring (sys.path insert + bare import), not a dotted
+    import -- that is the proven-working route into this plugin from cli.py.
+    """
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    import intake
+
+    ns = argparse.Namespace(
+        name=args.name,
+        from_file=args.from_file,
+        grant=args.grant,
+        service=args.service,
+        description=args.description,
+        replace=args.replace,
+    )
+    try:
+        rc = intake.cmd_add(ns)
+    except intake.IntakeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    if rc:
+        sys.exit(rc)
 
 
 def cmd_setup(args):
@@ -591,6 +641,18 @@ def main():
     rotate = sub.add_parser("rotate-key", help="Rotate the master encryption key")
     rotate.add_argument("--dry-run", action="store_true", help="Show what would happen without rotating")
 
+    keyring = sub.add_parser("keyring", help="Manage KeyRing secrets")
+    keyring_sub = keyring.add_subparsers(dest="keyring_command", required=True)
+    keyring_add = keyring_sub.add_parser(
+        "add", help="Add (or --replace) a secret to the KeyRing and grant it to a caller"
+    )
+    keyring_add.add_argument("name", help="the secret's name, e.g. cf-ga4-credentials")
+    keyring_add.add_argument("--from-file", required=True, help="file holding the value (UTF-8 text)")
+    keyring_add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
+    keyring_add.add_argument("--service", help="service recorded in the manifest (default: inferred, else 'unknown')")
+    keyring_add.add_argument("--description", help="description recorded in the manifest")
+    keyring_add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
+
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
     scan.add_argument("--verbose", action="store_true", help="Show files as they are scanned")
@@ -625,6 +687,7 @@ def main():
         "allow-domain": cmd_allow_domain,
         "remove-domain": cmd_remove_domain,
         "list-domains": cmd_list_domains,
+        "keyring": cmd_keyring,
         "scan": _cmd_scan,
         "consolidate": _cmd_consolidate,
         "health": cmd_health,
