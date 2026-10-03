@@ -16,6 +16,7 @@ Key derivation matches guidebook_encode.py: HKDF-SHA256(shard + ":" + product_sl
 
 import argparse
 import base64
+import glob
 import hashlib
 import hmac
 import json
@@ -636,6 +637,48 @@ def decode_path(path: str, shard: str, product_slug: str) -> list[dict]:
         return _decode_zip_in_place(path, shard, product_slug)
     result = _decode_file_in_place(path, shard, product_slug)
     return [] if result["status"] == "not_encrypted" else [result]
+
+
+def peek_plugin_name(path: str) -> str | None:
+    """Best-effort hint: the shipped plugin's internal name (plugin.json's
+    "name" field), read from a plugin.json one level inside `path` (a
+    directory or .zip) -- e.g. "digital-analytics" from plugin/plugin.json.
+
+    This is the plugin's internal slug, NOT necessarily the Polar/license
+    product slug used for key derivation (those can differ -- e.g. the
+    license slug "digital-analytics-manager" vs. the plugin.json name
+    "digital-analytics"), so it is surfaced only as a hint in wrong-product
+    messages (EPIC-BIAB-261 S-35 F-36), never used to pick a slug to retry
+    decryption with.
+
+    Checks only the shallow, known shape (top level and one directory down)
+    -- not a recursive walk, so this can't reopen S-31 H1's unbounded-scan
+    risk for what is ultimately a cosmetic hint.
+    """
+    try:
+        if os.path.isdir(path):
+            candidates = [os.path.join(path, "plugin.json")]
+            candidates.extend(glob.glob(os.path.join(path, "*", "plugin.json")))
+            for candidate in candidates:
+                if os.path.isfile(candidate):
+                    with open(candidate, encoding="utf-8") as f:
+                        name = json.load(f).get("name")
+                    if name:
+                        return name
+        elif path.endswith(".zip") and os.path.isfile(path):
+            import zipfile
+            with zipfile.ZipFile(path) as zf:
+                shallow = sorted(
+                    n for n in zf.namelist()
+                    if n.endswith("plugin.json") and n.count("/") <= 1
+                )
+                if shallow:
+                    name = json.loads(zf.read(shallow[0])).get("name")
+                    if name:
+                        return name
+    except Exception:
+        pass
+    return None
 
 
 def main():

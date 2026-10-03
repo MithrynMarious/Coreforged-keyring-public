@@ -3,8 +3,8 @@
 
 The door for a machine's own key, such as a second machine's service-account key:
 
-    python -m coreforged_mcp.plugins.keyring.intake add forgemind-sparta-sa-key \\
-        --from-file /path/to/key.json --grant sparta
+    python -m coreforged_mcp.plugins.keyring.intake add example-service-sa-key \\
+        --from-file /path/to/key.json --grant teammate
 
 The value is read from the file and encrypted into the store the keyring server reads
 (KEYRING_SECRET_STORE when set, else ~/.coreforged/keyring). It is never printed, logged
@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                     "The value is never printed.")
     sub = parser.add_subparsers(dest="command", required=True)
     add = sub.add_parser("add", help="add (or --replace) a secret and grant it")
-    add.add_argument("name", help="the secret's name, e.g. forgemind-sparta-sa-key")
+    add.add_argument("name", help="the secret's name, e.g. example-service-sa-key")
     add.add_argument("--from-file", required=True, help="file holding the value (UTF-8 text)")
     add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
     add.add_argument("--service", help="service recorded in the manifest (default: the CLI "

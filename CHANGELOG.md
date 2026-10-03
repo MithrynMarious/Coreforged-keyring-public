@@ -3,6 +3,26 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.1.2] — 2026-10-02
+
+Field-test release: every finding from the first second-machine product test
+(F-28 to F-46) that lives in the gateway, fixed the same day.
+
+### Fixed
+
+- **`init --loadout <name>`** writes the loadout environment block into the
+  generated entry, replacing the hand-edited JSON step.
+- **`install-plugin` installs bundled skills** to `~/.claude/skills/<name>/`
+  (opt out with `--no-skills`) and prints what landed.
+- **`decode` tells wrong-product from wrong-shard.** When the stored identity
+  belongs to another product, it says so and names the candidates instead of
+  blaming the shard.
+- **A corrupt store surfaces cleanly through every keyring tool**:
+  `keyring_authenticated_request` now answers with a clear error instead of a
+  stack trace, matching `keyring_run_cli`.
+- Internal example names in the keyring's help text and docstrings, and in the
+  dashboard template, replaced with neutral ones.
+
 ## [1.1.1] — 2026-10-02
 
 The first published version with both the 1.1.0 security fixes and a working

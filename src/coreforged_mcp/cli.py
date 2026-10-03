@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 
@@ -48,15 +49,21 @@ def cmd_init(args):
         print("CoreforgedMCP already configured in .mcp.json")
         return
 
-    servers["coreforged"] = {
+    entry = {
         "command": "coreforged-mcp",
         "args": ["run"],
     }
+    loadout = getattr(args, "loadout", None)
+    if loadout:
+        entry["env"] = {"COREFORGED_LOADOUT": loadout}
+    servers["coreforged"] = entry
 
     with open(mcp_json_path, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
 
     print(f"Added CoreforgedMCP to {mcp_json_path}")
+    if loadout:
+        print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
     print("Restart Claude Code to load the gateway.")
 
 
@@ -139,8 +146,49 @@ def cmd_install_plugin(args):
             with open(manifest_out, "w", encoding="utf-8") as f:
                 json.dump(manifest_data, f, indent=2)
 
+        skills_installed = []
+        if not getattr(args, "no_skills", False):
+            skill_members = sorted(
+                n for n in names if re.match(r"^skills/[^/]+\.md$", n)
+            )
+            for member in skill_members:
+                skill_text = zf.read(member).decode("utf-8")
+                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
+                    os.path.basename(member)
+                )[0]
+                skill_dir = os.path.join(
+                    os.path.expanduser("~"), ".claude", "skills", skill_name
+                )
+                os.makedirs(skill_dir, exist_ok=True)
+                with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
+                    out.write(skill_text)
+                skills_installed.append(skill_name)
+
     print(f"Installed plugin '{plugin_name}' to {dest}")
+    if skills_installed:
+        print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
     print("Restart Claude Code to load the new plugin.")
+
+
+def _skill_name_from_frontmatter(text: str) -> str | None:
+    """Pull the `name:` field out of a skill file's YAML frontmatter.
+
+    Minimal on purpose -- these are hand-authored, single-line frontmatter
+    fields (see plugins/digital-analytics/skills/*.md), not general YAML.
+    Returns None if there's no frontmatter block or no `name:` line, so the
+    caller can fall back to the filename.
+    """
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    block = text[3:end]
+    for line in block.splitlines():
+        m = re.match(r"^\s*name:\s*(.+?)\s*$", line)
+        if m:
+            return m.group(1).strip("\"'")
+    return None
 
 
 def cmd_claim(args):
@@ -321,9 +369,10 @@ def cmd_rotate_key(args):
 
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
-    from coreforged_mcp.guidebook_decode import decode_guide, decode_path, load_auto_identity, ScanRefused
+    from coreforged_mcp.guidebook_decode import decode_guide, decode_path, load_auto_identity, peek_plugin_name, ScanRefused
     import sys as _sys
 
+    product_explicit = bool(args.product)
     if args.shard and args.product:
         shard, product_slug = args.shard, args.product
     else:
@@ -348,6 +397,33 @@ def cmd_decode(args):
         except ScanRefused as e:
             print(f"Error: {e}", file=sys.stderr)
             _sys.exit(1)
+
+        # A returning buyer who passes --shard but not --product silently inherits
+        # whatever product the stored identity defaults to -- which, with more than
+        # one product claimed on this machine, is often the WRONG one. The failure
+        # looks identical to a genuinely wrong shard (every file reports
+        # wrong_shard), so a defaulted product blames the shard instead of itself
+        # (EPIC-BIAB-261 S-35 F-36). Only fires when the product was defaulted, not
+        # when the caller explicitly named it -- an explicit --product that's still
+        # wrong is a plain wrong_shard/wrong_product call for the caller to re-check.
+        if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
+            print(
+                f"\nThis machine's stored identity is for '{product_slug}'; "
+                f"pass --product <slug> or run claim for the product you're decoding.",
+                file=sys.stderr,
+            )
+            hint = peek_plugin_name(args.guidebook)
+            if hint and hint != product_slug:
+                print(
+                    f"  The folder's plugin.json names it '{hint}' -- that's probably not '{product_slug}'.",
+                    file=sys.stderr,
+                )
+            from coreforged_mcp.identity import load_all_identities
+            others = sorted(s for s in load_all_identities() if s != product_slug)
+            if others:
+                print(f"  Other registered products on this machine: {', '.join(others)}", file=sys.stderr)
+            _sys.exit(1)
+
         if not results:
             print(f"No encrypted guide files found under {args.guidebook}")
             return
@@ -472,7 +548,8 @@ def main():
 
     sub.add_parser("run", help="Start the gateway server")
     sub.add_parser("status", help="Show discovered plugins and loadouts")
-    sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
+    init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
+    init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
 
     setup_parser = sub.add_parser("setup", help="Guided first-time setup wizard")
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
@@ -481,6 +558,10 @@ def main():
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
     install.add_argument("--key", help="License key for paid plugins")
+    install.add_argument(
+        "--no-skills", action="store_true",
+        help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
+    )
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
     claim_parser.add_argument("shard", help="Identity shard (64-char hex from your activation page)")

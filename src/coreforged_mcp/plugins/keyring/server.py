@@ -459,7 +459,11 @@ def keyring_authenticated_request(
         _log_denial(caller, secret_name, service, "bad_endpoint")
         return {"error": "endpoint contains whitespace or control characters."}
 
-    secret = _get_secret(secret_name)
+    try:
+        secret = _get_secret(secret_name)
+    except Exception as e:
+        _log_denial(caller, secret_name, service, "store_unreadable")
+        return {"error": f"The KeyRing store could not be read ({type(e).__name__})."}
     if secret is None:
         _log_denial(caller, secret_name, service, "secret_not_found")
         return {"error": f"Secret '{secret_name}' not found in store."}
@@ -607,7 +611,7 @@ def keyring_run_cli(
 
     Args:
         service: CLI adapter name (keyring_list_available lists the ones you can use).
-        command: The command as a list, e.g. ["python", "tools/forgemind-mcp/sync.py", "status"].
+        command: The command as a list, e.g. ["python", "scripts/sync.py", "status"].
         working_dir: Directory the command runs in; a relative script resolves against it.
         timeout: Seconds before the command and everything it started are killed (1-3600).
         purpose: Why this command is being run (logged).

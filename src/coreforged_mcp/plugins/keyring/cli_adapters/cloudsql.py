@@ -1,13 +1,13 @@
-"""ForgeMind Cloud SQL adapter (CROSSWORD-244 S-12, machine-aware S-17, pinned S-65 r4).
+"""Cloud SQL adapter (CROSSWORD-244 S-12, machine-aware S-17, pinned S-65 r4).
 
 Ported from the City keyring's cli_adapters/cloudsql.py. It injects a machine's
-service-account key as FORGEMIND_CLOUDSQL_SA_JSON for the ForgeMind scripts, which build
+service-account key as FORGEMIND_CLOUDSQL_SA_JSON for its pinned scripts, which build
 IAM credentials from it without the key touching the conversation.
 
 - The key is per machine, named from FORGEMIND_MACHINE in the keyring's launch environment:
-  sparta -> forgemind-sparta-sa-key; unset -> forgemind-claudecode-sa-key (the City's main
-  station).
-- The interpreter runs only the pinned ForgeMind scripts. Their paths are relative to the
+  teammate -> forgemind-teammate-sa-key; unset -> forgemind-claudecode-sa-key (the fallback
+  machine name).
+- The interpreter runs only these pinned scripts. Their paths are relative to the
   checkout the operator names in KEYRING_FORGEMIND_ROOT; until that is set, every cloudsql
   command is refused.
 """
@@ -30,8 +30,8 @@ def secret_name() -> str:
 def config() -> dict:
     return {
         "service": SERVICE,
-        "description": "ForgeMind Cloud SQL: runs the pinned ForgeMind scripts with this "
-                       "machine's service-account key (FORGEMIND_CLOUDSQL_SA_JSON)",
+        "description": "Cloud SQL: runs this machine's pinned scripts with its "
+                       "service-account key (FORGEMIND_CLOUDSQL_SA_JSON)",
         "secret_name": secret_name(),
         "env_mapping": {
             "FORGEMIND_CLOUDSQL_SA_JSON": "{secret}",
