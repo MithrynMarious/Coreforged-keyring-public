@@ -6,6 +6,13 @@ import os
 import re
 import sys
 
+# The bundled loadouts, read directly by init: importing gateway.py docks every plugin.
+_BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
+# A loadout's caller becomes COREFORGED_CALLER, so it must be a name a grant can go to
+# (the keyring's intake refuses the same ones).
+_CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
+_NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
+
 
 def cmd_run(args):
     """Start the gateway server."""
@@ -54,8 +61,12 @@ def cmd_init(args):
         "args": ["run"],
     }
     loadout = getattr(args, "loadout", None)
+    caller = None
     if loadout:
         entry["env"] = {"COREFORGED_LOADOUT": loadout}
+        caller = _loadout_caller(loadout)
+        if caller:
+            entry["env"]["COREFORGED_CALLER"] = caller
     servers["coreforged"] = entry
 
     with open(mcp_json_path, "w", encoding="utf-8") as f:
@@ -64,7 +75,41 @@ def cmd_init(args):
     print(f"Added CoreforgedMCP to {mcp_json_path}")
     if loadout:
         print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
+    if caller:
+        print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
     print("Restart Claude Code to load the gateway.")
+
+
+def _loadout_caller(loadout: str) -> str | None:
+    """The `caller` the named loadout declares, or None.
+
+    Reads loadouts.json the way the gateway merges it (the bundled file, then
+    ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
+    without importing gateway.py, which docks every plugin on import. A caller that is not
+    a name a grant can go to is reported and skipped, never written.
+    """
+    profiles = {}
+    for path in (_BUNDLED_LOADOUTS, os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")):
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        found = data.get("loadouts") if isinstance(data, dict) else None
+        if isinstance(found, dict):
+            profiles.update(found)
+    profile = profiles.get(loadout)
+    caller = profile.get("caller") if isinstance(profile, dict) else None
+    if caller is None:
+        return None
+    if (not isinstance(caller, str) or not _CALLER_NAME.match(caller)
+            or caller.lower() in _NOT_A_CALLER):
+        print(f"Warning: the '{loadout}' loadout's caller is not a caller name; "
+              "COREFORGED_CALLER was not set.", file=sys.stderr)
+        return None
+    return caller
 
 
 def cmd_install_plugin(args):
@@ -316,9 +361,40 @@ def cmd_list_domains(args):
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>` -- currently just `add`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add` and `oauth`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
+    elif args.keyring_command == "oauth":
+        _cmd_keyring_oauth(args)
+
+
+def _run_intake(func_name: str, ns: argparse.Namespace):
+    """Run one of intake.py's commands and exit non-zero on its refusal."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    import intake
+
+    try:
+        rc = getattr(intake, func_name)(ns)
+    except intake.IntakeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    if rc:
+        sys.exit(rc)
+
+
+def _cmd_keyring_oauth(args):
+    """Run an OAuth consent in the browser and put the refresh token on the KeyRing (S-71).
+
+    Delegates to plugins/keyring/intake.py's cmd_oauth, as `keyring add` delegates to
+    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake oauth` behaves the same.
+    """
+    _run_intake("cmd_oauth", argparse.Namespace(
+        provider=args.provider,
+        grant=args.grant,
+        testing=args.testing,
+        timeout=args.timeout,
+        no_browser=args.no_browser,
+    ))
 
 
 def _cmd_keyring_add(args):
@@ -336,24 +412,15 @@ def _cmd_keyring_add(args):
     reach plugins/keyring (sys.path insert + bare import), not a dotted
     import -- that is the proven-working route into this plugin from cli.py.
     """
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
-    import intake
-
-    ns = argparse.Namespace(
+    _run_intake("cmd_add", argparse.Namespace(
         name=args.name,
         from_file=args.from_file,
+        prompt=args.prompt,
         grant=args.grant,
         service=args.service,
         description=args.description,
         replace=args.replace,
-    )
-    try:
-        rc = intake.cmd_add(ns)
-    except intake.IntakeError as e:
-        print(f"error: {e}", file=sys.stderr)
-        rc = 1
-    if rc:
-        sys.exit(rc)
+    ))
 
 
 def cmd_setup(args):
@@ -367,15 +434,74 @@ def cmd_setup(args):
 
 
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
-    """Dispatch setup to a plugin's own setup module."""
+    """Dispatch setup to a plugin's own setup module.
+
+    A bundled plugin's setup imports as a package module. A plugin installed with
+    install-plugin lives in ~/.coreforged/plugins/<dir>/, outside any package, so its
+    setup.py is found there by the plugin's manifest name and loaded by path.
+    """
     import importlib
     module_name = f"coreforged_mcp.plugins.{plugin_name}.setup"
     try:
         mod = importlib.import_module(module_name)
     except ImportError:
-        print(f"Plugin '{plugin_name}' does not have a setup module.")
-        return
+        mod = _load_user_plugin_setup(plugin_name)
+        if mod is None:
+            print(f"Plugin '{plugin_name}' does not have a setup module.")
+            return
     mod.run_setup(auto=auto)
+
+
+def _user_plugin_dir(plugin_name: str) -> str | None:
+    """The directory of the user-installed plugin whose plugin.json names ``plugin_name``.
+
+    Matches the gateway's discovery: entries starting with '_' are skipped, and a manifest
+    with no name is known by its directory. The name is compared, never joined into a path.
+    When more than one manifest claims the name, the directory spelled the same wins.
+    """
+    root = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
+    if not os.path.isdir(root):
+        return None
+    matches = []
+    for entry in sorted(os.listdir(root)):
+        if entry.startswith("_"):
+            continue
+        path = os.path.join(root, entry)
+        manifest_path = os.path.join(path, "plugin.json")
+        if not os.path.isfile(manifest_path):
+            continue
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (OSError, ValueError):
+            continue
+        name = manifest.get("name", entry) if isinstance(manifest, dict) else entry
+        if name == plugin_name:
+            if entry == plugin_name:
+                return path
+            matches.append(path)
+    return matches[0] if matches else None
+
+
+def _load_user_plugin_setup(plugin_name: str):
+    """The setup module of a user-installed plugin, loaded by path, or None."""
+    import importlib.util
+    plugin_dir = _user_plugin_dir(plugin_name)
+    if plugin_dir is None:
+        return None
+    setup_path = os.path.join(plugin_dir, "setup.py")
+    if not os.path.isfile(setup_path):
+        return None
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", plugin_name)
+    spec = importlib.util.spec_from_file_location(f"_coreforged_user_plugin_{safe}_setup", setup_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    # The plugin's own modules import as siblings, as they do when the gateway docks it.
+    if plugin_dir not in sys.path:
+        sys.path.insert(0, plugin_dir)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _cmd_scan(args):
@@ -647,11 +773,30 @@ def main():
         "add", help="Add (or --replace) a secret to the KeyRing and grant it to a caller"
     )
     keyring_add.add_argument("name", help="the secret's name, e.g. cf-ga4-credentials")
-    keyring_add.add_argument("--from-file", required=True, help="file holding the value (UTF-8 text)")
+    keyring_source = keyring_add.add_mutually_exclusive_group(required=True)
+    keyring_source.add_argument("--from-file", help="file holding the value (UTF-8 text)")
+    keyring_source.add_argument(
+        "--prompt", action="store_true",
+        help="type or paste the value at a hidden prompt; run it yourself in PowerShell, cmd or "
+             "macOS Terminal, never through an agent's shell",
+    )
     keyring_add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
     keyring_add.add_argument("--service", help="service recorded in the manifest (default: inferred, else 'unknown')")
     keyring_add.add_argument("--description", help="description recorded in the manifest")
     keyring_add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
+    keyring_oauth = keyring_sub.add_parser(
+        "oauth", help="Consent in your browser; the refresh token goes straight to the KeyRing"
+    )
+    keyring_oauth.add_argument("provider", choices=["google-ads"], help="the OAuth provider")
+    keyring_oauth.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
+    keyring_oauth.add_argument(
+        "--testing", action="store_true",
+        help="the OAuth consent screen is in Testing: record the refresh token's 7-day expiry",
+    )
+    keyring_oauth.add_argument("--timeout", type=int, default=300,
+                               help="seconds to wait for the consent (30-1800, default 300)")
+    keyring_oauth.add_argument("--no-browser", action="store_true",
+                               help="print the consent address instead of opening a browser")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")

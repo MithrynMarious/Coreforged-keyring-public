@@ -1,26 +1,40 @@
 #!/usr/bin/env python3
-"""Add a secret to the KeyRing from a file and grant it to a caller (KEYRING-220 S-44).
+"""Add a secret to the KeyRing and grant it to a caller (KEYRING-220 S-44, S-70, S-71).
 
 The door for a machine's own key, such as a second machine's service-account key:
 
     python -m coreforged_mcp.plugins.keyring.intake add example-service-sa-key \\
         --from-file /path/to/key.json --grant teammate
 
-The value is read from the file and encrypted into the store the keyring server reads
-(KEYRING_SECRET_STORE when set, else ~/.coreforged/keyring). It is never printed, logged
-or echoed: the output names only the secret, the store and the grant. The grant goes to
-the principal the launch name maps to (caller_aliases.json), which is the one the server
-checks when it is launched with COREFORGED_CALLER set to that name. Delete the source
-file once the key is on the ring.
+A short value (a token, an account ID) is typed or pasted at a hidden prompt instead, in a
+terminal the person opened themselves (S-70):
+
+    python -m coreforged_mcp.plugins.keyring.intake add cf-gads-customer-id --prompt --grant pmm
+
+An OAuth refresh token comes from a consent in the browser and goes straight to the ring;
+nobody types it (S-71):
+
+    python -m coreforged_mcp.plugins.keyring.intake oauth google-ads --grant pmm [--testing]
+
+The value is encrypted into the store the keyring server reads (KEYRING_SECRET_STORE when
+set, else ~/.coreforged/keyring). It is never printed, logged or echoed: the output names
+only the secret, the store and the grant. The grant goes to the principal the launch name
+maps to (caller_aliases.json), which is the one the server checks when it is launched with
+COREFORGED_CALLER set to that name. Every add and replace writes a line, without the value,
+to the checkout ledger. A name declared in adapters/ (the Google Ads names) is checked
+against its declaration and bound to its host before it is stored.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
+import getpass
+import importlib.util
 import json
 import os
 import re
 import sys
+import warnings
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
@@ -29,6 +43,7 @@ if _KEYRING_DIR not in sys.path:
 from crypto import _restrict_file_permissions, decrypt_store, encrypt_store  # noqa: E402
 from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cli_adapters  # noqa: E402
+import oauth_loopback  # noqa: E402
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _CALLER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
@@ -38,6 +53,10 @@ _MAX_BYTES = 64 * 1024
 # what an unlisted caller falls back to, so a grant to either would hand the key to any
 # process on the machine. keyring_run_cli never serves the admin principal.
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
+_OAUTH_PROVIDERS = ("google-ads",)
+_OAUTH_TIMEOUT = (30, 1800)  # seconds a consent may take, least and most
+_TESTING_REFRESH_DAYS = 7  # Google: a consent screen in Testing issues 7-day refresh tokens
+_KEEP = object()
 
 
 class IntakeError(Exception):
@@ -140,7 +159,8 @@ def _cli_services_for(name: str) -> list[str]:
     return sorted(s for s, cfg in cli_adapters.load().adapters.items() if cfg["secret_name"] == name)
 
 
-def _manifest_with(doc: dict, name: str, service: str, description: str | None) -> dict:
+def _manifest_with(doc: dict, name: str, service: str, description: str | None,
+                   declared=None, via: str = "intake", expires=_KEEP) -> dict:
     secrets = doc.setdefault("secrets", {})
     today = datetime.date.today().isoformat()
     if isinstance(secrets, list):
@@ -156,10 +176,20 @@ def _manifest_with(doc: dict, name: str, service: str, description: str | None) 
         raise IntakeError("the manifest's 'secrets' entry is neither a map nor a list; nothing was written.")
     # Keep what the entry already says (hosts, custom, expires); record the intake.
     entry["service"] = service
-    entry["description"] = description or entry.get("description") or f"{service} key (intake)"
+    fallback = declared.label if declared is not None else f"{service} key (intake)"
+    entry["description"] = description or entry.get("description") or fallback
+    if declared is not None:
+        # A declared name is bound by its declaration: its one host, and never the generic
+        # caller-directed path, whatever an older entry says.
+        entry["hosts"] = list(declared.hosts)
+        entry.pop("custom", None)
+    if expires is None:
+        entry.pop("expires", None)
+    elif expires is not _KEEP:
+        entry["expires"] = expires
     entry.setdefault("added", today)
     entry["updated"] = today
-    entry["via"] = "intake"
+    entry["via"] = via
     return doc
 
 
@@ -174,63 +204,383 @@ def _permissions_with(perms: dict, principal: str, name: str) -> dict:
     return perms
 
 
-def cmd_add(args) -> int:
-    name, caller = args.name, args.grant
-    if not _NAME.match(name):
-        raise IntakeError(f"'{name}' is not a secret name (letters, digits, '.', '_' and '-').")
+def _grant_principal(caller: str) -> str:
+    """The principal a grant to ``caller`` lands on, or IntakeError."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
     principal = principal_for(caller, resolve_path("caller_aliases.json", _KEYRING_DIR))
     if caller.lower() in _NOT_A_CALLER or principal.lower() in _NOT_A_CALLER or principal == "*":
         raise IntakeError(f"'{caller}' is not a caller you can grant to: a key goes to a named "
                           "caller, which the gateway is launched as (COREFORGED_CALLER).")
+    return principal
+
+
+# --- Declared names (adapters/) --------------------------------------------------------------
+
+def _google_ads():
+    """adapters/google_ads.py, loaded by its path under a name of its own, so another
+    'adapters' package on sys.path can never stand in for the declarations."""
+    module_name = "_coreforged_keyring_adapters_google_ads"
+    mod = sys.modules.get(module_name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(
+            module_name, os.path.join(_KEYRING_DIR, "adapters", "google_ads.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(module_name, None)
+            raise
+    return mod
+
+
+def _declaration(name: str):
+    """The declaration for ``name``, or None. A name that differs from a declared one only
+    in case is refused, so it cannot slip past the declaration as a plain secret."""
+    gads = _google_ads()
+    found = gads.declared(name)
+    if found is None:
+        near = next((n for n in gads.DECLARED if n.lower() == name.lower()), None)
+        if near is not None:
+            raise IntakeError(f"'{name}' differs from the declared name '{near}' only in case; "
+                              f"use '{near}'.")
+    return found
+
+
+# --- The hidden prompt (S-70) ----------------------------------------------------------------
+
+def _windows_console_input(fd: int) -> bool:
+    """True when ``fd`` is a console input handle. On Windows os.isatty is true for every
+    character device, NUL included, so it cannot tell a console from `< NUL` on its own."""
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+_IS_WINDOWS = os.name == "nt"
+_isatty = os.isatty  # a seam, so each condition below can be tested without a terminal
+
+
+def _stdin_is_terminal() -> bool:
+    """True only when stdin is the terminal a person is typing at: not a pipe, not a file,
+    not NUL, not a replaced sys.stdin. Git Bash's own window (mintty) and agent shells give
+    a pipe, so they count as not a terminal."""
+    stream = sys.stdin
+    if stream is None or stream is not sys.__stdin__:
+        return False
+    try:
+        fd = stream.fileno()
+        if not _isatty(fd):
+            return False
+    except (AttributeError, OSError, ValueError):
+        return False
+    if _IS_WINDOWS:
+        return _windows_console_input(fd)
+    return True
+
+
+def _require_terminal(what: str) -> None:
+    if not _stdin_is_terminal():
+        raise IntakeError(
+            f"{what} needs a person at a real terminal, and stdin here is not one (piped input, "
+            "Git Bash's own window and agent shells all count as not one). Open PowerShell, cmd "
+            "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
+
+
+def _prompt_hidden(name: str, declared) -> str:
+    """One value from a hidden prompt. If the terminal cannot hide input, getpass warns and
+    would read with echo on; that warning is an error here, so nothing is read."""
+    what = declared.label if declared is not None else "the value"
+    print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass("  value (hidden): ")
+        except getpass.GetPassWarning:
+            raise IntakeError("this terminal cannot hide what you type, so nothing was read or "
+                              "stored. Use PowerShell, cmd or macOS Terminal.") from None
+        except (EOFError, KeyboardInterrupt):
+            raise IntakeError("cancelled; nothing was stored.") from None
+
+
+def _plain_value(value: str) -> str:
+    """The check a prompted value with no declaration gets: something, on one line."""
+    text = value.strip()
+    if not text:
+        raise IntakeError("nothing was entered, so nothing was stored.")
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in text):
+        raise IntakeError("expected one line of text with no control characters; nothing was stored.")
+    if len(text.encode("utf-8")) > _MAX_BYTES:
+        raise IntakeError(f"a KeyRing secret is at most {_MAX_BYTES} bytes; nothing was stored.")
+    return text
+
+
+# --- The ledger --------------------------------------------------------------------------------
+
+def _ledger_path() -> str:
+    """The checkout ledger the server writes and keyring_checkout_history reads."""
+    return os.path.join(user_keyring_dir(), "checkout_ledger.jsonl")
+
+
+def _open_ledger():
+    """Open the ledger before anything is written: no ledger line, no intake."""
+    path = _ledger_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return open(path, "a", encoding="utf-8")
+    except OSError as e:
+        raise IntakeError(f"the checkout ledger at '{path}' could not be opened ({type(e).__name__}); "
+                          "nothing was written.") from None
+
+
+def _ledger_write(handle, entry: dict) -> None:
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
+    try:
+        with handle:
+            handle.write(json.dumps(line) + "\n")
+    except OSError:
+        print(f"warning: the key is stored, but its line in the checkout ledger "
+              f"({_ledger_path()}) could not be written.", file=sys.stderr)
+
+
+def _commit(store_target: str, secrets: dict, writes: list[tuple[str, dict]], entry: dict) -> None:
+    """Write the store, then the manifest and grants, then the ledger line. The ledger is
+    opened first, so a ledger that cannot be written stops the intake before anything else."""
+    ledger = _open_ledger()
+    try:
+        _write_store(store_target, secrets)
+        for path, doc in writes:
+            _write_json(path, doc)
+    except BaseException:
+        ledger.close()
+        raise
+    _ledger_write(ledger, entry)
+
+
+# --- keyring add ----------------------------------------------------------------------------
+
+def cmd_add(args) -> int:
+    name, caller = args.name, args.grant
+    from_file = getattr(args, "from_file", None)
+    prompt = bool(getattr(args, "prompt", False))
+    if bool(from_file) == prompt:
+        raise IntakeError("give the value one way: --from-file PATH or --prompt.")
+    if not _NAME.match(name):
+        raise IntakeError(f"'{name}' is not a secret name (letters, digits, '.', '_' and '-').")
+    principal = _grant_principal(caller)
+    declared = _declaration(name)
+    if declared is not None and not declared.typed:
+        raise IntakeError(f"'{name}' is written only by `coreforged-mcp keyring oauth`; it is never "
+                          "typed or read from a file.")
     uses = _cli_services_for(name)
-    service = args.service or (uses[0] if uses else "unknown")
+    if declared is not None:
+        if args.service and args.service != declared.service:
+            raise IntakeError(f"'{name}' is declared with service '{declared.service}'; "
+                              "--service cannot change it.")
+        service = declared.service
+    else:
+        service = args.service or (uses[0] if uses else "unknown")
     if not _SERVICE.match(service) or service == "git-signing":
         raise IntakeError(f"'{service}' is not a service intake records.")
 
     # Read and check everything before writing anything, so a refusal leaves no half-intake.
-    value = _read_value(args.from_file)
+    # A prompt comes last, so nobody types a secret only to have it refused for another reason.
+    if prompt:
+        _require_terminal("--prompt")
+        value = None
+    else:
+        value = _read_value(from_file)
     store_source, store_target = _store_path()
     secrets = _load_store(store_source)
     replaced = name in secrets
     if replaced and not args.replace:
         raise IntakeError(f"'{name}' is already on the ring; pass --replace to overwrite it.")
     manifest_source, manifest_target = _state_path("secret_manifest.json")
-    manifest = _manifest_with(_read_json(manifest_source), name, service, args.description)
+    manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
     perms_source, perms_target = _state_path("permissions.json")
     perms = _permissions_with(_read_json(perms_source), principal, name)
+    if prompt:
+        value = _prompt_hidden(name, declared)
+        if len(value.encode("utf-8", errors="replace")) > _MAX_BYTES:
+            raise IntakeError(f"a KeyRing secret is at most {_MAX_BYTES} bytes; nothing was stored.")
+        if declared is None:
+            value = _plain_value(value)
+    if declared is not None:
+        try:
+            value = declared.validate(value)
+        except ValueError as e:
+            raise IntakeError(f"{e} Nothing was stored.") from None
 
     secrets[name] = value
-    _write_store(store_target, secrets)
-    _write_json(manifest_target, manifest)
-    _write_json(perms_target, perms)
+    _commit(store_target, secrets, [(manifest_target, manifest), (perms_target, perms)],
+            {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
+             "service": service, "via": "prompt" if prompt else "file", "grant": principal})
 
     print(f"{'replaced' if replaced else 'added'} '{name}' in the KeyRing store (encrypted): {store_target}")
     alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
     print(f"granted '{name}' to '{principal}'{alias}")
+    if declared is not None:
+        print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
     print(f"Restart the gateway so it reads the new key, launched with COREFORGED_CALLER={caller}.")
-    print(f"Then delete the source file: {os.path.abspath(args.from_file)}")
+    if not prompt:
+        print(f"Then delete the source file: {os.path.abspath(from_file)}")
+    return 0
+
+
+# --- keyring oauth (S-71) -------------------------------------------------------------------
+
+def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
+    """The date the refresh token stops working, if known: 7 days under --testing, or
+    Google's refresh_token_expires_in. With both, the earlier one."""
+    now = datetime.datetime.now()
+    candidates = []
+    if testing:
+        candidates.append((now + datetime.timedelta(days=_TESTING_REFRESH_DAYS)).date())
+    if lifetime:
+        candidates.append((now + datetime.timedelta(seconds=lifetime)).date())
+    return min(candidates).isoformat() if candidates else None
+
+
+def _present_consent(no_browser: bool):
+    def present(url: str, port: int) -> None:
+        print("Sign in with the Google account that manages the Ads accounts, and allow "
+              "Google Ads access.")
+        print(f"Waiting for Google's answer on http://127.0.0.1:{port}/ (Ctrl+C cancels).")
+        if not no_browser and oauth_loopback.open_browser(url):
+            print("Google's consent page is opening in your browser.")
+            return
+        # The address carries the client ID (the public half of the client), this run's state
+        # and the PKCE challenge; never the client secret, the verifier or a token.
+        print("Open this address in a browser on this computer:")
+        print(f"  {url}")
+    return present
+
+
+def cmd_oauth(args) -> int:
+    gads = _google_ads()
+    if args.provider not in _OAUTH_PROVIDERS:
+        raise IntakeError(f"'{args.provider}' is not an OAuth provider intake knows; "
+                          f"use one of: {', '.join(_OAUTH_PROVIDERS)}.")
+    principal = _grant_principal(args.grant)
+    testing = bool(getattr(args, "testing", False))
+    no_browser = bool(getattr(args, "no_browser", False))
+    timeout = getattr(args, "timeout", 300)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not (
+            _OAUTH_TIMEOUT[0] <= timeout <= _OAUTH_TIMEOUT[1]):
+        raise IntakeError(f"--timeout is a whole number of seconds from {_OAUTH_TIMEOUT[0]} "
+                          f"to {_OAUTH_TIMEOUT[1]}.")
+    _require_terminal("keyring oauth")
+
+    client_decl = gads.declared(gads.OAUTH_CLIENT)
+    token_decl = gads.declared(gads.REFRESH_TOKEN)
+    store_source, store_target = _store_path()
+    raw_client = _load_store(store_source).get(gads.OAUTH_CLIENT)
+    if raw_client is None:
+        raise IntakeError(f"'{gads.OAUTH_CLIENT}' is not on the KeyRing yet. Add the Desktop app "
+                          f"client's JSON first: coreforged-mcp keyring add {gads.OAUTH_CLIENT} "
+                          f"--from-file <the client_secret_....json Google Cloud Console gave you> "
+                          f"--grant {args.grant}")
+    try:
+        client = json.loads(client_decl.validate(raw_client))["installed"]
+    except ValueError as e:
+        raise IntakeError(f"the stored '{gads.OAUTH_CLIENT}' cannot run this flow: {e} Replace it "
+                          f"with keyring add {gads.OAUTH_CLIENT} ... --replace.") from None
+    # The manifest and the grants must be usable before the consent, not after it.
+    manifest_source, manifest_target = _state_path("secret_manifest.json")
+    perms_source, perms_target = _state_path("permissions.json")
+    _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service, None, token_decl)
+    _read_json(perms_source)
+
+    provider = oauth_loopback.Provider(
+        name=args.provider, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
+        token_host=client_decl.host, scope=gads.ADS_SCOPE, extra_auth_params=gads.EXTRA_AUTH_PARAMS)
+    try:
+        grant = oauth_loopback.run(provider, client["client_id"], client["client_secret"],
+                                   timeout=timeout, present=_present_consent(no_browser))
+    except oauth_loopback.FlowError as e:
+        raise IntakeError(f"{e}; nothing was stored.") from None
+    except KeyboardInterrupt:
+        raise IntakeError("cancelled; nothing was stored.") from None
+    try:
+        token = token_decl.validate(grant.refresh_token)
+    except ValueError as e:
+        raise IntakeError(f"{e} Nothing was stored.") from None
+    expires = _refresh_expiry(testing, grant.refresh_token_expires_in)
+
+    # The consent took minutes; read the ring again right before writing it. The refresh token
+    # is always replaced, never kept beside an older one: Google keeps 100 per account and
+    # client, and the 101st silently invalidates the oldest.
+    secrets = _load_store(store_source)
+    replaced = gads.REFRESH_TOKEN in secrets
+    manifest = _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service,
+                              None, token_decl, via="oauth-loopback", expires=expires)
+    perms = _permissions_with(_read_json(perms_source), principal, gads.REFRESH_TOKEN)
+    entry = {"status": "replaced" if replaced else "added", "agent": "intake",
+             "secret": gads.REFRESH_TOKEN, "service": token_decl.service, "via": "oauth-loopback",
+             "grant": principal}
+    if expires:
+        entry["expires"] = expires
+    secrets[gads.REFRESH_TOKEN] = token
+    _commit(store_target, secrets, [(manifest_target, manifest), (perms_target, perms)], entry)
+
+    print(f"{'replaced' if replaced else 'added'} '{gads.REFRESH_TOKEN}' in the KeyRing store "
+          f"(encrypted): {store_target}")
+    alias = f" (the launch name '{args.grant}' maps to it)" if principal != args.grant else ""
+    print(f"granted '{gads.REFRESH_TOKEN}' to '{principal}'{alias}")
+    print(f"bound to {token_decl.host} (service {token_decl.service}); it goes only in "
+          f"{token_decl.destination}")
+    if expires and testing:
+        print(f"expires {expires}: a consent screen in Testing gives refresh tokens that last "
+              f"{_TESTING_REFRESH_DAYS} days, so run this again before then")
+    elif expires:
+        print(f"expires {expires}, as Google reported")
+    else:
+        print("no expiry recorded: Google reported none (pass --testing while the consent "
+              "screen is in Testing)")
+    print(f"Restart the gateway so it reads the new token, launched with COREFORGED_CALLER={args.grant}.")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
-        description="Add a secret to the KeyRing from a file and grant it to a caller. "
+        description="Add a secret to the KeyRing and grant it to a caller. "
                     "The value is never printed.")
     sub = parser.add_subparsers(dest="command", required=True)
     add = sub.add_parser("add", help="add (or --replace) a secret and grant it")
     add.add_argument("name", help="the secret's name, e.g. example-service-sa-key")
-    add.add_argument("--from-file", required=True, help="file holding the value (UTF-8 text)")
+    source = add.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from-file", help="file holding the value (UTF-8 text)")
+    source.add_argument("--prompt", action="store_true",
+                        help="type or paste the value at a hidden prompt (a real terminal only)")
     add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
     add.add_argument("--service", help="service recorded in the manifest (default: the CLI "
                                        "adapter that uses this secret, else 'unknown')")
     add.add_argument("--description", help="description recorded in the manifest")
     add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
     add.set_defaults(func=cmd_add)
+    oauth = sub.add_parser("oauth", help="consent in the browser; the refresh token goes to the ring")
+    oauth.add_argument("provider", choices=_OAUTH_PROVIDERS)
+    oauth.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
+    oauth.add_argument("--testing", action="store_true",
+                       help="the consent screen is in Testing: record the token's 7-day expiry")
+    oauth.add_argument("--timeout", type=int, default=300,
+                       help="seconds to wait for the consent (30-1800, default 300)")
+    oauth.add_argument("--no-browser", action="store_true",
+                       help="print the consent address instead of opening a browser")
+    oauth.set_defaults(func=cmd_oauth)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
