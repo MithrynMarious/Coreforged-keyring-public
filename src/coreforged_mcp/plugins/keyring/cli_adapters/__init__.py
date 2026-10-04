@@ -7,12 +7,17 @@ it, and the commands that may receive it. Adapters come from two places:
 - Yours: JSON files in ~/.coreforged/keyring/cli_adapters/, read on every call, so adding a
   service needs no code change and no restart. They are data only: a Python file there is
   ignored, because loading it would run code inside the keyring. A file may not reuse a
-  built-in's name, so a planted file cannot replace a built-in's pins.
+  built-in's name, so a planted file cannot replace a built-in's pins, and it may not name a
+  built-in's secret, so it cannot widen what that secret may run (S-67).
 
 Every adapter, built in or yours, passes ``validate`` before it is used. The schema is the
 City keyring's (service, description, secret_name, env_mapping, allowed_commands,
 argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
-variable that names the directory a relative pin resolves against.
+variable that names the directory a relative pin resolves against, and ``subcommands``, the
+subcommands each program may run (S-67). Reading on every call is safe to keep because of
+what ``validate`` refuses for every adapter: a program that runs whatever it is handed
+(cli_policy.RUNS_ANYTHING), a subcommand above the keyring's ceiling for its program, and a
+secret whose destination is declared (declarations.py), such as the Google Ads names.
 """
 
 from __future__ import annotations
@@ -28,6 +33,8 @@ if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
 import cli_bridge  # noqa: E402
+import cli_policy  # noqa: E402
+import declarations  # noqa: E402
 from keyring_paths import user_keyring_dir  # noqa: E402
 
 from . import cloudsql  # noqa: E402
@@ -35,7 +42,8 @@ from . import cloudsql  # noqa: E402
 _BUILTINS = (cloudsql,)
 
 _KEYS = {"service", "description", "secret_name", "env_mapping", "allowed_commands",
-         "argv_prefixes", "argv_prefix", "stdin_inject", "executable_pins", "pin_root_env"}
+         "argv_prefixes", "argv_prefix", "stdin_inject", "executable_pins", "pin_root_env",
+         "subcommands"}
 _SERVICE = re.compile(r"^[a-z0-9_-]+$")
 _SECRET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -77,6 +85,9 @@ def validate(cfg) -> list[str]:
         errs.append("description must be text")
     if not (isinstance(cfg.get("secret_name"), str) and _SECRET.match(cfg["secret_name"])):
         errs.append("secret_name must be a KeyRing secret name")
+    protected = declarations.protected(cfg.get("secret_name"))
+    if protected:
+        errs.append(protected)
 
     mapping = cfg.get("env_mapping")
     if not isinstance(mapping, dict) or not mapping:
@@ -97,6 +108,11 @@ def validate(cfg) -> list[str]:
     if not (isinstance(commands, list) and commands and all(_bare_program(c) for c in commands)):
         errs.append("allowed_commands must list programs by bare name")
         commands = []
+    for command in commands:
+        if cli_policy.bare(command) in cli_policy.RUNS_ANYTHING:
+            errs.append(f"'{command}' runs whatever it is handed, so no adapter may run it; use an "
+                        "interpreter with a pinned script instead")
+    errs.extend(_subcommand_errors(cfg.get("subcommands"), commands))
 
     raw_pins = list(cfg.get("argv_prefixes") or [])
     if cfg.get("argv_prefix"):
@@ -148,7 +164,34 @@ def validate(cfg) -> list[str]:
     return errs
 
 
-def _load_user(builtin: set[str]) -> Registry:
+def _subcommand_errors(table, commands: list) -> list[str]:
+    """Why a "subcommands" table is not usable: a program it names must be one of
+    allowed_commands and not an interpreter (that runs only its pins), and every path must sit
+    under the keyring's ceiling for its program (cli_policy). An adapter narrows, never widens."""
+    if table is None:
+        return []
+    if not isinstance(table, dict) or not table:
+        return ["subcommands must map a program to the subcommands it may run"]
+    errs = []
+    programs = {cli_policy.bare(c) for c in commands}
+    for program, paths in table.items():
+        if not (_bare_program(program) and cli_policy.bare(program) in programs):
+            errs.append(f"subcommands for '{program}': it is not one of allowed_commands")
+            continue
+        if cli_bridge._is_interpreter(program):
+            errs.append(f"subcommands for '{program}': an interpreter runs only its pinned scripts")
+            continue
+        if not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):
+            errs.append(f"subcommands for '{program}' must be a non-empty list of text")
+            continue
+        for path in paths:
+            problem = cli_policy.path_problem(cli_policy.bare(program), tuple(path.split()))
+            if problem:
+                errs.append(problem)
+    return errs
+
+
+def _load_user(builtin: set[str], builtin_secrets: dict[str, str] | None = None) -> Registry:
     found = Registry()
     folder = user_adapter_dir()
     if not os.path.isdir(folder):
@@ -179,6 +222,13 @@ def _load_user(builtin: set[str]) -> Registry:
             found.problems[f"{service} ({entry})"] = (f"{entry} reuses the built-in name '{service}' "
                                                       "and is ignored")
             continue
+        owner = (builtin_secrets or {}).get(cfg["secret_name"])
+        if owner:
+            # A second adapter for a built-in's secret would widen what that secret may run.
+            found.problems[service] = (f"{entry}: '{cfg['secret_name']}' belongs to the built-in "
+                                       f"'{owner}' adapter, and a user adapter cannot widen what "
+                                       "it may run")
+            continue
         if service in seen:
             # Two files claim one name: neither is used, rather than guess whose pins apply.
             found.adapters.pop(service, None)
@@ -192,6 +242,7 @@ def _load_user(builtin: set[str]) -> Registry:
 def load() -> Registry:
     """Every usable adapter, built in first, then yours; and why any others are not usable."""
     registry = Registry()
+    builtin_secrets: dict[str, str] = {}
     for mod in _BUILTINS:
         try:
             cfg = mod.config()
@@ -203,7 +254,8 @@ def load() -> Registry:
             registry.problems[mod.SERVICE] = "; ".join(errs)
             continue
         registry.adapters[cfg["service"]] = {**cfg, "_origin": "built-in"}
-    user = _load_user({mod.SERVICE for mod in _BUILTINS})
+        builtin_secrets[cfg["secret_name"]] = cfg["service"]
+    user = _load_user({mod.SERVICE for mod in _BUILTINS}, builtin_secrets)
     registry.problems.update(user.problems)
     for name, cfg in user.adapters.items():
         if name not in registry.problems:

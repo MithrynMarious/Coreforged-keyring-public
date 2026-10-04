@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import getpass
-import importlib.util
 import json
 import os
 import re
@@ -43,6 +42,7 @@ if _KEYRING_DIR not in sys.path:
 from crypto import _restrict_file_permissions, decrypt_store, encrypt_store  # noqa: E402
 from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cli_adapters  # noqa: E402
+import declarations  # noqa: E402
 import oauth_loopback  # noqa: E402
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -219,20 +219,9 @@ def _grant_principal(caller: str) -> str:
 
 def _google_ads():
     """adapters/google_ads.py, loaded by its path under a name of its own, so another
-    'adapters' package on sys.path can never stand in for the declarations."""
-    module_name = "_coreforged_keyring_adapters_google_ads"
-    mod = sys.modules.get(module_name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(
-            module_name, os.path.join(_KEYRING_DIR, "adapters", "google_ads.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = mod
-        try:
-            spec.loader.exec_module(mod)
-        except BaseException:
-            sys.modules.pop(module_name, None)
-            raise
-    return mod
+    'adapters' package on sys.path can never stand in for the declarations. The loader is
+    declarations.py's, shared with the CLI adapter registry (S-67)."""
+    return declarations.google_ads()
 
 
 def _declaration(name: str):

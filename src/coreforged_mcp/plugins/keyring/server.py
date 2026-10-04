@@ -28,6 +28,7 @@ from safe_http import safe_urlopen, redirect_location
 from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for
 import cli_bridge
 import cli_adapters
+import declarations
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -661,6 +662,11 @@ def keyring_run_cli(
     if _manifest_entry(secret_name).get("service") == "git-signing":
         return refuse("signing_key", f"'{secret_name}' is a signing key and never leaves the keyring.",
                       secret_name)
+    # A name with a declared destination (a header, a path, a token endpoint) never reaches a
+    # CLI. The registry refuses such an adapter when it loads; this is the second line (S-67).
+    protected = declarations.protected(secret_name)
+    if protected:
+        return refuse("declared_secret", protected, secret_name)
 
     # The command guards run before the secret is read or a checkout is written, so a
     # refused command is ledgered as a denial, never as a checkout (S-65 r4). run_cli

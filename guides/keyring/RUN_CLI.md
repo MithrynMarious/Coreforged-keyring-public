@@ -44,6 +44,28 @@ written to `~/.coreforged/keyring/checkout_ledger.jsonl`.
   `.cmd`/`.bat` shim, because a shim runs through `cmd.exe` and re-parses the arguments. No
   command runs through a shell. On Windows, `npm` and `npx` launch as a pinned Node
   install's `node.exe` (set `KEYRING_NODE_DIR` for an install outside `%ProgramFiles%\nodejs`).
+- **Subcommands and flags.** A program takes the caller's arguments, so the KeyRing bounds
+  them too:
+  - A program that runs whatever it is handed is refused in every adapter: `env`, `xargs`,
+    `cmd`, build tools such as `make`, package managers such as `pip`, `yarn` and `pnpm`, and
+    tools whose options run commands or send the environment somewhere, such as `git`,
+    `curl`, `ssh` and `docker`. To use one with a credential, pin a script that calls it.
+  - `twine`, `gh` and `npm` have a ceiling of subcommands. `twine` may run `upload` and
+    `check`. `gh` may run its own command groups (`api`, `pr`, `issue`, `repo`, `release`,
+    `run`, `workflow`, ...), but no alias, extension, `auth` or `config`, and not `pr
+    checkout`/`create`/`merge`, `repo sync` or `issue develop`, which run git in the working
+    tree. `npm` may run only subcommands that run no package code (`publish`, `whoami`,
+    `view`, `dist-tag`, `token list`, ...), takes only allowlisted flags, and `npm publish`
+    must carry `--ignore-scripts`.
+  - Flags that send the credential elsewhere or run other code are refused, for every
+    program: `--registry`, `--repository-url` and `-r`, `--hostname`, `--config-file`,
+    `--cert`, `--sign-with`, `--script-shell` and their kin, and their abbreviations where the
+    program accepts abbreviations. `gh --repo` may name `OWNER/REPO`, never a host, and
+    `gh api` takes an API path, never an absolute URL.
+  - Any other program runs only the subcommands its adapter declares (see `subcommands`
+    below). With none declared, it runs bare, with no arguments.
+  - The subcommand comes first, before any flag, and a bare `--` is refused, because it hands
+    what follows to another program.
 - **A sanitized environment.** The command gets a copy of the gateway's environment with
   credential-looking variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, ...)
   and the KeyRing's own configuration (`KEYRING_*`, `COREFORGED_*`) removed. The adapter's
@@ -97,7 +119,8 @@ adding a service needs no code change and no restart.
 | `allowed_commands` | Programs by bare name. |
 | `argv_prefixes` | `[interpreter, script]` pins, required for any interpreter. Absolute paths, or relative to `pin_root_env`. |
 | `pin_root_env` | The launch-environment variable naming the directory that relative pins resolve against. |
-| `stdin_inject` | `true` to also send the secret on stdin, for tools like `docker login --password-stdin`. |
+| `stdin_inject` | `true` to also send the secret on stdin, for a tool that reads its password from stdin. |
+| `subcommands` | The subcommands each program may run: `{"twine": ["upload", "check"]}`, `{"gh": ["pr list", "api"]}`. For `twine`, `gh` and `npm` it narrows the KeyRing's ceiling and can never widen it. For any other program it is the whole list; without it, that program runs bare. |
 | `executable_pins` | Pin a program to one binary: `{"supabase": {"env": "KEYRING_SUPABASE_EXE", "windows_default": ["Supabase", "supabase.exe"]}}`. |
 
 The registry applies these rules to every adapter:
@@ -109,11 +132,30 @@ The registry applies these rules to every adapter:
 - An adapter may not set a variable that decides which code runs, where configuration is
   read from, or where a connection goes. Examples are `PATH`, `PYTHON*`, `NODE_*`, `HOME`,
   `*_PROXY`, `GIT_*` and `LD_*`.
+- An adapter may not name a program that runs whatever it is handed, or declare a subcommand
+  above the KeyRing's ceiling for its program.
+- A file may not name a built-in adapter's secret, so it cannot widen what that secret may
+  run.
+- No adapter may receive a secret whose destination is declared, such as the Google Ads
+  names (`cf-gads-*`). Those travel only in the headers, paths and token requests their
+  declaration names, never to a CLI. `keyring_run_cli` refuses such a secret again before
+  reading it.
 
-Binary adapters such as `gh`, `twine` or `npm` work the same way. Their subcommands and
-flags are not checked yet, though. `gh api --hostname …` or `twine --repository-url …`
-would send the token wherever the caller says. Grant such secrets only to callers you
-would trust with the token itself.
+For example, a PyPI publishing adapter:
+
+```json
+{
+  "service": "pypi",
+  "description": "Publish Python packages to PyPI with twine",
+  "secret_name": "pypi-token",
+  "env_mapping": {"TWINE_USERNAME": "__token__", "TWINE_PASSWORD": "{secret}"},
+  "allowed_commands": ["twine"],
+  "subcommands": {"twine": ["upload", "check"]}
+}
+```
+
+`keyring_run_cli(service="pypi", command=["twine", "upload", "dist/*"])` runs, and
+`twine upload --repository-url … dist/*` is refused before the token is read.
 
 ## A second machine: putting its own key on its own ring
 
@@ -173,5 +215,11 @@ two options:
   filter. That is why only pinned, reviewed code may receive a secret.
 - **The pinned script's arguments are the caller's.** The pin decides which code runs, not
   what the caller tells it to do.
+- **A program's working tree is the caller's.** `npm` reads a project `.npmrc` from the
+  working directory, which can name another registry for a scoped package. Grant an npm token
+  only to callers you would trust with the token itself.
+- **Programs the KeyRing has no policy for.** For them, a flag is refused when its name says
+  redirect or exec (`--host`, `--registry-url`, `--config-dir`, ...). A single-letter flag
+  says nothing, so a declared subcommand is trusted with the rest of its arguments.
 - **Windows timeouts.** On Windows, the timeout kills the process tree through `taskkill /T`.
   A process that detaches from the tree before the timeout can survive it.

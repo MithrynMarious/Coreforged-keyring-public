@@ -32,6 +32,12 @@ import signal
 import subprocess
 import sys
 
+_KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
+if _KEYRING_DIR not in sys.path:
+    sys.path.insert(0, _KEYRING_DIR)
+
+import cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
+
 log = logging.getLogger("keyring.cli_bridge")
 
 _IS_WINDOWS = os.name == "nt"
@@ -268,7 +274,10 @@ def _check_command_allowed(command: list[str], adapter_cfg: dict,
         )
     if executable in _INTERPRETERS:
         return _check_pinned(executable, suffix, command, adapter_cfg, working_dir)[0]
-    return _check_binary(executable, suffix, command)
+    # A program takes the caller's arguments, so its subcommands and flags are bounded too:
+    # by the keyring's own policy for it, and by what its adapter declares (S-67).
+    return (_check_binary(executable, suffix, command)
+            or cli_policy.check(executable, command[1:], adapter_cfg))
 
 
 def _check_binary(executable: str, suffix: str, command: list[str]) -> str | None:
