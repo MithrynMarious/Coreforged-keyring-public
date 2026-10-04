@@ -250,7 +250,7 @@ def test_gh_commands_that_run_git_in_the_working_tree_are_refused(command):
 
 def test_a_double_dash_is_refused_because_it_hands_on_to_another_program():
     err = _allowed(["gh", "repo", "clone", "owner/repo", "--", "--upload-pack=evil"])
-    assert err and "'--'" in err
+    assert err and "hands what follows to another program" in err  # not just "not a plain flag"
 
 
 # =============================================================================
