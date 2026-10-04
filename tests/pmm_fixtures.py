@@ -35,10 +35,12 @@ PMM_TOOLS = {
 # Fabricated, never-real values. If one of these strings appears in any tool
 # output, a credential value leaked.
 MARKERS = {
-    "cf-gads-oauth-client": '{"installed": {"client_id": "PMMMARK-CLIENTID", "client_secret": "PMMMARK-CLIENTSECRET"}}',
+    # Shaped to pass the KeyRing's intake validators (KEYRING-220 S-70/S-71): a Desktop
+    # client's id ends in .apps.googleusercontent.com, and a customer ID is 10 digits.
+    "cf-gads-oauth-client": '{"installed": {"client_id": "pmmmark-clientid.apps.googleusercontent.com", "client_secret": "PMMMARK-CLIENTSECRET"}}',
     "cf-gads-refresh-token": "PMMMARK-REFRESH-1//0abc",
-    "cf-gads-customer-id": "PMMMARK-CLIENT-2222222222",
-    "cf-gads-login-customer-id": "PMMMARK-LOGIN-1111111111",
+    "cf-gads-customer-id": "2222222222",
+    "cf-gads-login-customer-id": "1111111111",
 }
 MARK = "PMMMARK"
 
@@ -86,10 +88,36 @@ def load_intake():
     return load_module("_pmm_test_keyring_intake", KEYRING_DIR / "intake.py")
 
 
+def _seed_refresh_token(intake, grant: str, value: str, description: str | None) -> None:
+    """The refresh token has one intake path, `keyring oauth` (KEYRING-220 S-71), which needs a
+    person at a terminal and Google's consent. Store it the way that command's last step does
+    once a consent comes back: the same manifest entry, grant and ledger line, via
+    oauth-loopback. Only the browser and Google are left out."""
+    gads = intake._google_ads()
+    decl = gads.declared(gads.REFRESH_TOKEN)
+    principal = intake._grant_principal(grant)
+    store_source, store_target = intake._store_path()
+    manifest_source, manifest_target = intake._state_path("secret_manifest.json")
+    perms_source, perms_target = intake._state_path("permissions.json")
+    secrets = intake._load_store(store_source)
+    replaced = gads.REFRESH_TOKEN in secrets
+    manifest = intake._manifest_with(intake._read_json(manifest_source), gads.REFRESH_TOKEN,
+                                     decl.service, description, decl, via="oauth-loopback")
+    perms = intake._permissions_with(intake._read_json(perms_source), principal, gads.REFRESH_TOKEN)
+    entry = {"status": "replaced" if replaced else "added", "agent": "intake",
+             "secret": gads.REFRESH_TOKEN, "service": decl.service, "via": "oauth-loopback",
+             "grant": principal}
+    secrets[gads.REFRESH_TOKEN] = decl.validate(value)
+    intake._commit(store_target, secrets, [(manifest_target, manifest), (perms_target, perms)], entry)
+
+
 def keyring_add(tmp_path: Path, name: str, grant: str = "pmm", value: str | None = None,
                 description: str | None = None, replace: bool = False) -> None:
     """Put a fabricated value on the scratch KeyRing through the real intake path."""
     intake = load_intake()
+    if name == "cf-gads-refresh-token":
+        _seed_refresh_token(intake, grant, value if value is not None else MARKERS[name], description)
+        return
     src = tmp_path / f"intake-{name}.txt"
     src.write_text(value if value is not None else MARKERS[name], encoding="utf-8")
     argv = ["add", name, "--from-file", str(src), "--grant", grant, "--service", SERVICES[name]]
