@@ -1,4 +1,4 @@
-"""Google Ads on the KeyRing: the five names, and where each one may go (KEYRING-220 S-70/S-71).
+"""Google Ads on the KeyRing: the four names, and where each one may go (KEYRING-220 S-70/S-71).
 
 Each name is declared here once, with its service label, the one host it may be sent to,
 where on that request it travels, and the check its value must pass before it is stored.
@@ -7,7 +7,8 @@ listed here gets no Google Ads binding, whatever its prefix. S-72's request path
 to read the same table, so the destinations below are the contract it builds on.
 
 This module holds names, hosts and checks. It never reads, prints or sends a value, and a
-check's refusal says what was expected, never what was received.
+check's refusal says what was expected, never what was received. A retired name (RETIRED) is
+refused by intake with its reason, and no CLI adapter may receive it.
 """
 from __future__ import annotations
 
@@ -31,7 +32,6 @@ ADS_SCOPE = "https://www.googleapis.com/auth/adwords"
 # first, so a re-run always has a fresh token to replace the stored one with.
 EXTRA_AUTH_PARAMS = (("access_type", "offline"), ("prompt", "consent"))
 
-DEVELOPER_TOKEN = "cf-gads-developer-token"
 LOGIN_CUSTOMER_ID = "cf-gads-login-customer-id"
 CUSTOMER_ID = "cf-gads-customer-id"
 OAUTH_CLIENT = "cf-gads-oauth-client"
@@ -51,7 +51,6 @@ class Declared:
     validate: Callable[[str], str]  # returns the value to store, or raises ValueRejected
     typed: bool  # False: only the OAuth flow writes it; intake refuses it from a prompt or a file
     label: str  # what the person at the prompt is asked for
-    note: str = ""
 
     @property
     def hosts(self) -> list[str]:
@@ -73,19 +72,6 @@ def _customer_id(what: str) -> Callable[[str], str]:
                 "(123-456-7890); dashes and spaces are fine. What was entered is not one.")
         return digits
     return check
-
-
-# Google: "a 22-character long alphanumeric string". '-' and '_' are allowed as a margin.
-_DEVELOPER_TOKEN = re.compile(r"[A-Za-z0-9_-]{22}")
-
-
-def _developer_token(value: str) -> str:
-    token = value.strip()
-    if not _DEVELOPER_TOKEN.fullmatch(token):
-        raise ValueRejected(
-            "a Google Ads developer token is 22 letters and digits on one line, with no spaces, "
-            "as the API Center of a Google Ads manager account shows it. What was entered is not one.")
-    return token
 
 
 _GOOGLE_CLIENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.apps\.googleusercontent\.com")
@@ -129,12 +115,6 @@ def _refresh_token(value: str) -> str:
 
 
 DECLARED: dict[str, Declared] = {d.name: d for d in (
-    Declared(DEVELOPER_TOKEN, SERVICE_ADS, ADS_HOST, "the developer-token header",
-             _developer_token, True, "the Google Ads developer token (22 characters)",
-             note="Google sunset developer tokens on 2026-09-09: the API still accepts the "
-                  "header but ignores it, and a future major version will reject it. Access "
-                  "levels now come from the Google Cloud project that owns the OAuth client "
-                  "(developers.google.com/google-ads/api/docs/api-policy/developer-token)."),
     Declared(LOGIN_CUSTOMER_ID, SERVICE_ADS, ADS_HOST, "the login-customer-id header",
              _customer_id("the manager (login) customer ID"), True,
              "the manager account's customer ID (10 digits)"),
@@ -146,6 +126,18 @@ DECLARED: dict[str, Declared] = {d.name: d for d in (
     Declared(REFRESH_TOKEN, SERVICE_OAUTH, TOKEN_HOST, "the token endpoint's form body",
              _refresh_token, False, "the refresh token"),
 )}
+
+
+# Names that once had a declaration and were retired. Intake refuses each with its reason, and
+# no CLI adapter may receive one (declarations.py). A Google Ads request never sends a
+# developer-token header.
+RETIRED = {
+    "cf-gads-developer-token": (
+        "Google retired Google Ads developer tokens on 2026-09-09. The API ignores the "
+        "developer-token header and a future major version will reject it; access levels now "
+        "come from the Google Cloud project that owns the OAuth client "
+        "(developers.google.com/google-ads/api/docs/api-policy/developer-token)"),
+}
 
 
 def declared(name: str) -> Declared | None:

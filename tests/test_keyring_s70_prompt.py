@@ -41,7 +41,6 @@ CLIENT_JSON = json.dumps({"installed": {
     "token_uri": "https://oauth2.googleapis.com/token",
     "redirect_uris": ["http://localhost"],
 }})
-DEV_TOKEN = "AbCdEfGhIjKlMnOpQrSt-_"
 
 
 @pytest.fixture
@@ -349,16 +348,37 @@ def test_a_bad_customer_id_is_refused_saying_what_was_expected(home, keyboard, t
     assert not (_ring(home) / ".secrets.json").exists()
 
 
-def test_a_developer_token_is_22_characters_on_one_line(home, keyboard, capsys):
-    for bad in ("AbCdEfGhIj KlMnOpQrStUv", "AbCdEfGhIjKlMnOpQrStU", "AbCdEfGhIjKlMnOpQrStUvW",
-                "AbCdEfGhIjKlMnOpQrSt!?"):
-        keyboard.type(bad)
-        assert _add("cf-gads-developer-token") == 1
-        err = capsys.readouterr().err
-        assert "22 letters and digits" in err and bad not in err
-    keyboard.type("  " + DEV_TOKEN + "  ")
-    assert _add("cf-gads-developer-token") == 0
-    assert _server()._get_secret("cf-gads-developer-token") == DEV_TOKEN
+RETIRED_REASON = "Google retired Google Ads developer tokens on 2026-09-09"
+
+
+@pytest.mark.parametrize("name", ["cf-gads-developer-token", "CF-GADS-Developer-Token"])
+def test_the_developer_token_is_retired_and_refused_with_the_reason(home, keyboard, tmp_path, name, capsys):
+    """Nothing is typed: the refusal comes before any prompt (the keyboard would fail the test)."""
+    assert _add(name) == 1
+    err = capsys.readouterr().err
+    assert RETIRED_REASON in err and "does not store it" in err
+    f = tmp_path / "token.txt"
+    f.write_text("AbCdEfGhIjKlMnOpQrStUv", encoding="utf-8")
+    assert intake.main(["add", name, "--from-file", str(f), "--grant", "pmm"]) == 1
+    assert RETIRED_REASON in capsys.readouterr().err
+    assert not _ring(home).exists()
+    assert "cf-gads-developer-token" not in intake._google_ads().DECLARED
+
+
+def test_coreforged_mcp_keyring_add_refuses_the_developer_token(home, keyboard, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location("_s70_cli_retired", SRC / "coreforged_mcp" / "cli.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    welcome = types.ModuleType("coreforged_mcp.welcome")
+    welcome.show_welcome = lambda quiet=False: False
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.welcome", welcome)
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", "add",
+                                      "cf-gads-developer-token", "--prompt", "--grant", "pmm"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    assert RETIRED_REASON in capsys.readouterr().err
+    assert not _ring(home).exists()
 
 
 def test_the_oauth_client_must_be_a_desktop_client(home, keyboard, capsys):
@@ -388,10 +408,9 @@ def test_each_declared_name_is_bound_to_its_host_by_declaration(home, keyboard, 
     ring.mkdir(parents=True)
     # A stale entry that says otherwise: the declaration wins, and custom is dropped.
     (ring / "secret_manifest.json").write_text(json.dumps({"secrets": {
-        "cf-gads-developer-token": {"service": "other", "hosts": ["evil.example"], "custom": True}}}),
+        "cf-gads-login-customer-id": {"service": "other", "hosts": ["evil.example"], "custom": True}}}),
         encoding="utf-8")
     expected = {
-        "cf-gads-developer-token": ("google-ads", ["googleads.googleapis.com"], DEV_TOKEN),
         "cf-gads-login-customer-id": ("google-ads", ["googleads.googleapis.com"], "111-222-3333"),
         "cf-gads-customer-id": ("google-ads", ["googleads.googleapis.com"], "444-555-6666"),
         "cf-gads-oauth-client": ("google-oauth", ["oauth2.googleapis.com"], CLIENT_JSON),
@@ -410,7 +429,7 @@ def test_each_declared_name_is_bound_to_its_host_by_declaration(home, keyboard, 
 
 
 def test_a_declared_name_never_travels_the_generic_path_or_another_host(home, keyboard, monkeypatch):
-    for name, typed in (("cf-gads-developer-token", DEV_TOKEN), ("cf-gads-oauth-client", CLIENT_JSON)):
+    for name, typed in (("cf-gads-customer-id", "123-456-7890"), ("cf-gads-oauth-client", CLIENT_JSON)):
         keyboard.type(typed)
         assert _add(name) == 0
     monkeypatch.setenv("COREFORGED_CALLER", "pmm")
@@ -418,7 +437,7 @@ def test_a_declared_name_never_travels_the_generic_path_or_another_host(home, ke
     sent = []
     monkeypatch.setattr(srv, "safe_urlopen", lambda req, timeout=30: sent.append(req.full_url))
     generic = srv.keyring_authenticated_request(
-        service="google-ads", secret_name="cf-gads-developer-token",
+        service="google-ads", secret_name="cf-gads-customer-id",
         params={"base_url": "https://googleads.googleapis.com"})
     assert "not marked custom" in generic["error"]
     known = srv.keyring_authenticated_request(service="ga4", secret_name="cf-gads-oauth-client")

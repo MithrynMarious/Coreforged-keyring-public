@@ -361,6 +361,12 @@ def test_no_adapter_may_receive_a_declared_name(name):
     assert any("no CLI adapter may receive it" in e for e in errs), errs
 
 
+@pytest.mark.parametrize("name", ["cf-gads-developer-token", "CF-GADS-DEVELOPER-TOKEN"])
+def test_no_adapter_may_receive_a_retired_name(name):
+    errs = cli_adapters.validate(_cfg(["twine"], secret_name=name))
+    assert any("retired from the ring" in e and "2026-09-09" in e for e in errs), errs
+
+
 @pytest.mark.parametrize("name", GADS_NAMES)
 def test_a_planted_user_adapter_for_a_declared_name_never_loads(home, name):
     """The planner's C.4: a planted adapter running npm against the Paid Media refresh token."""

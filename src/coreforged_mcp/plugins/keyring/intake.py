@@ -225,9 +225,13 @@ def _google_ads():
 
 
 def _declaration(name: str):
-    """The declaration for ``name``, or None. A name that differs from a declared one only
-    in case is refused, so it cannot slip past the declaration as a plain secret."""
+    """The declaration for ``name``, or None. A retired name is refused with its reason, and a
+    name that differs from a declared one only in case is refused, so neither can slip past
+    the declarations as a plain secret."""
     gads = _google_ads()
+    for retired, why in getattr(gads, "RETIRED", {}).items():
+        if retired.lower() == name.lower():
+            raise IntakeError(f"'{retired}' is retired, so the KeyRing does not store it: {why}.")
     found = gads.declared(name)
     if found is None:
         near = next((n for n in gads.DECLARED if n.lower() == name.lower()), None)
