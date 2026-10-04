@@ -8,6 +8,11 @@
       "description": "KeyRing + Digital Analytics — full analytics stack",
       "plugins": ["keyring", "digital-analytics"]
     },
+    "paid-media": {
+      "description": "KeyRing + Paid Media Manager — Google Ads search campaigns",
+      "plugins": ["keyring", "paid-media"],
+      "caller": "pmm"
+    },
     "full": {
       "description": "All installed plugins",
       "plugins": ["keyring", "digital-analytics"]

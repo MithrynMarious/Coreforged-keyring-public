@@ -50,10 +50,16 @@ include = ["coreforged_mcp*"]
 # digital-analytics' journey/pipeline modules (~90KB, DEC-009) are the paid
 # product surface and do not ship in the MIT wheel; the 4 files the 9-tool
 # wheel surface needs are re-admitted individually below via package-data.
-exclude = ["coreforged_mcp.plugins.digital-analytics*"]
+# paid-media ships only in its own product zip: no file of it is in the wheel.
+exclude = ["coreforged_mcp.plugins.digital-analytics*", "coreforged_mcp.plugins.paid-media*"]
 
 [tool.setuptools.package-data]
 "coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json", "guides/*/*.md", "templates/*.html", "plugins/digital-analytics/__init__.py", "plugins/digital-analytics/server.py", "plugins/digital-analytics/credentials.py", "plugins/digital-analytics/setup.py"]
+
+# The plugins/*/plugin.json glob above would otherwise carry paid-media's manifest
+# into the wheel, and a manifest without its server.py docks as a failed plugin.
+[tool.setuptools.exclude-package-data]
+"coreforged_mcp" = ["plugins/paid-media/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
