@@ -16,6 +16,10 @@ The flow a Desktop OAuth client runs (RFC 8252), cut to what a KeyRing needs:
 
 What is provider-specific (endpoints, scope, extra parameters) comes from the caller, so the
 same flow can serve another provider later. Google Ads is the first (adapters/google_ads.py).
+
+The refresh grant (S-72) sits beside the code exchange and keeps its guards: it trades the
+stored refresh token for a short-lived access token, https to the declared token host only,
+over the same no-redirect opener, and a refusal is reported by Google's error code alone.
 """
 from __future__ import annotations
 
@@ -55,6 +59,18 @@ class FlowError(Exception):
     """The flow stopped. The message never carries a code, verifier, secret or token."""
 
 
+class TokenRefused(FlowError):
+    """The token endpoint gave no usable access token (S-72). ``error`` names why, and neither
+    it nor the message ever carries a value: Google's OAuth error code (invalid_grant,
+    invalid_client, ...), 'HTTP <status>' when it answered an error or a redirect without one,
+    'unusable_answer' when a 200 held no usable token, or the failure's class name when no
+    answer came."""
+
+    def __init__(self, message: str, error: str):
+        super().__init__(message)
+        self.error = error
+
+
 @dataclass(frozen=True)
 class Provider:
     name: str
@@ -70,6 +86,12 @@ class Grant:
     refresh_token: str = field(repr=False)
     refresh_token_expires_in: int | None = None
     granted_scope: str = ""
+
+
+@dataclass(frozen=True)
+class AccessToken:
+    token: str = field(repr=False)
+    expires_in: int = 0  # seconds Google gave it; 0 when the answer carried no usable lifetime
 
 
 def open_browser(url: str) -> bool:
@@ -232,13 +254,22 @@ def _oauth_error_name(err: urllib.error.HTTPError) -> str:
     return name if isinstance(name, str) and _ERROR_CODE.fullmatch(name) else f"HTTP {err.code}"
 
 
+def _undeclared_token_endpoint(provider: Provider) -> str | None:
+    """Why nothing may be sent to the provider's token endpoint, or None. It must be https on
+    the one host the client secret is declared for."""
+    parts = urllib.parse.urlsplit(provider.token_endpoint)
+    if parts.scheme != "https" or (parts.hostname or "").lower() != provider.token_host.lower():
+        return (f"the token endpoint is not on https://{provider.token_host}, the one host "
+                "the client secret is declared for, so nothing was sent")
+    return None
+
+
 def exchange_code(provider: Provider, client_id: str, client_secret: str, code: str,
                   verifier: str, redirect_uri: str) -> Grant:
     """Trade the code for a refresh token at the provider's token endpoint."""
-    parts = urllib.parse.urlsplit(provider.token_endpoint)
-    if parts.scheme != "https" or (parts.hostname or "").lower() != provider.token_host.lower():
-        raise FlowError(f"the token endpoint is not on https://{provider.token_host}, the one host "
-                        "the client secret is declared for, so nothing was sent")
+    refusal = _undeclared_token_endpoint(provider)
+    if refusal:
+        raise FlowError(refusal)
     data = urllib.parse.urlencode({
         "grant_type": "authorization_code",
         "code": code,
@@ -279,6 +310,59 @@ def exchange_code(provider: Provider, client_id: str, client_secret: str, code: 
         lifetime = None
     return Grant(refresh_token=refresh, refresh_token_expires_in=lifetime,
                  granted_scope=scope if isinstance(scope, str) else "")
+
+
+_ACCESS_TOKEN = re.compile(r"[\x21-\x7e]{10,4096}")  # one line of printable text, as Google sends
+_LIFETIME = re.compile(r"[0-9]{1,9}")
+_MAX_LIFETIME = 24 * 3600  # a longer expires_in is read as a day
+
+
+def refresh_access_token(provider: Provider, client_id: str, client_secret: str,
+                         refresh_token: str) -> AccessToken:
+    """Trade the refresh token for a short-lived access token at the provider's token endpoint
+    (RFC 6749 section 6), with exchange_code's guards. Nothing here keeps, prints or logs a
+    token; a refusal raises TokenRefused."""
+    refusal = _undeclared_token_endpoint(provider)
+    if refusal:
+        raise TokenRefused(refusal, "undeclared_token_host")
+    data = urllib.parse.urlencode({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }).encode("ascii")
+    req = urllib.request.Request(provider.token_endpoint, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    try:
+        with safe_urlopen(req, timeout=30) as resp:
+            if 300 <= resp.status < 400:
+                raise TokenRefused("the token endpoint answered with a redirect, which was not "
+                                   "followed", f"HTTP {resp.status}")
+            raw = resp.read()
+    except FlowError:
+        raise
+    except urllib.error.HTTPError as e:
+        name = _oauth_error_name(e)
+        raise TokenRefused(f"Google refused the token refresh ({name})", name) from None
+    except Exception as e:
+        # Never str(e): an error from the request can quote what was sent (S-65 r2).
+        raise TokenRefused(f"the token refresh failed ({type(e).__name__})",
+                           type(e).__name__) from None
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError:  # not UTF-8, or not JSON: an answer, but not one with a token
+        payload = None
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _ACCESS_TOKEN.fullmatch(token):
+        raise TokenRefused("the token endpoint's answer held no usable access token",
+                           "unusable_answer")
+    lifetime = payload.get("expires_in")
+    if isinstance(lifetime, str) and _LIFETIME.fullmatch(lifetime):
+        lifetime = int(lifetime)
+    if isinstance(lifetime, bool) or not isinstance(lifetime, int) or lifetime <= 0:
+        lifetime = 0
+    return AccessToken(token=token, expires_in=min(lifetime, _MAX_LIFETIME))
 
 
 def run(provider: Provider, client_id: str, client_secret: str, *, timeout: float,

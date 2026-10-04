@@ -8,11 +8,17 @@ Works standalone:  python server.py
 Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 """
 
+import hashlib
 import json
 import os
 import re
 import sys
 import logging
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date, timedelta
 
 from mcp.server.fastmcp import FastMCP
@@ -29,6 +35,7 @@ from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, pri
 import cli_bridge
 import cli_adapters
 import declarations
+import oauth_loopback
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -126,18 +133,33 @@ def _resolve_caller_identity(
     )
 
 
-def _append_ledger(entry: dict) -> bool:
-    """Append one line to the checkout ledger, creating its directory. True if written."""
+def _ledger_line(entry: dict) -> str:
     import datetime
     line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
+    return json.dumps(line) + "\n"
+
+
+def _append_ledger(entry: dict) -> bool:
+    """Append one line to the checkout ledger, creating its directory. True if written."""
     try:
         os.makedirs(os.path.dirname(os.path.abspath(LEDGER_PATH)), exist_ok=True)
         with open(LEDGER_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(line) + "\n")
+            f.write(_ledger_line(entry))
         return True
     except OSError:
         log.warning("Failed to write checkout ledger")
         return False
+
+
+def _open_ledger():
+    """The checkout ledger, opened to append one line; None if it can't be opened. The
+    google-ads route opens it before it sends anything and writes its line after (S-72)."""
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(LEDGER_PATH)), exist_ok=True)
+        return open(LEDGER_PATH, "a", encoding="utf-8")
+    except OSError:
+        log.warning("Failed to open checkout ledger")
+        return None
 
 
 def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | None, **extra) -> bool:
@@ -402,6 +424,316 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
     return result
 
 
+# --- KEYRING-220 S-72: a Google Ads request, with a bearer the KeyRing mints. ---
+
+_ADS_METHODS = ("GET", "POST")
+_ADS_ENDPOINT_MAX = 2048
+# The two placeholders the KeyRing fills from the ring.
+_ADS_PLACEHOLDER = re.compile(r"\{(customer_id|login_customer_id)\}")
+# RFC 3986's unreserved characters, plus ':' (googleAds:search) and '/'.
+_ADS_PATH = re.compile(r"[A-Za-z0-9._~:/-]+")
+_ADS_CALLER_KEYS = ("base_url", "auth_type", "auth_header")
+_TEN_DIGITS = re.compile(r"[0-9]{10}")
+# An error body is read up to _ADS_ERROR_READ bytes, scrubbed, then cut to _ADS_ERROR_CHARS
+# characters, so the plugin still gets Google's error JSON in one piece. A character is at most
+# 4 bytes, so a secret the read splits (up to 16 KiB of it) starts past the cut, never inside it.
+_ADS_ERROR_CHARS = 16384
+_ADS_ERROR_READ = 4 * _ADS_ERROR_CHARS + 16384
+_TOKEN_MARGIN = 60  # seconds before its expiry that a cached access token is dropped
+_clock = time.monotonic  # the token cache's clock; a test moves it
+
+
+class _TokenCache:
+    """The minted access token, in this process's memory and nowhere else: never on disk, in
+    a log, in the ledger or in a result. One slot, keyed by a digest of the credentials that
+    minted it, so a replaced refresh token or client is never served an older token."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._slot = None  # (key, token, good until on _clock)
+
+    def get(self, key: str) -> str | None:
+        with self._lock:
+            if self._slot and self._slot[0] == key and _clock() < self._slot[2]:
+                return self._slot[1]
+            return None
+
+    def put(self, key: str, token: str, expires_in: int) -> None:
+        with self._lock:
+            if expires_in > _TOKEN_MARGIN:
+                self._slot = (key, token, _clock() + expires_in - _TOKEN_MARGIN)
+            else:
+                self._slot = None
+
+    def drop(self, key: str) -> None:
+        with self._lock:
+            if self._slot and self._slot[0] == key:
+                self._slot = None
+
+
+_ads_tokens = _TokenCache()
+
+
+def _ads_endpoint_problem(endpoint) -> str | None:
+    """Why ``endpoint`` is not a path relative to the Ads host, or None. It is checked as the
+    caller wrote it, before anything from the ring goes into it."""
+    if not isinstance(endpoint, str) or not endpoint:
+        return "is empty"
+    if len(endpoint) > _ADS_ENDPOINT_MAX:
+        return f"is longer than {_ADS_ENDPOINT_MAX} characters"
+    if _has_forbidden_chars(endpoint):
+        return "contains whitespace or control characters"
+    if ":" in endpoint.split("/", 1)[0]:
+        return "starts with a scheme"
+    for part, what in (("//", "'//'"), ("..", "'..'"), ("@", "'@'"), ("\\", "a backslash"),
+                       ("?", "'?'"), ("#", "'#'"), ("%", "'%'")):
+        if part in endpoint:
+            return f"contains {what}"
+    if endpoint.startswith("/"):
+        return "starts with '/'"
+    bare = _ADS_PLACEHOLDER.sub("0", endpoint)
+    if "{" in bare or "}" in bare:
+        return "has a placeholder other than {customer_id} and {login_customer_id}"
+    if not _ADS_PATH.fullmatch(bare):
+        return "has a character other than letters, digits, '.', '_', '~', ':', '/' and '-'"
+    if any(segment in ("", ".") for segment in bare.split("/")):
+        return "has an empty or '.' segment"
+    return None
+
+
+def _ads_needles(*values) -> list[str]:
+    """What a google-ads result is scrubbed of: each value as cli_bridge finds it in output,
+    and URL-encoded, longest first."""
+    needles: set[str] = set()
+    for value in values:
+        if isinstance(value, str) and value:
+            needles.update(cli_bridge._secret_needles(value))
+            needles.update(form for form in (urllib.parse.quote(value, safe=""),
+                                             urllib.parse.quote_plus(value)) if len(form) > 8)
+    return sorted(needles, key=len, reverse=True)
+
+
+def _scrubbed(obj, needles: list[str]):
+    """``obj`` with every needle replaced in every string in it, keys included."""
+    if isinstance(obj, str):
+        return cli_bridge._scrub(obj, needles)
+    if isinstance(obj, dict):
+        return {_scrubbed(k, needles): _scrubbed(v, needles) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrubbed(v, needles) for v in obj]
+    return obj
+
+
+def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
+              login_id: str | None) -> tuple[int | None, dict]:
+    """One request to the Ads host: (its HTTP status, or None when none came; the tool's
+    result, not yet scrubbed). The minted bearer and the login ID are all that travel."""
+    headers = {"Authorization": f"Bearer {bearer}"}
+    if method == "POST":
+        headers["Content-Type"] = "application/json"
+    if login_id is not None:
+        headers["login-customer-id"] = login_id
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with safe_urlopen(req, timeout=30) as resp:
+            status = resp.status
+            # A redirect is not followed (safe_http), so the bearer stays on the Ads host.
+            if 300 <= status < 400:
+                return status, {"status": status, "redirect": redirect_location(resp),
+                                "note": "redirect not followed; credential not forwarded"}
+            try:
+                return status, {"status": status, "data": json.loads(resp.read().decode("utf-8"))}
+            except Exception as e:
+                return status, {"error": f"Request failed ({type(e).__name__})."}
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        return e.code, {"status": e.code, "error": text}
+    except Exception as e:
+        # Never str(e): it can quote the request (S-65 r2).
+        return None, {"error": f"Request failed ({type(e).__name__})."}
+
+
+def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
+    """The message for a mint that failed. It names Google's error code, never a value."""
+    if e.error == "invalid_grant":
+        return ("Google says the refresh token was revoked or has expired (invalid_grant). "
+                "Re-authorize in your own terminal: coreforged-mcp keyring oauth google-ads "
+                f"--grant {caller}, adding --testing if the OAuth consent screen is still in "
+                "Testing.")
+    return f"The Google Ads access token could not be minted: {e}."
+
+
+def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
+    """service='google-ads' with secret_name='cf-gads-refresh-token' (S-72).
+
+    The KeyRing mints a bearer at oauth2.googleapis.com from the refresh token and the OAuth
+    client, and sends only that bearer to googleads.googleapis.com. It fills {customer_id} and
+    {login_customer_id} from the ring, adds login-customer-id when that ID is on the ring and
+    granted, keeps the bearer in memory, and ledgers the endpoint as written, never the IDs.
+    It sends no developer-token header: Google retired the token on 2026-09-09.
+    """
+    gads = declarations.google_ads()
+    service = gads.SERVICE_ADS
+    placeholders = {"customer_id": gads.CUSTOMER_ID, "login_customer_id": gads.LOGIN_CUSTOMER_ID}
+
+    def deny(reason: str, message: str, name: str = gads.REFRESH_TOKEN) -> dict:
+        _log_denial(caller, name, service, reason)
+        return {"error": message}
+
+    # The caller names the path and the query; the host and the authorization are the KeyRing's.
+    if params is not None and not isinstance(params, dict):
+        return deny("bad_params", "params is an object of query parameters.")
+    query = dict(params or {})
+    supplied = sorted({k.lower() for k in query if isinstance(k, str) and k.lower() in _ADS_CALLER_KEYS})
+    if supplied:
+        return deny("caller_destination", f"service '{service}' takes no {' or '.join(supplied)}: "
+                                          "the KeyRing sets the host and the authorization itself.")
+    verb = method.upper() if isinstance(method, str) else ""
+    if verb not in _ADS_METHODS:
+        return deny("bad_method", "a Google Ads request is a GET or a POST.")
+    problem = _ads_endpoint_problem(endpoint)
+    if problem:
+        return deny("bad_endpoint", f"endpoint {problem}. It is a path relative to {gads.ADS_BASE}, "
+                                    "such as v25/customers:listAccessibleCustomers, and query "
+                                    "parameters go in params.")
+    if body is not None and not isinstance(body, dict):
+        return deny("bad_body", "body is a JSON object.")
+    if verb == "GET" and body:
+        return deny("bad_body", "a GET carries no body.")
+    try:
+        data = json.dumps(body or {}).encode("utf-8") if verb == "POST" else None
+    except (TypeError, ValueError) as e:
+        return deny("bad_body", f"body could not be sent as JSON ({type(e).__name__}).")
+
+    # Every secret the call uses must be granted to the caller, and then be on the ring.
+    needed = [gads.REFRESH_TOKEN, gads.OAUTH_CLIENT]
+    needed += [name for placeholder, name in placeholders.items() if "{" + placeholder + "}" in endpoint]
+    for name in needed:
+        if not _check_permission(caller, name):
+            return deny("permission_denied",
+                        f"Agent '{caller}' does not have permission to access '{name}'.", name)
+    # The login ID also goes in a header whenever it is on the ring and granted. Not granted,
+    # it is simply not sent.
+    optional = [name for name in (gads.LOGIN_CUSTOMER_ID,)
+                if name not in needed and _check_permission(caller, name)]
+    values = {}
+    for name in needed + optional:
+        try:
+            value = _get_secret(name)
+        except Exception as e:
+            return deny("store_unreadable",
+                        f"The KeyRing store could not be read ({type(e).__name__}).", name)
+        if value is None and name in needed:
+            return deny("secret_not_found", f"Secret '{name}' not found in store.", name)
+        if value is not None:
+            values[name] = value
+
+    # Each value passes its declaration's check before use. A refusal never echoes one.
+    try:
+        refresh = gads.declared(gads.REFRESH_TOKEN).validate(values[gads.REFRESH_TOKEN])
+    except ValueError:
+        return deny("unusable_secret", f"'{gads.REFRESH_TOKEN}' on the ring is not a usable "
+                    "refresh token. Re-authorize in your own terminal: coreforged-mcp keyring "
+                    f"oauth google-ads --grant {caller}.")
+    try:
+        client = json.loads(gads.declared(gads.OAUTH_CLIENT).validate(
+            values[gads.OAUTH_CLIENT]))["installed"]
+    except (ValueError, TypeError, AttributeError):
+        return deny("unusable_secret", f"'{gads.OAUTH_CLIENT}' on the ring is not a Desktop app "
+                    "OAuth client's JSON. Replace it in your own terminal: coreforged-mcp keyring "
+                    f"add {gads.OAUTH_CLIENT} --from-file <path> --grant {caller} --replace.",
+                    gads.OAUTH_CLIENT)
+    ids = {}
+    for placeholder, name in placeholders.items():
+        if name not in values:
+            continue
+        # Intake checked it too, but only exactly 10 digits may reach the path or a header.
+        if not (isinstance(values[name], str) and _TEN_DIGITS.fullmatch(values[name])):
+            return deny("bad_customer_id", f"'{name}' on the ring is not a 10-digit customer ID, "
+                        "so nothing was sent. Replace it in your own terminal: coreforged-mcp "
+                        f"keyring add {name} --prompt --grant {caller} --replace.", name)
+        ids[placeholder] = values[name]
+    login_id = ids.get("login_customer_id")
+    path = _ADS_PLACEHOLDER.sub(lambda m: ids[m.group(1)], endpoint)
+    url = gads.ADS_BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
+
+    # One ledger line per call, on a ledger opened before anything is sent: the names, the
+    # endpoint as the caller wrote it (never the IDs filled in) and the status. No values.
+    ledger = _open_ledger()
+    if ledger is None:
+        return {"error": "The checkout ledger could not be written, so nothing was sent."}
+    entry = {"agent": caller, "secret": gads.REFRESH_TOKEN,
+             "secrets": needed + [name for name in optional if name in values],
+             "service": service, "purpose": purpose, "method": verb, "endpoint": endpoint,
+             "minted": 0}
+    provider = oauth_loopback.Provider(
+        name=service, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
+        token_host=gads.declared(gads.OAUTH_CLIENT).host, scope=gads.ADS_SCOPE)
+    key = hashlib.sha256("\0".join((refresh, client["client_id"], client["client_secret"]))
+                         .encode("utf-8")).hexdigest()
+    bearers = []
+
+    def bearer(fresh: bool) -> str:
+        token = None if fresh else _ads_tokens.get(key)
+        if token is None:
+            minted = oauth_loopback.refresh_access_token(
+                provider, client["client_id"], client["client_secret"], refresh)
+            entry["minted"] += 1
+            _ads_tokens.put(key, minted.token, minted.expires_in)
+            token = minted.token
+        bearers.append(token)
+        return token
+
+    status = None
+    try:
+        status, result = _ads_send(url, verb, data, bearer(False), login_id)
+        if status == 401:
+            # Google no longer takes this token: drop it, mint once more and retry once. Never a loop.
+            _ads_tokens.drop(key)
+            entry["retried"] = True
+            status, result = _ads_send(url, verb, data, bearer(True), login_id)
+            if status == 401:
+                _ads_tokens.drop(key)
+    except oauth_loopback.TokenRefused as e:
+        entry["oauth_error"] = e.error
+        result = {"error": _mint_refusal(e, caller), "oauth_error": e.error}
+    except Exception as e:
+        result = {"error": f"Request failed ({type(e).__name__})."}
+    finally:
+        entry["http_status"] = status
+        try:
+            with ledger:
+                ledger.write(_ledger_line(entry))
+        except OSError:
+            log.warning("Failed to write checkout ledger")
+
+    result = _scrubbed(result, _ads_needles(refresh, client["client_id"], client["client_secret"],
+                                            values[gads.OAUTH_CLIENT], *bearers))
+    if "status" in result and isinstance(result.get("error"), str):
+        result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    return result
+
+
+def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:
+    """Why the generic path may not send this request, or None. Whatever the manifest says, a
+    Google Ads name goes only by the google-ads route, service 'google-ads' means that route,
+    and the route's two hosts take nothing else (S-72)."""
+    gads = declarations.google_ads()
+    declared = declarations.off_route(secret_name)
+    if declared:
+        return declared
+    if (service or "").lower() == gads.SERVICE_ADS:
+        return (f"service '{gads.SERVICE_ADS}' sends only '{gads.REFRESH_TOKEN}': the KeyRing "
+                "mints the bearer from it and fills the customer IDs itself.")
+    if any(_host_matches(host, h) for h in (gads.ADS_HOST, gads.TOKEN_HOST)):
+        return (f"{host} takes only the KeyRing's own Google Ads requests (service "
+                f"'{gads.SERVICE_ADS}', secret_name '{gads.REFRESH_TOKEN}'), never another secret.")
+    return None
+
+
 @mcp.tool()
 def keyring_authenticated_request(
     service: str,
@@ -416,6 +748,12 @@ def keyring_authenticated_request(
     agentmail_inbox: str | None = None,
 ) -> dict:
     """Make an authenticated API call using a managed secret. The key never appears in the response.
+
+    Google Ads: service='google-ads' with secret_name='cf-gads-refresh-token', a GET or POST,
+    and an endpoint relative to https://googleads.googleapis.com/ such as
+    'v25/customers/{customer_id}/googleAds:search'. The KeyRing mints the bearer, fills
+    {customer_id} and {login_customer_id} from the ring and adds login-customer-id when that
+    ID is granted; pass no base_url, auth_type or header.
 
     Args:
         service: Service name (e.g. 'github', 'stripe'). For custom services, pass
@@ -449,6 +787,12 @@ def keyring_authenticated_request(
         if not identity.is_verified:
             _log_denial(caller, secret_name, service, "unverified_admin")
             return {"error": "Admin access requires a verified did or agentmail_inbox."}
+
+    # A Google Ads request takes its own route: the KeyRing mints the bearer and fills the
+    # customer IDs, and the caller sets no host or auth (S-72).
+    gads = declarations.google_ads()
+    if service == gads.SERVICE_ADS and secret_name == gads.REFRESH_TOKEN:
+        return _google_ads_request(caller, method, endpoint, params, body, purpose)
 
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
@@ -541,6 +885,12 @@ def keyring_authenticated_request(
         if ssrf:
             _log_denial(caller, secret_name, service, "ssrf")
             return {"error": ssrf}
+
+    # Checked last, so the binding refusals above keep their wording (S-72).
+    off_route = _off_ads_route(service, secret_name, host)
+    if off_route:
+        _log_denial(caller, secret_name, service, "ads_route")
+        return {"error": off_route}
 
     _log_checkout(caller, secret_name, service, purpose)
 

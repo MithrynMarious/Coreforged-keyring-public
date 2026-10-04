@@ -137,9 +137,9 @@ The registry applies these rules to every adapter:
 - A file may not name a built-in adapter's secret, so it cannot widen what that secret may
   run.
 - No adapter may receive a secret whose destination is declared, such as the Google Ads
-  names (`cf-gads-*`). Those travel only in the headers, paths and token requests their
-  declaration names, never to a CLI. `keyring_run_cli` refuses such a secret again before
-  reading it.
+  names (`cf-gads-*`). Those travel only by `keyring_authenticated_request`'s Google Ads
+  route (`service="google-ads"`), in the header, path or token request their declaration
+  names, never to a CLI. `keyring_run_cli` refuses such a secret again before reading it.
 
 For example, a PyPI publishing adapter:
 

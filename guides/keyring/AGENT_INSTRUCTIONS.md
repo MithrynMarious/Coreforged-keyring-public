@@ -47,6 +47,7 @@ Does keyring_list_available show the needed secret?
 │   └── No → The key isn't on the KeyRing.
 │            Guide the user through adding it (see above).
 └── Yes
+    Google Ads? → See "Google Ads API Calls" below. It has its own shape.
     Is the service in the known services list?
     ├── Yes → keyring_authenticated_request(
     │           service="<name>",
@@ -63,6 +64,40 @@ Does keyring_list_available show the needed secret?
                        "auth_type": "bearer|header|basic|query"}
              )
 ```
+
+## Google Ads API Calls
+
+A Google Ads call names the refresh token and nothing else that authenticates:
+
+```
+keyring_authenticated_request(
+    service="google-ads",
+    secret_name="cf-gads-refresh-token",
+    method="POST",                                    # GET or POST
+    endpoint="v25/customers/{customer_id}/googleAds:search",
+    body={"query": "SELECT customer.id FROM customer"},
+    purpose="why this call is made"
+)
+```
+
+- The KeyRing trades the refresh token and the OAuth client for a short-lived access
+  token at oauth2.googleapis.com. Only that access token goes to googleads.googleapis.com.
+  It stays in the gateway's memory and is reused until a minute before it expires.
+- The endpoint is a path relative to `https://googleads.googleapis.com/`. The KeyRing
+  fills `{customer_id}` and `{login_customer_id}` from the ring, and refuses any other
+  `{...}`. Query parameters go in `params`, never in the endpoint.
+- When `cf-gads-login-customer-id` is on the ring and granted, every call carries it in
+  the `login-customer-id` header.
+- Pass no token, header, `base_url` or `auth_type`. The call is refused if you do.
+- The caller needs a grant for every name the call uses. The refresh token and the OAuth
+  client are always needed, and each customer ID whenever its placeholder appears.
+- If the sign-in has stopped working, the result is `{"error": ..., "oauth_error": "<code>"}`.
+  For `invalid_grant`, the human signs in again in their own terminal:
+  `coreforged-mcp keyring oauth google-ads --grant <caller>`, adding `--testing` while the
+  OAuth consent screen is in Testing.
+- The ledger records the endpoint as written, placeholders and all, never the IDs.
+- What comes back is Google's answer, IDs included. A plugin that shows it to a person
+  masks the IDs itself.
 
 ## Decision Tree: Credential Health Issues
 

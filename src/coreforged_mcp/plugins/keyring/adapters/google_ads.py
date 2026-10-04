@@ -3,8 +3,8 @@
 Each name is declared here once, with its service label, the one host it may be sent to,
 where on that request it travels, and the check its value must pass before it is stored.
 Intake binds a name by this table, never by how the name is spelled: a name that is not
-listed here gets no Google Ads binding, whatever its prefix. S-72's request path is meant
-to read the same table, so the destinations below are the contract it builds on.
+listed here gets no Google Ads binding, whatever its prefix. S-72's google-ads route in
+server.py reads the same table, and puts each value only where its destination says.
 
 This module holds names, hosts and checks. It never reads, prints or sends a value, and a
 check's refusal says what was expected, never what was received. A retired name (RETIRED) is
@@ -22,6 +22,8 @@ SERVICE_OAUTH = "google-oauth"
 
 ADS_HOST = "googleads.googleapis.com"
 TOKEN_HOST = "oauth2.googleapis.com"
+# A google-ads request's endpoint is a path relative to this (S-72).
+ADS_BASE = f"https://{ADS_HOST}/"
 
 # The OAuth installed-app flow (S-71). The client secret goes only to TOKEN_ENDPOINT, whose
 # host must be the one the client is declared for (oauth_loopback refuses anything else).
@@ -115,10 +117,11 @@ def _refresh_token(value: str) -> str:
 
 
 DECLARED: dict[str, Declared] = {d.name: d for d in (
-    Declared(LOGIN_CUSTOMER_ID, SERVICE_ADS, ADS_HOST, "the login-customer-id header",
+    Declared(LOGIN_CUSTOMER_ID, SERVICE_ADS, ADS_HOST,
+             "the login-customer-id header, and the request path where {login_customer_id} stands",
              _customer_id("the manager (login) customer ID"), True,
              "the manager account's customer ID (10 digits)"),
-    Declared(CUSTOMER_ID, SERVICE_ADS, ADS_HOST, "the request path (customers/{id})",
+    Declared(CUSTOMER_ID, SERVICE_ADS, ADS_HOST, "the request path where {customer_id} stands",
              _customer_id("the advertiser customer ID"), True,
              "the advertiser account's customer ID (10 digits)"),
     Declared(OAUTH_CLIENT, SERVICE_OAUTH, TOKEN_HOST, "the token endpoint's form body",
