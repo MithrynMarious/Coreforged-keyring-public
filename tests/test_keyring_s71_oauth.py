@@ -116,7 +116,7 @@ class FakeGoogle:
                     conn.request("GET", path)
                 resp = conn.getresponse()
                 self.browser_saw.append((resp.status, resp.read().decode("utf-8", "replace")))
-            except OSError as e:
+            except Exception as e:  # refused, reset, or anything else: no answer from the listener
                 self.browser_saw.append(("no answer", type(e).__name__))
             finally:
                 conn.close()
@@ -369,14 +369,22 @@ def test_no_answer_in_time_ends_the_run(ring_with_client, monkeypatch):
     provider = oauth.Provider(name="google-ads", auth_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
                               token_endpoint="https://oauth2.googleapis.com/token",
                               token_host="oauth2.googleapis.com", scope=ADS_SCOPE)
-    shown = []
+    listeners = []
+
+    class Recorded(oauth._Listener):
+        def __init__(self, state):
+            super().__init__(state)
+            listeners.append(self)
+
+    monkeypatch.setattr(oauth, "_Listener", Recorded)
     started = time.monotonic()
     with pytest.raises(oauth.FlowError, match="no answer came back"):
-        oauth.run(provider, CLIENT_ID, CLIENT_SECRET, timeout=1, present=lambda url, port: shown.append(port))
+        oauth.run(provider, CLIENT_ID, CLIENT_SECRET, timeout=1, present=lambda url, port: None)
     assert time.monotonic() - started < 15
-    # The listener is closed afterwards: nothing answers on its port.
-    with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", shown[0]), timeout=2).close()
+    # The listener is closed afterwards. (Probing its port instead is racy: a freed ephemeral
+    # port can be reused, or a client socket can connect to itself on it.)
+    [listener] = listeners
+    assert listener.socket.fileno() == -1
 
 
 def test_the_listener_binds_loopback_and_holds_its_port_exclusively():
