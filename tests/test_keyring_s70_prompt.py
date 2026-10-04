@@ -328,7 +328,7 @@ def test_a_ledger_that_cannot_be_opened_stops_the_intake(home, keyboard, capsys)
     ("123-456-7890", "1234567890"),
     ("123 456 7890", "1234567890"),
     (" 1234567890 ", "1234567890"),
-    ("123–456–7890", "1234567890"),
+    ("123\u2013456\u20137890", "1234567890"),
 ])
 @pytest.mark.parametrize("name", ["cf-gads-customer-id", "cf-gads-login-customer-id"])
 def test_customer_ids_are_stored_as_ten_digits(home, keyboard, name, typed, stored):
@@ -338,7 +338,7 @@ def test_customer_ids_are_stored_as_ten_digits(home, keyboard, name, typed, stor
 
 
 @pytest.mark.parametrize("typed", ["12345", "987-654-321", "12345678901", "123-456-789a",
-                                   "１２３４５６７８９０",
+                                   "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19\uff10",
                                    "123.456.7890"])
 def test_a_bad_customer_id_is_refused_saying_what_was_expected(home, keyboard, typed, capsys):
     keyboard.type(typed)

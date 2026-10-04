@@ -60,7 +60,7 @@ class Declared:
 
 # Separators people paste with an ID: spaces (plain and no-break) and dashes (ASCII and the
 # Unicode hyphens and dashes). Nothing else is removed, so a stray letter still fails.
-_ID_SEPARATORS = re.compile("[  \\-‐-―−]")
+_ID_SEPARATORS = re.compile("[ \u00a0\\-\u2010-\u2015\u2212]")
 _TEN_DIGITS = re.compile(r"[0-9]{10}")
 
 
@@ -96,7 +96,7 @@ def _oauth_client(value: str) -> str:
     expected = ("expected the Desktop app OAuth client's JSON as Google Cloud Console downloads it: "
                 "one object with an \"installed\" client that has a client_id and a client_secret.")
     try:
-        doc = json.loads(value.strip().lstrip("﻿"))
+        doc = json.loads(value.strip().lstrip("\ufeff"))
     except ValueError:
         raise ValueRejected(expected) from None
     if not isinstance(doc, dict):
