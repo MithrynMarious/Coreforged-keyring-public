@@ -63,3 +63,6 @@ exclude = ["coreforged_mcp.plugins.digital-analytics*", "coreforged_mcp.plugins.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live_gads: makes a real Google Ads API call through a docked KeyRing; skipped unless PMM_LIVE_GADS=1 (needs S-72 and Q-04).",
+]
