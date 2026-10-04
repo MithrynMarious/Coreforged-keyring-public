@@ -383,6 +383,10 @@ def test_the_listener_binds_loopback_and_holds_its_port_exclusively():
     listener = oauth._Listener("state-for-this-test")
     try:
         assert listener.server_address[0] == "127.0.0.1" and listener.port > 0
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            # Recent Windows already refuses a same-user SO_REUSEADDR bind on a listening
+            # port, so the thief below fails either way there; the option itself must be set.
+            assert listener.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE) != 0
         thief = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             thief.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
