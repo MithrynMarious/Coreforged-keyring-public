@@ -3,6 +3,56 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.2.0] — 2026-10-04
+
+The KeyRing learns Google Ads: a hidden prompt for short values, the OAuth
+sign-in for desktop apps, and requests that carry a freshly minted token
+instead of the stored one. It also closes the CLI-adapter hole tracked as
+KEYRING-220 S-67. The `paid-media` loadout is here for Paid Media Manager,
+which ships separately as a paid plugin.
+
+### Added
+
+- **`coreforged-mcp keyring add <name> --prompt`** takes a short value (a
+  customer ID, for example) at a hidden prompt, so it never sits in a file,
+  the shell history or the chat. It needs a person at a real terminal: piped
+  input, NUL, a replaced stdin and mintty are refused, and on Windows the
+  console mode is checked rather than trusting `isatty`.
+- **`coreforged-mcp keyring oauth google-ads`** runs Google's sign-in for
+  desktop apps (a loopback listener on 127.0.0.1 with PKCE, one request, and a
+  time limit), and stores the refresh token straight into the encrypted
+  KeyRing. Nothing prints it. `--testing` records the 7-day expiry Google
+  applies while an External consent screen is in Testing.
+- **Google Ads requests through the KeyRing.**
+  `keyring_authenticated_request(service="google-ads",
+  secret_name="cf-gads-refresh-token", ...)` mints a short-lived access token
+  at Google's token endpoint and sends only that token to the Google Ads API.
+  `{customer_id}` and `{login_customer_id}` in the endpoint are filled from the
+  KeyRing after a 10-digit check. `login-customer-id` is sent only when a
+  manager ID is on the KeyRing and granted. Access tokens live in memory only,
+  and the ledger records the endpoint as written, never the IDs.
+- **Four declared Google Ads names with format checks:**
+  `cf-gads-oauth-client` (the Desktop app client's JSON),
+  `cf-gads-refresh-token` (written only by `keyring oauth`),
+  `cf-gads-customer-id` and `cf-gads-login-customer-id` (10 digits).
+- **`coreforged-mcp init` writes `COREFORGED_CALLER`** from the loadout, so the
+  gateway launches as the caller the loadout's plugins were granted to.
+- **The `paid-media` loadout** (the KeyRing plus Paid Media Manager, caller
+  `pmm`) and its menu entry. The plugin itself is not in this package.
+
+### Security
+
+- **CLI adapters run only what they should** (`keyring_run_cli`).
+  - Programs that run arbitrary code are refused.
+  - `twine`, `gh` and `npm` get a ceiling of subcommands, and redirect and exec
+    flags are refused, abbreviations included.
+  - A user's JSON adapter can narrow a built-in adapter but never widen it, and
+    it can't name a declared secret.
+  - The release path, `twine upload dist/*`, still works.
+- **Google Ads developer tokens are retired.** Google sunset them on
+  2026-09-09. The KeyRing refuses to store `cf-gads-developer-token` and never
+  sends a `developer-token` header.
+
 ## [1.1.3] — 2026-10-03
 
 Field-test wave two: the live-site ingest findings, the dashboard-registry
