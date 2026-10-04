@@ -70,9 +70,9 @@ COREFORGED_PRODUCTS = [
         "url": PRODUCTS_URL,
     },
     {
-        "id": "paid-keywords",
-        "name": "Paid Keywords Bundle",
-        "description": "Google Ads and Microsoft Bing — campaign management through your agent",
+        "id": "paid-media",
+        "name": "Paid Media Manager",
+        "description": "Coming soon: Google Ads search campaigns through your agent",
         "url": PRODUCTS_URL,
     },
 ]

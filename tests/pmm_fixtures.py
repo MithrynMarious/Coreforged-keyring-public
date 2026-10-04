@@ -1,0 +1,151 @@
+"""Shared loaders for Paid Media Manager (PMM) plugin tests.
+
+Every module loads straight from src/ by file path via importlib, never via
+`import coreforged_mcp...`, for the same two reasons dam_fixtures.py gives: the
+`paid-media` directory has a hyphen, so no dotted import reaches it, and the
+pip-installed coreforged_mcp in site-packages can be a stale copy.
+
+PMM's own modules load under the private names the plugin itself uses
+(_pmm_journey, _pmm_keyring, ...); nothing here registers a bare sibling name.
+"""
+import importlib.util
+import os
+import shutil
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SRC = REPO / "src" / "coreforged_mcp"
+PLUGINS = SRC / "plugins"
+PMM_DIR = PLUGINS / "paid-media"
+DAM_DIR = PLUGINS / "digital-analytics"
+KEYRING_DIR = PLUGINS / "keyring"
+GATEWAY_PY = SRC / "gateway.py"
+
+KEYRING_MODULE = "_coreforged_plugin_keyring"
+
+PMM_TOOLS = {
+    "pmm_status",
+    "pmm_verify_setup",
+    "pmm_journey_status",
+    "pmm_journey_discover",
+    "pmm_journey_advance",
+}
+
+# Fabricated, never-real values. If one of these strings appears in any tool
+# output, a credential value leaked.
+MARKERS = {
+    "cf-gads-oauth-client": '{"installed": {"client_id": "PMMMARK-CLIENTID", "client_secret": "PMMMARK-CLIENTSECRET"}}',
+    "cf-gads-refresh-token": "PMMMARK-REFRESH-1//0abc",
+    "cf-gads-customer-id": "PMMMARK-CLIENT-2222222222",
+    "cf-gads-login-customer-id": "PMMMARK-LOGIN-1111111111",
+}
+MARK = "PMMMARK"
+
+SERVICES = {
+    "cf-gads-oauth-client": "google-oauth",
+    "cf-gads-refresh-token": "google-oauth",
+    "cf-gads-customer-id": "google-ads",
+    "cf-gads-login-customer-id": "google-ads",
+}
+
+
+def load_module(name: str, path: Path):
+    """Load a module fresh from an absolute file path, registered under `name`."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_pmm_server(name: str = "_pmm_server_test", plugin_dir: Path = PMM_DIR):
+    return load_module(name, Path(plugin_dir) / "server.py")
+
+
+def load_pmm_journey(name: str = "_pmm_journey_test"):
+    return load_module(name, PMM_DIR / "journey.py")
+
+
+def load_pmm_version(name: str = "_pmm_version_test"):
+    return load_module(name, PMM_DIR / "_version.py")
+
+
+def load_keyring(monkeypatch):
+    """Load the KeyRing plugin's server.py by path and dock it where the gateway
+    would (sys.modules["_coreforged_plugin_keyring"]); monkeypatch restores it.
+    Load it after the HOME fixture: its file paths are fixed at import."""
+    spec = importlib.util.spec_from_file_location("_pmm_test_keyring_server", KEYRING_DIR / "server.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setitem(sys.modules, KEYRING_MODULE, mod)
+    return mod
+
+
+def load_intake():
+    return load_module("_pmm_test_keyring_intake", KEYRING_DIR / "intake.py")
+
+
+def keyring_add(tmp_path: Path, name: str, grant: str = "pmm", value: str | None = None,
+                description: str | None = None, replace: bool = False) -> None:
+    """Put a fabricated value on the scratch KeyRing through the real intake path."""
+    intake = load_intake()
+    src = tmp_path / f"intake-{name}.txt"
+    src.write_text(value if value is not None else MARKERS[name], encoding="utf-8")
+    argv = ["add", name, "--from-file", str(src), "--grant", grant, "--service", SERVICES[name]]
+    if description:
+        argv += ["--description", description]
+    if replace:
+        argv.append("--replace")
+    assert intake.main(argv) == 0
+    src.unlink()
+
+
+def copy_plugin(tmp_path: Path) -> Path:
+    """A scratch copy of the PMM plugin directory, for tests that add files."""
+    dest = tmp_path / "paid-media"
+    shutil.copytree(PMM_DIR, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    return dest
+
+
+class ImportSnapshot:
+    """Restore sys.modules and sys.path after code that docks plugins.
+
+    The gateway leaves each docked plugin's directory on sys.path, and DAM and the
+    KeyRing register bare module names (journey, credentials, crypto, ...). Without
+    this, one test's dock would leak into every later test's imports.
+    """
+
+    def __enter__(self):
+        self.modules = dict(sys.modules)
+        self.path = list(sys.path)
+        return self
+
+    def evict_plugin_modules(self):
+        """Drop every module loaded from a plugin directory, so the next dock
+        imports fresh (in its own sys.path order) instead of hitting the cache."""
+        plugins = os.path.normcase(str(PLUGINS))
+        for name, mod in list(sys.modules.items()):
+            file = getattr(mod, "__file__", None)
+            if file and os.path.normcase(os.path.abspath(file)).startswith(plugins):
+                sys.modules.pop(name, None)
+
+    def __exit__(self, *exc):
+        for name in list(sys.modules):
+            if name not in self.modules:
+                sys.modules.pop(name, None)
+        for name, mod in self.modules.items():
+            if sys.modules.get(name) is not mod:
+                sys.modules[name] = mod
+        sys.path[:] = self.path
+        return False
+
+
+def set_home(monkeypatch, home: Path) -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE",
+                "COREFORGED_PLUGINS", "COREFORGED_LOADOUT"):
+        monkeypatch.delenv(var, raising=False)
+    return home
