@@ -457,6 +457,24 @@ def declared_name_states(names) -> dict:
     return {"caller": caller, "names": states, "restart_needed": bool(stale), "stale_files": stale}
 
 
+# A product plugin's helper refuses some requests itself, before it asks the KeyRing for anything:
+# one off its own allowlist, such as a Google Ads request from DAM. The ledger records those
+# beside the KeyRing's own denials, so it shows every refused request, not only checkouts.
+_PLAIN_NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+
+
+def record_refusal(plugin: str, service: str, refusal: str) -> bool:
+    """One denial line for a request a product plugin refused before it reached the KeyRing
+    (BIAB-261 S-45). Not a tool: only code docked in this gateway calls it. The line goes under
+    the launch caller, never a name it is handed, with the plugin, the service and the refusal;
+    never the request's endpoint, body or a value. A field that isn't a plain lowercase name is
+    written as "(other)", so nothing a caller typed reaches the ledger. True if it was written."""
+    def plain(value) -> str:
+        return value if isinstance(value, str) and _PLAIN_NAME.fullmatch(value) else "(other)"
+    return _log_denial(_launch_caller(), None, plain(service), "refused_by_plugin",
+                       plugin=plain(plugin), refusal=plain(refusal))
+
+
 # --- KEYRING-220 S-72: a Google Ads request, with a bearer the KeyRing mints. ---
 
 _ADS_METHODS = ("GET", "POST")
