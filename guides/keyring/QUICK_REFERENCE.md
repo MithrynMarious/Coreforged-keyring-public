@@ -101,5 +101,5 @@ First read auto-encrypts with Fernet. After that, the file is opaque.
 Generic adapter handles unlisted services (bearer, header, basic, query auth).
 
 Google Ads has its own shape: `service="google-ads"` with `secret_name="cf-gads-refresh-token"`.
-The KeyRing mints the bearer and fills `{customer_id}` and `{login_customer_id}` from the ring
-([AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md#google-ads-api-calls)).
+The KeyRing sends only three read-only requests, mints the bearer, and fills `{customer_id}`
+and `{login_customer_id}` from the ring ([AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md#google-ads-api-calls)).

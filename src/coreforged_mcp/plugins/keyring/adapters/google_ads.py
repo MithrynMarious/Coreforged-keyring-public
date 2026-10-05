@@ -25,6 +25,17 @@ TOKEN_HOST = "oauth2.googleapis.com"
 # A google-ads request's endpoint is a path relative to this (S-72).
 ADS_BASE = f"https://{ADS_HOST}/"
 
+# The only Google Ads requests the KeyRing sends: (method, the path after the version), with the
+# version a bare major one (ADS_VERSION, such as v25). All three only read. An agent can call
+# the KeyRing's tool directly, so this list, not a plugin's, is what keeps a Google Ads request
+# read-only. A later version widens it only alongside a human-gated write tool, never on its own.
+ADS_READ_ONLY = frozenset({
+    ("GET", "customers:listAccessibleCustomers"),
+    ("POST", "customers/{customer_id}/googleAds:search"),
+    ("POST", "customers/{login_customer_id}/googleAds:search"),
+})
+ADS_VERSION = re.compile(r"v[0-9]+")
+
 # The OAuth installed-app flow (S-71). The client secret goes only to TOKEN_ENDPOINT, whose
 # host must be the one the client is declared for (oauth_loopback refuses anything else).
 AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"

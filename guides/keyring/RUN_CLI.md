@@ -131,7 +131,8 @@ The registry applies these rules to every adapter:
   is used.
 - An adapter may not set a variable that decides which code runs, where configuration is
   read from, or where a connection goes. Examples are `PATH`, `PYTHON*`, `NODE_*`, `HOME`,
-  `*_PROXY`, `GIT_*` and `LD_*`.
+  `*_PROXY`, `GIT_*` and `LD_*`. A program's own host variables, such as
+  `TWINE_REPOSITORY_URL` and `GH_HOST`, aren't on that list yet (see Honest limits).
 - An adapter may not name a program that runs whatever it is handed, or declare a subcommand
   above the KeyRing's ceiling for its program.
 - A file may not name a built-in adapter's secret, so it cannot widen what that secret may
@@ -213,6 +214,17 @@ two options:
 - **A best-effort scrubber.** The output filter catches the value and its common
   fragments. A pinned script that transforms and prints the secret would get it past the
   filter. That is why only pinned, reviewed code may receive a secret.
+- **gh's output filters.** `gh api` takes `--jq` (`-q`) and `--template`, which reshape its
+  output, and the KeyRing doesn't refuse them yet. A jq filter can read gh's environment,
+  token included (`$ENV.GH_TOKEN`), and print it reversed, split or as character codes. The
+  scrubber looks for the token as it is, so it misses those. Grant a gh token only to callers
+  you would trust with the token itself. A fix is planned for 1.2.1.
+- **An adapter's variables can send a credential elsewhere.** `env_mapping` sets variables
+  to text of the adapter's choosing, and the adapter check doesn't yet refuse a program's
+  own host variables. An adapter that sets `TWINE_REPOSITORY_URL` for twine, or `GH_HOST`
+  with the secret in `GH_ENTERPRISE_TOKEN` for gh, sends the credential to that host with
+  no flag at all. Read every adapter file before it goes in
+  `~/.coreforged/keyring/cli_adapters/`. A fix is planned for 1.2.1.
 - **The pinned script's arguments are the caller's.** The pin decides which code runs, not
   what the caller tells it to do.
 - **A program's working tree is the caller's.** `npm` reads a project `.npmrc` from the

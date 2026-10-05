@@ -80,12 +80,19 @@ keyring_authenticated_request(
 )
 ```
 
+- The KeyRing sends three requests and no others. All three only read:
+  - `GET {v}/customers:listAccessibleCustomers`
+  - `POST {v}/customers/{customer_id}/googleAds:search`, body `{"query": "<GAQL>"}`
+  - `POST {v}/customers/{login_customer_id}/googleAds:search`, body `{"query": "<GAQL>"}`
+
+  `{v}` is a major version such as `v25`. Anything else is refused before a grant is read
+  or anything is sent: every `:mutate`, any other resource or method, a GET with a body, and
+  a customer ID written into the path in place of its placeholder. Changing an account
+  needs a human-gated write tool, which this version doesn't have.
 - The KeyRing trades the refresh token and the OAuth client for a short-lived access
   token at oauth2.googleapis.com. Only that access token goes to googleads.googleapis.com.
   It stays in the gateway's memory and is reused until a minute before it expires.
-- The endpoint is a path relative to `https://googleads.googleapis.com/`. The KeyRing
-  fills `{customer_id}` and `{login_customer_id}` from the ring, and refuses any other
-  `{...}`. Query parameters go in `params`, never in the endpoint.
+- The KeyRing fills `{customer_id}` and `{login_customer_id}` from the ring.
 - When `cf-gads-login-customer-id` is on the ring and granted, every call carries it in
   the `login-customer-id` header.
 - Pass no token, header, `base_url` or `auth_type`. The call is refused if you do.
