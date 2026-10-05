@@ -8,6 +8,11 @@ Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
   - "proxy"   — External MCP servers spawned as subprocesses, tools bridged
 
+A plugin's plugin.json can name the plugins it can't work without, as
+"requires": ["keyring"]. The gateway docks those first, whatever the loadout
+lists. A plugin whose requirement isn't installed or doesn't dock isn't docked
+at all, and coreforged_status names the missing plugin and the fix.
+
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
@@ -146,6 +151,85 @@ def _resolve_plugins(registry: dict) -> list[str]:
         log.warning("Unknown loadout '%s', falling back to defaults", loadout_name)
 
     return [name for name, entry in registry.items() if entry.get("default", False)]
+
+
+def _requires(manifest: dict) -> list[str] | None:
+    """The plugins a manifest's "requires" names; None when it isn't a list of plugin names."""
+    requires = manifest.get("requires", [])
+    if isinstance(requires, list) and all(isinstance(r, str) and r for r in requires):
+        return requires
+    return None
+
+
+def _requirement_fix(requirement: str, installed: bool) -> str:
+    if installed:
+        return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
+                "why it didn't dock. Then restart Claude Code.")
+    if requirement == "keyring":
+        return ("The KeyRing comes free with the gateway, so reinstalling the gateway restores it: "
+                "pipx install --force coreforged-mcp (or pip install --force-reinstall "
+                "coreforged-mcp). Then restart Claude Code.")
+    return f"Install the {requirement} plugin, then restart Claude Code."
+
+
+def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
+    """The coreforged_status entry for a plugin the gateway left undocked."""
+    return {"status": status, "type": manifest.get("type", "native"), **detail,
+            "error": error, "fix": fix, "description": manifest.get("description", "")}
+
+
+def _missing_requirement(name: str, manifest: dict, requirement: str, installed: bool) -> dict:
+    why = "didn't dock" if installed else "isn't installed"
+    return _not_docked(
+        manifest, "missing_requirement",
+        f"{name} requires the {requirement} plugin, which {why}, so {name} was not docked.",
+        _requirement_fix(requirement, installed),
+        requires=_requires(manifest), missing=requirement)
+
+
+def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str, dict]]:
+    """``plugins`` in the order they dock, each after the plugins its plugin.json "requires",
+    which dock whether or not ``plugins`` lists them. Also returns the plugins that can't dock,
+    because a requirement isn't installed, can't dock itself or requires them back, each with
+    its coreforged_status entry."""
+    order: list[str] = []
+    blocked: dict[str, dict] = {}
+    chain: list[str] = []
+
+    def visit(name: str) -> None:
+        if name in order or name in blocked:
+            return
+        manifest = registry[name]
+        requires = _requires(manifest)
+        if requires is None:
+            blocked[name] = _not_docked(
+                manifest, "failed", "plugin.json's \"requires\" must be a list of plugin names.",
+                f"Reinstall {name}: its plugin.json is malformed.")
+            return
+        chain.append(name)
+        for requirement in requires:
+            if requirement in chain:
+                loop = " requires ".join(chain[chain.index(requirement):] + [requirement])
+                blocked[name] = _not_docked(
+                    manifest, "missing_requirement",
+                    f"{loop}, and plugins that require each other can't dock, so {name} was not docked.",
+                    f"Reinstall {name}. If it still loops, its plugin.json's \"requires\" is wrong.",
+                    requires=requires, missing=requirement)
+                break
+            if requirement not in registry:
+                blocked[name] = _missing_requirement(name, manifest, requirement, installed=False)
+                break
+            visit(requirement)
+            if requirement in blocked:
+                blocked[name] = _missing_requirement(name, manifest, requirement, installed=True)
+                break
+        chain.pop()
+        if name not in blocked:
+            order.append(name)
+
+    for name in plugins:
+        visit(name)
+    return order, blocked
 
 
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
@@ -352,7 +436,17 @@ def load_gateway():
     _load_identity()
     _load_loadouts()
     registry = _discover_plugins()
-    plugins = _resolve_plugins(registry)
+    requested = _resolve_plugins(registry)
+    plugins, blocked = _dock_order(requested, registry)
+
+    position = {name: i for i, name in enumerate(requested)}
+    for name in plugins:
+        for requirement in registry[name].get("requires", []):
+            if requirement not in position or (name in position and position[requirement] > position[name]):
+                log.info("  %s docks first: %s requires it", requirement, name)
+    for name, entry in blocked.items():
+        _plugin_status[name] = entry
+        log.warning("  %s: not docked — %s", name, entry["error"])
 
     # License gate: check paid plugins before docking
     licensed_plugins = []
@@ -379,6 +473,13 @@ def load_gateway():
 
     for name in licensed_plugins:
         manifest = registry[name]
+        # A requirement that failed its license check or its dock keeps this plugin undocked.
+        unmet = [r for r in manifest.get("requires", [])
+                 if _plugin_status.get(r, {}).get("status") != "docked"]
+        if unmet:
+            _plugin_status[name] = _missing_requirement(name, manifest, unmet[0], installed=True)
+            log.warning("  %s: not docked — %s", name, _plugin_status[name]["error"])
+            continue
         plugin_type = manifest.get("type", "native")
         t0 = time.time()
         try:
