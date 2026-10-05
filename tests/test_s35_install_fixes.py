@@ -77,7 +77,7 @@ def test_init_loadout_writes_env_block(monkeypatch, tmp_path):
     config = json.loads((tmp_path / ".mcp.json").read_text(encoding="utf-8"))
     entry = config["mcpServers"]["coreforged"]
     assert entry["command"] == "coreforged-mcp"
-    assert entry["env"] == {"COREFORGED_LOADOUT": "analytics"}
+    assert entry["env"] == {"COREFORGED_LOADOUT": "analytics", "COREFORGED_CALLER": "dam"}
 
 
 def test_init_without_loadout_omits_env_block(monkeypatch, tmp_path):

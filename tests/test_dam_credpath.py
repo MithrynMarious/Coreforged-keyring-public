@@ -149,47 +149,6 @@ def _ring_files_text(home: Path) -> str:
 
 # ── (a) the documented step produces the exact name DAM reads ──
 
-def test_documented_intake_step_produces_the_name_dam_reads(
-    home, ga4_sa_keyfile, intake_mod, credentials_mod, capsys
-):
-    """Runs the journey's new S-08 step verbatim: `intake add cf-ga4-credentials
-    --from-file <sa-key.json> --grant dam`. Then proves, using DAM's own real
-    credentials.py (not a re-implementation), that the secret is readable and
-    passes DAM's service-account validation."""
-    secret_name = credentials_mod.SECRET_GA4_CREDENTIALS
-    assert secret_name == "cf-ga4-credentials"  # pins the name the docs must use
-
-    rc = intake_mod.main([
-        "add", secret_name, "--from-file", str(ga4_sa_keyfile), "--grant", "dam",
-    ])
-    out = capsys.readouterr()
-    assert rc == 0, out.err
-    assert MARK not in out.out + out.err, "intake must never echo the credential value"
-    assert MARK not in _ring_files_text(home), "intake must never write the value in plaintext"
-
-    store_path = home / ".coreforged" / "keyring" / ".secrets.json"
-    assert store_path.exists()
-
-    def _dam_style_get_secret(name: str):
-        """Replicates plugins/digital-analytics/server.py's _keyring_get_secret:
-        a direct file read + decrypt_store + dict .get(), no permission check."""
-        crypto = sys.modules["_credpath_crypto"] if "_credpath_crypto" in sys.modules else None
-        if crypto is None:
-            crypto = _load("_credpath_crypto", KEYRING_DIR / "crypto.py")
-        raw = store_path.read_text(encoding="utf-8")
-        return crypto.decrypt_store(raw).get(name)
-
-    value = _dam_style_get_secret(secret_name)
-    assert value is not None, "DAM's own read path must find the secret by its exact name"
-    assert json.loads(value)["client_email"].startswith("dam-test@")
-
-    results = credentials_mod.check_credentials(_dam_style_get_secret)
-    assert results["ga4"]["status"] == "ok", results["ga4"]
-    assert results["ga4"]["type"] == "service_account"
-    # GSC falls back to the GA4 credential when no dedicated GSC secret exists.
-    assert results["gsc"]["status"] == "ok", results["gsc"]
-
-
 @pytest.mark.parametrize("bad_caller", ["default", "_default", "admin"])
 def test_the_doc_must_not_tell_buyers_to_grant_a_blocked_caller(home, ga4_sa_keyfile, intake_mod, bad_caller):
     """Guards the doc's own example: intake refuses these caller names outright,

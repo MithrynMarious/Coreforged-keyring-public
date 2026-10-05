@@ -142,7 +142,8 @@ ANALYTICS_MCP_JSON = (
     '        "run"\n'
     '      ],\n'
     '      "env": {\n'
-    '        "COREFORGED_LOADOUT": "analytics"\n'
+    '        "COREFORGED_LOADOUT": "analytics",\n'
+    '        "COREFORGED_CALLER": "dam"\n'
     '      }\n'
     '    }\n'
     '  }\n'
@@ -151,7 +152,7 @@ ANALYTICS_MCP_JSON = (
 
 
 def test_the_analytics_entry_is_byte_identical(scratch, monkeypatch, tmp_path):
-    """The shipped loadouts.json, unpatched: analytics declares no caller. init writes in
+    """The shipped loadouts.json, unpatched: analytics declares caller dam. init writes in
     text mode, so the platform's line ending is part of the bytes, as it always was."""
     cli, _home = scratch
     _run(monkeypatch, cli, "init", "--loadout", "analytics")
