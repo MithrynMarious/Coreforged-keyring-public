@@ -48,6 +48,8 @@ Does keyring_list_available show the needed secret?
 │            Guide the user through adding it (see above).
 └── Yes
     Google Ads? → See "Google Ads API Calls" below. It has its own shape.
+    GA4, Search Console or PageSpeed for DAM? → See "GA4, Search Console and
+        PageSpeed Calls" below. They have their own shape too.
     Is the service in the known services list?
     ├── Yes → keyring_authenticated_request(
     │           service="<name>",
@@ -105,6 +107,47 @@ keyring_authenticated_request(
 - The ledger records the endpoint as written, placeholders and all, never the IDs.
 - What comes back is Google's answer, IDs included. A plugin that shows it to a person
   masks the IDs itself.
+
+## GA4, Search Console and PageSpeed Calls
+
+The Digital Analytics Manager's three names each go by their own route:
+
+| Service | secret_name | What the KeyRing does with it |
+|---------|-------------|-------------------------------|
+| `ga4` | `cf-ga4-credentials` | Mints a read-only GA4 token from the service account's key |
+| `search-console` | `cf-gsc-credentials`, or `cf-ga4-credentials` when there is no separate key | Mints a read-only Search Console token from the service account's key |
+| `pagespeed` | `cf-pagespeed-api-key` | Adds the API key to the query when it is on the ring and granted; sends the request without one otherwise |
+
+```
+keyring_authenticated_request(
+    service="ga4",
+    secret_name="cf-ga4-credentials",
+    method="POST",
+    endpoint="v1beta/properties/123456789:runReport",
+    body={"dateRanges": [...], "metrics": [{"name": "sessions"}]},
+    purpose="why this call is made"
+)
+```
+
+- The KeyRing sends five requests and no others. All five only read:
+  - `POST v1beta/properties/{property}:runReport` and `:runRealtimeReport` (GA4)
+  - `POST webmasters/v3/sites/{site}/searchAnalytics/query` and `GET webmasters/v3/sites/{site}/sitemaps`
+    (Search Console; `{site}` is the site URL percent-encoded whole, so `sc-domain:example.com`
+    is written `sc-domain%3Aexample.com`)
+  - `GET pagespeedonline/v5/runPagespeed`, with `params` url, strategy and category
+
+  Anything else is refused before a grant is read or anything is sent.
+- The KeyRing signs an assertion with the service account's key and trades it at
+  oauth2.googleapis.com for an access token with one read-only scope:
+  `analytics.readonly` for GA4, `webmasters.readonly` for Search Console. The key file's own
+  `token_uri` is never used. Only the access token goes to analyticsdata.googleapis.com or
+  www.googleapis.com. It stays in the gateway's memory and is reused until a minute before
+  it expires.
+- Pass no token, key, scope, header, `base_url` or `auth_type`. The call is refused if you do.
+- The caller needs a grant for the name it uses. DAM's gateway runs as `dam`.
+- `keyring add` checks each value's form: a service account's JSON key for the two
+  credential names, and a Google Cloud API key for PageSpeed.
+- The ledger records the request's shape, never a property ID, a site or a value.
 
 ## Decision Tree: Credential Health Issues
 

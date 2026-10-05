@@ -20,6 +20,10 @@ same flow can serve another provider later. Google Ads is the first (adapters/go
 The refresh grant (S-72) sits beside the code exchange and keeps its guards: it trades the
 stored refresh token for a short-lived access token, https to the declared token host only,
 over the same no-redirect opener, and a refusal is reported by Google's error code alone.
+
+The JWT-bearer grant (BIAB-261 S-45) keeps the same guards for a service account's key: the
+KeyRing signs an assertion with the key in this process, and only the assertion goes to the
+token endpoint. The key never leaves, and the access token comes back to the caller alone.
 """
 from __future__ import annotations
 
@@ -347,6 +351,89 @@ def refresh_access_token(provider: Provider, client_id: str, client_secret: str,
     except Exception as e:
         # Never str(e): an error from the request can quote what was sent (S-65 r2).
         raise TokenRefused(f"the token refresh failed ({type(e).__name__})",
+                           type(e).__name__) from None
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError:  # not UTF-8, or not JSON: an answer, but not one with a token
+        payload = None
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _ACCESS_TOKEN.fullmatch(token):
+        raise TokenRefused("the token endpoint's answer held no usable access token",
+                           "unusable_answer")
+    lifetime = payload.get("expires_in")
+    if isinstance(lifetime, str) and _LIFETIME.fullmatch(lifetime):
+        lifetime = int(lifetime)
+    if isinstance(lifetime, bool) or not isinstance(lifetime, int) or lifetime <= 0:
+        lifetime = 0
+    return AccessToken(token=token, expires_in=min(lifetime, _MAX_LIFETIME))
+
+
+_ASSERTION_LIFETIME = 3600  # seconds; Google takes an assertion good for an hour at most
+_JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def service_account_assertion(client_email: str, private_key_pem: str, scope: str, audience: str,
+                              now: int | None = None) -> str:
+    """A JWT assertion for the JWT-bearer grant (RFC 7523), signed RS256 with a service account's
+    key. Its claims are the ones Google's token endpoint reads: iss and sub (the account), scope,
+    aud (the token endpoint) and an hour from iat to exp. The scope and the audience come from
+    the KeyRing's declarations, never from a caller. Nothing here prints, logs or returns the
+    key. A key that can't sign raises TokenRefused('unusable_key'), with no part of the key."""
+    issued = int(time.time()) if now is None else int(now)
+    header = {"alg": "RS256", "typ": "JWT"}
+    claims = {"iss": client_email, "sub": client_email, "scope": scope, "aud": audience,
+              "iat": issued, "exp": issued + _ASSERTION_LIFETIME}
+    signing_input = ".".join(_b64url(json.dumps(part, separators=(",", ":")).encode("utf-8"))
+                             for part in (header, claims)).encode("ascii")
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    except ImportError:
+        raise TokenRefused("the cryptography package is missing, so no assertion could be signed",
+                           "ImportError") from None
+    try:
+        key = serialization.load_pem_private_key(private_key_pem.encode("utf-8"), password=None)
+        if not isinstance(key, rsa.RSAPrivateKey):
+            raise ValueError("not an RSA key")
+        signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except Exception:
+        # Never the exception's text: an error from parsing a key can quote the key (S-65 r2).
+        raise TokenRefused("the service account's key on the ring could not sign an assertion",
+                           "unusable_key") from None
+    return signing_input.decode("ascii") + "." + _b64url(signature)
+
+
+def jwt_bearer_access_token(provider: Provider, assertion: str) -> AccessToken:
+    """Trade a signed assertion for a short-lived access token at the provider's token endpoint
+    (RFC 7523 section 2.1), with refresh_access_token's guards: https to the declared token host
+    only, over the no-redirect opener, and a refusal reported by Google's error code alone. Only
+    the assertion travels, never the key that signed it. Nothing here keeps, prints or logs a
+    token; a refusal raises TokenRefused."""
+    refusal = _undeclared_token_endpoint(provider)
+    if refusal:
+        raise TokenRefused(refusal, "undeclared_token_host")
+    data = urllib.parse.urlencode({"grant_type": _JWT_BEARER, "assertion": assertion}).encode("ascii")
+    req = urllib.request.Request(provider.token_endpoint, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    try:
+        with safe_urlopen(req, timeout=30) as resp:
+            if 300 <= resp.status < 400:
+                raise TokenRefused("the token endpoint answered with a redirect, which was not "
+                                   "followed", f"HTTP {resp.status}")
+            raw = resp.read()
+    except FlowError:
+        raise
+    except urllib.error.HTTPError as e:
+        name = _oauth_error_name(e)
+        raise TokenRefused(f"Google refused the service account's assertion ({name})", name) from None
+    except Exception as e:
+        # Never str(e): an error from the request can quote what was sent (S-65 r2).
+        raise TokenRefused(f"the token request failed ({type(e).__name__})",
                            type(e).__name__) from None
 
     try:

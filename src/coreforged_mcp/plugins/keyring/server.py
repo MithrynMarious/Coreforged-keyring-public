@@ -189,10 +189,11 @@ KNOWN_BASES = {
     "linear": "https://api.linear.app",
 }
 
-# This product ships no token-minting adapter (the GA4 path here sends the secret
-# as a plain Bearer token, so a service-account JSON must never travel it). Private
-# key material is therefore refused on every path — the exemption is keyed on a
-# dispatched minting adapter, and there is none (KEYRING-220 S-65 r2).
+# The generic path never mints a token (its GA4 entry sends the secret as a plain Bearer
+# token, so a service-account JSON must never travel it). The routes that do mint, google-ads
+# (S-72) and the DAM route (BIAB-261 S-45), are dispatched before the generic path and keep the
+# key themselves. Private-key material is therefore refused on the generic path: the exemption
+# is keyed on a dispatched minting adapter, and the generic path has none (KEYRING-220 S-65 r2).
 def _service_mints_tokens(service: str) -> bool:
     return False
 
@@ -422,6 +423,38 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
     if registry.problems:
         result["cli_adapter_problems"] = registry.problems
     return result
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def declared_name_states(names) -> dict:
+    """A product's own setup check (BIAB-261 S-45). Not a tool: only code docked in this gateway
+    calls it. It reads what keyring_list_available reads, the manifest and the grants, and never
+    the store or a value.
+
+    For the launch caller, each declared name in ``names`` is 'granted' (on the ring and granted
+    to it), 'not_granted' (on the ring, not granted to it) or 'missing' (not on the ring). Any
+    other name is left out, so a plugin can't use this to look for names that aren't declared.
+    restart_needed is True when the KeyRing files this gateway started with are no longer the
+    ones it would read now: a key added since then is seen only after a restart.
+    """
+    caller = _launch_caller()
+    states = {}
+    for name in names if isinstance(names, (list, tuple)) else ():
+        found, decl, _why = declarations.lookup(name)
+        if decl is None or found != name:
+            continue
+        if not _manifest_entry(name):
+            states[name] = "missing"
+        else:
+            states[name] = "granted" if _check_permission(caller, name) else "not_granted"
+    running = {"secret_manifest.json": (MANIFEST_PATH, _resolve_path("secret_manifest.json")),
+               "permissions.json": (PERMISSIONS_PATH, _resolve_path("permissions.json")),
+               "store": (SECRETS_PATH, os.environ.get("KEYRING_SECRET_STORE", _resolve_path(".secrets.json")))}
+    stale = sorted(f for f, (started, now) in running.items() if not _same_path(started, now))
+    return {"caller": caller, "names": states, "restart_needed": bool(stale), "stale_files": stale}
 
 
 # --- KEYRING-220 S-72: a Google Ads request, with a bearer the KeyRing mints. ---
@@ -759,6 +792,287 @@ def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:
     return None
 
 
+# --- BIAB-261 S-45: GA4, Search Console and PageSpeed for DAM, with a bearer the KeyRing mints. ---
+
+# Query parameters that would set where or how a DAM request authenticates. The KeyRing sets those.
+_DAM_CALLER_KEYS = ("base_url", "auth_type", "auth_header", "key", "scope", "access_token", "assertion")
+_DAM_TIMEOUT = 60  # a PageSpeed audit and a 90-day GA4 report can each take most of a minute
+_dam_caches: dict[tuple[str, str], _TokenCache] = {}
+_dam_caches_lock = threading.Lock()
+
+
+def _dam_cache(name: str, scope: str) -> _TokenCache:
+    """The token cache for one secret name and scope. Like the google-ads route's, it holds the
+    minted token in this process's memory and nowhere else, keyed by a digest of the key that
+    minted it, so a replaced key is never served an older token."""
+    with _dam_caches_lock:
+        return _dam_caches.setdefault((name, scope), _TokenCache())
+
+
+def _dam_sends(ga, service: str) -> str:
+    shapes = ", ".join(f"{method} {template}" for svc, method, _pattern, template in ga.READ_ONLY
+                       if svc == service)
+    return f"For service '{service}' the KeyRing sends only {shapes}."
+
+
+def _dam_site_problem(ga, segment: str) -> str | None:
+    """Why the endpoint's site segment is not one Search Console site URL percent-encoded whole,
+    or None. It must decode to a site URL and be exactly how quote(site, safe='') writes it."""
+    try:
+        site = urllib.parse.unquote(segment, errors="strict")
+    except UnicodeDecodeError:
+        site = None
+    if site is None or urllib.parse.quote(site, safe="") != segment or not ga.SITE_URL.fullmatch(site):
+        return ("the site in the endpoint is one Search Console site URL, percent-encoded whole: "
+                "sc-domain:example.com is written sc-domain%3Aexample.com, and https://example.com/ "
+                "is written https%3A%2F%2Fexample.com%2F")
+    return None
+
+
+def _dam_refusal(ga, service: str, verb: str, endpoint) -> tuple[str | None, tuple[str, str] | None]:
+    """(the request's shape, None) when it is one of DAM's read-only requests for ``service``, or
+    (None, (ledger reason, message)) when the KeyRing won't send it. It is checked as the caller
+    wrote it, before a grant is read, and the message never echoes it."""
+    sends = _dam_sends(ga, service)
+    if not isinstance(endpoint, str) or not endpoint:
+        return None, ("bad_endpoint", f"endpoint is empty. {sends}")
+    if _has_forbidden_chars(endpoint):
+        return None, ("bad_endpoint", f"endpoint contains whitespace or control characters. {sends}")
+    for svc, method, pattern, template in ga.READ_ONLY:
+        match = pattern.fullmatch(endpoint) if svc == service else None
+        if match is None:
+            continue
+        if verb != method:
+            return None, ("bad_method", f"{template} is a {method} request. {sends}")
+        site = match.groupdict().get("site")
+        problem = _dam_site_problem(ga, site) if site is not None else None
+        if problem:
+            return None, ("bad_endpoint", f"{problem}. {sends}")
+        return template, None
+    return None, ("read_only", f"endpoint is not one of the requests the KeyRing sends. {sends} "
+                              "Query parameters go in params.")
+
+
+def _dam_params_problem(ga, service: str, query: dict) -> tuple[str, str] | None:
+    """(ledger reason, message) when ``query`` is not one ``service`` takes, or None. The caller
+    names the request and its query; the host, the scope and the authorization are the KeyRing's."""
+    if not all(isinstance(k, str) for k in query):
+        return "bad_params", "params is an object of query parameters with string names."
+    supplied = sorted({k.lower() for k in query if k.lower() in _DAM_CALLER_KEYS})
+    if supplied:
+        return "caller_destination", (f"service '{service}' takes no {' or '.join(supplied)}: the KeyRing "
+                                      "sets the host, the scope and the authorization itself.")
+    if service != ga.SERVICE_PAGESPEED:
+        if query:
+            return "bad_params", f"service '{service}' takes no query parameters; the request goes in body."
+        return None
+    if any(k not in ga.PAGESPEED_PARAMS for k in query):
+        return "bad_params", "PageSpeed takes only url, strategy and category in params."
+    url = query.get("url")
+    if not (isinstance(url, str) and ga.PAGE_URL.fullmatch(url)):
+        return "bad_params", "params url is the page to audit: one http:// or https:// address."
+    if query.get("strategy") is not None and query["strategy"] not in ga.PAGESPEED_STRATEGIES:
+        return "bad_params", "params strategy is 'mobile' or 'desktop'."
+    categories = query.get("category")
+    if categories is not None:
+        listed = [categories] if isinstance(categories, str) else categories
+        if (not isinstance(listed, list) or not listed
+                or not all(isinstance(c, str) and c in ga.PAGESPEED_CATEGORIES for c in listed)):
+            return "bad_params", ("params category is one or a list of: "
+                                  + ", ".join(ga.PAGESPEED_CATEGORIES) + ".")
+    return None
+
+
+def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None) -> tuple[int | None, dict]:
+    """One request to a DAM service's host, as _ads_send makes one to the Ads host: (its HTTP
+    status, or None when none came; the tool's result, not yet scrubbed). The minted bearer is the
+    only credential in a header; PageSpeed's key, when it goes, is already in the URL's query."""
+    headers = {"Accept": "application/json"}
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
+    if method == "POST":
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with safe_urlopen(req, timeout=_DAM_TIMEOUT) as resp:
+            status = resp.status
+            # A redirect is not followed (safe_http), so the bearer and the key stay on the host.
+            if 300 <= status < 400:
+                return status, {"status": status, "redirect": redirect_location(resp),
+                                "note": "redirect not followed; credential not forwarded"}
+            try:
+                return status, {"status": status, "data": json.loads(resp.read().decode("utf-8"))}
+            except Exception as e:
+                return status, {"error": f"Request failed ({type(e).__name__})."}
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        return e.code, {"status": e.code, "error": text}
+    except Exception as e:
+        # Never str(e): it can quote the request, and PageSpeed's key rides in its URL (S-65 r2).
+        return None, {"error": f"Request failed ({type(e).__name__})."}
+
+
+def _dam_mint_refusal(e: oauth_loopback.TokenRefused, secret_name: str, caller: str) -> str:
+    """The message for a mint that failed. It names Google's error code, never a value."""
+    replace = (f"coreforged-mcp keyring add {secret_name} --from-file <the service account's JSON key> "
+               f"--grant {caller} --replace")
+    if e.error == "unusable_key":
+        return (f"'{secret_name}' on the ring holds a key that can't sign. Create a new JSON key for "
+                f"the service account and replace it in your own terminal: {replace}.")
+    if e.error in ("invalid_grant", "invalid_client", "unauthorized_client"):
+        return (f"Google refused the service account's key ({e.error}). The key may have been deleted "
+                "or disabled in Google Cloud Console, or this computer's clock may be wrong. Create a "
+                f"new JSON key for the service account and replace it in your own terminal: {replace}.")
+    return f"The Google access token could not be minted: {e}."
+
+
+def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, params, body,
+                 purpose) -> dict:
+    """service 'ga4', 'search-console' or 'pagespeed' with one of DAM's names (BIAB-261 S-45).
+
+    GA4 and Search Console: the KeyRing signs a JWT assertion with the service account's key on
+    the ring, trades it at oauth2.googleapis.com for a bearer with the one read-only scope the
+    service is fixed to, and sends only that bearer, only to the service's host. PageSpeed: the
+    KeyRing adds the API key to the query when it is on the ring and granted, and otherwise sends
+    the request without one, which Google serves at a lower quota. Only the requests in
+    READ_ONLY go, checked before a grant is read. The caller names the request, its query and
+    its body; the host, the scope and the authorization are the KeyRing's. The bearer stays in
+    memory, and the ledger gets the request's shape, never a value, a token or an ID.
+    """
+    ga = declarations.google_analytics()
+
+    def deny(reason: str, message: str) -> dict:
+        _log_denial(caller, secret_name, service, reason)
+        return {"error": message}
+
+    verb = method.upper() if isinstance(method, str) else ""
+    shape, refusal = _dam_refusal(ga, service, verb, endpoint)
+    if refusal:
+        return deny(*refusal)
+    if secret_name not in ga.SERVICE_NAMES[service]:
+        names = " or ".join(f"'{n}'" for n in ga.SERVICE_NAMES[service])
+        return deny("wrong_secret", f"service '{service}' takes only {names}: the KeyRing makes "
+                                    "the authorization from it itself.")
+    if params is not None and not isinstance(params, dict):
+        return deny("bad_params", "params is an object of query parameters.")
+    query = dict(params or {})
+    problem = _dam_params_problem(ga, service, query)
+    if problem:
+        return deny(*problem)
+    if body is not None and not isinstance(body, dict):
+        return deny("bad_body", "body is a JSON object.")
+    if verb == "GET" and body is not None:
+        return deny("bad_body", "a GET carries no body.")
+    try:
+        data = json.dumps(body or {}).encode("utf-8") if verb == "POST" else None
+    except (TypeError, ValueError) as e:
+        return deny("bad_body", f"body could not be sent as JSON ({type(e).__name__}).")
+
+    scope = ga.SCOPES.get(service)  # None for PageSpeed, which mints nothing
+    value = account = api_key = None
+    if scope is not None:
+        if not _check_permission(caller, secret_name):
+            return deny("permission_denied",
+                        f"Agent '{caller}' does not have permission to access '{secret_name}'.")
+        try:
+            value = _get_secret(secret_name)
+        except Exception as e:
+            return deny("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).")
+        if value is None:
+            return deny("secret_not_found", f"Secret '{secret_name}' not found in store.")
+        try:
+            account = json.loads(ga.declared(secret_name).validate(value))
+        except ValueError:
+            return deny("unusable_secret", f"'{secret_name}' on the ring is not a service account's "
+                        "JSON key, so nothing was sent. Replace it in your own terminal: coreforged-mcp "
+                        f"keyring add {secret_name} --from-file <the service account's JSON key> --grant "
+                        f"{caller} --replace.")
+    elif _check_permission(caller, secret_name):
+        # PageSpeed's key goes only when it is granted and on the ring. Not granted, it is simply
+        # not read or sent, as the google-ads route treats the login customer ID.
+        try:
+            value = _get_secret(secret_name)
+        except Exception as e:
+            return deny("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).")
+        if value is not None:
+            try:
+                api_key = ga.declared(secret_name).validate(value)
+            except ValueError:
+                return deny("unusable_secret", f"'{secret_name}' on the ring is not an API key, so "
+                            "nothing was sent. Replace it in your own terminal: coreforged-mcp keyring "
+                            f"add {secret_name} --prompt --grant {caller} --replace.")
+            query["key"] = api_key
+    url = ga.BASES[service] + endpoint + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
+
+    # One ledger line per call, on a ledger opened before anything is sent: the name, the service,
+    # the request's shape and the purpose. Never a value, a token, an assertion or an ID.
+    ledger = _open_ledger()
+    if ledger is None:
+        return {"error": "The checkout ledger could not be written, so nothing was sent."}
+    entry = {"agent": caller, "secret": secret_name, "service": service, "purpose": purpose,
+             "method": verb, "endpoint": shape}
+    if scope is not None:
+        entry.update(scope=scope, minted=0)
+    else:
+        entry["key"] = api_key is not None
+    bearers, assertions = [], []
+
+    status = None
+    try:
+        if scope is None:
+            status, result = _dam_send(url, verb, data, None)
+        else:
+            cache = _dam_cache(secret_name, scope)
+            digest = hashlib.sha256("\0".join((secret_name, scope, value)).encode("utf-8")).hexdigest()
+            provider = oauth_loopback.Provider(
+                name=service, auth_endpoint="", token_endpoint=ga.TOKEN_ENDPOINT,
+                token_host=ga.declared(secret_name).host, scope=scope)
+
+            def bearer(fresh: bool) -> str:
+                token = None if fresh else cache.get(digest)
+                if token is None:
+                    assertion = oauth_loopback.service_account_assertion(
+                        account["client_email"], account["private_key"], scope, ga.TOKEN_ENDPOINT)
+                    assertions.append(assertion)
+                    minted = oauth_loopback.jwt_bearer_access_token(provider, assertion)
+                    entry["minted"] += 1
+                    cache.put(digest, minted.token, minted.expires_in)
+                    token = minted.token
+                bearers.append(token)
+                return token
+
+            status, result = _dam_send(url, verb, data, bearer(False))
+            if status == 401:
+                # Google no longer takes this token: drop it, mint once more and retry once. Never a loop.
+                cache.drop(digest)
+                entry["retried"] = True
+                status, result = _dam_send(url, verb, data, bearer(True))
+                if status == 401:
+                    cache.drop(digest)
+    except oauth_loopback.TokenRefused as e:
+        entry["oauth_error"] = e.error
+        result = {"error": _dam_mint_refusal(e, secret_name, caller), "oauth_error": e.error}
+    except Exception as e:
+        result = {"error": f"Request failed ({type(e).__name__})."}
+    finally:
+        entry["http_status"] = status
+        try:
+            with ledger:
+                ledger.write(_ledger_line(entry))
+        except OSError:
+            log.warning("Failed to write checkout ledger")
+
+    # The google-ads route's scrub, over everything this call held: the stored value (the key's
+    # JSON, its fields and its PEM lines), the PageSpeed key, every bearer and every assertion.
+    result = _scrubbed(result, _ads_needles(value, api_key, *bearers, *assertions))
+    if "status" in result and isinstance(result.get("error"), str):
+        result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    return result
+
+
 @mcp.tool()
 def keyring_authenticated_request(
     service: str,
@@ -780,6 +1094,16 @@ def keyring_authenticated_request(
     with body {'query': ...}. Anything else, ':mutate' included, is refused. The KeyRing mints the
     bearer, fills the IDs from the ring and adds login-customer-id when that ID is granted; pass
     no base_url, auth_type or header.
+
+    GA4, Search Console and PageSpeed (Digital Analytics Manager): service='ga4' with
+    secret_name='cf-ga4-credentials', service='search-console' with 'cf-gsc-credentials' (or
+    'cf-ga4-credentials'), or service='pagespeed' with 'cf-pagespeed-api-key', and one of five
+    read-only requests: POST 'v1beta/properties/<id>:runReport' or
+    'v1beta/properties/<id>:runRealtimeReport'; POST 'webmasters/v3/sites/<site>/searchAnalytics/query'
+    or GET 'webmasters/v3/sites/<site>/sitemaps', the site URL percent-encoded whole; or GET
+    'pagespeedonline/v5/runPagespeed' with params url, strategy and category. The KeyRing mints a
+    read-only bearer from the service account's key, or adds the PageSpeed key when it is granted;
+    pass no base_url, auth_type, scope or key.
 
     Args:
         service: Service name (e.g. 'github', 'stripe'). For custom services, pass
@@ -820,6 +1144,12 @@ def keyring_authenticated_request(
     if service == gads.SERVICE_ADS and secret_name == gads.REFRESH_TOKEN:
         return _google_ads_request(caller, method, endpoint, params, body, purpose)
 
+    # GA4, Search Console and PageSpeed with one of DAM's names take the DAM route: the KeyRing
+    # mints the bearer or adds the key, and the caller sets no host, scope or auth (S-45).
+    ga = declarations.google_analytics()
+    if service in ga.SERVICES and secret_name in ga.DECLARED:
+        return _dam_request(caller, service, secret_name, method, endpoint, params, body, purpose)
+
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
         return {"error": f"Agent '{caller}' does not have permission to access '{secret_name}'."}
@@ -829,6 +1159,12 @@ def keyring_authenticated_request(
     if _has_forbidden_chars(endpoint):
         _log_denial(caller, secret_name, service, "bad_endpoint")
         return {"error": "endpoint contains whitespace or control characters."}
+
+    # A DAM name goes only by the DAM route, whatever the manifest says, so its value is never
+    # read for a request this path would build (S-45).
+    if declarations.is_analytics_name(secret_name):
+        _log_denial(caller, secret_name, service, "dam_route")
+        return {"error": declarations.off_route(secret_name)}
 
     try:
         secret = _get_secret(secret_name)

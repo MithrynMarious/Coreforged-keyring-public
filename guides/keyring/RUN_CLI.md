@@ -138,9 +138,12 @@ The registry applies these rules to every adapter:
 - A file may not name a built-in adapter's secret, so it cannot widen what that secret may
   run.
 - No adapter may receive a secret whose destination is declared, such as the Google Ads
-  names (`cf-gads-*`). Those travel only by `keyring_authenticated_request`'s Google Ads
-  route (`service="google-ads"`), in the header, path or token request their declaration
-  names, never to a CLI. `keyring_run_cli` refuses such a secret again before reading it.
+  names (`cf-gads-*`) or the Digital Analytics Manager's (`cf-ga4-credentials`,
+  `cf-gsc-credentials`, `cf-pagespeed-api-key`). Those travel only by
+  `keyring_authenticated_request`'s own routes for them (`service="google-ads"`; `"ga4"`,
+  `"search-console"` or `"pagespeed"`), in the header, path, query or token request their
+  declaration names, never to a CLI. `keyring_run_cli` refuses such a secret again before
+  reading it.
 
 For example, a PyPI publishing adapter:
 

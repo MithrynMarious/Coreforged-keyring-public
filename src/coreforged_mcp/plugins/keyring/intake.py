@@ -21,8 +21,9 @@ set, else ~/.coreforged/keyring). It is never printed, logged or echoed: the out
 only the secret, the store and the grant. The grant goes to the principal the launch name
 maps to (caller_aliases.json), which is the one the server checks when it is launched with
 COREFORGED_CALLER set to that name. Every add and replace writes a line, without the value,
-to the checkout ledger. A name declared in adapters/ (the Google Ads names) is checked
-against its declaration and bound to its host before it is stored.
+to the checkout ledger. A name declared in adapters/ (the Google Ads names, and DAM's GA4,
+Search Console and PageSpeed names) is checked against its declaration and bound to its host
+before it is stored.
 """
 from __future__ import annotations
 
@@ -225,20 +226,17 @@ def _google_ads():
 
 
 def _declaration(name: str):
-    """The declaration for ``name``, or None. A retired name is refused with its reason, and a
+    """The declaration for ``name`` in any adapter (the Google Ads names, and DAM's GA4, Search
+    Console and PageSpeed names), or None. A retired name is refused with its reason, and a
     name that differs from a declared one only in case is refused, so neither can slip past
     the declarations as a plain secret."""
-    gads = _google_ads()
-    for retired, why in getattr(gads, "RETIRED", {}).items():
-        if retired.lower() == name.lower():
-            raise IntakeError(f"'{retired}' is retired, so the KeyRing does not store it: {why}.")
-    found = gads.declared(name)
-    if found is None:
-        near = next((n for n in gads.DECLARED if n.lower() == name.lower()), None)
-        if near is not None:
-            raise IntakeError(f"'{name}' differs from the declared name '{near}' only in case; "
-                              f"use '{near}'.")
-    return found
+    found, decl, why = declarations.lookup(name)
+    if why is not None:
+        raise IntakeError(f"'{found}' is retired, so the KeyRing does not store it: {why}.")
+    if decl is not None and found != name:
+        raise IntakeError(f"'{name}' differs from the declared name '{found}' only in case; "
+                          f"use '{found}'.")
+    return decl
 
 
 # --- The hidden prompt (S-70) ----------------------------------------------------------------

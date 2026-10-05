@@ -103,3 +103,9 @@ Generic adapter handles unlisted services (bearer, header, basic, query auth).
 Google Ads has its own shape: `service="google-ads"` with `secret_name="cf-gads-refresh-token"`.
 The KeyRing sends only three read-only requests, mints the bearer, and fills `{customer_id}`
 and `{login_customer_id}` from the ring ([AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md#google-ads-api-calls)).
+
+GA4, Search Console and PageSpeed for the Digital Analytics Manager have theirs:
+`service="ga4"` with `cf-ga4-credentials`, `service="search-console"` with `cf-gsc-credentials`
+(or `cf-ga4-credentials`), and `service="pagespeed"` with `cf-pagespeed-api-key`. The KeyRing
+sends only five read-only requests, mints a read-only bearer from the service account's key,
+and adds the PageSpeed key itself ([AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md#ga4-search-console-and-pagespeed-calls)).
