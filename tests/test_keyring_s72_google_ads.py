@@ -2,10 +2,12 @@
 
 keyring_authenticated_request(service="google-ads", secret_name="cf-gads-refresh-token", ...)
 mints a short-lived bearer at oauth2.googleapis.com from the refresh token and the Desktop OAuth
-client, and sends only that bearer to googleads.googleapis.com. It fills {customer_id} and
-{login_customer_id} from the ring after a 10-digit re-check, and adds login-customer-id when
-that ID is on the ring and granted. The access token stays in memory, and the ledger gets the
-endpoint as the caller wrote it. No developer-token header is ever sent.
+client, and sends only that bearer to googleads.googleapis.com. It sends only the three
+read-only requests in ADS_READ_ONLY, and refuses any other (every ':mutate' among them) before
+a grant is read. It fills {customer_id} and {login_customer_id} from the ring after a 10-digit
+re-check, and adds login-customer-id when that ID is on the ring and granted. The access token
+stays in memory, and the ledger gets the endpoint as the caller wrote it. No developer-token
+header is ever sent.
 
 Nothing here contacts Google. FakeGoogle stands in for both hosts at the two seams the KeyRing
 sends through: oauth_loopback.safe_urlopen for the token endpoint (as in the S-71 tests) and the
@@ -355,18 +357,95 @@ def test_query_parameters_go_in_params(srv, google, ring):
     assert google.of("ads")[0]["url"].endswith("v25/customers:listAccessibleCustomers?pageSize=10")
 
 
-def test_the_keyring_does_not_choose_which_ads_endpoints_are_called(srv, google, ring):
-    """The plugin limits v0.1 to read-only calls; later versions need :mutate."""
-    assert _ads(srv, "POST", "v25/customers/{customer_id}/campaigns:mutate", body={"operations": []})["status"] == 200
-    assert google.of("ads")[0]["url"].endswith(f"/v25/customers/{CUSTOMER}/campaigns:mutate")
+@pytest.fixture
+def reads(srv, monkeypatch):
+    """Every grant check and secret read the server makes, in order."""
+    seen = []
+    check, get = srv._check_permission, srv._get_secret
+    monkeypatch.setattr(srv, "_check_permission",
+                        lambda caller, name: seen.append(("grant", name)) or check(caller, name))
+    monkeypatch.setattr(srv, "_get_secret", lambda name: seen.append(("secret", name)) or get(name))
+    return seen
 
 
-@pytest.mark.parametrize("method,body,why", [
-    ("PUT", {}, "a GET or a POST"), ("DELETE", None, "a GET or a POST"), ("", None, "a GET or a POST"),
-    ("GET", {"query": "x"}, "a GET carries no body"), ("POST", ["not", "an", "object"], "a JSON object")])
-def test_only_a_get_or_a_post_with_an_object_body(srv, google, ring, method, body, why):
-    r = _ads(srv, method, LIST, body=body)
-    assert why in r["error"] and google.calls == []
+def test_the_keyring_refuses_ads_requests_outside_its_read_only_list(srv, google, ring, reads):
+    """Replaces test_the_keyring_does_not_choose_which_ads_endpoints_are_called, which pinned the
+    pass-through. An agent can call the KeyRing's tool directly, so the KeyRing, not the plugin,
+    keeps a Google Ads request read-only (S-72 C1, reversed for 1.2.0)."""
+    r = _ads(srv, "POST", "v25/customers/{customer_id}/campaigns:mutate", body={"operations": []})
+    assert "(':mutate')" in r["error"] and "read-only" in r["error"]
+    assert google.calls == [] and reads == []
+    assert _denials(ring)[-1]["reason"] == "read_only"
+
+
+def test_the_read_only_list_is_exactly_three_requests(srv):
+    """The same three shapes the plugin's own allowlist names (pmm_ads.check_allowlist)."""
+    gads = srv.declarations.google_ads()
+    assert isinstance(gads.ADS_READ_ONLY, frozenset)
+    assert gads.ADS_READ_ONLY == {
+        ("GET", "customers:listAccessibleCustomers"),
+        ("POST", "customers/{customer_id}/googleAds:search"),
+        ("POST", "customers/{login_customer_id}/googleAds:search")}
+    assert all(gads.ADS_VERSION.fullmatch(v) for v in ("v25", "v1", "v100"))
+    assert not any(gads.ADS_VERSION.fullmatch(v) for v in ("v25.1", "25", "v", "V25", "v25 ", "v٢٥"))
+
+
+@pytest.mark.parametrize("version", ["v25", "v26", "v1000"])
+@pytest.mark.parametrize("method,template,sent", [
+    ("GET", "<v>/customers:listAccessibleCustomers", "<v>/customers:listAccessibleCustomers"),
+    ("POST", "<v>/customers/{customer_id}/googleAds:search", f"<v>/customers/{CUSTOMER}/googleAds:search"),
+    ("POST", "<v>/customers/{login_customer_id}/googleAds:search", f"<v>/customers/{LOGIN}/googleAds:search"),
+], ids=["list", "search", "manager-search"])
+def test_each_read_only_request_is_sent(srv, google, ring, version, method, template, sent):
+    assert _ads(srv, method, template.replace("<v>", version))["status"] == 200
+    assert google.of("ads")[0]["url"] == "https://googleads.googleapis.com/" + sent.replace("<v>", version)
+
+
+@pytest.mark.parametrize("method,endpoint,why", [
+    ("POST", "v25/customers/{customer_id}/googleAds:mutate", "(':mutate')"),
+    ("POST", "v25/customers/{customer_id}/campaignBudgets:mutate", "(':mutate')"),
+    ("POST", "v25/customers/{customer_id}:mutate", "(':mutate')"),
+    ("POST", "v25/customers/{login_customer_id}/customerClientLinks:mutate", "(':mutate')"),
+    ("POST", "v25/customers/{customer_id}/campaignBudgets:Mutate", "(':mutate')"),
+    ("GET", "v25/customers/{customer_id}/campaigns:mutate", "(':mutate')"),
+    ("PUT", "v25/customers/{customer_id}/campaigns:mutate", "(':mutate')"),
+    ("POST", "v25/customers/{customer_id}:uploadClickConversions", "is not one of the requests"),
+    ("POST", "v25/customers/{customer_id}/offlineUserDataJobs:create", "is not one of the requests"),
+    ("POST", "v25/customers/{customer_id}/googleAds:searchStream", "is not one of the requests"),
+    ("POST", "v25/customers/{customer_id}/googleAds:search/extra", "is not one of the requests"),
+    ("GET", "v25/customers/{customer_id}/campaigns/123", "is not one of the requests"),
+    ("GET", "v25/googleAdsFields/campaign.name", "is not one of the requests"),
+    ("POST", "v25/customers:listAccessibleCustomers", "is not one of the requests"),
+    ("GET", "v25/customers/{customer_id}/googleAds:search", "is not one of the requests"),
+    ("POST", "v25/customers/1112223333/googleAds:search", "names a customer ID"),
+    ("POST", "v25/customers/111-222-3333/googleAds:search", "names a customer ID"),
+    ("GET", "v25.1/customers:listAccessibleCustomers", "is not one of the requests"),
+    ("GET", "25/customers:listAccessibleCustomers", "is not one of the requests"),
+    ("GET", "V25/customers:listAccessibleCustomers", "is not one of the requests"),
+    ("GET", "customers:listAccessibleCustomers", "starts with a scheme"),
+    ("GET", "v" + "9" * 2100 + "/customers:listAccessibleCustomers", "is longer than 2048 characters"),
+], ids=["googleAds-mutate", "campaignBudgets-mutate", "customer-mutate", "manager-link-mutate",
+        "mutate-any-case", "mutate-by-get", "mutate-by-put", "upload-conversions", "offline-job",
+        "search-stream", "search-extra", "a-resource", "fields", "list-by-post", "search-by-get",
+        "raw-id", "raw-id-dashes", "minor-version", "no-v", "capital-v", "no-version",
+        "huge-version"])
+def test_a_request_outside_the_read_only_list_is_refused_before_anything_is_read(
+        srv, google, ring, reads, method, endpoint, why):
+    """No grant read, no secret read, no mint, nothing sent."""
+    r = _ads(srv, method, endpoint, body=dict(QUERY) if method == "POST" else None)
+    assert why in r["error"], r["error"]
+    assert "The KeyRing sends only these read-only Google Ads requests" in r["error"]
+    assert google.calls == [] and google.of("token") == [] and reads == []
+    assert _denials(ring)[-1]["reason"] in ("read_only", "bad_endpoint")
+
+
+@pytest.mark.parametrize("method,endpoint,body,why", [
+    ("PUT", LIST, {}, "a GET or a POST"), ("DELETE", LIST, None, "a GET or a POST"),
+    ("", LIST, None, "a GET or a POST"), ("GET", LIST, {"query": "x"}, "a GET carries no body"),
+    ("GET", LIST, {}, "a GET carries no body"), ("POST", SEARCH, ["not", "an", "object"], "a JSON object")])
+def test_only_a_get_or_a_post_with_an_object_body(srv, google, ring, reads, method, endpoint, body, why):
+    r = _ads(srv, method, endpoint, body=body)
+    assert why in r["error"] and google.calls == [] and reads == []
 
 
 # --- placeholders ----------------------------------------------------------------------------
@@ -374,12 +453,9 @@ def test_only_a_get_or_a_post_with_an_object_body(srv, google, ring, method, bod
 @pytest.mark.parametrize("endpoint,path", [
     (SEARCH, f"v25/customers/{CUSTOMER}/googleAds:search"),
     (MANAGER, f"v25/customers/{LOGIN}/googleAds:search"),
-    ("v25/customers/{login_customer_id}/customerClients/{customer_id}",
-     f"v25/customers/{LOGIN}/customerClients/{CUSTOMER}"),
 ])
 def test_each_placeholder_is_filled_from_the_ring(srv, google, ring, endpoint, path):
-    method = "GET" if "customerClients" in endpoint else "POST"
-    assert _ads(srv, method, endpoint)["status"] == 200
+    assert _ads(srv, "POST", endpoint)["status"] == 200
     assert google.of("ads")[0]["url"] == f"https://googleads.googleapis.com/{path}"
 
 
@@ -714,14 +790,16 @@ def test_a_failed_mint_on_the_retry_is_reported_by_name(srv, google, ring):
 # --- the ledger ------------------------------------------------------------------------------
 
 def test_one_ledger_line_per_call_with_the_template_never_the_ids(srv, google, ring):
-    endpoint = "v25/customers/{login_customer_id}/customerClients/{customer_id}"
-    assert _ads(srv, "GET", endpoint)["status"] == 200
-    [line] = ring.ledger()
-    assert line["endpoint"] == endpoint
-    assert {k: line[k] for k in ("agent", "secret", "secrets", "service", "purpose", "method",
-                                 "http_status", "minted")} == {
+    assert _ads(srv, "POST", SEARCH)["status"] == 200
+    assert _ads(srv, "POST", MANAGER)["status"] == 200
+    first, second = ring.ledger()
+    assert (first["endpoint"], second["endpoint"]) == (SEARCH, MANAGER)
+    assert {k: first[k] for k in ("agent", "secret", "secrets", "service", "purpose", "method",
+                                  "http_status", "minted")} == {
         "agent": "pmm", "secret": REFRESH_NAME, "secrets": NAMES, "service": "google-ads",
-        "purpose": "s72 test", "method": "GET", "http_status": 200, "minted": 1}
+        "purpose": "s72 test", "method": "POST", "http_status": 200, "minted": 1}
+    assert second["secrets"] == [REFRESH_NAME, CLIENT_NAME, LOGIN_NAME] and second["minted"] == 0
+    # Both IDs went out (in the path, and in the login-customer-id header); neither is ledgered.
     assert CUSTOMER not in ring.ledger_text() and LOGIN not in ring.ledger_text()
 
 

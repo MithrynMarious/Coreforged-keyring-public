@@ -432,6 +432,8 @@ _ADS_ENDPOINT_MAX = 2048
 _ADS_PLACEHOLDER = re.compile(r"\{(customer_id|login_customer_id)\}")
 # RFC 3986's unreserved characters, plus ':' (googleAds:search) and '/'.
 _ADS_PATH = re.compile(r"[A-Za-z0-9._~:/-]+")
+# A customer ID written into the path where a placeholder belongs.
+_ADS_RAW_ID = re.compile(r"(^|/)customers/[0-9][0-9-]*(/|:|$)")
 _ADS_CALLER_KEYS = ("base_url", "auth_type", "auth_header")
 _TEN_DIGITS = re.compile(r"[0-9]{10}")
 # An error body is read up to _ADS_ERROR_READ bytes, scrubbed, then cut to _ADS_ERROR_CHARS
@@ -499,6 +501,30 @@ def _ads_endpoint_problem(endpoint) -> str | None:
     if any(segment in ("", ".") for segment in bare.split("/")):
         return "has an empty or '.' segment"
     return None
+
+
+def _ads_refusal(verb: str, endpoint) -> tuple[str, str] | None:
+    """(ledger reason, message) when the KeyRing won't send this Google Ads request; None when
+    it is one of ADS_READ_ONLY. The message gives the most telling reason first."""
+    gads = declarations.google_ads()
+    text = endpoint if isinstance(endpoint, str) else ""
+    version, _, rest = text.partition("/")
+    problem = _ads_endpoint_problem(endpoint)
+    if problem is None and gads.ADS_VERSION.fullmatch(version) and (verb, rest) in gads.ADS_READ_ONLY:
+        return None
+    allowed = ", ".join(sorted(f"{method} {{v}}/{path}" for method, path in gads.ADS_READ_ONLY))
+    sends = (f"The KeyRing sends only these read-only Google Ads requests: {allowed}, "
+             "where {v} is a major version such as v25.")
+    if ":mutate" in text.lower():
+        return "read_only", f"endpoint asks Google Ads for a change (':mutate'). {sends}"
+    if problem:
+        return "bad_endpoint", f"endpoint {problem}. {sends} Query parameters go in params."
+    if verb not in _ADS_METHODS:
+        return "bad_method", f"a Google Ads request is a GET or a POST. {sends}"
+    if _ADS_RAW_ID.search(rest):
+        return "read_only", ("endpoint names a customer ID: write {customer_id} or "
+                             f"{{login_customer_id}}, and the KeyRing fills it from the ring. {sends}")
+    return "read_only", f"endpoint is not one of the requests the KeyRing sends. {sends}"
 
 
 def _ads_needles(*values) -> list[str]:
@@ -573,7 +599,8 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     client, and sends only that bearer to googleads.googleapis.com. It fills {customer_id} and
     {login_customer_id} from the ring, adds login-customer-id when that ID is on the ring and
     granted, keeps the bearer in memory, and ledgers the endpoint as written, never the IDs.
-    It sends no developer-token header: Google retired the token on 2026-09-09.
+    It sends no developer-token header: Google retired the token on 2026-09-09. It sends only
+    the read-only requests in ADS_READ_ONLY, and refuses any other before a grant is read.
     """
     gads = declarations.google_ads()
     service = gads.SERVICE_ADS
@@ -583,7 +610,13 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
         _log_denial(caller, name, service, reason)
         return {"error": message}
 
-    # The caller names the path and the query; the host and the authorization are the KeyRing's.
+    # Only a request in ADS_READ_ONLY goes, and the check comes before any grant is read, any
+    # token minted or anything sent: an agent can call this tool directly (S-72 C1).
+    verb = method.upper() if isinstance(method, str) else ""
+    refusal = _ads_refusal(verb, endpoint)
+    if refusal:
+        return deny(*refusal)
+    # The caller names the request and the query; the host and the authorization are the KeyRing's.
     if params is not None and not isinstance(params, dict):
         return deny("bad_params", "params is an object of query parameters.")
     query = dict(params or {})
@@ -591,17 +624,9 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     if supplied:
         return deny("caller_destination", f"service '{service}' takes no {' or '.join(supplied)}: "
                                           "the KeyRing sets the host and the authorization itself.")
-    verb = method.upper() if isinstance(method, str) else ""
-    if verb not in _ADS_METHODS:
-        return deny("bad_method", "a Google Ads request is a GET or a POST.")
-    problem = _ads_endpoint_problem(endpoint)
-    if problem:
-        return deny("bad_endpoint", f"endpoint {problem}. It is a path relative to {gads.ADS_BASE}, "
-                                    "such as v25/customers:listAccessibleCustomers, and query "
-                                    "parameters go in params.")
     if body is not None and not isinstance(body, dict):
         return deny("bad_body", "body is a JSON object.")
-    if verb == "GET" and body:
+    if verb == "GET" and body is not None:
         return deny("bad_body", "a GET carries no body.")
     try:
         data = json.dumps(body or {}).encode("utf-8") if verb == "POST" else None
@@ -749,11 +774,12 @@ def keyring_authenticated_request(
 ) -> dict:
     """Make an authenticated API call using a managed secret. The key never appears in the response.
 
-    Google Ads: service='google-ads' with secret_name='cf-gads-refresh-token', a GET or POST,
-    and an endpoint relative to https://googleads.googleapis.com/ such as
-    'v25/customers/{customer_id}/googleAds:search'. The KeyRing mints the bearer, fills
-    {customer_id} and {login_customer_id} from the ring and adds login-customer-id when that
-    ID is granted; pass no base_url, auth_type or header.
+    Google Ads: service='google-ads' with secret_name='cf-gads-refresh-token', and one of three
+    read-only requests: GET 'v25/customers:listAccessibleCustomers', or POST
+    'v25/customers/{customer_id}/googleAds:search' or 'v25/customers/{login_customer_id}/googleAds:search'
+    with body {'query': ...}. Anything else, ':mutate' included, is refused. The KeyRing mints the
+    bearer, fills the IDs from the ring and adds login-customer-id when that ID is granted; pass
+    no base_url, auth_type or header.
 
     Args:
         service: Service name (e.g. 'github', 'stripe'). For custom services, pass
