@@ -10,6 +10,10 @@ A secret is on the ring in three places, and a product's setup check reads the m
 store, so all three go together: its value in the store, its manifest entry and its grants. A name
 found in any of them is removed from each, so a removal that stopped part-way finishes when it is
 run again. Nothing here prints, logs or returns a value.
+
+The names a claim writes (identity-shard-<product> and its companions) are the buyer's license
+record, not ordinary secrets: `coreforged-mcp unclaim` removes them together, so both doors refuse
+them and name it.
 """
 from __future__ import annotations
 
@@ -31,6 +35,23 @@ class RemoveRefused(Exception):
 
 def is_exact_name(name) -> bool:
     return isinstance(name, str) and _EXACT.fullmatch(name) is not None
+
+
+# The four names identity.py's claim writes into the store: the shard and the product, once under the
+# product's own name and once as the legacy pair that points at the latest claim.
+_LICENSE_RECORD = re.compile(r"identity-(?:shard|product)(?:-(?P<product>.+))?")
+
+
+def license_record_refusal(name) -> str | None:
+    """The refusal for a name that belongs to a license record, which names `coreforged-mcp unclaim` as
+    the way to remove it; None for any other name."""
+    found = _LICENSE_RECORD.fullmatch(name) if isinstance(name, str) else None
+    if found is None:
+        return None
+    product = found.group("product")
+    unclaim = f"coreforged-mcp unclaim --product {product}" if product else "coreforged-mcp unclaim"
+    return (f"'{name}' is part of a license record, which `keyring remove` does not change. Run "
+            f"`{unclaim}` to remove it; nothing was removed.")
 
 
 def _unusable(e: Exception) -> RemoveRefused:
@@ -176,14 +197,17 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     what its line says: who asked, and how (the command or the tool).
 
     Returns {"secret", "store", "manifest_entry", "grants", "ledgered"}: what was removed, as a name
-    and flags, never a value. Raises RemoveRefused for a name that isn't exact or isn't on the ring,
-    a store that can't be used, or a ledger that can't be opened, and changes nothing in any of
-    those; and for a removal that stopped part-way, where the message says what is left and
-    running the same removal again finishes it.
+    and flags, never a value. Raises RemoveRefused for a name that isn't exact, belongs to a license
+    record or isn't on the ring, a store that can't be used, or a ledger that can't be opened, and
+    changes nothing in any of those; and for a removal that stopped part-way, where the message says
+    what is left and running the same removal again finishes it.
     """
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
                             "patterns are never accepted; nothing was removed.")
+    record = license_record_refusal(name)
+    if record:
+        raise RemoveRefused(record)
     in_store = _in_store(store, name)
     listed = _take_entry(_read_json(manifest), name)[0]
     granted = bool(_drop_grants(_read_json(permissions), name))

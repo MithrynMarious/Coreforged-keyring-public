@@ -139,6 +139,15 @@ def _check_permission(caller_id: str, secret_name: str) -> bool:
     return "*" in allowed or secret_name in allowed
 
 
+def _granted_by_name(caller_id: str, secret_name: str) -> bool:
+    """Is ``secret_name`` listed, as that exact name, in the caller's own entry in the grants? A "*"
+    grant doesn't count, and neither does _default, the entry an unlisted caller falls back to: using
+    a secret and destroying one are different powers, and removal can't be undone (EPIC-UPGRADEPATH-265
+    S-06). Only keyring_remove_secret asks."""
+    own = _load_json(PERMISSIONS_PATH).get(caller_id)
+    return isinstance(own, list) and secret_name in own
+
+
 def _resolve_caller_identity(
     agent_id: str | None = None,
     did: str | None = None,
@@ -1598,7 +1607,9 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     """Remove one secret from the KeyRing, on purpose. Name it exactly: a pattern is refused.
 
     The secret's value, its manifest entry and its grants all go, and the removal is written to the
-    checkout ledger. Only a secret the calling agent is granted can be removed. The value never
+    checkout ledger. A secret can be removed only if its exact name is in the calling agent's own
+    grants: a wildcard grant lets an agent use secrets, not remove them. A license record
+    (identity-shard-...) is never removed here; `coreforged-mcp unclaim` does that. The value never
     appears in the result. A person adds a key with `coreforged-mcp keyring add`; no tool does.
 
     Args:
@@ -1626,7 +1637,16 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     if not exact:
         return refuse("bad_name", "name the secret exactly: a secret name has no spaces or wildcards, "
                       "and patterns are never accepted.")
-    if not _check_permission(caller, name):
+    record = cfkr_remove.license_record_refusal(name)
+    if record:
+        return refuse("license_record", record)
+    # Using a secret and destroying one are different powers: a wildcard grant (or _default) lets a caller
+    # use any secret, but removal needs the exact name in the caller's own grants. Neither refusal says
+    # whether the name is on the ring: each depends on the caller's grants only.
+    if not _granted_by_name(caller, name):
+        if _check_permission(caller, name):
+            return refuse("not_granted_by_name", f"Agent '{caller}' has no grant of its own naming '{name}'. "
+                          "A wildcard or default grant covers using a secret, not removing it.")
         return refuse("permission_denied", f"Agent '{caller}' does not have permission to access '{name}'.")
     try:
         done = cfkr_remove.remove_secret(name, store=SECRETS_PATH, manifest=MANIFEST_PATH,
