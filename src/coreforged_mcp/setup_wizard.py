@@ -192,28 +192,32 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     os.makedirs(KEYRING_DIR, exist_ok=True)
     secrets_path = os.path.join(KEYRING_DIR, ".secrets.json")
 
-    secrets = {}
-    if os.path.isfile(secrets_path):
-        try:
-            with open(secrets_path, encoding="utf-8") as f:
-                secrets = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            pass
+    # This step is offered only when no store existed when the run began, and the prompts above can take
+    # minutes. Look again now: a store that has appeared since is never rewritten here (EPIC-UPGRADEPATH-265 S-06).
+    if os.path.exists(secrets_path):
+        print("  A KeyRing store appeared while you were answering, so nothing was written.")
+        print("  Add this key with: coreforged-mcp keyring add <name> --from-file <file> --grant <caller>")
+        return False
 
-    secrets[name] = {
+    # The KeyRing's one guarded writer: it takes the store's lock and writes an encrypted store, and if one
+    # turns up between the look above and the write it keeps every key that is in it.
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import (
+        StoreDecryptError, StoreWriteRefused, update_store,
+    )
+
+    record = {
         "value": value,
         "service": service,
         "description": f"{service} credential added during setup",
     }
-
-    with open(secrets_path, "w", encoding="utf-8") as f:
-        json.dump(secrets, f, indent=2)
-
-    if sys.platform != "win32":
-        try:
-            os.chmod(secrets_path, 0o600)
-        except OSError:
-            pass
+    try:
+        update_store(secrets_path, {name: record})
+    except (StoreDecryptError, StoreWriteRefused, OSError) as e:
+        # The store's own words for a newer KeyRing and for a busy store; anything else names only its type.
+        said = getattr(e, "needs_gateway_update", False) or isinstance(e, StoreWriteRefused)
+        why = str(e) if said else f"the KeyRing store could not be written ({type(e).__name__}); nothing was changed"
+        print(f"  Not stored: {why}.")
+        return False
 
     print(f"  Stored '{name}' ({service}) in KeyRing.")
     return True
