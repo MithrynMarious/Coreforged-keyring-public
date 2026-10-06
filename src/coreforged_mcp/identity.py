@@ -153,11 +153,13 @@ def _store_shard_on_keyring(shard: str, product: str):
     json.JSONDecodeError, or anything else).
     """
     try:
-        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, write_secrets
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, update_store
     except ImportError:
         return
 
-    secrets = {}
+    # The store is read first only to refuse one that can't be used, with the words below. The write itself
+    # hands the writer just the four identity keys: it re-reads the store under its lock and changes nothing
+    # else, so a key another KeyRing writer added or renewed meanwhile is kept (EPIC-UPGRADEPATH-265 S-06, L-2).
     if os.path.exists(KEYRING_SECRETS_PATH):
         with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
             raw = f.read()
@@ -181,18 +183,19 @@ def _store_shard_on_keyring(shard: str, product: str):
                 f"data. Refusing to touch it -- nothing was changed."
             )
 
-    secrets[f"identity-shard-{product}"] = shard
-    secrets[f"identity-product-{product}"] = product
-    # Keep legacy keys pointing to most recently claimed product for backward compat
-    secrets["identity-shard"] = shard
-    secrets["identity-product"] = product
-    write_secrets(KEYRING_SECRETS_PATH, secrets)
+    update_store(KEYRING_SECRETS_PATH, {
+        f"identity-shard-{product}": shard,
+        f"identity-product-{product}": product,
+        # Keep legacy keys pointing to most recently claimed product for backward compat
+        "identity-shard": shard,
+        "identity-product": product,
+    })
 
 
 def _remove_shard_from_keyring(product: str | None = None):
     """Remove identity shard(s) from the keyring store."""
     try:
-        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, write_secrets
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, update_store
     except ImportError:
         return False
 
@@ -214,29 +217,21 @@ def _remove_shard_from_keyring(product: str | None = None):
             f"Refusing to modify it -- nothing was changed."
         ) from e
 
-    held = set(secrets)
-    changed = False
+    # The names this removal chooses, from what the read above found. The write hands the writer those names
+    # and nothing else, so a key another KeyRing writer added or renewed since the read is kept (S-06, L-2).
+    names = set()
     if product:
-        for key in (f"identity-shard-{product}", f"identity-product-{product}"):
-            if key in secrets:
-                del secrets[key]
-                changed = True
+        names.update(key for key in (f"identity-shard-{product}", f"identity-product-{product}") if key in secrets)
         # If removing the product that legacy keys point to, clear legacy too
         if secrets.get("identity-product") == product:
-            secrets.pop("identity-shard", None)
-            secrets.pop("identity-product", None)
-            changed = True
+            names.update(key for key in ("identity-shard", "identity-product") if key in secrets)
     else:
         # Remove all identity keys
-        to_remove = [k for k in secrets if k.startswith("identity-shard") or k.startswith("identity-product")]
-        for k in to_remove:
-            del secrets[k]
-            changed = True
+        names.update(k for k in secrets if k.startswith("identity-shard") or k.startswith("identity-product"))
 
-    if changed:
-        # The store shrinks only by the names this removal chose; the writer refuses any other drop.
-        write_secrets(KEYRING_SECRETS_PATH, secrets, remove=sorted(held - set(secrets)))
-    return changed
+    if names:
+        update_store(KEYRING_SECRETS_PATH, remove=sorted(names))
+    return bool(names)
 
 
 def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:

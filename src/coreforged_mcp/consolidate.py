@@ -635,15 +635,17 @@ def _read_existing_secrets(path):
 
 
 def _write_encrypted_secrets(path, secrets):
-    """Write SECRETS_PATH through the KeyRing's one guarded writer, crypto.write_secrets.
+    """Put ``secrets``, the keys this run sets, on the store at ``path`` through the KeyRing's one guarded
+    writer, crypto.update_store.
 
-    It replaces the file atomically (temp file + os.replace), re-reads the store under its lock
-    and refuses a write that would drop a key nobody named, so a key `coreforged-mcp keyring add`
-    stored while this run was scanning is refused here, never silently overwritten.
+    It replaces the file atomically (temp file + os.replace), re-reads the store under its lock and
+    changes only the keys named here, so a key `coreforged-mcp keyring add` or `keyring oauth` stored or
+    renewed while this run was scanning is kept as it is now, never put back to the copy this run read
+    (EPIC-UPGRADEPATH-265 S-06, L-2). The run is refused, and nothing is written, for a store it can't read.
     """
     crypto = _crypto_module()
     try:
-        crypto.write_secrets(path, secrets)
+        crypto.update_store(path, secrets)
     except (crypto.StoreDecryptError, crypto.StoreWriteRefused) as e:
         raise RuntimeError(f"{path} was not written: {e}") from e
 
@@ -735,7 +737,7 @@ def cmd_consolidate(args):
     added = len(merged) - len(existing_secrets)
 
     try:
-        _write_encrypted_secrets(SECRETS_PATH, merged)
+        _write_encrypted_secrets(SECRETS_PATH, new_secrets)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
         return

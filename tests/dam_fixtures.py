@@ -92,8 +92,24 @@ def make_fake_keyring_crypto():
         with open(path, "w", encoding="utf-8") as f:
             _json.dump(data, f)
 
+    def update_store(path, changes=None, remove=(), *, seed=None, whole=False) -> dict:
+        """The real writer's contract without the lock or the encryption: the keys in ``changes`` are set,
+        the names in ``remove`` go, and every other key the file holds stays. identity.py writes through it."""
+        import os
+        names = {remove} if isinstance(remove, str) else set(remove or ())
+        changes = dict(changes or {})
+        current = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                current = decrypt_store(f.read())
+        write_secrets(path, {**{k: v for k, v in current.items() if k not in names}, **changes})
+        return {"added": sorted(k for k in changes if k not in current),
+                "replaced": sorted(k for k in changes if k in current),
+                "removed": sorted(k for k in names if k in current)}
+
     fake.decrypt_store = decrypt_store
     fake.write_secrets = write_secrets
+    fake.update_store = update_store
     return fake
 
 

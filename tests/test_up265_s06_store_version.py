@@ -650,13 +650,12 @@ def test_consolidate_keeps_every_key_and_adds_its_own(consolidate, store, tmp_pa
     assert _held(store) == {"alpha": A, "beta": B, "my-test-api-key": C}
 
 
-def test_consolidate_refuses_a_copy_of_the_store_that_has_gone_stale(consolidate, store):
-    """What it read is no longer what is there: another writer added a key. Saving its copy would
-    drop that key, so the write is refused."""
-    before = store.read_bytes()
-    with pytest.raises(RuntimeError, match=r"was not written.*beta"):
-        consolidate._write_encrypted_secrets(str(store), {"alpha": A})
-    assert store.read_bytes() == before
+def test_consolidate_names_only_the_keys_it_sets_so_a_key_it_never_named_is_kept(consolidate, store):
+    """What it read can be stale: another writer added a key since. It used to hand the writer a copy of the whole
+    store, which the writer refused as one that would drop that key. It now names only the keys it sets (bullet 3b
+    item 8, judge-2 L-2), so there is no copy to go stale: the key it never named stays, with no refusal."""
+    consolidate._write_encrypted_secrets(str(store), {"gamma": C})
+    assert _held(store) == {"alpha": A, "beta": B, "gamma": C}
 
 
 def _server(name):
