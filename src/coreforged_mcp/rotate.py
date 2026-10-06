@@ -6,6 +6,11 @@ Rotates the Fernet master key:
 3. Re-encrypt the store with the new key
 4. Back up the old key
 
+The read, the rewrite and the rollback are one write: they run while this
+process holds the store's lock, the one every other KeyRing write takes
+(crypto.update_store), so a key another process stores meanwhile waits for the
+rotation and then lands on the rotated store. It is never lost (EPIC-UPGRADEPATH-265 S-06).
+
 DC-1: Secret values are held in memory only during rotation. They never
 appear in output, logs, or conversation context.
 """
@@ -34,8 +39,21 @@ def rotate_master_key(dry_run: bool = False) -> dict:
     if not os.path.isfile(SECRETS_PATH):
         return {"status": "error", "message": "No secret store found. Nothing to rotate."}
 
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import StoreWriteRefused, store_lock
+
+    try:
+        with store_lock(SECRETS_PATH):
+            return _rotate(dry_run)
+    except StoreWriteRefused as e:
+        return {"status": "error", "message": f"Cannot rotate: {e}"}
+
+
+def _rotate(dry_run: bool) -> dict:
+    """The rotation itself, made while the caller holds the store's lock. Nothing in here may take
+    that lock again (update_store, write_secrets and migrate_to_encrypted do), so the store is
+    written through _write_blob."""
     from coreforged_mcp.plugins.keyring.cfkr_crypto import (
-        decrypt_store, encrypt_store, _load_master_key, _generate_master_key, is_encrypted,
+        decrypt_store, encrypt_store, _generate_master_key, _write_blob, is_encrypted,
     )
 
     if not is_encrypted(SECRETS_PATH):
@@ -67,28 +85,24 @@ def rotate_master_key(dry_run: bool = False) -> dict:
     backup_store = os.path.join(BACKUP_DIR, f"secrets_{timestamp}.bak")
     shutil.copy2(SECRETS_PATH, backup_store)
 
-    _generate_master_key()
-
-    encrypted = encrypt_store(secrets)
-    with open(SECRETS_PATH, "w", encoding="utf-8") as f:
-        f.write(encrypted)
+    def roll_back(message: str) -> dict:
+        shutil.copy2(backup_key, MASTER_KEY_PATH)
+        shutil.copy2(backup_store, SECRETS_PATH)
+        return {"status": "error", "message": message}
 
     try:
-        if os.name != "nt":
-            os.chmod(SECRETS_PATH, 0o600)
-    except OSError:
-        pass
+        _generate_master_key()
+        encrypted = encrypt_store(secrets)
+        _write_blob(SECRETS_PATH, encrypted)
+    except Exception as e:
+        return roll_back(f"Cannot write the re-encrypted store ({type(e).__name__}) — rolled back to previous key.")
 
     try:
         verify = decrypt_store(encrypted)
         if not isinstance(verify, dict) or len(verify) != secret_count:
-            shutil.copy2(backup_key, MASTER_KEY_PATH)
-            shutil.copy2(backup_store, SECRETS_PATH)
-            return {"status": "error", "message": "Verification failed after rotation — rolled back to previous key."}
+            return roll_back("Verification failed after rotation — rolled back to previous key.")
     except Exception:
-        shutil.copy2(backup_key, MASTER_KEY_PATH)
-        shutil.copy2(backup_store, SECRETS_PATH)
-        return {"status": "error", "message": "Cannot decrypt with new key — rolled back to previous key."}
+        return roll_back("Cannot decrypt with new key — rolled back to previous key.")
 
     return {
         "status": "rotated",
