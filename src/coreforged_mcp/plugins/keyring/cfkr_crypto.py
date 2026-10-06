@@ -25,8 +25,10 @@ log = logging.getLogger("keyring.crypto")
 _MASTER_KEY_FILENAME = ".master_key"
 
 # The newest store format this KeyRing reads and writes: the envelope's "v". An envelope with no
-# "v" predates the field and is v1. A new version ships only with a migration that keeps the
-# previous encrypted file beside the new one (AGENTS.md, "KeyRing store format").
+# "v" predates the field and is v1. No other version ships until a release that reads "v" and takes
+# the store's lock has circulated, because older gateways do neither; and then only with a migration
+# that leaves a file the previous gateway can open at the path it reads (AGENTS.md, "KeyRing store
+# format").
 STORE_VERSION = 1
 
 
@@ -96,6 +98,7 @@ def _fernet_decrypt(token: bytes, key: bytes) -> bytes:
     return f.decrypt(token)
 
 
+# Never changes: the version check reads only an envelope that carries it (AGENTS.md, "KeyRing store format").
 _ENCRYPTED_MARKER = "__coreforged_encrypted__"
 
 

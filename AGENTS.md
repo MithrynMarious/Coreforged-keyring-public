@@ -110,8 +110,10 @@ After setup or any ring modification:
 
 ## KeyRing store format
 
-- The store's envelope carries `"v"` (`crypto.STORE_VERSION`). An envelope without `v` is v1.
-- A format change keeps the previous encrypted file beside the new one, so rolling the gateway back still opens the store.
+- The store's envelope carries `"v"` (`crypto.STORE_VERSION`). An envelope without `v` is v1. A KeyRing that meets a `v` it doesn't know refuses to read or replace the store and says to update the gateway; it never calls that a lost key.
+- **No store format other than v1 ships until a release that carries S-06's version check and lock (EPIC-UPGRADEPATH-265) has circulated.** Gateways released before it (through 1.2.0) ignore `v` and take no lock. One of them opens a newer envelope whose payload it can read and writes it back as v1, and one that can't read the payload reports a lost master key. Nothing in a later release reaches those copies, and no code or test enforces the wait, so it is a rule: before a format change is proposed, check that the gateways still in use read `v`.
+- The envelope's marker, `__coreforged_encrypted__`, never changes. The version check reads only an envelope that carries it, and a file without it is read as a plaintext store and rewritten as v1.
+- A rolled-back gateway reads `~/.coreforged/keyring/.secrets.json` and no other file (a bare plugin install reads the copy beside the code until the user's copy exists, and `KEYRING_SECRET_STORE` overrides both). So "keep the previous encrypted file beside the new one" means this: a format change leaves a file at that path that the gateway being rolled back to can open, and writes the new format to a file with another name. A copy kept anywhere else helps no rolled-back gateway.
 - Plaintext is never kept.
 
 ## Constraints
