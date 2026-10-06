@@ -376,6 +376,35 @@ def test_a_failed_replace_leaves_the_old_store_and_no_temp_file(store, monkeypat
     assert not list(store.parent.glob("*.tmp"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to replace a file a reader has open")
+def test_a_reader_that_has_the_store_open_only_delays_the_replace(store):
+    """The gateway opens the store on every tool call. On Windows that makes os.replace fail until it
+    closes it, so a `keyring add` that lands mid-read must wait, not fail."""
+    done = []
+    reader = open(store, encoding="utf-8")
+    try:
+        writer = threading.Thread(target=lambda: done.append(crypto.update_store(str(store), {"gamma": C})))
+        writer.start()
+        time.sleep(0.3)
+        assert writer.is_alive() and not done, "the replace is waiting on the reader"
+    finally:
+        reader.close()
+    writer.join(15)
+    assert done and _held(store) == {"alpha": A, "beta": B, "gamma": C}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to replace a file a reader has open")
+def test_a_reader_that_never_lets_go_fails_the_write_cleanly(store, monkeypatch):
+    monkeypatch.setattr(crypto, "_REPLACE_TRIES", 3)
+    before = store.read_bytes()
+    with open(store, encoding="utf-8"):
+        with pytest.raises(PermissionError):
+            crypto.update_store(str(store), {"gamma": C})
+    assert store.read_bytes() == before
+    assert not list(store.parent.glob("*.tmp"))
+    crypto.update_store(str(store), {"gamma": C})  # and the next write goes through
+
+
 def test_the_writer_still_restricts_the_temp_file_and_the_store(store, monkeypatch):
     seen = []
     monkeypatch.setattr(crypto, "_restrict_file_permissions", lambda path: seen.append(os.path.basename(path)))
