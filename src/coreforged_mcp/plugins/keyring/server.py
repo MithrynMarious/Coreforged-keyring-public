@@ -591,20 +591,36 @@ def _ads_refusal(verb: str, endpoint) -> tuple[str, str] | None:
     return "read_only", f"endpoint is not one of the requests the KeyRing sends. {sends}"
 
 
+def _b64_embedded_forms(raw: bytes) -> set[str]:
+    """Every base64 run that would reveal ``raw``: the whole value (standard and URL-safe, padded
+    or not), and the interior fragment for each of the three byte alignments. A value encoded
+    mid-stream — "Bearer " + token, encoded together — starts at a byte offset that shifts its
+    encoding, so the whole-value form never appears; the fragment for that alignment still does.
+    The leading chars the prefix bytes touch and the trailing chars the following bytes touch are
+    dropped, leaving a run that is the value's alone."""
+    forms: set[str] = set()
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        whole = encode(raw).decode("ascii")
+        forms.update((whole, whole.rstrip("=")))
+        for pre in range(3):
+            blob = encode(b"\x00" * pre + raw).decode("ascii").rstrip("=")
+            lead = -(-pre * 8 // 6)                 # ceil(pre*8/6): chars the prefix bytes touch
+            last = (pre * 8 + len(raw) * 8) // 6     # last char no following byte contaminates
+            forms.add(blob[lead:last])
+    return {form for form in forms if len(form) > 8}
+
+
 def _ads_needles(*values) -> list[str]:
     """What a google-ads or DAM result is scrubbed of: each value as cli_bridge finds it in
-    output, URL-encoded, and base64-encoded whole (standard and URL-safe, with and without its
-    padding), longest first."""
+    output, URL-encoded, and base64-encoded — whole, and at each byte alignment so a value encoded
+    after a prefix is caught too (_b64_embedded_forms) — longest first."""
     needles: set[str] = set()
     for value in values:
         if isinstance(value, str) and value:
             needles.update(cli_bridge._secret_needles(value))
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
-            raw = value.encode("utf-8")
-            for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
-                text = encoded.decode("ascii")
-                needles.update(form for form in (text, text.rstrip("=")) if len(form) > 8)
+            needles.update(_b64_embedded_forms(value.encode("utf-8")))
     return sorted(needles, key=len, reverse=True)
 
 

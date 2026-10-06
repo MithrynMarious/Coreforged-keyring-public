@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 PLUGIN = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "plugins" / "keyring"
+SRC_ROOT = PLUGIN.parents[2]  # the src/ dir: `-m coreforged_mcp...` from here runs the branch
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
@@ -174,11 +175,34 @@ def test_keyring_secret_store_is_honoured(home, keyfile, tmp_path, monkeypatch):
 
 
 def test_the_module_runs_as_documented(home, keyfile):
+    # cwd=SRC_ROOT so `-m coreforged_mcp.plugins.keyring.intake` imports the branch's module, not
+    # whatever coreforged-mcp is installed in site-packages (finding 5).
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
     env.pop("KEYRING_SECRET_STORE", None)
+    env.pop("PYTHONPATH", None)
     proc = subprocess.run([sys.executable, "-m", "coreforged_mcp.plugins.keyring.intake", "add", "k1",
                            "--from-file", str(keyfile), "--grant", "sparta"],
-                          capture_output=True, text=True, env=env, timeout=120)
+                          capture_output=True, text=True, env=env, cwd=str(SRC_ROOT), timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert "granted 'k1' to 'sparta'" in proc.stdout
     assert MARK not in proc.stdout + proc.stderr + _everything_written(home)
+
+
+def test_the_module_refuses_an_oauth_user_credential_for_a_service_account_name(home, tmp_path):
+    """The branch's intake validates a declared name. cf-ga4-credentials takes a service account
+    key; an OAuth user credential (it carries a refresh token) is refused, the process exits 1,
+    and nothing is written (finding 5). Run from SRC_ROOT so it is the branch's entry under test."""
+    bad = tmp_path / "incoming" / "user.json"
+    bad.parent.mkdir()
+    bad.write_text(json.dumps({"type": "authorized_user", "client_id": "x.apps.googleusercontent.com",
+                               "client_secret": "dummy", "refresh_token": "dummy-not-a-real-token"}),
+                   encoding="utf-8")
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    env.pop("KEYRING_SECRET_STORE", None)
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run([sys.executable, "-m", "coreforged_mcp.plugins.keyring.intake", "add",
+                           "cf-ga4-credentials", "--from-file", str(bad), "--grant", "dam"],
+                          capture_output=True, text=True, env=env, cwd=str(SRC_ROOT), timeout=120)
+    assert proc.returncode == 1, proc.stdout
+    assert not (_ring(home) / ".secrets.json").exists()
+    assert "dummy-not-a-real-token" not in proc.stdout + proc.stderr + _everything_written(home)

@@ -93,12 +93,21 @@ def secret_values() -> list[str]:
 
 
 def forms(value: str) -> set[str]:
-    """The forms a value could leak in: as it is, URL-encoded, JSON-escaped, and base64-encoded
-    whole (standard and URL-safe, padded or not)."""
+    """The forms a value could leak in: as it is, URL-encoded, JSON-escaped, and base64-encoded —
+    whole (standard and URL-safe, padded or not), and the interior fragment for each of the three
+    byte alignments, so a value encoded after a prefix (its bytes off the 3-byte boundary) is
+    caught too."""
     raw = value.encode("utf-8")
     b64 = {base64.b64encode(raw).decode("ascii"), base64.urlsafe_b64encode(raw).decode("ascii")}
+    embedded: set[str] = set()
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        for pre in range(3):
+            blob = encode(b"\x00" * pre + raw).decode("ascii").rstrip("=")
+            frag = blob[-(-pre * 8 // 6):(pre * 8 + len(raw) * 8) // 6]
+            if len(frag) > 8:
+                embedded.add(frag)
     return ({value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value), json.dumps(value)[1:-1]}
-            | b64 | {form.rstrip("=") for form in b64})
+            | b64 | {form.rstrip("=") for form in b64} | embedded)
 
 
 def assert_no_value(text: str, values) -> None:

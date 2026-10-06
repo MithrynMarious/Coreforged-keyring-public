@@ -178,3 +178,24 @@ def test_cloudsql_title_and_description_are_scrubbed():
     assert "the City's main station" not in text
     assert "the pinned ForgeMind scripts" not in text
     assert "sparta -> forgemind-sparta-sa-key" not in text, "the illustrative example should be neutral"
+
+
+# =============================================================================
+# 3. The scrub catches a value encoded mid-stream, not only as the whole value
+# =============================================================================
+
+def test_a_token_base64_encoded_after_a_prefix_is_scrubbed():
+    """A bearer token base64-encoded together with a prefix ("Bearer " + token) starts at a byte
+    offset that shifts its encoding, so the whole-value base64 needle never appears. The scrub
+    must redact it anyway, at every alignment (finding 4, BIAB-261 S-45 round 2c)."""
+    import base64
+
+    server = _load_server("_s27_scrub_b64_embedded")
+    token = "ya29-SCRUBTEST-not-a-real-token-0123456789abcdefXYZ"
+    needles = server._ads_needles(token)
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        blob = encode(("Bearer " + token).encode()).decode()
+        whole = encode(token.encode()).decode().rstrip("=")
+        assert whole not in blob, "precondition: the whole-value form is not a substring here"
+        cleaned = server._scrubbed({"h": f"authorization: {blob}"}, needles)
+        assert blob not in json.dumps(cleaned), "the mid-stream encoded token must be scrubbed"
