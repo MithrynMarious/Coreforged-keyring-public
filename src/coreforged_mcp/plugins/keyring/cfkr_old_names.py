@@ -15,8 +15,10 @@ zips reach a KeyRing module three ways, and each is kept:
 2. By bare name, off the KeyRing's own folder on sys.path. DAM 0.1.0 to 0.1.4 read the store with
    `from crypto import decrypt_store, migrate_to_encrypted` (server.py, and ingest.py from 0.1.1).
    Nothing else in the six zips imports a KeyRing module by a bare name. register_bare_names() puts
-   that one name back in sys.modules, as the renamed module, only while such a copy is installed,
-   so the shared module namespace holds no KeyRing name at all when none is.
+   that one name back in sys.modules, as the renamed module. The gateway asks for it just before it
+   docks such a copy (cfkr_server.keep_old_names), so the shared module namespace holds no KeyRing
+   name unless a copy that uses it is in the loadout being docked: an installed copy that isn't
+   docked gets nothing.
 3. Through the module the gateway registers, sys.modules["_coreforged_plugin_keyring"], which Paid
    Media 0.1.0 reads (keyring_list_available, MANIFEST_PATH, PERMISSIONS_PATH, SECRETS_PATH,
    _resolve_path and _principal_for). The gateway docks cfkr_server under that name, as it docked
@@ -56,7 +58,7 @@ RENAMED = {
     "cli_adapters.cloudsql": "cli_adapters.cfkr_cloudsql",
 }
 
-# The old names an installed pre-contract copy imports bare (2 above), and what each became.
+# The old names a pre-contract copy imports bare (2 above), and what each became.
 BARE = {"crypto": "cfkr_crypto"}
 
 
@@ -118,12 +120,10 @@ def install(package: str, folder: str | None = None) -> None:
     sys.meta_path.append(_Finder(package, folder or os.path.dirname(os.path.abspath(__file__))))
 
 
-def register_bare_names(pre_contract_copy_installed: bool, modules=None) -> tuple[str, ...]:
-    """Put each BARE old name in ``modules`` (sys.modules) as the renamed module, while a pre-contract
-    DAM copy is installed (cfkr_intake_gate.outdated_dam), and do nothing otherwise. Returns the
-    names it registered. A name another module already holds is left alone, and said so."""
-    if not pre_contract_copy_installed:
-        return ()
+def register_bare_names(modules=None) -> tuple[str, ...]:
+    """Put each BARE old name in ``modules`` (sys.modules) as the renamed module. The gateway asks for
+    this just before it docks a pre-contract DAM copy, and at no other time (cfkr_server.keep_old_names).
+    Returns the names it registered. A name another module already holds is left alone, and said so."""
     modules = sys.modules if modules is None else modules
     registered = []
     for old, new in BARE.items():
@@ -133,6 +133,6 @@ def register_bare_names(pre_contract_copy_installed: bool, modules=None) -> tupl
         if modules.setdefault(old, target) is target:
             registered.append(old)
         else:
-            log.warning("an installed copy of Digital Analytics Manager imports %r by that name, which "
+            log.warning("the copy of Digital Analytics Manager being docked imports %r by that name, which "
                         "another module already holds, so that copy cannot reach the KeyRing's %s", old, new)
     return tuple(registered)

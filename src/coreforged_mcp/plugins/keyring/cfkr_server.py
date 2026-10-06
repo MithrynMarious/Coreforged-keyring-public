@@ -34,17 +34,12 @@ from cfkr_agent_identity import resolve_caller
 from cfkr_notes import read_section, append_to_section, read_all as read_all_notes
 from cfkr_safe_http import safe_urlopen, redirect_location
 from cfkr_keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
-import cfkr_intake_gate
 import cfkr_old_names
 import cfkr_remove
 import cfkr_cli_bridge as cli_bridge
 import cli_adapters
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
-
-# DAM 0.1.0 to 0.1.4 read the store with `from crypto import ...`, the name cfkr_crypto had before the
-# cfkr_ prefix. While such a copy is installed, that name is cfkr_crypto's second one.
-cfkr_old_names.register_bare_names(cfkr_intake_gate.outdated_dam() is not None)
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -77,6 +72,14 @@ mcp = FastMCP(
         "and keyring_run_cli to run a CLI tool with a managed credential in its environment."
     ),
 )
+
+
+def keep_old_names() -> None:
+    """DAM 0.1.0 to 0.1.4 read the store with `from crypto import ...`, the name cfkr_crypto had before the
+    cfkr_ prefix. The gateway calls this just before it docks such a copy, and at no other time, so that name
+    is cfkr_crypto's second one only while a copy that uses it is in the loadout being docked (cfkr_old_names).
+    Loading this module registers nothing."""
+    cfkr_old_names.register_bare_names()
 
 
 def _load_json(path: str) -> dict:

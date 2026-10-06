@@ -169,6 +169,13 @@ _KEYRING = "keyring"
 # (EPIC-UPGRADEPATH-265 S-01, DEC-001).
 _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
 
+# Digital Analytics Manager 0.1.0 to 0.1.4 read the KeyRing's store with `from crypto import ...`, the name its
+# crypto module had before the KeyRing's files took the cfkr_ prefix. No other product's copy imports a KeyRing
+# module by a bare name. Just before the gateway docks such a copy it asks the KeyRing to answer to that name
+# (_keep_old_keyring_names), so the name is in the shared module namespace only while a copy that uses it is in
+# the loadout being docked, never because one is merely installed (EPIC-UPGRADEPATH-265 S-14).
+_DAM = "digital-analytics"
+
 # Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
 # version is fixed here: that copy's homepage is the product's purchase page, which has no download,
 # and a copy that has shipped can't change it.
@@ -222,6 +229,22 @@ def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     if name == "digital-analytics":
         notice["why"] = _DAM_KEY_SAFETY
     return notice
+
+
+def _keep_old_keyring_names(name: str, manifest: dict) -> None:
+    """Called just before ``name`` docks. For an out-of-date copy of Digital Analytics Manager, asks the KeyRing,
+    which docked first, to keep the old name that copy reads its keys by. A failure here never stops the copy
+    docking: its other tools work, and its notice already sends the owner to the update."""
+    if name != _DAM or not _outdated(name, manifest):
+        return
+    keep = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "keep_old_names", None)
+    try:
+        if keep is None:
+            raise AttributeError("the KeyRing has no keep_old_names")
+        keep()
+    except Exception as e:
+        log.warning("  %s: the KeyRing could not keep the name this copy reads its keys by (%s), so it will "
+                    "read them as missing", name, e)
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -561,6 +584,7 @@ def load_gateway():
             if plugin_type == "proxy":
                 result = _dock_proxy_plugin(name, manifest)
             else:
+                _keep_old_keyring_names(name, manifest)
                 result = _dock_native_plugin(name, manifest)
             elapsed = time.time() - t0
 
