@@ -66,8 +66,9 @@ class TestMenu:
         assert "Bing" not in text and "Paid Keywords" not in text
 
 
-def _build_wheel(tmp_path: Path) -> tuple[list[str], dict]:
-    """Build the wheel from a scratch copy, so no build/ or egg-info lands in the repo.
+def _build_wheel(tmp_path: Path, extra: dict[str, str] | None = None) -> tuple[list[str], dict]:
+    """Build the wheel from a scratch copy, so no build/ or egg-info lands in the repo. ``extra`` maps a
+    path under src/coreforged_mcp to the text of a file added to the copy before it is built.
     Returns the wheel's file list and its loadouts.json."""
     project = tmp_path / "project"
     project.mkdir()
@@ -75,6 +76,10 @@ def _build_wheel(tmp_path: Path) -> tuple[list[str], dict]:
         shutil.copy2(REPO / name, project / name)
     shutil.copytree(REPO / "src", project / "src",
                     ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+    for relative, text in (extra or {}).items():
+        added = project / "src" / "coreforged_mcp" / relative
+        added.parent.mkdir(parents=True, exist_ok=True)
+        added.write_text(text, encoding="utf-8")
     out = tmp_path / "dist"
     result = subprocess.run(
         [sys.executable, "-m", "pip", "wheel", str(project), "--no-deps",
