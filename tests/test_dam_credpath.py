@@ -79,7 +79,7 @@ def home(monkeypatch, tmp_path):
 @pytest.fixture
 def crypto_mod():
     """The repo's real plugins/keyring/crypto.py -- never the stale site-packages copy."""
-    return _load("_credpath_crypto", KEYRING_DIR / "crypto.py")
+    return _load("_credpath_crypto", KEYRING_DIR / "cfkr_crypto.py")
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def intake_mod():
     bare, non-dotted import that needs KEYRING_DIR on sys.path)."""
     if str(KEYRING_DIR) not in sys.path:
         sys.path.insert(0, str(KEYRING_DIR))
-    return _load("_credpath_intake", KEYRING_DIR / "intake.py")
+    return _load("_credpath_intake", KEYRING_DIR / "cfkr_intake.py")
 
 
 @pytest.fixture

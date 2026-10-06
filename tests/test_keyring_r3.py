@@ -24,7 +24,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "plugi
 def _load():
     if str(PLUGIN) not in sys.path:
         sys.path.insert(0, str(PLUGIN))
-    spec = importlib.util.spec_from_file_location("_kr_r3_test", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_r3_test", PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -230,7 +230,7 @@ def test_list_available_bound_to_launch_caller(restricted, monkeypatch):
 # --- item 11: the shipped binding CLI (no more hand-editing the manifest) ---
 
 def _load_cli():
-    spec = importlib.util.spec_from_file_location("_kr_r3_cli", PLUGIN / "hostbind_cli.py")
+    spec = importlib.util.spec_from_file_location("_kr_r3_cli", PLUGIN / "cfkr_hostbind_cli.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m

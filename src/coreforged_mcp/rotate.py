@@ -34,7 +34,7 @@ def rotate_master_key(dry_run: bool = False) -> dict:
     if not os.path.isfile(SECRETS_PATH):
         return {"status": "error", "message": "No secret store found. Nothing to rotate."}
 
-    from coreforged_mcp.plugins.keyring.crypto import (
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import (
         decrypt_store, encrypt_store, _load_master_key, _generate_master_key, is_encrypted,
     )
 

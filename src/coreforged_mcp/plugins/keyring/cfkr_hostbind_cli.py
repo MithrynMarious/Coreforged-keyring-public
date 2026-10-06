@@ -28,7 +28,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from keyring_paths import resolve_path  # noqa: E402  (the server's own resolver)
+from cfkr_keyring_paths import resolve_path  # noqa: E402  (the server's own resolver)
 
 # The manifest the server reads: ~/.coreforged/keyring first (where consolidate.py
 # writes), else the plugin dir — resolved exactly as server.MANIFEST_PATH (S-65 r4).

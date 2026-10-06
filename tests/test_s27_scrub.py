@@ -46,7 +46,7 @@ PLUGIN = ROOT / "src" / "coreforged_mcp" / "plugins" / "keyring"
 def _load_server(name: str):
     if str(PLUGIN) not in sys.path:
         sys.path.insert(0, str(PLUGIN))
-    spec = importlib.util.spec_from_file_location(name, PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -126,9 +126,9 @@ CITY_NAME_RE = re.compile(
 )
 
 SCRUBBED_FILES = [
-    PLUGIN / "cli_adapters" / "cloudsql.py",
-    PLUGIN / "intake.py",
-    PLUGIN / "server.py",
+    PLUGIN / "cli_adapters" / "cfkr_cloudsql.py",
+    PLUGIN / "cfkr_intake.py",
+    PLUGIN / "cfkr_server.py",
     ROOT / "src" / "coreforged_mcp" / "templates" / "keyring-dashboard.html",
 ]
 
@@ -153,14 +153,14 @@ def _matching_lines(path: Path) -> list[str]:
 
 def test_intake_server_and_dashboard_carry_no_city_names():
     for path in SCRUBBED_FILES:
-        if path.name == "cloudsql.py":
+        if path.name == "cfkr_cloudsql.py":
             continue
         hits = _matching_lines(path)
         assert not hits, f"{path}: City-name leak: {hits}"
 
 
 def test_cloudsql_only_keeps_the_documented_load_bearing_names():
-    path = PLUGIN / "cli_adapters" / "cloudsql.py"
+    path = PLUGIN / "cli_adapters" / "cfkr_cloudsql.py"
     hits = _matching_lines(path)
     assert hits, "expected cloudsql.py to still carry its load-bearing forgemind identifiers"
     unexplained = [line for line in hits if not any(tok in line for tok in CLOUDSQL_LOAD_BEARING_TOKENS)]
@@ -172,7 +172,7 @@ def test_cloudsql_only_keeps_the_documented_load_bearing_names():
 def test_cloudsql_title_and_description_are_scrubbed():
     """The parts of cloudsql.py that were NOT test-coupled (prose only) are the
     actual, positive proof the scrub happened -- not just an absence check."""
-    text = (PLUGIN / "cli_adapters" / "cloudsql.py").read_text(encoding="utf-8")
+    text = (PLUGIN / "cli_adapters" / "cfkr_cloudsql.py").read_text(encoding="utf-8")
     assert '"""Cloud SQL adapter' in text, "the module title should no longer brand itself ForgeMind"
     assert "ForgeMind Cloud SQL adapter" not in text
     assert "the City's main station" not in text

@@ -1,0 +1,39 @@
+KEYRING_MODULE = "_coreforged_plugin_keyring"
+
+_MANIFEST = "secret_manifest.json"
+
+_PERMISSIONS = "permissions.json"
+
+_STORE = ".secrets.json"
+
+def keyring_module():
+    """The docked KeyRing plugin's server module, or None when it isn't docked."""
+    return sys.modules.get(KEYRING_MODULE)
+
+def _same_path(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return True  # nothing to compare, so no evidence of staleness
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+def _keyring_paths(kr) -> dict | None:
+    """{filename: (path the running gateway reads, path the KeyRing would pick
+    now)}, or None when this KeyRing doesn't expose what the check needs.
+    Compares paths only: nothing here opens the store."""
+    resolve = getattr(kr, "_resolve_path", None)
+    if not callable(resolve):
+        return None
+    running = {
+        _MANIFEST: getattr(kr, "MANIFEST_PATH", None),
+        _PERMISSIONS: getattr(kr, "PERMISSIONS_PATH", None),
+        _STORE: getattr(kr, "SECRETS_PATH", None),
+    }
+    try:
+        fresh = {
+            _MANIFEST: resolve(_MANIFEST),
+            _PERMISSIONS: resolve(_PERMISSIONS),
+            # The same rule the KeyRing applies when the gateway starts.
+            _STORE: os.environ.get("KEYRING_SECRET_STORE", resolve(_STORE)),
+        }
+    except Exception:
+        return None
+    return {f: (running[f], fresh[f]) for f in running}

@@ -36,7 +36,7 @@ PLUGIN = SRC / "coreforged_mcp" / "plugins" / "keyring"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-import intake  # noqa: E402
+import cfkr_intake as intake  # noqa: E402
 
 oauth = intake.oauth_loopback  # the module intake runs the flow with
 ADS_SCOPE = "https://www.googleapis.com/auth/adwords"
@@ -187,7 +187,7 @@ def _manifest_entry(home, name="cf-gads-refresh-token") -> dict:
 
 
 def _secret(name="cf-gads-refresh-token"):
-    spec = importlib.util.spec_from_file_location("_kr_s71_srv", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_s71_srv", PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m._get_secret(name)
@@ -471,7 +471,7 @@ def test_no_client_on_the_ring_is_refused_before_any_browser(home, monkeypatch, 
 
 
 def test_a_web_client_on_the_ring_is_refused_before_any_browser(home, monkeypatch, capsys):
-    crypto = importlib.import_module("crypto")
+    crypto = importlib.import_module("cfkr_crypto")
     ring = _ring(home)
     ring.mkdir(parents=True)
     web = json.dumps({"web": {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}})

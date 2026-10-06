@@ -30,7 +30,7 @@ PLUGIN = SRC / "coreforged_mcp" / "plugins" / "keyring"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-import intake  # noqa: E402
+import cfkr_intake as intake  # noqa: E402
 
 TYPED = "typed-dummy-value-S70-7f3a"
 CLIENT_SECRET = "GOCSPX-dummyCLIENTsecretS70x"
@@ -112,7 +112,7 @@ def _manifest(home) -> dict:
 
 
 def _server():
-    spec = importlib.util.spec_from_file_location("_kr_s70_srv", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_s70_srv", PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -148,7 +148,7 @@ def test_prompt_refuses_piped_and_null_stdin_in_a_child_process(home, stdin_kind
     """intake.py run as a script: piped input and NUL are refused. On Windows os.isatty is
     true for NUL, so this also proves the console check behind it."""
     kwargs = ({"input": TYPED + "\n"} if stdin_kind == "piped" else {"stdin": subprocess.DEVNULL})
-    proc = subprocess.run([sys.executable, str(PLUGIN / "intake.py"), "add", "k1", "--prompt",
+    proc = subprocess.run([sys.executable, str(PLUGIN / "cfkr_intake.py"), "add", "k1", "--prompt",
                            "--grant", "pmm"], capture_output=True, text=True, env=_child_env(home),
                           timeout=120, **kwargs)
     assert proc.returncode == 1, proc.stdout + proc.stderr

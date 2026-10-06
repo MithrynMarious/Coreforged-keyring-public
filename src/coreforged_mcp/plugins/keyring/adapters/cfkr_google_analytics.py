@@ -1,9 +1,9 @@
 """GA4, Search Console and PageSpeed on the KeyRing: DAM's three names, and where each may go (BIAB-261 S-45).
 
-Each name is declared here once, the way adapters/google_ads.py declares the Google Ads names: its
+Each name is declared here once, the way adapters/cfkr_google_ads.py declares the Google Ads names: its
 service label, the one host it may be sent to, where on that request it travels, and the check its
 value must pass before it is stored. Intake binds a name by this table, never by how the name is
-spelled. The DAM route in server.py reads the same table.
+spelled. The DAM route in cfkr_server.py reads the same table.
 
 The two credential names hold a Google Cloud service-account key, and the key never leaves the
 KeyRing. The route signs a JWT assertion with it, trades the assertion at TOKEN_ENDPOINT for a
@@ -61,7 +61,7 @@ SERVICE_NAMES = {
 # directly, so this list, not DAM's own copy of it, is what keeps these requests read-only.
 _PROPERTY = r"[0-9]{1,20}"
 # One path segment: the site URL percent-encoded whole, as urllib.parse.quote(site, safe="") writes
-# it. server.py also checks what the segment decodes to.
+# it. cfkr_server.py also checks what the segment decodes to.
 _SITE = r"(?P<site>(?:[A-Za-z0-9._~-]|%[0-9A-F]{2}){1,2048})"
 READ_ONLY = (
     (SERVICE_GA4, "POST", re.compile(rf"v1beta/properties/{_PROPERTY}:runReport"),

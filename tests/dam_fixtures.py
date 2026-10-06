@@ -66,11 +66,11 @@ def load_guidebook_decode(name="_dam_guidebook_decode_test"):
 
 
 def make_fake_keyring_crypto():
-    """A deterministic, local stand-in for coreforged_mcp.plugins.keyring.crypto.
+    """A deterministic, local stand-in for coreforged_mcp.plugins.keyring.cfkr_crypto.
 
     identity.py and guidebook_decode.py both do a lazy, absolute import of this
     module from inside functions:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store, write_secrets
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, write_secrets
     That import resolves against whatever `coreforged_mcp` package sys.path
     finds first -- the stale site-packages copy (see module docstring), not
     this repo. Install this fake into sys.modules so tests are isolated from
@@ -79,7 +79,7 @@ def make_fake_keyring_crypto():
     """
     import json as _json
 
-    fake = types.ModuleType("coreforged_mcp.plugins.keyring.crypto")
+    fake = types.ModuleType("coreforged_mcp.plugins.keyring.cfkr_crypto")
 
     def decrypt_store(raw: str) -> dict:
         if not raw:
@@ -100,5 +100,5 @@ def make_fake_keyring_crypto():
 def install_fake_keyring_crypto(monkeypatch):
     """Inject the fake crypto module for the duration of one test."""
     fake = make_fake_keyring_crypto()
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.crypto", fake)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.cfkr_crypto", fake)
     return fake

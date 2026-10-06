@@ -36,7 +36,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-import cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
+import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
 
 log = logging.getLogger("keyring.cli_bridge")
 

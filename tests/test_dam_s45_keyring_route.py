@@ -33,7 +33,7 @@ from s45_fixtures import (
 from s45_fixtures import assert_no_value as _assert_no_value, bearer as _bearer, claims as _claims
 from s45_fixtures import form as _form, secret_values as _secret_values, snapshot as _snapshot
 
-import safe_http  # noqa: E402  (s45_fixtures puts the KeyRing plugin on sys.path)
+import cfkr_safe_http as safe_http  # noqa: E402  (s45_fixtures puts the KeyRing plugin on sys.path)
 
 GRANTS = {"dam": list(DAM_NAMES), "pmm": [ADS_REFRESH]}
 PROPERTY = "123456789"
@@ -68,7 +68,7 @@ def google(monkeypatch):
 def srv(ring, google, monkeypatch):
     """The server, loaded after the ring exists so its paths are the ring's, with both seams on
     FakeGoogle and a clock the test moves."""
-    spec = importlib.util.spec_from_file_location("_kr_s45_srv", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_s45_srv", PLUGIN / "cfkr_server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
     assert Path(server.LEDGER_PATH).parent == ring.dir
@@ -601,7 +601,7 @@ def test_calls_write_nothing_but_their_ledger_lines(srv, google, ring):
 # --- declarations, intake and the status check -----------------------------------------------
 
 def _intake():
-    spec = importlib.util.spec_from_file_location("_kr_s45_intake", PLUGIN / "intake.py")
+    spec = importlib.util.spec_from_file_location("_kr_s45_intake", PLUGIN / "cfkr_intake.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -668,5 +668,5 @@ def test_declared_name_states_reads_names_never_values(srv, ring, monkeypatch):
                                                  PSI_NAME: "missing"},
                       "restart_needed": False, "stale_files": []}
     # A ring folder made after the gateway started holds files the running gateway doesn't read.
-    monkeypatch.setattr(srv, "MANIFEST_PATH", str(PLUGIN / "secret_manifest.json"))
+    monkeypatch.setattr(srv, "MANIFEST_PATH", str(PLUGIN / "cfkr_secret_manifest.json"))
     assert srv.declared_name_states([GA4_NAME])["restart_needed"] is True

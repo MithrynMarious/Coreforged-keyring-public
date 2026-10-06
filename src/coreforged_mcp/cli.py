@@ -332,21 +332,21 @@ def cmd_unclaim(args):
 def cmd_allow_domain(args):
     """Add a domain to the KeyRing allowlist."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
-    from allowlist import add_domain
+    from cfkr_allowlist import add_domain
     print(add_domain(args.domain))
 
 
 def cmd_remove_domain(args):
     """Remove a domain from the KeyRing allowlist."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
-    from allowlist import remove_domain
+    from cfkr_allowlist import remove_domain
     print(remove_domain(args.domain))
 
 
 def cmd_list_domains(args):
     """List all allowed domains for KeyRing requests."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
-    from allowlist import list_domains
+    from cfkr_allowlist import list_domains
     domains = list_domains()
     print("Known service domains:")
     for svc, domain in sorted(domains["known_services"].items()):
@@ -371,9 +371,9 @@ def cmd_keyring(args):
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
-    """Run one of intake.py's commands and exit non-zero on its refusal."""
+    """Run one of cfkr_intake.py's commands and exit non-zero on its refusal."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
-    import intake
+    import cfkr_intake as intake
 
     try:
         rc = getattr(intake, func_name)(ns)
@@ -387,7 +387,7 @@ def _run_intake(func_name: str, ns: argparse.Namespace):
 def _cmd_keyring_oauth(args):
     """Run an OAuth consent in the browser and put the refresh token on the KeyRing (S-71).
 
-    Delegates to plugins/keyring/intake.py's cmd_oauth, as `keyring add` delegates to
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_oauth, as `keyring add` delegates to
     cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake oauth` behaves the same.
     """
     _run_intake("cmd_oauth", argparse.Namespace(
@@ -402,7 +402,7 @@ def _cmd_keyring_oauth(args):
 def _cmd_keyring_remove(args):
     """Remove one secret from the KeyRing, naming it exactly (UPGRADEPATH-265 S-06).
 
-    Delegates to plugins/keyring/intake.py's cmd_remove, as `keyring add` delegates to cmd_add.
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_remove, as `keyring add` delegates to cmd_add.
     Its value, manifest entry and grants all go. It is the one way a key leaves the ring on
     purpose, and unlike adding one it is never refused for an out-of-date DAM.
     """
@@ -412,14 +412,14 @@ def _cmd_keyring_remove(args):
 def _cmd_keyring_add(args):
     """Add (or --replace) a secret to the KeyRing and grant it to a caller.
 
-    Delegates to plugins/keyring/intake.py's cmd_add -- the exact function
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_add -- the exact function
     `python -m coreforged_mcp.plugins.keyring.intake add` dispatches to -- so
     the crypto, storage and never-echo-value behavior are identical, not
     reimplemented. This entrypoint exists because a pipx-installed gateway has
     no system `coreforged_mcp` on PYTHONPATH: `python -m coreforged_mcp...`
     raises ModuleNotFoundError there, while `coreforged-mcp` (this script)
     always runs inside whatever environment it was installed into and can
-    reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches intake.py
+    reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches cfkr_intake.py
     the same way cmd_allow_domain/cmd_remove_domain/cmd_list_domains already
     reach plugins/keyring (sys.path insert + bare import), not a dotted
     import -- that is the proven-working route into this plugin from cli.py.
@@ -641,7 +641,7 @@ def cmd_dashboard(args):
     # Read key metadata from the manifest (DC-1 safe — no secret values)
     manifest_candidates = [
         os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", "secret_manifest.json"),
-        os.path.join(os.path.dirname(__file__), "plugins", "keyring", "secret_manifest.json"),
+        os.path.join(os.path.dirname(__file__), "plugins", "keyring", "cfkr_secret_manifest.json"),
     ]
     manifest = None
     for mp in manifest_candidates:

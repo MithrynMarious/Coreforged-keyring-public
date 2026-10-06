@@ -18,13 +18,29 @@ def user_keyring_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
 
 
+# The two files the package ships as templates carry the product prefix (EPIC-UPGRADEPATH-265 S-14),
+# and the copies a buyer keeps (in ~/.coreforged/keyring/, or beside the code in a bare install) keep
+# their names, so a rollback finds them and an install upgraded in place keeps its manifest and
+# grants. Callers name a file as the buyer's machine does; only the template is looked up by its
+# packaged name.
+PACKAGED = {
+    "secret_manifest.json": "cfkr_secret_manifest.json",
+    "permissions.json": "cfkr_permissions.json",
+}
+
+
 def resolve_path(filename: str, plugin_dir: str) -> str:
     """The user keyring dir's copy of ``filename`` if it exists, else the copy in
-    ``plugin_dir`` (the calling module's own directory)."""
+    ``plugin_dir`` (the calling module's own directory) under the buyer's name, else the
+    package's template under its packaged name. A file the package doesn't ship (the store,
+    caller_aliases.json) has the same name everywhere."""
     user = os.path.join(user_keyring_dir(), filename)
     if os.path.exists(user):
         return user
-    return os.path.join(plugin_dir, filename)
+    beside = os.path.join(plugin_dir, filename)
+    if os.path.exists(beside):
+        return beside
+    return os.path.join(plugin_dir, PACKAGED.get(filename, filename))
 
 
 def principal_for(name: str | None, aliases_path: str) -> str:

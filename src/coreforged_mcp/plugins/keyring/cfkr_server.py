@@ -4,7 +4,7 @@ Your API keys never appear in tool results, conversation context, or logs.
 The keyring retrieves the secret, makes the authenticated API call, and returns
 only the response data.
 
-Works standalone:  python server.py
+Works standalone:  python cfkr_server.py
 Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 """
 
@@ -28,16 +28,22 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError
-from agent_identity import resolve_caller
-from notes import read_section, append_to_section, read_all as read_all_notes
-from safe_http import safe_urlopen, redirect_location
-from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
+from cfkr_crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError
+from cfkr_agent_identity import resolve_caller
+from cfkr_notes import read_section, append_to_section, read_all as read_all_notes
+from cfkr_safe_http import safe_urlopen, redirect_location
+from cfkr_keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
+import cfkr_intake_gate
+import cfkr_old_names
 import cfkr_remove
-import cli_bridge
+import cfkr_cli_bridge as cli_bridge
 import cli_adapters
-import declarations
-import oauth_loopback
+import cfkr_declarations as declarations
+import cfkr_oauth_loopback as oauth_loopback
+
+# DAM 0.1.0 to 0.1.4 read the store with `from crypto import ...`, the name cfkr_crypto had before the
+# cfkr_ prefix. While such a copy is installed, that name is cfkr_crypto's second one.
+cfkr_old_names.register_bare_names(cfkr_intake_gate.outdated_dam() is not None)
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -47,7 +53,7 @@ _USER_KEYRING_DIR = user_keyring_dir()
 
 def _resolve_path(filename):
     """Check user keyring dir first, fall back to plugin dir. Shared with
-    hostbind_cli through keyring_paths, so the CLI edits the manifest this server
+    cfkr_hostbind_cli through cfkr_keyring_paths, so the CLI edits the manifest this server
     reads (S-65 r4)."""
     return _resolve_shared(filename, _KEYRING_DIR)
 

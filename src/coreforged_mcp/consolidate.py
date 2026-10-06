@@ -523,7 +523,7 @@ PERMISSIONS_PATH = os.path.join(KEYRING_DIR, "permissions.json")
 def _update_notes(slots):
     """Create blank KEYRING_NOTES.md sections for each service discovered."""
     try:
-        from coreforged_mcp.plugins.keyring.notes import add_section
+        from coreforged_mcp.plugins.keyring.cfkr_notes import add_section
     except ImportError:
         try:
             plugin_dir = os.path.join(
@@ -531,7 +531,7 @@ def _update_notes(slots):
             )
             import importlib.util
             spec = importlib.util.spec_from_file_location(
-                "notes", os.path.join(plugin_dir, "notes.py")
+                "cfkr_notes", os.path.join(plugin_dir, "cfkr_notes.py")
             )
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
@@ -556,13 +556,13 @@ def _update_notes(slots):
 #
 # This command used to read SECRETS_PATH with a bare json.load and write it
 # with a bare json.dump. On a plaintext store that is harmless, but once the
-# store is encrypted (plugins/keyring/crypto.py wraps it in a
+# store is encrypted (plugins/keyring/cfkr_crypto.py wraps it in a
 # {"__coreforged_encrypted__": ...} envelope) that read silently treats the
 # envelope's own fields as "existing secrets," and the write merges new secrets
 # into the envelope as plaintext siblings of "data" -- present in the file,
-# invisible to every real reader (server.py / credentials.py decrypt only
+# invisible to every real reader (cfkr_server.py / credentials.py decrypt only
 # "data"). The fix: never touch SECRETS_PATH directly here. Go through the same
-# crypto.decrypt_store / crypto.encrypt_store seam server.py and intake.py
+# crypto.decrypt_store / crypto.encrypt_store seam cfkr_server.py and cfkr_intake.py
 # already use, so a write here produces exactly what those readers expect.
 #
 # The pattern this follows, generally:
@@ -571,24 +571,24 @@ def _update_notes(slots):
 #   2. Fail closed: a write that can't go through the seam is REFUSED with that
 #      exact word, never silently downgraded to plaintext.
 # The by-path-with-dotted-fallback loader below mirrors this file's own
-# _update_notes() above, applied to plugins/keyring/crypto.py.
+# _update_notes() above, applied to plugins/keyring/cfkr_crypto.py.
 
 def _crypto_module():
-    """Load plugins/keyring/crypto.py -- the module server.py and intake.py use
+    """Load plugins/keyring/cfkr_crypto.py -- the module cfkr_server.py and cfkr_intake.py use
     to read/write SECRETS_PATH. Unlike _update_notes()'s loader, a failure here
     must NOT degrade gracefully: _update_notes falling through to "0 sections
     added" loses a convenience; this loader falling through to a no-op would
     reopen the plaintext-write defect this seam exists to close.
     """
     try:
-        from coreforged_mcp.plugins.keyring import crypto
+        from coreforged_mcp.plugins.keyring import cfkr_crypto as crypto
         return crypto
     except ImportError:
         pass
     plugin_dir = os.path.join(os.path.dirname(__file__), "plugins", "keyring")
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "coreforged_mcp_keyring_crypto", os.path.join(plugin_dir, "crypto.py")
+        "coreforged_mcp_keyring_crypto", os.path.join(plugin_dir, "cfkr_crypto.py")
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

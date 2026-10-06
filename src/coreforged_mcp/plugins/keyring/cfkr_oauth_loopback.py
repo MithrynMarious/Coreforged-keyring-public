@@ -15,7 +15,7 @@ The flow a Desktop OAuth client runs (RFC 8252), cut to what a KeyRing needs:
   log is silenced, because the request line carries the code.
 
 What is provider-specific (endpoints, scope, extra parameters) comes from the caller, so the
-same flow can serve another provider later. Google Ads is the first (adapters/google_ads.py).
+same flow can serve another provider later. Google Ads is the first (adapters/cfkr_google_ads.py).
 
 The refresh grant (S-72) sits beside the code exchange and keeps its guards: it trades the
 stored refresh token for a short-lived access token, https to the declared token host only,
@@ -50,7 +50,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from safe_http import safe_urlopen  # noqa: E402  (no-follow opener: a secret never chases a redirect)
+from cfkr_safe_http import safe_urlopen  # noqa: E402  (no-follow opener: a secret never chases a redirect)
 
 LOOPBACK = "127.0.0.1"
 _POLL_SECONDS = 0.5  # how often the wait loop wakes, so Ctrl+C is answered promptly

@@ -35,7 +35,7 @@ PLUGIN = ROOT / "src" / "coreforged_mcp" / "plugins" / "keyring"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-import safe_http  # noqa: E402
+import cfkr_safe_http as safe_http  # noqa: E402
 
 REFRESH_NAME = "cf-gads-refresh-token"
 CLIENT_NAME = "cf-gads-oauth-client"
@@ -190,7 +190,7 @@ class Ring:
         """Replace the store, the caller's grants and the manifest. The server reads all
         three on every call."""
         if store is not None:
-            crypto = importlib.import_module("crypto")
+            crypto = importlib.import_module("cfkr_crypto")
             (self.dir / ".secrets.json").write_text(crypto.encrypt_store(store), encoding="utf-8")
         if grants is not None:
             (self.dir / "permissions.json").write_text(
@@ -245,7 +245,7 @@ def google(monkeypatch):
 def srv(ring, google, monkeypatch):
     """The server, loaded after the ring exists so its paths are the ring's, with both seams
     on FakeGoogle and a clock the test moves."""
-    spec = importlib.util.spec_from_file_location("_kr_s72_srv", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_s72_srv", PLUGIN / "cfkr_server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
     assert Path(server.LEDGER_PATH).parent == ring.dir

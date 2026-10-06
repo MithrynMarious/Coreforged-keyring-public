@@ -4,7 +4,7 @@ Each name is declared here once, with its service label, the one host it may be 
 where on that request it travels, and the check its value must pass before it is stored.
 Intake binds a name by this table, never by how the name is spelled: a name that is not
 listed here gets no Google Ads binding, whatever its prefix. S-72's google-ads route in
-server.py reads the same table, and puts each value only where its destination says.
+cfkr_server.py reads the same table, and puts each value only where its destination says.
 
 This module holds names, hosts and checks. It never reads, prints or sends a value, and a
 check's refusal says what was expected, never what was received. A retired name (RETIRED) is
@@ -143,7 +143,7 @@ DECLARED: dict[str, Declared] = {d.name: d for d in (
 
 
 # Names that once had a declaration and were retired. Intake refuses each with its reason, and
-# no CLI adapter may receive one (declarations.py). A Google Ads request never sends a
+# no CLI adapter may receive one (cfkr_declarations.py). A Google Ads request never sends a
 # developer-token header.
 RETIRED = {
     "cf-gads-developer-token": (

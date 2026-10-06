@@ -54,7 +54,7 @@ include = ["coreforged_mcp*"]
 exclude = ["coreforged_mcp.plugins.digital-analytics*", "coreforged_mcp.plugins.paid-media*"]
 
 [tool.setuptools.package-data]
-"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "loadouts.json", "guides/*/*.md", "templates/*.html", "plugins/digital-analytics/__init__.py", "plugins/digital-analytics/server.py", "plugins/digital-analytics/credentials.py", "plugins/digital-analytics/setup.py"]
+"coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/cfkr_permissions.json", "plugins/*/cfkr_secret_manifest.json", "loadouts.json", "guides/*/*.md", "templates/*.html", "plugins/digital-analytics/__init__.py", "plugins/digital-analytics/server.py", "plugins/digital-analytics/credentials.py", "plugins/digital-analytics/setup.py"]
 
 # The plugins/*/plugin.json glob above would otherwise carry paid-media's manifest
 # into the wheel, and a manifest without its server.py docks as a failed plugin.

@@ -1,0 +1,21 @@
+def _keyring_get_secret(name: str) -> str | None:
+    try:
+        keyring_dir = os.path.normpath(os.path.join(_PKG_DIR, "..", "keyring"))
+        if keyring_dir not in sys.path:
+            sys.path.insert(0, keyring_dir)
+        from crypto import decrypt_store, migrate_to_encrypted
+
+        user_secrets = os.path.join(
+            os.path.expanduser("~"), ".coreforged", "keyring", ".secrets.json"
+        )
+        plugin_secrets = os.path.join(keyring_dir, ".secrets.json")
+        secrets_path = user_secrets if os.path.exists(user_secrets) else plugin_secrets
+        if not os.path.exists(secrets_path):
+            return None
+        migrate_to_encrypted(secrets_path)
+        with open(secrets_path, encoding="utf-8") as f:
+            secrets = decrypt_store(f.read())
+        return secrets.get(name)
+    except Exception as e:
+        log.warning("Failed to read keyring secret '%s': %s", name, e)
+        return None

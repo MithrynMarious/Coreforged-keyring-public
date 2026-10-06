@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Sovereign secrets — API keys never enter agent context",
   "type": "native",
-  "module": "server",
+  "module": "cfkr_server",
   "mcp_attr": "mcp",
   "default": true,
   "author": "CoreForged LLC",

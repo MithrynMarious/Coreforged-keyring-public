@@ -30,8 +30,8 @@ if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
 import cli_adapters  # noqa: E402
-import cli_bridge  # noqa: E402
-import cli_policy  # noqa: E402
+import cfkr_cli_bridge as cli_bridge  # noqa: E402
+import cfkr_cli_policy as cli_policy  # noqa: E402
 
 PYPI_TOKEN = "pypi-DUMMY-s67-release-token-4b1c"
 NPM_TOKEN = "npm_DUMMYs67tokenvalue0042"
@@ -410,7 +410,7 @@ def test_every_policy_keeps_redirect_and_exec_names_off_its_allowlist():
 # =============================================================================
 
 def _load_server(name):
-    spec = importlib.util.spec_from_file_location(name, PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m

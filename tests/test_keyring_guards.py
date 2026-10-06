@@ -18,7 +18,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "plugi
 def _load():
     if str(PLUGIN) not in sys.path:
         sys.path.insert(0, str(PLUGIN))
-    spec = importlib.util.spec_from_file_location("_kr_guard_test", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_guard_test", PLUGIN / "cfkr_server.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

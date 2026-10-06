@@ -5,7 +5,7 @@ A copy of Digital Analytics Manager whose plugin.json doesn't require the KeyRin
 copy (DEC-001), but while one is installed the KeyRing takes no new key. intake_refusal() says so
 and names the free DAM upgrade. keyring add and keyring oauth ask it first and refuse only a name
 the ring doesn't hold: replacing the value of a key already on the ring adds no key, so a token can
-be renewed and a key rotated meanwhile (intake.py). consolidate and the setup wizard's first key
+be renewed and a key rotated meanwhile (cfkr_intake.py). consolidate and the setup wizard's first key
 learn their names only after they scan or ask, so each refuses outright. Nothing else is gated.
 Reading, listing and using the keys already on the ring work as before, and so do the store's own
 reads and writes, which that copy's code still calls.

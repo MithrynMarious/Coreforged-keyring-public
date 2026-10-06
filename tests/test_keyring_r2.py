@@ -22,7 +22,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "plugi
 def _load():
     if str(PLUGIN) not in sys.path:
         sys.path.insert(0, str(PLUGIN))
-    spec = importlib.util.spec_from_file_location("_kr_r2_test", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_r2_test", PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -105,7 +105,7 @@ def test_host_matches_rejects_subdomain_unit():
 
 class TestNoSelfBootstrap:
     def test_resolve_caller_ignores_keyring_secrets(self):
-        import agent_identity
+        import cfkr_agent_identity as agent_identity
         # A claimed inbox with no token must not verify by borrowing a stored key.
         result = agent_identity.resolve_caller(
             agentmail_inbox="admin@agentmail.to",

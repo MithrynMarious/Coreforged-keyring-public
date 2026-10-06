@@ -1,6 +1,6 @@
 """Secret names whose destination is declared, and names retired from the ring (S-67, S-72, S-45).
 
-A declared name (adapters/google_ads.py, adapters/google_analytics.py) travels only where its
+A declared name (adapters/cfkr_google_ads.py, adapters/cfkr_google_analytics.py) travels only where its
 declaration says: a header, a path, a query parameter, a token endpoint's form body, on one host.
 A CLI adapter is none of those, so no adapter, built in or yours, may receive a declared or a
 retired name. The registry refuses such an adapter when it loads, and keyring_run_cli refuses the
@@ -15,7 +15,7 @@ import os
 import sys
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
-# Shared with intake.py: one copy of each adapter's declarations per process, loaded by path under
+# Shared with cfkr_intake.py: one copy of each adapter's declarations per process, loaded by path under
 # a name of its own, so another 'adapters' package on sys.path can never stand in for it.
 _MODULE = "_coreforged_keyring_adapters_google_ads"
 _ANALYTICS_MODULE = "_coreforged_keyring_adapters_google_analytics"
@@ -37,14 +37,14 @@ def _load(module_name: str, filename: str):
 
 
 def google_ads():
-    """adapters/google_ads.py, loaded by its path under a name of its own."""
-    return _load(_MODULE, "google_ads.py")
+    """adapters/cfkr_google_ads.py, loaded by its path under a name of its own."""
+    return _load(_MODULE, "cfkr_google_ads.py")
 
 
 def google_analytics():
-    """adapters/google_analytics.py (DAM's GA4, Search Console and PageSpeed names), loaded by its
+    """adapters/cfkr_google_analytics.py (DAM's GA4, Search Console and PageSpeed names), loaded by its
     path under a name of its own."""
-    return _load(_ANALYTICS_MODULE, "google_analytics.py")
+    return _load(_ANALYTICS_MODULE, "cfkr_google_analytics.py")
 
 
 def _adapters():
@@ -76,7 +76,7 @@ def lookup(name):
 
 
 def is_analytics_name(name) -> bool:
-    """True for one of DAM's declared names (adapters/google_analytics.py), in any case."""
+    """True for one of DAM's declared names (adapters/cfkr_google_analytics.py), in any case."""
     _found, decl, _why, adapter = _match(name)
     return decl is not None and adapter is google_analytics()
 

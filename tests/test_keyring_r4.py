@@ -47,9 +47,9 @@ def home(monkeypatch, tmp_path):
 
 def test_bare_plugin_layout_cli_and_server_agree(home):
     # No ~/.coreforged/keyring manifest: both resolve the plugin-dir manifest.
-    cli = _load("_kr_r4_cli_a", "hostbind_cli.py")
-    srv = _load("_kr_r4_srv_a", "server.py")
-    assert _same(cli.DEFAULT_MANIFEST, PLUGIN / "secret_manifest.json")
+    cli = _load("_kr_r4_cli_a", "cfkr_hostbind_cli.py")
+    srv = _load("_kr_r4_srv_a", "cfkr_server.py")
+    assert _same(cli.DEFAULT_MANIFEST, PLUGIN / "cfkr_secret_manifest.json")
     assert _same(srv.MANIFEST_PATH, cli.DEFAULT_MANIFEST)
 
 
@@ -58,11 +58,11 @@ def test_consolidated_layout_bind_reaches_the_server(home):
     user_dir.mkdir(parents=True)
     manifest = user_dir / "secret_manifest.json"
     manifest.write_text(json.dumps({"secrets": {"acme-tok": {"service": "acme"}}}), encoding="utf-8")
-    cli = _load("_kr_r4_cli_b", "hostbind_cli.py")
+    cli = _load("_kr_r4_cli_b", "cfkr_hostbind_cli.py")
     # Guard the write below: bind without --manifest must land in the temp user dir.
     assert _same(cli.DEFAULT_MANIFEST, manifest)
     assert cli.main(["bind", "acme-tok", "api.example.test", "--custom"]) == 0
-    srv = _load("_kr_r4_srv_b", "server.py")
+    srv = _load("_kr_r4_srv_b", "cfkr_server.py")
     assert _same(srv.MANIFEST_PATH, manifest)
     assert srv._host_binding("acme-tok") == ["api.example.test"]
     assert srv._service_is_custom("acme-tok")
@@ -72,7 +72,7 @@ def test_consolidated_layout_bind_reaches_the_server(home):
 
 @pytest.fixture
 def srv(home, monkeypatch, tmp_path):
-    server = _load("_kr_r4_srv", "server.py")
+    server = _load("_kr_r4_srv", "cfkr_server.py")
     manifest = tmp_path / "m.json"
     manifest.write_text(json.dumps({"secrets": {
         "ps": {"service": "pagespeed", "hosts": ["pagespeedonline.googleapis.com"]}}}), encoding="utf-8")

@@ -22,7 +22,7 @@ Both are run end-to-end through the REAL identity.py and the REAL crypto.py
 (not dam_fixtures' fake crypto stand-in, which exists for unrelated
 identity.py tests and doesn't model StoreDecryptError) -- this file installs
 the real crypto.py module from src/ into sys.modules under its dotted name so
-identity.py's lazy `from coreforged_mcp.plugins.keyring.crypto import ...`
+identity.py's lazy `from coreforged_mcp.plugins.keyring.cfkr_crypto import ...`
 resolves to it instead of the stale pip-installed copy (see
 tests/dam_fixtures.py's module docstring for that hazard).
 
@@ -67,8 +67,8 @@ def home(tmp_path, monkeypatch):
 def real_crypto(monkeypatch, home):
     """Load the REAL crypto.py and make it the module identity.py's lazy
     import resolves to, for the duration of one test."""
-    mod = _load("coreforged_mcp.plugins.keyring.crypto", KEYRING_DIR / "crypto.py")
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.crypto", mod)
+    mod = _load("coreforged_mcp.plugins.keyring.cfkr_crypto", KEYRING_DIR / "cfkr_crypto.py")
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.cfkr_crypto", mod)
     return mod
 
 
@@ -174,7 +174,7 @@ def _load_server(name):
     src/ crypto.py (same technique as tests/test_keyring_guards.py's _load())."""
     if str(KEYRING_DIR) not in sys.path:
         sys.path.insert(0, str(KEYRING_DIR))
-    spec = importlib.util.spec_from_file_location(name, KEYRING_DIR / "server.py")
+    spec = importlib.util.spec_from_file_location(name, KEYRING_DIR / "cfkr_server.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -214,7 +214,7 @@ class TestServerToolLevelRefusal:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
         srv = _load_server("_s31_h2_srv_b")
-        import crypto as real_crypto  # the same module srv's bare `import crypto` resolved to
+        import cfkr_crypto as real_crypto  # the same module srv's bare `import cfkr_crypto` resolved to
 
         store = tmp_path / "ring_store.json"
         store.write_text(real_crypto.encrypt_store({"some-secret": "VALUE"}), encoding="utf-8")
@@ -236,7 +236,7 @@ class TestServerToolLevelRefusal:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
         srv = _load_server("_s31_h2_srv_c")
-        import crypto as real_crypto
+        import cfkr_crypto as real_crypto
 
         store = tmp_path / "ring_store.json"
         store.write_text(real_crypto.encrypt_store({"my-secret": "VALUE123"}), encoding="utf-8")

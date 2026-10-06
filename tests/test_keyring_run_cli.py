@@ -24,7 +24,7 @@ if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
 import cli_adapters  # noqa: E402
-import cli_bridge  # noqa: E402
+import cfkr_cli_bridge as cli_bridge  # noqa: E402
 
 TOKEN = "DUMMY-run-cli-token-7c1e9a"
 SA_JSON = json.dumps({"type": "service_account", "client_email": "x@y.iam.gserviceaccount.com",
@@ -33,7 +33,7 @@ SA_JSON = json.dumps({"type": "service_account", "client_email": "x@y.iam.gservi
 
 
 def _load_server(name):
-    spec = importlib.util.spec_from_file_location(name, PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m

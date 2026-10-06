@@ -77,7 +77,7 @@ def load_keyring(monkeypatch):
     """Load the KeyRing plugin's server.py by path and dock it where the gateway
     would (sys.modules["_coreforged_plugin_keyring"]); monkeypatch restores it.
     Load it after the HOME fixture: its file paths are fixed at import."""
-    spec = importlib.util.spec_from_file_location("_pmm_test_keyring_server", KEYRING_DIR / "server.py")
+    spec = importlib.util.spec_from_file_location("_pmm_test_keyring_server", KEYRING_DIR / "cfkr_server.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setitem(sys.modules, KEYRING_MODULE, mod)
@@ -85,7 +85,7 @@ def load_keyring(monkeypatch):
 
 
 def load_intake():
-    return load_module("_pmm_test_keyring_intake", KEYRING_DIR / "intake.py")
+    return load_module("_pmm_test_keyring_intake", KEYRING_DIR / "cfkr_intake.py")
 
 
 def _seed_refresh_token(intake, grant: str, value: str, description: str | None) -> None:

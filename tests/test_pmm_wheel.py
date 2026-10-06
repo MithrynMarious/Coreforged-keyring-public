@@ -95,5 +95,5 @@ def test_built_wheel_carries_no_paid_media_path(tmp_path):
     leaked = [n for n in names if "paid-media" in n or "paid_media" in n]
     assert leaked == []
     assert DAM_WHEEL_FILES <= set(names)                       # the 9-tool parity surface still ships
-    assert "coreforged_mcp/plugins/keyring/server.py" in names
+    assert "coreforged_mcp/plugins/keyring/cfkr_server.py" in names
     assert loadouts["loadouts"]["paid-media"]["plugins"] == ["keyring", "paid-media"]

@@ -169,7 +169,7 @@ def _load_shard_from_keyring() -> tuple[str, str] | None:
     if not os.path.exists(keyring_path):
         return None
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store
         with open(keyring_path, encoding="utf-8") as f:
             secrets = decrypt_store(f.read())
         shard = secrets.get("identity-shard", "")

@@ -31,8 +31,8 @@ PLUGIN = SRC / "plugins" / "keyring"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-import crypto  # noqa: E402  (the KeyRing's own, which the CLI and the server import by this name)
-import intake  # noqa: E402
+import cfkr_crypto as crypto  # noqa: E402  (the KeyRing's own, which the CLI and the server import by this name)
+import cfkr_intake as intake  # noqa: E402
 
 A, B, C, G = "UP265-S06-VALUE-A-0001", "UP265-S06-VALUE-B-0002", "UP265-S06-VALUE-C-0003", "UP265-S06-VALUE-G-0004"
 _GONE = object()
@@ -449,7 +449,7 @@ def test_two_interleaved_writers_both_keep_their_keys(home, store, tmp_path, mon
     """The CLI starts adding a key and has read the store. While it prepares the manifest and the
     grant, the gateway (its own import of crypto, as in a docked process) stores a key. Before S-06
     the CLI then saved its copy of the store over it, and the gateway's key was gone."""
-    gateway = _load(PLUGIN / "crypto.py", "coreforged_mcp.plugins.keyring.crypto")
+    gateway = _load(PLUGIN / "cfkr_crypto.py", "coreforged_mcp.plugins.keyring.cfkr_crypto")
     monkeypatch.setattr(gateway, "_restrict_file_permissions", lambda path: None)
     prepare = intake._permissions_with
 
@@ -463,7 +463,7 @@ def test_two_interleaved_writers_both_keep_their_keys(home, store, tmp_path, mon
 
 
 def test_a_stale_whole_write_is_refused_rather_than_dropping_the_other_writers_key(home, store, tmp_path):
-    gateway = _load(PLUGIN / "crypto.py", "coreforged_mcp.plugins.keyring.crypto")
+    gateway = _load(PLUGIN / "cfkr_crypto.py", "coreforged_mcp.plugins.keyring.cfkr_crypto")
     stale = _held(store)  # the gateway's writer reads the store
     assert intake.main(["add", "cli-key", "--from-file", str(_value_file(tmp_path)), "--grant", "ops"]) == 0
     stale["gateway-key"] = G  # then saves its copy, which has no cli-key
@@ -512,7 +512,7 @@ def test_the_lock_is_an_empty_file_beside_the_store(store):
 _WRITER = r'''
 import sys
 sys.path.insert(0, sys.argv[1])
-import crypto
+import cfkr_crypto as crypto
 store, who, count = sys.argv[2], sys.argv[3], int(sys.argv[4])
 for i in range(count):
     crypto.update_store(store, {f"{who}-{i}": f"value-{who}-{i}"})
@@ -567,9 +567,9 @@ def test_an_unreadable_store_still_points_at_the_master_key(home, store, tmp_pat
 @pytest.fixture
 def imod(home, monkeypatch):
     """The gateway's identity.py with the KeyRing's crypto, loaded as the gateway would reach it."""
-    dotted = _load(PLUGIN / "crypto.py", "coreforged_mcp.plugins.keyring.crypto")
+    dotted = _load(PLUGIN / "cfkr_crypto.py", "coreforged_mcp.plugins.keyring.cfkr_crypto")
     monkeypatch.setattr(dotted, "_restrict_file_permissions", lambda path: None)
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.crypto", dotted)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.cfkr_crypto", dotted)
     return _load(SRC / "identity.py", "_up265_s06_identity")
 
 
@@ -660,7 +660,7 @@ def test_consolidate_refuses_a_copy_of_the_store_that_has_gone_stale(consolidate
 
 
 def _server(name):
-    return _load(PLUGIN / "server.py", name)
+    return _load(PLUGIN / "cfkr_server.py", name)
 
 
 def test_the_server_refuses_a_newer_keyrings_store_with_its_own_message(home, store):
@@ -705,6 +705,6 @@ def test_every_other_failure_to_read_the_store_keeps_its_old_wording(home, store
 def test_no_tool_words_an_unreadable_store_on_its_own():
     """Five handlers report an unreadable store. They all go through _store_unreadable, so none of
     them can say a newer KeyRing's store is a lost key."""
-    source = (PLUGIN / "server.py").read_text(encoding="utf-8")
+    source = (PLUGIN / "cfkr_server.py").read_text(encoding="utf-8")
     assert source.count("The KeyRing store could not be read") == 1
     assert source.count("_store_unreadable(e)") == 5

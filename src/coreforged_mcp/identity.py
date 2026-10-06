@@ -153,7 +153,7 @@ def _store_shard_on_keyring(shard: str, product: str):
     json.JSONDecodeError, or anything else).
     """
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store, write_secrets
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, write_secrets
     except ImportError:
         return
 
@@ -192,7 +192,7 @@ def _store_shard_on_keyring(shard: str, product: str):
 def _remove_shard_from_keyring(product: str | None = None):
     """Remove identity shard(s) from the keyring store."""
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store, write_secrets
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, write_secrets
     except ImportError:
         return False
 
@@ -242,7 +242,7 @@ def _remove_shard_from_keyring(product: str | None = None):
 def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:
     """Load all per-product shards from the keyring. Returns {slug: (shard, product)}."""
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store
     except ImportError:
         return {}
 

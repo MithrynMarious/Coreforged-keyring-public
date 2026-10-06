@@ -1,7 +1,7 @@
 """Take a secret off the KeyRing on purpose (EPIC-UPGRADEPATH-265 S-06).
 
 A store shrinks only by names someone gave it, and this is the door for that: `coreforged-mcp
-keyring remove <name>` (intake.cmd_remove) and the keyring_remove_secret tool each come here, each
+keyring remove <name>` (cfkr_intake.cmd_remove) and the keyring_remove_secret tool each come here, each
 naming one key exactly. A name is never a pattern. Removal is not gated by cfkr_intake_gate: taking
 a key off the ring lowers exposure, so it works while an out-of-date DAM is installed and adding
 does not.
@@ -18,7 +18,7 @@ import json
 import os
 import re
 
-import crypto
+import cfkr_crypto as crypto
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.

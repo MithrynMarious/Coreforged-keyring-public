@@ -32,6 +32,9 @@ Search Console and PageSpeed names) is checked against its declaration and bound
 before it is stored. While a copy of DAM from before it required the KeyRing is installed, both
 commands refuse a name the ring doesn't hold, before anything else, and name the free DAM upgrade;
 a name already on the ring can still be replaced (cfkr_intake_gate.py).
+
+This file was intake.py before the cfkr_ prefix, and `-m coreforged_mcp.plugins.keyring.intake`
+still runs it (cfkr_old_names.py).
 """
 from __future__ import annotations
 
@@ -48,14 +51,14 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from crypto import (  # noqa: E402
+from cfkr_crypto import (  # noqa: E402
     StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, update_store)
-from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
+from cfkr_keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cfkr_remove  # noqa: E402
 import cli_adapters  # noqa: E402
-import declarations  # noqa: E402
-import oauth_loopback  # noqa: E402
+import cfkr_declarations as declarations  # noqa: E402
+import cfkr_oauth_loopback as oauth_loopback  # noqa: E402
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _CALLER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
@@ -251,9 +254,9 @@ def _grant_principal(caller: str) -> str:
 # --- Declared names (adapters/) --------------------------------------------------------------
 
 def _google_ads():
-    """adapters/google_ads.py, loaded by its path under a name of its own, so another
+    """adapters/cfkr_google_ads.py, loaded by its path under a name of its own, so another
     'adapters' package on sys.path can never stand in for the declarations. The loader is
-    declarations.py's, shared with the CLI adapter registry (S-67)."""
+    cfkr_declarations.py's, shared with the CLI adapter registry (S-67)."""
     return declarations.google_ads()
 
 

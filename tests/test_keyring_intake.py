@@ -19,7 +19,7 @@ SRC_ROOT = PLUGIN.parents[2]  # the src/ dir: `-m coreforged_mcp...` from here r
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-import intake  # noqa: E402
+import cfkr_intake as intake  # noqa: E402
 
 VALUE = '{"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\\nDUMMYINTAKEVALUE0042\\n-----END PRIVATE KEY-----\\n"}'
 MARK = "DUMMYINTAKEVALUE0042"
@@ -56,7 +56,7 @@ def _everything_written(home) -> str:
 
 
 def _server():
-    spec = importlib.util.spec_from_file_location("_kr_intake_srv", PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location("_kr_intake_srv", PLUGIN / "cfkr_server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m

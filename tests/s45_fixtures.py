@@ -30,6 +30,30 @@ if str(PLUGIN) not in sys.path:
 
 KEYRING_MODULE = "_coreforged_plugin_keyring"  # where the gateway docks the KeyRing's server
 
+# What each KeyRing module was called before its file took the cfkr_ prefix (EPIC-UPGRADEPATH-265
+# S-14), each with the name that replaced it. A fixed record of the shipped 1.2.0 layout, never read
+# from the folder: the old names still resolve (cfkr_old_names), so DAM's code is refused them as
+# well as the new ones. The adapter packages and their __init__ files kept their names.
+KEYRING_RENAMED = {
+    "agent_identity": "cfkr_agent_identity",
+    "allowlist": "cfkr_allowlist",
+    "cli_bridge": "cfkr_cli_bridge",
+    "cli_policy": "cfkr_cli_policy",
+    "crypto": "cfkr_crypto",
+    "declarations": "cfkr_declarations",
+    "hostbind_cli": "cfkr_hostbind_cli",
+    "intake": "cfkr_intake",
+    "keyring_paths": "cfkr_keyring_paths",
+    "notes": "cfkr_notes",
+    "oauth_loopback": "cfkr_oauth_loopback",
+    "safe_http": "cfkr_safe_http",
+    "server": "cfkr_server",
+    "adapters.google_ads": "adapters.cfkr_google_ads",
+    "adapters.google_analytics": "adapters.cfkr_google_analytics",
+    "cli_adapters.cloudsql": "cli_adapters.cfkr_cloudsql",
+}
+KEYRING_OLD_NAMES = frozenset(old for old in KEYRING_RENAMED if "." not in old)  # importable from the folder
+
 GA4_NAME = "cf-ga4-credentials"
 GSC_NAME = "cf-gsc-credentials"
 PSI_NAME = "cf-pagespeed-api-key"
@@ -236,7 +260,7 @@ def no_connection(self, *a, **k):
 def guard_network(monkeypatch) -> FakeGoogle:
     """A FakeGoogle for the test to hand the KeyRing's seams, with the real opener and every
     http.client connection made to fail the test."""
-    monkeypatch.setattr(importlib.import_module("safe_http"), "_opener", NoNetwork())
+    monkeypatch.setattr(importlib.import_module("cfkr_safe_http"), "_opener", NoNetwork())
     monkeypatch.setattr(http.client.HTTPConnection, "connect", no_connection)
     monkeypatch.setattr(http.client.HTTPSConnection, "connect", no_connection)
     return FakeGoogle()
@@ -246,7 +270,7 @@ def dock_keyring(monkeypatch, google: FakeGoogle, name: str = "_s45_docked_keyri
     """The KeyRing plugin's server, loaded fresh (after the scratch HOME, so its paths are the
     ring's) and docked where the gateway docks it, with both seams on ``google`` and a clock the
     test moves through server._test_clock."""
-    spec = importlib.util.spec_from_file_location(name, PLUGIN / "server.py")
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "cfkr_server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
     monkeypatch.setitem(sys.modules, KEYRING_MODULE, server)
@@ -270,7 +294,7 @@ class Ring:
     def write(self, store=None, grants=None, manifest=None):
         """Replace the store, the grants and the manifest. The server reads all three on every call."""
         if store is not None:
-            crypto = importlib.import_module("crypto")
+            crypto = importlib.import_module("cfkr_crypto")
             self.store_path.write_text(crypto.encrypt_store(store), encoding="utf-8")
         if grants is not None:
             (self.dir / "permissions.json").write_text(json.dumps({**grants, "_default": []}), encoding="utf-8")
@@ -287,7 +311,7 @@ class Ring:
 
     def plain_files(self) -> str:
         """Every file in the ring but the encrypted store and its key."""
-        crypto = importlib.import_module("crypto")
+        crypto = importlib.import_module("cfkr_crypto")
         skip = {self.store_path.resolve(), Path(crypto._master_key_path()).resolve()}
         return "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.dir.rglob("*")
                        if p.is_file() and p.resolve() not in skip)

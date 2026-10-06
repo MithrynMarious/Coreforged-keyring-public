@@ -76,7 +76,7 @@ def _check_integrity() -> list[HealthFinding]:
     if not data.get("__coreforged_encrypted__"):
         return [HealthFinding("OK", "integrity", "Store is plaintext (readable).")]
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store
         secrets = decrypt_store(json.dumps(data))
         if isinstance(secrets, dict):
             return [HealthFinding("OK", "integrity", f"Store decrypts cleanly — {len(secrets)} secret(s).")]
@@ -192,7 +192,7 @@ def _check_coverage() -> list[HealthFinding]:
         return [HealthFinding("WARNING", "coverage", f"{len(manifest_secrets)} secret(s) defined in manifest but store is missing.")]
 
     try:
-        from coreforged_mcp.plugins.keyring.crypto import decrypt_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store
         with open(SECRETS_PATH, encoding="utf-8") as f:
             store_secrets = decrypt_store(f.read())
     except Exception:

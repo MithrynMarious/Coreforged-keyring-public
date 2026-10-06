@@ -17,7 +17,7 @@ variable that names the directory a relative pin resolves against, and ``subcomm
 subcommands each program may run (S-67). Reading on every call is safe to keep because of
 what ``validate`` refuses for every adapter: a program that runs whatever it is handed
 (cli_policy.RUNS_ANYTHING), a subcommand above the keyring's ceiling for its program, and a
-secret whose destination is declared (declarations.py), such as the Google Ads names.
+secret whose destination is declared (cfkr_declarations.py), such as the Google Ads names.
 """
 
 from __future__ import annotations
@@ -32,12 +32,12 @@ _KEYRING_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-import cli_bridge  # noqa: E402
-import cli_policy  # noqa: E402
-import declarations  # noqa: E402
-from keyring_paths import user_keyring_dir  # noqa: E402
+import cfkr_cli_bridge as cli_bridge  # noqa: E402
+import cfkr_cli_policy as cli_policy  # noqa: E402
+import cfkr_declarations as declarations  # noqa: E402
+from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
-from . import cloudsql  # noqa: E402
+from . import cfkr_cloudsql as cloudsql  # noqa: E402
 
 _BUILTINS = (cloudsql,)
 

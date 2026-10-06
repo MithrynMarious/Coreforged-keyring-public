@@ -82,7 +82,7 @@ def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | 
     """Verify agent identity via AgentMail inbox ownership."""
     import urllib.request
     import urllib.error
-    from safe_http import safe_urlopen  # no-follow: the AM token never chases a redirect (S-65 r2)
+    from cfkr_safe_http import safe_urlopen  # no-follow: the AM token never chases a redirect (S-65 r2)
 
     url = "https://api.agentmail.to/inboxes"
     req = urllib.request.Request(url, headers={
