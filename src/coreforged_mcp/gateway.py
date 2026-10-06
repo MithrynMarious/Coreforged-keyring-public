@@ -14,7 +14,9 @@ The gateway docks the KeyRing first, whatever the loadout lists. A plugin whose
 KeyRing isn't installed, isn't the bundled one or doesn't dock isn't docked at
 all, and coreforged_status names the missing plugin and the fix. A copy of
 Digital Analytics Manager or Paid Media Manager that doesn't require the
-KeyRing predates their route through it, so it never docks.
+KeyRing predates their route through it. It docks as if it did, and its
+coreforged_status entry carries a notice that it is out of date and how to
+install the current version, a free download.
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -43,6 +45,7 @@ import json
 import importlib.util
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -161,8 +164,22 @@ def _resolve_plugins(registry: dict) -> list[str]:
 _KEYRING = "keyring"
 
 # The products that reach Google only through the KeyRing. A copy of one whose plugin.json doesn't
-# require it predates that route (DAM 0.1.4 read the KeyRing's store itself), so it never docks.
+# require it predates that route (DAM 0.1.4 read the KeyRing's store itself). It docks after the
+# KeyRing all the same, as a copy that requires it does, and its status carries an upgrade notice
+# (EPIC-UPGRADEPATH-265 S-01, DEC-001).
 _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
+
+# Of an outdated copy's plugin.json, only a coreforged.com page and a plain version reach its notice.
+_PRODUCT_PAGE = re.compile(r"https://coreforged\.com/[A-Za-z0-9._~/-]*")
+_PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+
+# Why updating DAM 0.1.x matters for the buyer's keys. DRAFT: the Magistrate approves this wording
+# before release (EPIC-UPGRADEPATH-265 S-01), because it tells owners about a weakness in what they hold.
+_DAM_KEY_SAFETY = (
+    "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
+    "every key you keep there, not only its own, and nothing checks or records what it reads. The "
+    "current version keeps your Google credentials inside the KeyRing, where each use is checked and "
+    "recorded. Until you update, the KeyRing takes no new keys; the ones already on it keep working.")
 
 
 def _requires(manifest: dict) -> list[str] | None:
@@ -171,6 +188,40 @@ def _requires(manifest: dict) -> list[str] | None:
     if isinstance(requires, list) and all(r == _KEYRING for r in requires):
         return requires
     return None
+
+
+def _outdated(name: str, manifest: dict) -> bool:
+    """A copy of a KeyRing product whose plugin.json is well formed but doesn't require the KeyRing."""
+    requires = _requires(manifest)
+    return name in _KEYRING_PRODUCTS and requires is not None and _KEYRING not in requires
+
+
+def _needs(name: str, manifest: dict) -> list[str] | None:
+    """The plugins ``name`` docks after: what its "requires" names (None when that is malformed),
+    or the KeyRing for an outdated copy, which docks as a copy that requires it does."""
+    return [_KEYRING] if _outdated(name, manifest) else _requires(manifest)
+
+
+def _upgrade_notice(name: str, manifest: dict) -> dict | None:
+    """The notice an outdated copy's coreforged_status entry carries, or None. Buyers read it, so it
+    names no internals: the copy is out of date, the current version is a free download from the
+    product page, and how to install it. DAM's also says why it matters for the buyer's keys."""
+    if not _outdated(name, manifest):
+        return None
+    version = manifest.get("version")
+    copy = f"This copy of {_KEYRING_PRODUCTS[name]}" + (
+        f" ({version})" if isinstance(version, str) and _PLAIN_VERSION.fullmatch(version) else "")
+    page = manifest.get("homepage")
+    if not (isinstance(page, str) and _PRODUCT_PAGE.fullmatch(page)):
+        page = f"https://coreforged.com/products/{name}"
+    notice = {
+        "notice": f"{copy} is out of date. The current version is a free download from {page}.",
+        "install": ("Download the current version's .zip from that page, run coreforged-mcp "
+                    "install-plugin <the .zip>, then restart Claude Code."),
+    }
+    if name == "digital-analytics":
+        notice["why"] = _DAM_KEY_SAFETY
+    return notice
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -194,15 +245,16 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
         manifest, "missing_requirement",
         f"{name} requires the {requirement} plugin, which {why}, so {name} was not docked.",
         _requirement_fix(requirement, installed),
-        requires=_requires(manifest), missing=requirement)
+        requires=_needs(name, manifest), missing=requirement)
 
 
 def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str, dict]]:
     """``plugins`` in the order they dock, each after the KeyRing when its plugin.json "requires"
-    it, which docks whether or not ``plugins`` lists it. Also returns the plugins that can't
-    dock, each with its coreforged_status entry: a "requires" naming anything but the KeyRing, a
-    copy of a KeyRing product that doesn't require it, and a plugin whose KeyRing isn't
-    installed, isn't the one that ships with the gateway, or can't dock itself."""
+    it, which docks whether or not ``plugins`` lists it. An outdated copy of a KeyRing product
+    docks the same way, as if it required the KeyRing. Also returns the plugins that can't dock,
+    each with its coreforged_status entry: a "requires" naming anything but the KeyRing, and a
+    plugin whose KeyRing isn't installed, isn't the one that ships with the gateway, or can't
+    dock itself."""
     order: list[str] = []
     blocked: dict[str, dict] = {}
     chain: list[str] = []
@@ -211,21 +263,13 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
         if name in order or name in blocked:
             return
         manifest = registry[name]
-        requires = _requires(manifest)
+        requires = _needs(name, manifest)
         if requires is None:
             blocked[name] = _not_docked(
                 manifest, "failed",
                 f"plugin.json's \"requires\" may list only \"{_KEYRING}\", the KeyRing that ships "
                 "with the gateway.",
                 f"Reinstall {name}: its plugin.json asks for a plugin the gateway won't dock for it.")
-            return
-        if name in _KEYRING_PRODUCTS and _KEYRING not in requires:
-            blocked[name] = _not_docked(
-                manifest, "outdated",
-                f"This copy of {name} predates its route through the KeyRing (its plugin.json "
-                f"doesn't require the {_KEYRING} plugin), so it was not docked.",
-                f"Install {_KEYRING_PRODUCTS[name]}'s current zip over it: coreforged-mcp "
-                "install-plugin <the .zip from your download page>. Then restart Claude Code.")
             return
         chain.append(name)
         for requirement in requires:
@@ -505,7 +549,7 @@ def load_gateway():
     for name in licensed_plugins:
         manifest = registry[name]
         # A requirement that failed its license check or its dock keeps this plugin undocked.
-        unmet = [r for r in manifest.get("requires", [])
+        unmet = [r for r in _needs(name, manifest) or []
                  if _plugin_status.get(r, {}).get("status") != "docked"]
         if unmet:
             _plugin_status[name] = _missing_requirement(name, manifest, unmet[0], installed=True)
@@ -540,6 +584,13 @@ def load_gateway():
                 "description": manifest.get("description", ""),
             }
             log.error("  %s: FAILED — %s", name, e)
+
+    # An outdated copy's entry carries its upgrade notice, whatever became of it (UPGRADEPATH-265 S-01).
+    for name, entry in _plugin_status.items():
+        notice = _upgrade_notice(name, registry.get(name, {}))
+        if notice:
+            entry["upgrade"] = notice
+            log.warning("  %s: %s", name, notice["notice"])
 
 
 @gateway.tool()

@@ -1,0 +1,12 @@
+{
+  "name": "digital-analytics",
+  "version": "0.1.4",
+  "description": "GA4 + Search Console + PageSpeed \u2014 analytics via MCP",
+  "type": "native",
+  "module": "server",
+  "mcp_attr": "mcp",
+  "default": false,
+  "author": "CoreForged LLC",
+  "homepage": "https://coreforged.com/products/digital-analytics",
+  "license": "commercial"
+}

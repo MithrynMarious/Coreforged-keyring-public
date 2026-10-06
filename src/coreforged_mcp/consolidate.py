@@ -595,6 +595,20 @@ def _crypto_module():
     return mod
 
 
+def _intake_refusal():
+    """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
+    so it is this package's own, never an installed copy's: why consolidate may not add keys now
+    (an out-of-date DAM copy is installed, UPGRADEPATH-265 DEC-005), or None. Like
+    _crypto_module(), a failure to load it raises rather than letting the write through."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
+                        "cfkr_intake_gate.py")
+    spec = importlib.util.spec_from_file_location("coreforged_mcp_keyring_intake_gate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.intake_refusal()
+
+
 def _read_existing_secrets(path):
     """(secrets dict, store existed) via the decrypt seam. Refuses -- raises --
     rather than treating undecryptable content as an empty ring: that would make
@@ -669,6 +683,11 @@ def cmd_scan(args):
 
 def cmd_consolidate(args):
     """Scan, consolidate, and write secrets to the KeyRing store."""
+    refusal = None if args.dry_run else _intake_refusal()
+    if refusal:
+        print(f"\n  REFUSED -- {refusal} Nothing was scanned or written.", file=sys.stderr)
+        return
+
     dirs = args.dir or default_scan_dirs()
     creds = []
     for d in dirs:

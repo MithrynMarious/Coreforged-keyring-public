@@ -134,9 +134,27 @@ def _wire_mcp_config(path: str) -> bool:
     return True
 
 
+def _intake_refusal():
+    """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
+    as consolidate.py loads it: why no key may be added now, or None (UPGRADEPATH-265 DEC-005)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
+                        "cfkr_intake_gate.py")
+    spec = importlib.util.spec_from_file_location("coreforged_mcp_keyring_intake_gate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.intake_refusal()
+
+
 def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     """Prompt user to add their first secret to KeyRing. Returns True if added."""
     if auto:
+        return False
+
+    refusal = _intake_refusal()
+    if refusal:
+        print()
+        print(f"  {refusal}")
         return False
 
     print()

@@ -1,0 +1,28 @@
+{
+  "name": "paid-media",
+  "version": "0.1.0",
+  "description": "Google Ads search campaigns through your agent \u2014 built paused, keys on the KeyRing",
+  "type": "native",
+  "module": "server",
+  "mcp_attr": "mcp",
+  "default": false,
+  "author": "CoreForged LLC",
+  "homepage": "https://coreforged.com/products/paid-media",
+  "license": "commercial",
+  "structure": {
+    "tools": [
+      "pmm_journey_advance",
+      "pmm_journey_discover",
+      "pmm_journey_status",
+      "pmm_status",
+      "pmm_verify_setup"
+    ],
+    "tool_count": 5,
+    "phase_count": 10,
+    "step_count": 10
+  },
+  "google_ads": {
+    "api_version": "v25",
+    "sunset": "2027-08-01"
+  }
+}

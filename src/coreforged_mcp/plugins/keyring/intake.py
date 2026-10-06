@@ -23,7 +23,8 @@ maps to (caller_aliases.json), which is the one the server checks when it is lau
 COREFORGED_CALLER set to that name. Every add and replace writes a line, without the value,
 to the checkout ledger. A name declared in adapters/ (the Google Ads names, and DAM's GA4,
 Search Console and PageSpeed names) is checked against its declaration and bound to its host
-before it is stored.
+before it is stored. While a copy of DAM from before it required the KeyRing is installed, both
+commands refuse before anything else and name the free DAM upgrade (cfkr_intake_gate.py).
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ if _KEYRING_DIR not in sys.path:
 
 from crypto import _restrict_file_permissions, decrypt_store, encrypt_store  # noqa: E402
 from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
+import cfkr_intake_gate  # noqa: E402
 import cli_adapters  # noqa: E402
 import declarations  # noqa: E402
 import oauth_loopback  # noqa: E402
@@ -205,6 +207,14 @@ def _permissions_with(perms: dict, principal: str, name: str) -> dict:
     return perms
 
 
+def _intake_open() -> None:
+    """Refuse every new key while an out-of-date DAM copy is installed (UPGRADEPATH-265 DEC-005).
+    It runs first, so nothing is read, typed or consented to before the refusal."""
+    refusal = cfkr_intake_gate.intake_refusal()
+    if refusal:
+        raise IntakeError(f"{refusal} Nothing was read or stored.")
+
+
 def _grant_principal(caller: str) -> str:
     """The principal a grant to ``caller`` lands on, or IntakeError."""
     if not _CALLER.match(caller):
@@ -361,6 +371,7 @@ def _commit(store_target: str, secrets: dict, writes: list[tuple[str, dict]], en
 # --- keyring add ----------------------------------------------------------------------------
 
 def cmd_add(args) -> int:
+    _intake_open()
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
     prompt = bool(getattr(args, "prompt", False))
@@ -460,6 +471,7 @@ def _present_consent(no_browser: bool):
 
 
 def cmd_oauth(args) -> int:
+    _intake_open()
     gads = _google_ads()
     if args.provider not in _OAUTH_PROVIDERS:
         raise IntakeError(f"'{args.provider}' is not an OAuth provider intake knows; "
