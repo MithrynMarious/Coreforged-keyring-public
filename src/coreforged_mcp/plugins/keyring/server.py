@@ -32,7 +32,7 @@ from crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecr
 from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
 from safe_http import safe_urlopen, redirect_location
-from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for
+from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
 import cli_bridge
 import cli_adapters
 import declarations
@@ -336,10 +336,22 @@ def _service_is_custom(secret_name: str) -> bool:
     return bool(_manifest_entry(secret_name).get("custom"))
 
 
+def principal_for(name: str | None) -> str:
+    """The permissions principal a launch name (or a claimed inbox/DID) maps to: its entry in the
+    alias map, matched in any case, or the name itself when the map has none (BIAB-261 S-45).
+
+    Plugins may call it. It isn't a tool: only code docked in this gateway calls it. A grant made
+    with `keyring add --grant <name>` lands on this principal, and a gateway launched as <name>
+    serves it, so a product plugin compares it with keyring_list_available's "agent" to tell
+    whether the gateway runs as the caller its names are granted to. It reads the alias map only,
+    never the store, the grants or a value."""
+    return _alias_principal(name, _CALLER_ALIASES_PATH)
+
+
 def _principal_for(name: str | None) -> str:
-    """Map a launch name (or a claimed inbox/DID) to a permissions principal via
-    the alias map, case-insensitively. An unlisted name passes through unchanged."""
-    return principal_for(name, _CALLER_ALIASES_PATH)
+    """principal_for under its older name. The KeyRing's own lookups call it, and Paid Media 0.1
+    reads it, so it stays until Paid Media reads principal_for."""
+    return principal_for(name)
 
 
 def _launch_caller() -> str:
