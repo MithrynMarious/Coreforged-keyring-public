@@ -621,6 +621,9 @@ def _read_existing_secrets(path):
     try:
         secrets = crypto.decrypt_store(raw)
     except Exception as e:
+        if getattr(e, "needs_gateway_update", False):
+            # A newer KeyRing wrote it: the remedy is the update, never the master key.
+            raise RuntimeError(f"{path} cannot be used: {e}. Not written.") from e
         raise RuntimeError(
             f"{path} exists but could not be decrypted ({type(e).__name__}: {e}). "
             f"Not written -- consolidating now would overwrite secrets this run "
@@ -632,22 +635,17 @@ def _read_existing_secrets(path):
 
 
 def _write_encrypted_secrets(path, secrets):
-    """Write SECRETS_PATH through the encrypt seam, atomically.
+    """Write SECRETS_PATH through the KeyRing's one guarded writer, crypto.write_secrets.
 
-    The atomic temp-file + os.replace is ported from intake.py's _write_store
-    (same plugin family, same target file) rather than crypto.write_secrets(),
-    which writes the target path directly -- a crash mid-write there can leave a
-    truncated store; the temp+replace pattern cannot.
+    It replaces the file atomically (temp file + os.replace), re-reads the store under its lock
+    and refuses a write that would drop a key nobody named, so a key `coreforged-mcp keyring add`
+    stored while this run was scanning is refused here, never silently overwritten.
     """
     crypto = _crypto_module()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    blob = crypto.encrypt_store(secrets)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(blob)
-    crypto._restrict_file_permissions(tmp)
-    os.replace(tmp, path)
-    crypto._restrict_file_permissions(path)
+    try:
+        crypto.write_secrets(path, secrets)
+    except (crypto.StoreDecryptError, crypto.StoreWriteRefused) as e:
+        raise RuntimeError(f"{path} was not written: {e}") from e
 
 
 # ── CLI commands ──

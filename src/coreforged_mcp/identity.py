@@ -164,6 +164,12 @@ def _store_shard_on_keyring(shard: str, product: str):
         try:
             secrets = decrypt_store(raw)
         except Exception as e:
+            if getattr(e, "needs_gateway_update", False):
+                # A newer KeyRing wrote it: the remedy is the update, never a fresh store.
+                raise ValueError(
+                    f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
+                    f"Refusing to touch it -- nothing was changed."
+                ) from e
             raise ValueError(
                 f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
                 f"Refusing to touch it -- nothing was changed. Run 'coreforged-mcp "
@@ -198,11 +204,17 @@ def _remove_shard_from_keyring(product: str | None = None):
     try:
         secrets = decrypt_store(raw)
     except Exception as e:
+        if getattr(e, "needs_gateway_update", False):
+            raise ValueError(
+                f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
+                f"Refusing to modify it -- nothing was changed."
+            ) from e
         raise ValueError(
             f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
             f"Refusing to modify it -- nothing was changed."
         ) from e
 
+    held = set(secrets)
     changed = False
     if product:
         for key in (f"identity-shard-{product}", f"identity-product-{product}"):
@@ -222,7 +234,8 @@ def _remove_shard_from_keyring(product: str | None = None):
             changed = True
 
     if changed:
-        write_secrets(KEYRING_SECRETS_PATH, secrets)
+        # The store shrinks only by the names this removal chose; the writer refuses any other drop.
+        write_secrets(KEYRING_SECRETS_PATH, secrets, remove=sorted(held - set(secrets)))
     return changed
 
 

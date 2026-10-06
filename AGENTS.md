@@ -108,6 +108,12 @@ After setup or any ring modification:
 
 **Do not present the shipped `keyring-dashboard.html` from the product zip directly** — it ships empty by design. Always generate a fresh copy with `coreforged-mcp dashboard` first.
 
+## KeyRing store format
+
+- The store's envelope carries `"v"` (`crypto.STORE_VERSION`). An envelope without `v` is v1.
+- A format change keeps the previous encrypted file beside the new one, so rolling the gateway back still opens the store.
+- Plaintext is never kept.
+
 ## Constraints
 
 - Plugins must gate `mcp.run()` behind `if __name__ == "__main__"`

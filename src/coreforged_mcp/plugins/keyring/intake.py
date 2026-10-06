@@ -41,7 +41,8 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from crypto import _restrict_file_permissions, decrypt_store, encrypt_store  # noqa: E402
+from crypto import (  # noqa: E402
+    StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, update_store)
 from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cli_adapters  # noqa: E402
@@ -101,6 +102,17 @@ def _read_value(path: str) -> str:
     return value
 
 
+def _store_refusal(path: str, e: Exception) -> IntakeError:
+    """The refusal for a store that exists but cannot be used. A store a newer KeyRing wrote needs
+    the gateway updated, and is never reported as a lost key. Anything else names only the
+    exception's type, never its text."""
+    if isinstance(e, StoreVersionError):
+        return IntakeError(f"the store at '{path}' cannot be used: {e}.")
+    return IntakeError(f"the store at '{path}' could not be decrypted ({type(e).__name__}); "
+                       "nothing was written. Check that ~/.coreforged/keyring/.master_key is "
+                       "the key that encrypted it.")
+
+
 def _load_store(path: str) -> dict:
     """The secrets in the store at ``path``. A store that exists but cannot be read is
     refused, never replaced: that would drop every key already on the ring."""
@@ -116,24 +128,24 @@ def _load_store(path: str) -> dict:
     try:
         data = decrypt_store(raw)
     except Exception as e:
-        raise IntakeError(f"the store at '{path}' could not be decrypted ({type(e).__name__}); "
-                          "nothing was written. Check that ~/.coreforged/keyring/.master_key is "
-                          "the key that encrypted it.") from None
+        raise _store_refusal(path, e) from None
     if not isinstance(data, dict):
         raise IntakeError(f"the store at '{path}' is not a JSON object; nothing was written.")
     return data
 
 
-def _write_store(path: str, secrets: dict) -> None:
-    """Encrypt and write the store in one replace, so a failed write leaves the old store."""
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    blob = encrypt_store(secrets)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(blob)
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
-    _restrict_file_permissions(path)
+def _write_store(path: str, changes: dict, remove=(), seed: str | None = None) -> dict:
+    """Put ``changes`` into the store, remove the names in ``remove``, and change nothing else.
+    crypto.update_store re-reads the store under its lock and applies only this, so a key another
+    writer added meanwhile (the gateway and this command can run at once) is kept. A store that
+    cannot be read, or that a newer KeyRing wrote, is refused and left as it is. ``seed`` is the
+    store a bare-plugin layout starts from when ``path`` doesn't exist yet."""
+    try:
+        return update_store(path, changes, remove, seed=seed)
+    except StoreWriteRefused as e:
+        raise IntakeError(f"{e}.") from None
+    except StoreDecryptError as e:
+        raise _store_refusal(path, e) from None
 
 
 def _read_json(path: str) -> dict:
@@ -354,12 +366,14 @@ def _ledger_write(handle, entry: dict) -> None:
               f"({_ledger_path()}) could not be written.", file=sys.stderr)
 
 
-def _commit(store_target: str, secrets: dict, writes: list[tuple[str, dict]], entry: dict) -> None:
+def _commit(store_target: str, changes: dict, writes: list[tuple[str, dict]], entry: dict,
+            seed: str | None = None) -> None:
     """Write the store, then the manifest and grants, then the ledger line. The ledger is
-    opened first, so a ledger that cannot be written stops the intake before anything else."""
+    opened first, so a ledger that cannot be written stops the intake before anything else.
+    The store gets only ``changes``, on top of what it holds when the lock is taken."""
     ledger = _open_ledger()
     try:
-        _write_store(store_target, secrets)
+        _write_store(store_target, changes, seed=seed)
         for path, doc in writes:
             _write_json(path, doc)
     except BaseException:
@@ -423,10 +437,10 @@ def cmd_add(args) -> int:
         except ValueError as e:
             raise IntakeError(f"{e} Nothing was stored.") from None
 
-    secrets[name] = value
-    _commit(store_target, secrets, [(manifest_target, manifest), (perms_target, perms)],
+    _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
             {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
-             "service": service, "via": "prompt" if prompt else "file", "grant": principal})
+             "service": service, "via": "prompt" if prompt else "file", "grant": principal},
+            seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{name}' in the KeyRing store (encrypted): {store_target}")
     alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
@@ -535,8 +549,8 @@ def cmd_oauth(args) -> int:
              "grant": principal}
     if expires:
         entry["expires"] = expires
-    secrets[gads.REFRESH_TOKEN] = token
-    _commit(store_target, secrets, [(manifest_target, manifest), (perms_target, perms)], entry)
+    _commit(store_target, {gads.REFRESH_TOKEN: token},
+            [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{gads.REFRESH_TOKEN}' in the KeyRing store "
           f"(encrypted): {store_target}")

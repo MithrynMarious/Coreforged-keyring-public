@@ -28,7 +28,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError
+from crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError
 from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
 from safe_http import safe_urlopen, redirect_location
@@ -99,12 +99,25 @@ def _load_secrets() -> dict:
         with open(SECRETS_PATH, encoding="utf-8") as f:
             raw = f.read()
         return decrypt_store(raw)
+    except StoreVersionError as e:
+        # A newer KeyRing wrote it: the remedy is the update, never the master key (S-06).
+        raise StoreVersionError(f"the KeyRing store at '{SECRETS_PATH}' could not be read: {e}") from None
     except Exception as e:
         raise StoreDecryptError(
             f"the KeyRing store at '{SECRETS_PATH}' could not be read "
             f"({type(e).__name__}: {e}); check that ~/.coreforged/keyring/.master_key "
             f"is the key that encrypted it"
         ) from None
+
+
+def _store_unreadable(e: Exception) -> str:
+    """What a tool says when the store can't be read. A store a newer KeyRing wrote needs the
+    gateway updated and is never reported as a lost key (S-06); anything else names only the
+    exception's type, never its text."""
+    if isinstance(e, StoreVersionError):
+        return ("The KeyRing store was written by a newer KeyRing. Update the gateway "
+                "(pipx upgrade coreforged-mcp), then try again.")
+    return f"The KeyRing store could not be read ({type(e).__name__})."
 
 
 def _get_secret(name: str) -> str | None:
@@ -734,8 +747,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
         try:
             value = _get_secret(name)
         except Exception as e:
-            return deny("store_unreadable",
-                        f"The KeyRing store could not be read ({type(e).__name__}).", name)
+            return deny("store_unreadable", _store_unreadable(e), name)
         if value is None and name in needed:
             return deny("secret_not_found", f"Secret '{name}' not found in store.", name)
         if value is not None:
@@ -1035,7 +1047,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
         try:
             value = _get_secret(secret_name)
         except Exception as e:
-            return deny("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).")
+            return deny("store_unreadable", _store_unreadable(e))
         if value is None:
             return deny("secret_not_found", f"Secret '{secret_name}' not found in store.")
         try:
@@ -1051,7 +1063,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
         try:
             value = _get_secret(secret_name)
         except Exception as e:
-            return deny("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).")
+            return deny("store_unreadable", _store_unreadable(e))
         if value is not None:
             try:
                 api_key = ga.declared(secret_name).validate(value)
@@ -1225,7 +1237,7 @@ def keyring_authenticated_request(
         secret = _get_secret(secret_name)
     except Exception as e:
         _log_denial(caller, secret_name, service, "store_unreadable")
-        return {"error": f"The KeyRing store could not be read ({type(e).__name__})."}
+        return {"error": _store_unreadable(e)}
     if secret is None:
         _log_denial(caller, secret_name, service, "secret_not_found")
         return {"error": f"Secret '{secret_name}' not found in store."}
@@ -1448,8 +1460,7 @@ def keyring_run_cli(
     try:
         secret = _get_secret(secret_name)
     except Exception as e:
-        return refuse("store_unreadable", f"The KeyRing store could not be read ({type(e).__name__}).",
-                      secret_name)
+        return refuse("store_unreadable", _store_unreadable(e), secret_name)
     if secret is None:
         return refuse("secret_not_found",
                       f"Secret '{secret_name}' for service '{service}' is not on the KeyRing. Add it with "

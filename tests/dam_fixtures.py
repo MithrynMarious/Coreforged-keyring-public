@@ -86,7 +86,7 @@ def make_fake_keyring_crypto():
             return {}
         return _json.loads(raw)
 
-    def write_secrets(path, data: dict) -> None:
+    def write_secrets(path, data: dict, remove=()) -> None:
         import os
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
