@@ -646,18 +646,17 @@ def cmd_dashboard(args):
     )
     os.makedirs(os.path.dirname(output), exist_ok=True)
 
-    # Read key metadata from the manifest (DC-1 safe — no secret values)
-    manifest_candidates = [
-        os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", "secret_manifest.json"),
-        os.path.join(os.path.dirname(__file__), "plugins", "keyring", "cfkr_secret_manifest.json"),
-    ]
+    # Read key metadata from the manifest (DC-1 safe — no secret values). It is the one the server and
+    # `keyring add` read: the user's copy, else a copy beside the code under the buyer's name (a bare
+    # install), else the packaged template (cfkr_keyring_paths.resolve_path).
+    keyring_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+    sys.path.insert(0, keyring_dir)
+    from cfkr_keyring_paths import resolve_path
     manifest = None
-    for mp in manifest_candidates:
-        if os.path.isfile(mp):
-            with open(mp, encoding="utf-8") as f:
-                manifest = json.load(f)
-            if manifest.get("secrets"):
-                break
+    manifest_path = resolve_path("secret_manifest.json", keyring_dir)
+    if os.path.isfile(manifest_path):
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
 
     if not manifest or not manifest.get("secrets"):
         print("  No keyring data found. Run 'coreforged-mcp setup' and")
