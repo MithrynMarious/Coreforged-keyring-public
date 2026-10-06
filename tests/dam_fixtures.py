@@ -107,9 +107,13 @@ def make_fake_keyring_crypto():
                 "replaced": sorted(k for k in changes if k in current),
                 "removed": sorted(k for k in names if k in current)}
 
+    def not_written_message(path, error) -> str:
+        return f"the store at '{path}' could not be written ({type(error).__name__})"  # the real sentence is longer
+
     fake.decrypt_store = decrypt_store
     fake.write_secrets = write_secrets
     fake.update_store = update_store
+    fake.not_written_message = not_written_message
     return fake
 
 

@@ -153,7 +153,7 @@ def _store_shard_on_keyring(shard: str, product: str):
     json.JSONDecodeError, or anything else).
     """
     try:
-        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, update_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, not_written_message, update_store
     except ImportError:
         return
 
@@ -183,19 +183,24 @@ def _store_shard_on_keyring(shard: str, product: str):
                 f"data. Refusing to touch it -- nothing was changed."
             )
 
-    update_store(KEYRING_SECRETS_PATH, {
-        f"identity-shard-{product}": shard,
-        f"identity-product-{product}": product,
-        # Keep legacy keys pointing to most recently claimed product for backward compat
-        "identity-shard": shard,
-        "identity-product": product,
-    })
+    try:
+        update_store(KEYRING_SECRETS_PATH, {
+            f"identity-shard-{product}": shard,
+            f"identity-product-{product}": product,
+            # Keep legacy keys pointing to most recently claimed product for backward compat
+            "identity-shard": shard,
+            "identity-product": product,
+        })
+    except OSError as e:
+        # A replace still refused after update_store's retries, or a folder that can't be written: the owner is
+        # told what `keyring add` tells them, and claim writes no identity.json (EPIC-UPGRADEPATH-265 S-06, L-6).
+        raise ValueError(not_written_message(KEYRING_SECRETS_PATH, e)) from None
 
 
 def _remove_shard_from_keyring(product: str | None = None):
     """Remove identity shard(s) from the keyring store."""
     try:
-        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, update_store
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, not_written_message, update_store
     except ImportError:
         return False
 
@@ -230,7 +235,10 @@ def _remove_shard_from_keyring(product: str | None = None):
         names.update(k for k in secrets if k.startswith("identity-shard") or k.startswith("identity-product"))
 
     if names:
-        update_store(KEYRING_SECRETS_PATH, remove=sorted(names))
+        try:
+            update_store(KEYRING_SECRETS_PATH, remove=sorted(names))
+        except OSError as e:
+            raise ValueError(not_written_message(KEYRING_SECRETS_PATH, e)) from None
     return bool(names)
 
 

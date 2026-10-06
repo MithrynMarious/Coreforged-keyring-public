@@ -52,7 +52,7 @@ if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
 from cfkr_crypto import (  # noqa: E402
-    StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, update_store)
+    StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, not_written_message, update_store)
 from cfkr_keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cfkr_remove  # noqa: E402
@@ -159,10 +159,9 @@ def _write_store(path: str, changes: dict, remove=(), seed: str | None = None) -
         raise _store_refusal(path, e) from None
     except OSError as e:
         # update_store retried a refused replace for two seconds (on Windows a program that has the store open
-        # holds it) and gave up, or the folder can't be written. The old store is as it was.
-        raise IntakeError(f"the store at '{path}' could not be written ({type(e).__name__}): another program "
-                          "may have it open, or its folder may not be writable. Nothing was written; the "
-                          "store is as it was.") from None
+        # holds it) and gave up, or the folder can't be written. The old store is as it was. claim and consolidate
+        # say the same, in the same words (cfkr_crypto.not_written_message).
+        raise IntakeError(not_written_message(path, e)) from None
 
 
 def _read_json(path: str) -> dict:

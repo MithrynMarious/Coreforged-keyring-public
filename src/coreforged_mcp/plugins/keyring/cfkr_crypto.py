@@ -432,6 +432,16 @@ def write_secrets(path: str, secrets: dict, remove=()):
     update_store(path, secrets, remove, whole=True)
 
 
+def not_written_message(path: str, error: OSError) -> str:
+    """The words for an OSError that update_store raised: a replace still refused after its retries (on Windows a
+    program that has the store open holds it), or a folder that can't be written. The old store is as it was.
+    Names only the error's type, never its text. `keyring add`, `claim` and `consolidate` all say this, in these
+    words, so an owner is told the same thing wherever the store refuses a write. update_store itself still raises
+    the error as it is: a caller that wants the error gets it, and the words are the caller's to add."""
+    return (f"the store at '{path}' could not be written ({type(error).__name__}): another program may have it open, "
+            "or its folder may not be writable. Nothing was written; the store is as it was.")
+
+
 def migrate_to_encrypted(path: str) -> bool:
     """Auto-migrate a plaintext .secrets.json to encrypted format. Returns True if migrated.
 

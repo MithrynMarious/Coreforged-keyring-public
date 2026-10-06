@@ -648,6 +648,10 @@ def _write_encrypted_secrets(path, secrets):
         crypto.update_store(path, secrets)
     except (crypto.StoreDecryptError, crypto.StoreWriteRefused) as e:
         raise RuntimeError(f"{path} was not written: {e}") from e
+    except OSError as e:
+        # A replace still refused after update_store's retries, or a folder that can't be written: what `keyring
+        # add` says, in its words (S-06, L-6).
+        raise RuntimeError(crypto.not_written_message(path, e)) from None
 
 
 # ── CLI commands ──
