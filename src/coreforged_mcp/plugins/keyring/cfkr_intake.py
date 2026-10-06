@@ -157,6 +157,12 @@ def _write_store(path: str, changes: dict, remove=(), seed: str | None = None) -
         raise IntakeError(f"{e}.") from None
     except StoreDecryptError as e:
         raise _store_refusal(path, e) from None
+    except OSError as e:
+        # update_store retried a refused replace for two seconds (on Windows a program that has the store open
+        # holds it) and gave up, or the folder can't be written. The old store is as it was.
+        raise IntakeError(f"the store at '{path}' could not be written ({type(e).__name__}): another program "
+                          "may have it open, or its folder may not be writable. Nothing was written; the "
+                          "store is as it was.") from None
 
 
 def _read_json(path: str) -> dict:

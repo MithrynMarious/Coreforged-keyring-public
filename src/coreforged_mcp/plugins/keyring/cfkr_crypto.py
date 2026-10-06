@@ -346,6 +346,8 @@ def _write_blob(path: str, blob: str) -> None:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the replace points the store at it: no empty store after a power loss
         _restrict_file_permissions(tmp)
         _replace(tmp, path)
     except BaseException:

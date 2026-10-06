@@ -28,7 +28,8 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-from cfkr_crypto import decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError
+from cfkr_crypto import (decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError,
+                         StoreWriteRefused)
 from cfkr_agent_identity import resolve_caller
 from cfkr_notes import read_section, append_to_section, read_all as read_all_notes
 from cfkr_safe_http import safe_urlopen, redirect_location
@@ -109,6 +110,10 @@ def _load_secrets() -> dict:
     except StoreVersionError as e:
         # A newer KeyRing wrote it: the remedy is the update, never the master key (S-06).
         raise StoreVersionError(f"the KeyRing store at '{SECRETS_PATH}' could not be read: {e}") from None
+    except StoreWriteRefused as e:
+        # migrate_to_encrypted couldn't take the store's lock: another KeyRing process is writing it. The
+        # master key isn't the problem, so nobody is sent to it (S-06).
+        raise StoreDecryptError(f"the KeyRing store at '{SECRETS_PATH}' could not be read just now: {e}") from None
     except Exception as e:
         raise StoreDecryptError(
             f"the KeyRing store at '{SECRETS_PATH}' could not be read "
