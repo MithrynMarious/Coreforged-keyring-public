@@ -136,3 +136,12 @@ def register_bare_names(modules=None) -> tuple[str, ...]:
             log.warning("the copy of Digital Analytics Manager being docked imports %r by that name, which "
                         "another module already holds, so that copy cannot reach the KeyRing's %s", old, new)
     return tuple(registered)
+
+
+def taken_bare_names(modules=None) -> tuple[str, ...]:
+    """The BARE old names that another module holds in ``modules`` (sys.modules): a pre-contract copy that
+    imports one gets that module, never the renamed one, and reads its keys as missing. The gateway asks
+    after register_bare_names so that the copy's coreforged_status entry can say so, not only the log."""
+    modules = sys.modules if modules is None else modules
+    return tuple(old for old, new in BARE.items()
+                 if modules.get(new) is not None and old in modules and modules[old] is not modules[new])

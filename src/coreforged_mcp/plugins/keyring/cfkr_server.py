@@ -74,12 +74,14 @@ mcp = FastMCP(
 )
 
 
-def keep_old_names() -> None:
+def keep_old_names() -> tuple[str, ...]:
     """DAM 0.1.0 to 0.1.4 read the store with `from crypto import ...`, the name cfkr_crypto had before the
     cfkr_ prefix. The gateway calls this just before it docks such a copy, and at no other time, so that name
     is cfkr_crypto's second one only while a copy that uses it is in the loadout being docked (cfkr_old_names).
-    Loading this module registers nothing."""
+    Loading this module registers nothing. Returns the old names it could not keep because another module
+    already holds them: that copy gets that module and reads its keys as missing."""
     cfkr_old_names.register_bare_names()
+    return cfkr_old_names.taken_bare_names()
 
 
 def _load_json(path: str) -> dict:

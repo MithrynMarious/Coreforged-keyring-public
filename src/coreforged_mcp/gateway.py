@@ -176,6 +176,13 @@ _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-med
 # the loadout being docked, never because one is merely installed (EPIC-UPGRADEPATH-265 S-14).
 _DAM = "digital-analytics"
 
+# What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
+# name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
+# report the keys missing, and only the log said why. One sentence, no internals, and it names the fix.
+# DRAFT, like _DAM_KEY_SAFETY: the Magistrate approves this wording before release (EPIC-UPGRADEPATH-265 S-14).
+_KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
+                    "needs, so its tools report them missing until you update Digital Analytics Manager.")
+
 # Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
 # version is fixed here: that copy's homepage is the product's purchase page, which has no download,
 # and a copy that has shipped can't change it.
@@ -212,15 +219,21 @@ def _needs(name: str, manifest: dict) -> list[str] | None:
     return [_KEYRING] if _outdated(name, manifest) else _requires(manifest)
 
 
+def _copy_of(name: str, manifest: dict) -> str:
+    """How a notice names one copy, as in "This copy of Digital Analytics Manager (0.1.4)": the product, and the
+    version when the manifest's is a plain one."""
+    version = manifest.get("version")
+    return f"This copy of {_KEYRING_PRODUCTS[name]}" + (
+        f" ({version})" if isinstance(version, str) and _PLAIN_VERSION.fullmatch(version) else "")
+
+
 def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     """The notice an outdated copy's coreforged_status entry carries, or None. Buyers read it, so it
     names no internals: the copy is out of date, the current version is a free download from the
     download page, and how to install it. DAM's also says why it matters for the buyer's keys."""
     if not _outdated(name, manifest):
         return None
-    version = manifest.get("version")
-    copy = f"This copy of {_KEYRING_PRODUCTS[name]}" + (
-        f" ({version})" if isinstance(version, str) and _PLAIN_VERSION.fullmatch(version) else "")
+    copy = _copy_of(name, manifest)
     notice = {
         "notice": f"{copy} is out of date. {_DOWNLOAD}",
         "install": ("Download the current version's .zip from that page, run coreforged-mcp "
@@ -231,20 +244,22 @@ def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     return notice
 
 
-def _keep_old_keyring_names(name: str, manifest: dict) -> None:
+def _keep_old_keyring_names(name: str, manifest: dict) -> tuple[str, ...]:
     """Called just before ``name`` docks. For an out-of-date copy of Digital Analytics Manager, asks the KeyRing,
-    which docked first, to keep the old name that copy reads its keys by. A failure here never stops the copy
-    docking: its other tools work, and its notice already sends the owner to the update."""
+    which docked first, to keep the old name that copy reads its keys by. Returns the names the KeyRing could not
+    keep because another module already holds them (none for any other copy). A failure here never stops the
+    copy docking: its other tools work, and its notice already sends the owner to the update."""
     if name != _DAM or not _outdated(name, manifest):
-        return
+        return ()
     keep = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "keep_old_names", None)
     try:
         if keep is None:
             raise AttributeError("the KeyRing has no keep_old_names")
-        keep()
+        return tuple(keep() or ())
     except Exception as e:
         log.warning("  %s: the KeyRing could not keep the name this copy reads its keys by (%s), so it will "
                     "read them as missing", name, e)
+        return ()
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -569,6 +584,7 @@ def load_gateway():
 
     log.info("Loading plugins: %s", ", ".join(licensed_plugins))
 
+    keys_unreadable = set()  # out-of-date copies whose old KeyRing name another module holds (S-14, judge-3 F-2)
     for name in licensed_plugins:
         manifest = registry[name]
         # A requirement that failed its license check or its dock keeps this plugin undocked.
@@ -584,7 +600,8 @@ def load_gateway():
             if plugin_type == "proxy":
                 result = _dock_proxy_plugin(name, manifest)
             else:
-                _keep_old_keyring_names(name, manifest)
+                if _keep_old_keyring_names(name, manifest):
+                    keys_unreadable.add(name)
                 result = _dock_native_plugin(name, manifest)
             elapsed = time.time() - t0
 
@@ -613,8 +630,12 @@ def load_gateway():
     for name, entry in _plugin_status.items():
         notice = _upgrade_notice(name, registry.get(name, {}))
         if notice:
+            if name in keys_unreadable and entry["status"] == "docked":
+                notice["problem"] = _KEYS_UNREADABLE.format(copy=_copy_of(name, registry[name]))
             entry["upgrade"] = notice
             log.warning("  %s: %s", name, notice["notice"])
+            if "problem" in notice:
+                log.warning("  %s: %s", name, notice["problem"])
 
 
 @gateway.tool()
