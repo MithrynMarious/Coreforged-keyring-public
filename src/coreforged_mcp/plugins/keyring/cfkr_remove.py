@@ -1,0 +1,212 @@
+"""Take a secret off the KeyRing on purpose (EPIC-UPGRADEPATH-265 S-06).
+
+A store shrinks only by names someone gave it, and this is the door for that: `coreforged-mcp
+keyring remove <name>` (intake.cmd_remove) and the keyring_remove_secret tool each come here, each
+naming one key exactly. A name is never a pattern. Removal is not gated by cfkr_intake_gate: taking
+a key off the ring lowers exposure, so it works while an out-of-date DAM is installed and adding
+does not.
+
+A secret is on the ring in three places, and a product's setup check reads the manifest, not the
+store, so all three go together: its value in the store, its manifest entry and its grants. A name
+found in any of them is removed from each, so a removal that stopped part-way finishes when it is
+run again. Nothing here prints, logs or returns a value.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+
+import crypto
+
+# A secret name has no whitespace, control characters or wildcards. Anything with one is refused
+# outright, so a pattern typed by mistake or sent by a caller is never read as one.
+_EXACT = re.compile(r"[^\s*?\[\]\x00-\x1f\x7f]{1,256}")
+
+
+class RemoveRefused(Exception):
+    """The removal was refused, or stopped part-way. Its message says which and never carries a value."""
+
+
+def is_exact_name(name) -> bool:
+    return isinstance(name, str) and _EXACT.fullmatch(name) is not None
+
+
+def _unusable(e: Exception) -> RemoveRefused:
+    """The refusal for a store that can't be used. A store a newer KeyRing wrote needs the gateway
+    updated and is never reported as a lost key. Anything else names only the exception's type."""
+    if isinstance(e, crypto.StoreVersionError):
+        return RemoveRefused(f"the KeyRing store cannot be used: {e}.")
+    if isinstance(e, crypto.StoreDecryptError):
+        return RemoveRefused(f"the KeyRing store could not be decrypted ({type(e).__name__}); nothing was "
+                             "removed. Check that ~/.coreforged/keyring/.master_key is the key that "
+                             "encrypted it.")
+    return RemoveRefused(f"the KeyRing store could not be read ({type(e).__name__}); nothing was removed.")
+
+
+def _in_store(path: str, name: str) -> bool:
+    """Is ``name`` in the store at ``path``? A store that exists but can't be read refuses."""
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = crypto.decrypt_store(f.read())
+    except (OSError, crypto.StoreDecryptError) as e:
+        raise _unusable(e) from None
+    if not isinstance(data, dict):
+        raise RemoveRefused("the KeyRing store is not a JSON object; nothing was removed.")
+    return name in data
+
+
+def _remove_from_store(path: str, name: str) -> None:
+    """Remove ``name`` from the store through crypto.update_store: under its lock, on what the store
+    holds now, so a key another writer added meanwhile stays."""
+    try:
+        crypto.update_store(path, remove=[name])
+    except crypto.StoreWriteRefused as e:
+        raise RemoveRefused(f"{e}.") from None
+    except (OSError, crypto.StoreDecryptError) as e:
+        raise _unusable(e) from None
+
+
+def _read_json(path: str) -> dict:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise RemoveRefused(f"{os.path.basename(path)} could not be read ({type(e).__name__}); "
+                            "nothing was removed.") from None
+    if not isinstance(data, dict):
+        raise RemoveRefused(f"{os.path.basename(path)} is not a JSON object; nothing was removed.")
+    return data
+
+
+def _write_json(path: str, doc: dict) -> None:
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        crypto._replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _take_entry(doc: dict, name: str) -> tuple[bool, object]:
+    """Remove the manifest entry for ``name`` from ``doc``. Returns (there was one, the entry)."""
+    secrets = doc.get("secrets")
+    if isinstance(secrets, dict):
+        return (True, secrets.pop(name)) if name in secrets else (False, None)
+    if isinstance(secrets, list):
+        found, entry, kept = False, None, []
+        for item in secrets:
+            if isinstance(item, dict) and item.get("name") == name:
+                found, entry = True, item
+            else:
+                kept.append(item)
+        doc["secrets"] = kept
+        return found, entry
+    return False, None
+
+
+def _drop_grants(doc: dict, name: str) -> list[str]:
+    """Remove ``name`` from every principal's grants in ``doc``. Returns the principals that held it.
+    A wildcard grant is not a grant of this name and stays."""
+    held = []
+    for principal, grants in list(doc.items()):
+        if isinstance(grants, list) and name in grants:
+            doc[principal] = [g for g in grants if g != name]
+            held.append(str(principal))
+    return sorted(held)
+
+
+def _remove_entry(path: str, name: str) -> tuple[bool, str]:
+    """Take ``name``'s entry out of the manifest at ``path``. Returns (it had one, its service)."""
+    doc = _read_json(path)
+    found, entry = _take_entry(doc, name)
+    if not found:
+        return False, ""
+    _write_json(path, doc)
+    service = entry.get("service") if isinstance(entry, dict) else None
+    return True, service if isinstance(service, str) else ""
+
+
+def _remove_grants(path: str, name: str) -> list[str]:
+    """Take ``name`` out of the grants at ``path``. Returns the principals that held it."""
+    doc = _read_json(path)
+    held = _drop_grants(doc, name)
+    if held:
+        _write_json(path, doc)
+    return held
+
+
+def _open_ledger(path: str):
+    """Open the checkout ledger before anything changes: no ledger line, no removal."""
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        return open(path, "a", encoding="utf-8")
+    except OSError as e:
+        raise RemoveRefused(f"the checkout ledger could not be opened ({type(e).__name__}), so nothing "
+                            "was removed.") from None
+
+
+def _ledger_write(handle, entry: dict) -> bool:
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
+    try:
+        with handle:
+            handle.write(json.dumps(line) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def remove_secret(name: str, *, store: str, manifest: str, permissions: str, ledger: str,
+                  agent: str, via: str) -> dict:
+    """Take ``name`` off the ring: its value, its manifest entry and its grants.
+
+    ``store``, ``manifest`` and ``permissions`` are the files the ring is served from, edited in place
+    so no copy of them keeps the key. ``ledger`` is the checkout ledger; ``agent`` and ``via`` are
+    what its line says: who asked, and how (the command or the tool).
+
+    Returns {"secret", "store", "manifest_entry", "grants", "ledgered"}: what was removed, as a name
+    and flags, never a value. Raises RemoveRefused for a name that isn't exact or isn't on the ring,
+    a store that can't be used, or a ledger that can't be opened, and changes nothing in any of
+    those; and for a removal that stopped part-way, where the message says what is left and
+    running the same removal again finishes it.
+    """
+    if not is_exact_name(name):
+        raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
+                            "patterns are never accepted; nothing was removed.")
+    in_store = _in_store(store, name)
+    listed = _take_entry(_read_json(manifest), name)[0]
+    granted = bool(_drop_grants(_read_json(permissions), name))
+    if not (in_store or listed or granted):
+        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+
+    handle = _open_ledger(ledger)
+    try:
+        if in_store:
+            _remove_from_store(store, name)
+        try:
+            had_entry, service = _remove_entry(manifest, name)
+            principals = _remove_grants(permissions, name)
+        except (OSError, RemoveRefused) as e:
+            first = "its value is out of the store, but " if in_store else ""
+            why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
+            raise RemoveRefused(f"{first}its manifest entry or its grants could not be updated "
+                                f"({why}); run the same command again to finish.") from None
+    except BaseException:
+        handle.close()
+        raise
+    ledgered = _ledger_write(handle, {
+        "status": "removed", "agent": agent, "secret": name, "service": service, "via": via,
+        "store": in_store, "manifest": had_entry, "grants": principals})
+    return {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
+            "ledgered": ledgered}

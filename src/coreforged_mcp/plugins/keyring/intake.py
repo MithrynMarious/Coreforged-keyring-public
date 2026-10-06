@@ -16,6 +16,12 @@ nobody types it (S-71):
 
     python -m coreforged_mcp.plugins.keyring.intake oauth google-ads --grant pmm [--testing]
 
+A secret leaves the ring only by name, on purpose: its value, its manifest entry and its grants
+all go (cfkr_remove.py). Taking a key off lowers exposure, so unlike the two above it is never
+refused for an out-of-date DAM:
+
+    python -m coreforged_mcp.plugins.keyring.intake remove cf-gads-customer-id
+
 The value is encrypted into the store the keyring server reads (KEYRING_SECRET_STORE when
 set, else ~/.coreforged/keyring). It is never printed, logged or echoed: the output names
 only the secret, the store and the grant. The grant goes to the principal the launch name
@@ -45,6 +51,7 @@ from crypto import (  # noqa: E402
     StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, update_store)
 from keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
+import cfkr_remove  # noqa: E402
 import cli_adapters  # noqa: E402
 import declarations  # noqa: E402
 import oauth_loopback  # noqa: E402
@@ -570,6 +577,35 @@ def cmd_oauth(args) -> int:
     return 0
 
 
+# --- keyring remove (S-06) ------------------------------------------------------------------
+
+def cmd_remove(args) -> int:
+    """Take one secret off the ring, named exactly. Not gated by cfkr_intake_gate: removing a key
+    lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it."""
+    store, _ = _store_path()
+    manifest, _ = _state_path("secret_manifest.json")
+    perms, _ = _state_path("permissions.json")
+    try:
+        done = cfkr_remove.remove_secret(args.name, store=store, manifest=manifest, permissions=perms,
+                                         ledger=_ledger_path(), agent="intake", via="cli")
+    except cfkr_remove.RemoveRefused as e:
+        raise IntakeError(str(e)) from None
+    name = done["secret"]
+    if done["store"]:
+        print(f"removed '{name}' from the KeyRing store (encrypted): {store}")
+    else:
+        print(f"'{name}' was not in the KeyRing store ({store})")
+    if done["manifest_entry"]:
+        print(f"removed its manifest entry: {manifest}")
+    if done["grants"]:
+        print(f"removed its grants to: {', '.join(done['grants'])}")
+    if not done["ledgered"]:
+        print(f"warning: '{name}' is removed, but its line in the checkout ledger "
+              f"({_ledger_path()}) could not be written.", file=sys.stderr)
+    print("Restart the gateway so nothing it cached from this key outlives it.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
@@ -598,6 +634,9 @@ def main(argv: list[str] | None = None) -> int:
     oauth.add_argument("--no-browser", action="store_true",
                        help="print the consent address instead of opening a browser")
     oauth.set_defaults(func=cmd_oauth)
+    remove = sub.add_parser("remove", help="remove one secret from the ring, naming it exactly")
+    remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
+    remove.set_defaults(func=cmd_remove)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

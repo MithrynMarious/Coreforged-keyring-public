@@ -464,10 +464,11 @@ def no_run(served, monkeypatch):
     return served
 
 
-def test_six_keyring_tools_are_registered(served):
+def test_seven_keyring_tools_are_registered(served):
+    # keyring_remove_secret is the seventh (UPGRADEPATH-265 S-06): the one way a tool takes a key off the ring.
     assert sorted(served.mcp._tool_manager._tools) == [
         "keyring_add_note", "keyring_authenticated_request", "keyring_checkout_history",
-        "keyring_list_available", "keyring_run_cli", "keyring_usage"]
+        "keyring_list_available", "keyring_remove_secret", "keyring_run_cli", "keyring_usage"]
 
 
 def test_a_granted_caller_runs_and_every_step_is_ledgered(served):

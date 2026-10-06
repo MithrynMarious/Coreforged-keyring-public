@@ -361,11 +361,13 @@ def cmd_list_domains(args):
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add` and `oauth`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth` and `remove`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
         _cmd_keyring_oauth(args)
+    elif args.keyring_command == "remove":
+        _cmd_keyring_remove(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -395,6 +397,16 @@ def _cmd_keyring_oauth(args):
         timeout=args.timeout,
         no_browser=args.no_browser,
     ))
+
+
+def _cmd_keyring_remove(args):
+    """Remove one secret from the KeyRing, naming it exactly (UPGRADEPATH-265 S-06).
+
+    Delegates to plugins/keyring/intake.py's cmd_remove, as `keyring add` delegates to cmd_add.
+    Its value, manifest entry and grants all go. It is the one way a key leaves the ring on
+    purpose, and unlike adding one it is never refused for an out-of-date DAM.
+    """
+    _run_intake("cmd_remove", argparse.Namespace(name=args.name))
 
 
 def _cmd_keyring_add(args):
@@ -797,6 +809,10 @@ def main():
                                help="seconds to wait for the consent (30-1800, default 300)")
     keyring_oauth.add_argument("--no-browser", action="store_true",
                                help="print the consent address instead of opening a browser")
+    keyring_remove = keyring_sub.add_parser(
+        "remove", help="Remove one secret from the KeyRing, naming it exactly (value, manifest entry and grants)"
+    )
+    keyring_remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")

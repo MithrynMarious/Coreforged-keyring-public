@@ -33,6 +33,7 @@ from agent_identity import resolve_caller
 from notes import read_section, append_to_section, read_all as read_all_notes
 from safe_http import safe_urlopen, redirect_location
 from keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
+import cfkr_remove
 import cli_bridge
 import cli_adapters
 import declarations
@@ -1584,6 +1585,54 @@ def keyring_add_note(
                      "Run `coreforged-mcp consolidate` to create it.",
         }
     return {"status": "appended", "service": service, "subsection": subsection}
+
+
+@mcp.tool()
+def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
+    """Remove one secret from the KeyRing, on purpose. Name it exactly: a pattern is refused.
+
+    The secret's value, its manifest entry and its grants all go, and the removal is written to the
+    checkout ledger. Only a secret the calling agent is granted can be removed. The value never
+    appears in the result. A person adds a key with `coreforged-mcp keyring add`; no tool does.
+
+    Args:
+        name: The exact name of the secret (keyring_list_available lists the names you can use).
+        agent_id: Accepted only if it agrees with the launch identity (COREFORGED_CALLER);
+                  a different claim is refused.
+    """
+    # Identity is set by the launch configuration, never by a tool argument (S-65).
+    caller = _launch_caller()
+    exact = cfkr_remove.is_exact_name(name)
+
+    def refuse(reason: str, message: str) -> dict:
+        service = _manifest_entry(name).get("service", "") if exact else ""
+        _log_denial(caller, name if exact else "(not a name)", service, reason, via="remove")
+        return {"error": message}
+
+    conflict = _claim_conflict(caller, agent_id, None, None)
+    if conflict:
+        return refuse("identity_claim_conflict", conflict)
+    # This tool takes no proof of identity, so it never serves the admin principal, as
+    # keyring_run_cli doesn't. A person at a terminal has the command.
+    if caller in _ADMIN_PRINCIPALS:
+        return refuse("admin_caller", "keyring_remove_secret does not serve the admin principal; run "
+                      "`coreforged-mcp keyring remove <name>` at a terminal.")
+    if not exact:
+        return refuse("bad_name", "name the secret exactly: a secret name has no spaces or wildcards, "
+                      "and patterns are never accepted.")
+    if not _check_permission(caller, name):
+        return refuse("permission_denied", f"Agent '{caller}' does not have permission to access '{name}'.")
+    try:
+        done = cfkr_remove.remove_secret(name, store=SECRETS_PATH, manifest=MANIFEST_PATH,
+                                         permissions=PERMISSIONS_PATH, ledger=LEDGER_PATH,
+                                         agent=caller, via="tool")
+    except cfkr_remove.RemoveRefused as e:
+        return refuse("remove_refused", str(e))
+    result = {"status": "removed", "secret": name, "value_removed": done["store"],
+              "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
+    if not done["ledgered"]:
+        result["warning"] = "The checkout ledger could not be written; the secret is removed."
+    return result
 
 
 _SERVICE_RECIPES = {
