@@ -8,10 +8,13 @@ Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
   - "proxy"   — External MCP servers spawned as subprocesses, tools bridged
 
-A plugin's plugin.json can name the plugins it can't work without, as
-"requires": ["keyring"]. The gateway docks those first, whatever the loadout
-lists. A plugin whose requirement isn't installed or doesn't dock isn't docked
-at all, and coreforged_status names the missing plugin and the fix.
+A plugin's plugin.json can say it can't work without the KeyRing that ships
+with the gateway, as "requires": ["keyring"], the one name "requires" takes.
+The gateway docks the KeyRing first, whatever the loadout lists. A plugin whose
+KeyRing isn't installed, isn't the bundled one or doesn't dock isn't docked at
+all, and coreforged_status names the missing plugin and the fix. A copy of
+Digital Analytics Manager or Paid Media Manager that doesn't require the
+KeyRing predates their route through it, so it never docks.
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -153,10 +156,19 @@ def _resolve_plugins(registry: dict) -> list[str]:
     return [name for name, entry in registry.items() if entry.get("default", False)]
 
 
+# The one plugin a plugin.json may require: the KeyRing that ships in the gateway. Nothing else,
+# so "requires" can't widen what a loadout docks (BIAB-261 S-45).
+_KEYRING = "keyring"
+
+# The products that reach Google only through the KeyRing. A copy of one whose plugin.json doesn't
+# require it predates that route (DAM 0.1.4 read the KeyRing's store itself), so it never docks.
+_KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
+
+
 def _requires(manifest: dict) -> list[str] | None:
-    """The plugins a manifest's "requires" names; None when it isn't a list of plugin names."""
+    """What a manifest's "requires" names; None unless it is a list naming only the KeyRing."""
     requires = manifest.get("requires", [])
-    if isinstance(requires, list) and all(isinstance(r, str) and r for r in requires):
+    if isinstance(requires, list) and all(r == _KEYRING for r in requires):
         return requires
     return None
 
@@ -165,11 +177,9 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
     if installed:
         return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
                 "why it didn't dock. Then restart Claude Code.")
-    if requirement == "keyring":
-        return ("The KeyRing comes free with the gateway, so reinstalling the gateway restores it: "
-                "pipx install --force coreforged-mcp (or pip install --force-reinstall "
-                "coreforged-mcp). Then restart Claude Code.")
-    return f"Install the {requirement} plugin, then restart Claude Code."
+    return ("The KeyRing comes free with the gateway, so reinstalling the gateway restores it: "
+            "pipx install --force coreforged-mcp (or pip install --force-reinstall "
+            "coreforged-mcp). Then restart Claude Code.")
 
 
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
@@ -188,10 +198,11 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
 
 
 def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str, dict]]:
-    """``plugins`` in the order they dock, each after the plugins its plugin.json "requires",
-    which dock whether or not ``plugins`` lists them. Also returns the plugins that can't dock,
-    because a requirement isn't installed, can't dock itself or requires them back, each with
-    its coreforged_status entry."""
+    """``plugins`` in the order they dock, each after the KeyRing when its plugin.json "requires"
+    it, which docks whether or not ``plugins`` lists it. Also returns the plugins that can't
+    dock, each with its coreforged_status entry: a "requires" naming anything but the KeyRing, a
+    copy of a KeyRing product that doesn't require it, and a plugin whose KeyRing isn't
+    installed, isn't the one that ships with the gateway, or can't dock itself."""
     order: list[str] = []
     blocked: dict[str, dict] = {}
     chain: list[str] = []
@@ -203,8 +214,18 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
         requires = _requires(manifest)
         if requires is None:
             blocked[name] = _not_docked(
-                manifest, "failed", "plugin.json's \"requires\" must be a list of plugin names.",
-                f"Reinstall {name}: its plugin.json is malformed.")
+                manifest, "failed",
+                f"plugin.json's \"requires\" may list only \"{_KEYRING}\", the KeyRing that ships "
+                "with the gateway.",
+                f"Reinstall {name}: its plugin.json asks for a plugin the gateway won't dock for it.")
+            return
+        if name in _KEYRING_PRODUCTS and _KEYRING not in requires:
+            blocked[name] = _not_docked(
+                manifest, "outdated",
+                f"This copy of {name} predates its route through the KeyRing (its plugin.json "
+                f"doesn't require the {_KEYRING} plugin), so it was not docked.",
+                f"Install {_KEYRING_PRODUCTS[name]}'s current zip over it: coreforged-mcp "
+                "install-plugin <the .zip from your download page>. Then restart Claude Code.")
             return
         chain.append(name)
         for requirement in requires:
@@ -218,6 +239,16 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
                 break
             if requirement not in registry:
                 blocked[name] = _missing_requirement(name, manifest, requirement, installed=False)
+                break
+            if registry[requirement].get("_source") != "bundled":
+                blocked[name] = _not_docked(
+                    manifest, "missing_requirement",
+                    f"{name} requires the {requirement} plugin that ships with the gateway, and a "
+                    f"plugin installed at {registry[requirement].get('_plugin_dir')} has replaced "
+                    f"it, so {name} was not docked.",
+                    "Remove that folder, or reinstall the gateway (pipx install --force "
+                    "coreforged-mcp). Then restart Claude Code.",
+                    requires=requires, missing=requirement)
                 break
             visit(requirement)
             if requirement in blocked:
