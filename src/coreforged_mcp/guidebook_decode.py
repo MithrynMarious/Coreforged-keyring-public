@@ -211,12 +211,8 @@ def _parse_identity_data(data: dict) -> tuple[str, str] | None:
     return None
 
 
-def load_auto_identity() -> tuple[str, str] | None:
-    """Load shard and product. Tries keyring first, falls back to identity.json."""
-    kr = _load_shard_from_keyring()
-    if kr:
-        return kr
-
+def _load_identity_file() -> tuple[str, str] | None:
+    """(shard, product) from identity.json alone, or None."""
     if not os.path.isfile(IDENTITY_FILE):
         return None
     try:
@@ -225,6 +221,33 @@ def load_auto_identity() -> tuple[str, str] | None:
     except (json.JSONDecodeError, OSError):
         return None
     return _parse_identity_data(data)
+
+
+def load_auto_identity() -> tuple[str, str] | None:
+    """Load shard and product. Tries keyring first, falls back to identity.json."""
+    kr = _load_shard_from_keyring()
+    if kr:
+        return kr
+    return _load_identity_file()
+
+
+# What `coreforged-mcp decode` and the decoder run by itself say, on stderr, when they used identity.json
+# because a newer KeyRing wrote the store (EPIC-UPGRADEPATH-265 S-06, bullet 3b item 7). One line.
+NEWER_STORE_NOTE = ("Note: a newer KeyRing wrote the KeyRing store, so this used the shard saved in identity.json "
+                    "(update the gateway to read the store).")
+
+
+def load_auto_identity_past_a_newer_store() -> tuple[tuple[str, str] | None, Exception | None]:
+    """load_auto_identity, except that a store a newer KeyRing wrote doesn't stop it. claim wrote the same shard
+    to identity.json beside the store, and a buyer's shard never changes (Invariant 1), so identity.json answers.
+    Returns (identity, the newer-store error): the error is None unless the store couldn't be read for that
+    reason, and the identity is None when nothing answers. Any other failure is load_auto_identity's own."""
+    try:
+        return load_auto_identity(), None
+    except Exception as e:
+        if not getattr(e, "needs_gateway_update", False):
+            raise
+        return _load_identity_file(), e
 
 
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
@@ -705,13 +728,12 @@ def main():
     args = parser.parse_args()
 
     if args.auto:
-        try:
-            identity = load_auto_identity()
-        except Exception as e:
-            if not getattr(e, "needs_gateway_update", False):
-                raise
-            print(f"ERROR: the KeyRing store can't be read: {e}.", file=sys.stderr)
-            sys.exit(1)
+        identity, newer = load_auto_identity_past_a_newer_store()
+        if newer is not None:
+            if identity is None:
+                print(f"ERROR: the KeyRing store can't be read: {newer}.", file=sys.stderr)
+                sys.exit(1)
+            print(NEWER_STORE_NOTE, file=sys.stderr)
         if identity is None:
             print(
                 "ERROR: no identity found. Run 'coreforged-mcp claim <shard>' first.",

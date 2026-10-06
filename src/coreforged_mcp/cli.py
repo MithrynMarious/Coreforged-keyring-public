@@ -557,22 +557,24 @@ def cmd_rotate_key(args):
 
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
-    from coreforged_mcp.guidebook_decode import decode_guide, decode_path, load_auto_identity, peek_plugin_name, ScanRefused
+    from coreforged_mcp.guidebook_decode import (
+        NEWER_STORE_NOTE, decode_guide, decode_path, load_auto_identity_past_a_newer_store, peek_plugin_name,
+        ScanRefused)
     import sys as _sys
 
     product_explicit = bool(args.product)
     if args.shard and args.product:
         shard, product_slug = args.shard, args.product
     else:
-        try:
-            identity = load_auto_identity()
-        except Exception as e:
-            if not getattr(e, "needs_gateway_update", False):
-                raise
-            # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
-            print(f"Error: the KeyRing store can't be read: {e}.", file=sys.stderr)
-            print("You can still pass --shard and --product explicitly.", file=sys.stderr)
-            _sys.exit(1)
+        identity, newer = load_auto_identity_past_a_newer_store()
+        if newer is not None:
+            if identity is None:
+                # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
+                print(f"Error: the KeyRing store can't be read: {newer}.", file=sys.stderr)
+                print("You can still pass --shard and --product explicitly.", file=sys.stderr)
+                _sys.exit(1)
+            # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
+            print(NEWER_STORE_NOTE, file=sys.stderr)
         if identity is None:
             print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
             print("or pass --shard and --product explicitly.")
@@ -615,7 +617,12 @@ def cmd_decode(args):
                     file=sys.stderr,
                 )
             from coreforged_mcp.identity import load_all_identities
-            others = sorted(s for s in load_all_identities() if s != product_slug)
+            try:
+                others = sorted(s for s in load_all_identities() if s != product_slug)
+            except Exception as e:
+                if not getattr(e, "needs_gateway_update", False):
+                    raise
+                others = []  # the other products are in the store a newer KeyRing wrote; the note above said so
             if others:
                 print(f"  Other registered products on this machine: {', '.join(others)}", file=sys.stderr)
             _sys.exit(1)
