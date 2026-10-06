@@ -293,7 +293,7 @@ def run_setup(auto: bool = False):
         except Exception as e:
             if not getattr(e, "needs_gateway_update", False):
                 raise
-            print(f"  Identity: could not be read ({e})")
+            print(f"  Identity: could not be read: {e}")
         else:
             print(f"  Identity: {format_identity_line(identity)}")
     else:

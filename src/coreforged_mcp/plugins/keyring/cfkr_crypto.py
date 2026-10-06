@@ -15,6 +15,7 @@ applies only what its caller names.
 
 import base64
 import contextlib
+import errno
 import json
 import os
 import logging
@@ -339,6 +340,25 @@ def _replace(src: str, dst: str) -> None:
             time.sleep(0.05)
 
 
+# What fsync says when the file or its filesystem has no fsync to give, as opposed to the bytes not
+# reaching the disk (EIO, ENOSPC).
+_FSYNC_UNSUPPORTED = {getattr(errno, name) for name in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")
+                      if hasattr(errno, name)}
+
+
+def _flush_to_disk(f) -> None:
+    """Put ``f``'s bytes on disk before the store is replaced by them, so a power loss shortly after a
+    write can't leave an empty store. A filesystem with no fsync to give is no reason to refuse a write
+    that worked before this call existed. A real I/O error is, and it stops the write while the old
+    store is still in place."""
+    f.flush()
+    try:
+        os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno not in _FSYNC_UNSUPPORTED:
+            raise
+
+
 def _write_blob(path: str, blob: str) -> None:
     """Write ``blob`` as the whole store in one replace, so a failed write leaves the old store."""
     tmp = path + ".tmp"
@@ -346,8 +366,7 @@ def _write_blob(path: str, blob: str) -> None:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())  # on disk before the replace points the store at it: no empty store after a power loss
+            _flush_to_disk(f)
         _restrict_file_permissions(tmp)
         _replace(tmp, path)
     except BaseException:

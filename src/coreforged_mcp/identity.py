@@ -360,7 +360,7 @@ def format_all_identities_line() -> str:
     except Exception as e:
         if not getattr(e, "needs_gateway_update", False):
             raise
-        return f"could not be read ({e})"
+        return f"could not be read: {e}"
     if not products:
         return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
     lines = []
