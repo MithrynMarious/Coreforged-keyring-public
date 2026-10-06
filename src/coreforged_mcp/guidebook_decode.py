@@ -176,8 +176,11 @@ def _load_shard_from_keyring() -> tuple[str, str] | None:
         product = secrets.get("identity-product", "")
         if shard and product:
             return shard, product
-    except Exception:
-        pass
+    except Exception as e:
+        if getattr(e, "needs_gateway_update", False):
+            # A newer KeyRing wrote the store. None would read as "no identity" and send the buyer to
+            # claim again; say what is true (EPIC-UPGRADEPATH-265 S-06). The two callers catch it.
+            raise
     return None
 
 
@@ -702,7 +705,13 @@ def main():
     args = parser.parse_args()
 
     if args.auto:
-        identity = load_auto_identity()
+        try:
+            identity = load_auto_identity()
+        except Exception as e:
+            if not getattr(e, "needs_gateway_update", False):
+                raise
+            print(f"ERROR: the KeyRing store can't be read: {e}.", file=sys.stderr)
+            sys.exit(1)
         if identity is None:
             print(
                 "ERROR: no identity found. Run 'coreforged-mcp claim <shard>' first.",

@@ -252,7 +252,11 @@ def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:
     try:
         with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
             secrets = decrypt_store(f.read())
-    except Exception:
+    except Exception as e:
+        if getattr(e, "needs_gateway_update", False):
+            # A newer KeyRing wrote the store. {} would read as "no license shard here" and send the buyer
+            # to claim again; say what is true (EPIC-UPGRADEPATH-265 S-06). Callers that show a result catch it.
+            raise
         return {}
 
     result = {}
@@ -351,7 +355,12 @@ def format_identity_line(identity: dict | None) -> str:
 
 def format_all_identities_line() -> str:
     """Multi-line identity summary showing all registered products."""
-    products = load_all_identities()
+    try:
+        products = load_all_identities()
+    except Exception as e:
+        if not getattr(e, "needs_gateway_update", False):
+            raise
+        return f"could not be read ({e})"
     if not products:
         return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
     lines = []

@@ -288,8 +288,14 @@ def run_setup(auto: bool = False):
     # Step 4: Identity check
     if existing["identity_exists"]:
         from coreforged_mcp.identity import load_identity, format_identity_line
-        identity = load_identity()
-        print(f"  Identity: {format_identity_line(identity)}")
+        try:
+            identity = load_identity()
+        except Exception as e:
+            if not getattr(e, "needs_gateway_update", False):
+                raise
+            print(f"  Identity: could not be read ({e})")
+        else:
+            print(f"  Identity: {format_identity_line(identity)}")
     else:
         print("  No identity claimed. If you purchased a product, run:")
         print("    coreforged-mcp claim <shard>")

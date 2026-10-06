@@ -564,7 +564,15 @@ def cmd_decode(args):
     if args.shard and args.product:
         shard, product_slug = args.shard, args.product
     else:
-        identity = load_auto_identity()
+        try:
+            identity = load_auto_identity()
+        except Exception as e:
+            if not getattr(e, "needs_gateway_update", False):
+                raise
+            # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
+            print(f"Error: the KeyRing store can't be read: {e}.", file=sys.stderr)
+            print("You can still pass --shard and --product explicitly.", file=sys.stderr)
+            _sys.exit(1)
         if identity is None:
             print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
             print("or pass --shard and --product explicitly.")
