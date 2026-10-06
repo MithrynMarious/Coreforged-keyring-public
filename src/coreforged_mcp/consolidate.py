@@ -681,10 +681,14 @@ def cmd_scan(args):
 
 def cmd_consolidate(args):
     """Scan, consolidate, and write secrets to the KeyRing store."""
-    refusal = None if args.dry_run else _intake_refusal()
+    refusal = _intake_refusal()
+    if refusal and args.dry_run:
+        # A real run stops here, before it scans, so the dry run says so rather than previewing a write.
+        print(f"\n  DRY RUN -- a real run would be refused: {refusal} Nothing would be scanned or written.")
+        return
     if refusal:
         print(f"\n  REFUSED -- {refusal} Nothing was scanned or written.", file=sys.stderr)
-        return
+        sys.exit(1)  # cli.py drops this function's return value, so the exit status is set here
 
     dirs = args.dir or default_scan_dirs()
     creds = []

@@ -169,15 +169,18 @@ _KEYRING = "keyring"
 # (EPIC-UPGRADEPATH-265 S-01, DEC-001).
 _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
 
-# Of an outdated copy's plugin.json, only a coreforged.com page and a plain version reach its notice.
-_PRODUCT_PAGE = re.compile(r"https://coreforged\.com/[A-Za-z0-9._~/-]*")
+# Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
+# version is fixed here: that copy's homepage is the product's purchase page, which has no download,
+# and a copy that has shipped can't change it.
+_DOWNLOAD = ("Download the current version free at https://coreforged.com/download, or from the link "
+             "in your purchase email.")
 _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 
 # Why updating DAM 0.1.x matters for the buyer's keys. DRAFT: the Magistrate approves this wording
 # before release (EPIC-UPGRADEPATH-265 S-01), because it tells owners about a weakness in what they hold.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
-    "every key you keep there, not only its own, and nothing checks or records what it reads. The "
+    "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
     "current version keeps your Google credentials inside the KeyRing, where each use is checked and "
     "recorded. Until you update, the KeyRing takes no new keys; the ones already on it keep working.")
 
@@ -205,17 +208,14 @@ def _needs(name: str, manifest: dict) -> list[str] | None:
 def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     """The notice an outdated copy's coreforged_status entry carries, or None. Buyers read it, so it
     names no internals: the copy is out of date, the current version is a free download from the
-    product page, and how to install it. DAM's also says why it matters for the buyer's keys."""
+    download page, and how to install it. DAM's also says why it matters for the buyer's keys."""
     if not _outdated(name, manifest):
         return None
     version = manifest.get("version")
     copy = f"This copy of {_KEYRING_PRODUCTS[name]}" + (
         f" ({version})" if isinstance(version, str) and _PLAIN_VERSION.fullmatch(version) else "")
-    page = manifest.get("homepage")
-    if not (isinstance(page, str) and _PRODUCT_PAGE.fullmatch(page)):
-        page = f"https://coreforged.com/products/{name}"
     notice = {
-        "notice": f"{copy} is out of date. The current version is a free download from {page}.",
+        "notice": f"{copy} is out of date. {_DOWNLOAD}",
         "install": ("Download the current version's .zip from that page, run coreforged-mcp "
                     "install-plugin <the .zip>, then restart Claude Code."),
     }
