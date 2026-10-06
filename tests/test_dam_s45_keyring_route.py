@@ -14,6 +14,7 @@ for the API hosts. The real opener and the http.client connections fail the test
 slips past the seams reaches a network. Every test runs under a scratch HOME with a real encrypted
 ring. The service accounts' RSA keys are generated in memory; every other value is a marker.
 """
+import base64
 import http.client
 import importlib.util
 import json
@@ -197,10 +198,13 @@ def test_the_key_and_the_assertion_go_only_to_the_token_host(srv, google, ring):
     *minting, pagespeed = google.of("api")
     for api in google.of("api"):  # an API host gets a bearer or, for PageSpeed, its key: never a key file
         _assert_no_value(json.dumps(api, default=str), key_material + assertions)
-        assert set(api["headers"]) <= {"authorization", "accept", "content-type"}
     for api in minting:
+        assert set(api["headers"]) <= {"authorization", "accept", "content-type"}
         _assert_no_value(json.dumps(api, default=str), [PSI_KEY])
-    assert PSI_KEY in pagespeed["url"] and "authorization" not in pagespeed["headers"]
+    assert PSI_KEY in pagespeed["url"]
+    # PageSpeed gets no authorization header, only the User-Agent DAM's scan always sent.
+    assert pagespeed["headers"] == {"accept": "application/json",
+                                    "user-agent": "CoreforgedMCP-DAM/0.1 (product-scan)"}
     for token in google.of("token"):  # the token host gets an assertion, never a key or a bearer
         _assert_no_value(json.dumps(token, default=str), _secret_values() + google.minted)
 
@@ -289,6 +293,13 @@ def test_a_request_off_the_list_is_refused_with_nothing_sent(srv, google, ring, 
     assert len(_denials(ring)) == 1
 
 
+def test_a_wrong_method_refusal_names_the_right_one_and_never_echoes_the_callers(srv, google, ring):
+    r = _call(srv, "ga4", GA4_NAME, "S45ECHOVERB", REPORT, dict(REPORT_BODY))
+    assert r["error"].startswith("v1beta/properties/{property}:runReport is a POST request.")
+    assert "S45ECHO" not in r["error"] + ring.ledger_text()
+    assert _denials(ring)[-1]["reason"] == "bad_method" and google.calls == []
+
+
 def test_each_read_only_request_is_sent(srv, google, ring):
     for r in (_ga4(srv), _ga4(srv, REALTIME), _gsc(srv), _gsc(srv, method="GET", endpoint=SITEMAPS),
               _psi(srv)):
@@ -354,11 +365,26 @@ def test_dam_cannot_reach_another_products_names(srv, google, ring, monkeypatch)
         r = _call(srv, service, ADS_REFRESH, "POST", REPORT, {})
         assert ADS_REFRESH in r["error"] and "status" not in r
         _assert_no_value(json.dumps(r), [ADS_TOKEN])
+    # Nor can an edited manifest that binds it to GA4's host send it: the generic path refuses a
+    # Google Ads name last, whatever the binding says.
+    ring.write(manifest={**MANIFEST, ADS_REFRESH: {"service": "ga4", "hosts": ["analyticsdata.googleapis.com"]}})
+    r = _call(srv, "ga4", ADS_REFRESH, "POST", REPORT, {})
+    assert ADS_REFRESH in r["error"] and "status" not in r
+    _assert_no_value(json.dumps(r), [ADS_TOKEN])
     # And a DAM service takes only its own names.
     monkeypatch.setattr(srv, "_get_secret", lambda n: pytest.fail("a value was read"))
     r = _call(srv, "pagespeed", GA4_NAME, "GET", PSI, None, dict(PSI_PARAMS))
     assert "service 'pagespeed' takes only 'cf-pagespeed-api-key'" in r["error"]
     assert google.calls == []
+    # Every one of those refusals is in the ledger, under dam, with its reason.
+    assert [(e["status"], e["agent"], e["secret"], e["service"], e["reason"]) for e in ring.ledger()] == [
+        ("denied", "dam", ADS_REFRESH, "google-ads", "permission_denied"),
+        ("denied", "dam", ADS_REFRESH, "ga4", "host_binding"),
+        ("denied", "dam", ADS_REFRESH, "search-console", "host_binding"),
+        ("denied", "dam", ADS_REFRESH, "pagespeed", "host_binding"),
+        ("denied", "dam", ADS_REFRESH, "ga4", "ads_route"),
+        ("denied", "dam", GA4_NAME, "pagespeed", "wrong_secret"),
+    ]
 
 
 @pytest.mark.parametrize("name", DAM_NAMES)
@@ -467,6 +493,21 @@ def test_the_bearer_and_the_pagespeed_key_are_scrubbed_from_what_comes_back(srv,
     _assert_no_value(json.dumps(r), [PSI_KEY])
     google.api_answers = [(200, lambda rec: {"id": rec["url"], PSI_KEY: [PSI_KEY]})]
     _assert_no_value(json.dumps(_psi(srv)), [PSI_KEY])
+
+
+def _b64(value: str, urlsafe: bool = False) -> str:
+    raw = value.encode("utf-8")
+    return (base64.urlsafe_b64encode(raw) if urlsafe else base64.b64encode(raw)).decode("ascii")
+
+
+def test_a_base64_echo_of_the_bearer_or_the_key_is_scrubbed_too(srv, google, ring):
+    """An answer that quotes the bearer or the PageSpeed key base64-encoded, padded or not."""
+    google.api_answers = [(400, lambda rec: f"echo {_b64(_bearer(rec))} {_b64(_bearer(rec), True).rstrip('=')}")]
+    r1 = _ga4(srv)
+    google.api_answers = [(200, lambda rec: {"seen": [_b64(PSI_KEY), _b64(PSI_KEY, True).rstrip("=")]})]
+    r2 = _psi(srv)
+    assert r1["status"] == 400 and r2["status"] == 200
+    _assert_no_value(json.dumps([r1, r2]), google.minted + [PSI_KEY])
 
 
 def test_a_redirect_from_an_api_host_is_not_followed_and_is_scrubbed(srv, google, ring):

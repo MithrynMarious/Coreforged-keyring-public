@@ -8,6 +8,7 @@ Works standalone:  python server.py
 Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -579,14 +580,19 @@ def _ads_refusal(verb: str, endpoint) -> tuple[str, str] | None:
 
 
 def _ads_needles(*values) -> list[str]:
-    """What a google-ads result is scrubbed of: each value as cli_bridge finds it in output,
-    and URL-encoded, longest first."""
+    """What a google-ads or DAM result is scrubbed of: each value as cli_bridge finds it in
+    output, URL-encoded, and base64-encoded whole (standard and URL-safe, with and without its
+    padding), longest first."""
     needles: set[str] = set()
     for value in values:
         if isinstance(value, str) and value:
             needles.update(cli_bridge._secret_needles(value))
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
+            raw = value.encode("utf-8")
+            for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
+                text = encoded.decode("ascii")
+                needles.update(form for form in (text, text.rstrip("=")) if len(form) > 8)
     return sorted(needles, key=len, reverse=True)
 
 
@@ -901,11 +907,14 @@ def _dam_params_problem(ga, service: str, query: dict) -> tuple[str, str] | None
     return None
 
 
-def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None) -> tuple[int | None, dict]:
+def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
+              user_agent: str | None = None) -> tuple[int | None, dict]:
     """One request to a DAM service's host, as _ads_send makes one to the Ads host: (its HTTP
     status, or None when none came; the tool's result, not yet scrubbed). The minted bearer is the
     only credential in a header; PageSpeed's key, when it goes, is already in the URL's query."""
     headers = {"Accept": "application/json"}
+    if user_agent is not None:
+        headers["User-Agent"] = user_agent
     if bearer is not None:
         headers["Authorization"] = f"Bearer {bearer}"
     if method == "POST":
@@ -1041,7 +1050,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     status = None
     try:
         if scope is None:
-            status, result = _dam_send(url, verb, data, None)
+            status, result = _dam_send(url, verb, data, None, ga.PAGESPEED_USER_AGENT)
         else:
             cache = _dam_cache(secret_name, scope)
             digest = hashlib.sha256("\0".join((secret_name, scope, value)).encode("utf-8")).hexdigest()

@@ -84,6 +84,9 @@ PAGESPEED_PARAMS = ("url", "strategy", "category")
 PAGESPEED_STRATEGIES = ("mobile", "desktop")
 PAGESPEED_CATEGORIES = ("performance", "accessibility", "best-practices", "seo")
 PAGE_URL = re.compile(r"https?://[\x21-\x7e]{1,2040}")
+# The User-Agent DAM's dysfunction scan sent to PageSpeed before the KeyRing built its requests
+# (DAM 0.1.4). The KeyRing sends it on every PageSpeed request: the scan's and the audit's.
+PAGESPEED_USER_AGENT = "CoreforgedMCP-DAM/0.1 (product-scan)"
 
 
 class ValueRejected(ValueError):
