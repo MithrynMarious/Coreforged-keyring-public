@@ -31,9 +31,11 @@ if str(PLUGIN) not in sys.path:
 KEYRING_MODULE = "_coreforged_plugin_keyring"  # where the gateway docks the KeyRing's server
 
 # What each KeyRing module was called before its file took the cfkr_ prefix (EPIC-UPGRADEPATH-265
-# S-14), each with the name that replaced it. A fixed record of the shipped 1.2.0 layout, never read
-# from the folder: the old names still resolve (cfkr_old_names), so DAM's code is refused them as
-# well as the new ones. The adapter packages and their __init__ files kept their names.
+# S-14), each with the name that replaced it. A fixed record of the layout at 414a86a, the commit S-14
+# renamed them from, never read from the folder: the 15 modules gateway 1.2.0 shipped, and
+# adapters.google_analytics, which S-45 added after 1.2.0 and master already carries, so gateway 1.3.0 ships
+# it under that name. The old names still resolve (cfkr_old_names), so DAM's code is refused them as well as
+# the new ones. The adapter packages and their __init__ files kept their names.
 KEYRING_RENAMED = {
     "agent_identity": "cfkr_agent_identity",
     "allowlist": "cfkr_allowlist",
