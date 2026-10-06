@@ -608,6 +608,9 @@ def cmd_remove(args) -> int:
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)
+    if done["backups"]:
+        print(f"warning: {done['backups']} holds copies of the store from a master key rotation, which may "
+              f"still hold '{name}'; delete them to finish the removal.", file=sys.stderr)
     print("Restart the gateway so nothing it cached from this key outlives it.")
     return 0
 

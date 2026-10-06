@@ -1652,12 +1652,21 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         done = cfkr_remove.remove_secret(name, store=SECRETS_PATH, manifest=MANIFEST_PATH,
                                          permissions=PERMISSIONS_PATH, ledger=LEDGER_PATH,
                                          agent=caller, via="tool")
+    except cfkr_remove.RemoveIncomplete as e:
+        # Part of it is already off the ring, and remove_secret has ledgered what: a denial line would be untrue.
+        return {"error": str(e)}
     except cfkr_remove.RemoveRefused as e:
         return refuse("remove_refused", str(e))
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
+    warnings = []
     if not done["ledgered"]:
-        result["warning"] = "The checkout ledger could not be written; the secret is removed."
+        warnings.append("The checkout ledger could not be written; the secret is removed.")
+    if done["backups"]:
+        warnings.append("A master key rotation left copies of the store in the KeyRing's backups folder, "
+                        "which may still hold the secret; delete them to finish the removal.")
+    if warnings:
+        result["warning"] = " ".join(warnings)
     return result
 
 

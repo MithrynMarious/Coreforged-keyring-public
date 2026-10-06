@@ -23,6 +23,7 @@ import os
 import re
 
 import cfkr_crypto as crypto
+from cfkr_keyring_paths import user_keyring_dir
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
@@ -31,6 +32,12 @@ _EXACT = re.compile(r"[^\s*?\[\]\x00-\x1f\x7f]{1,256}")
 
 class RemoveRefused(Exception):
     """The removal was refused, or stopped part-way. Its message says which and never carries a value."""
+
+
+class RemoveIncomplete(RemoveRefused):
+    """The removal stopped part-way: something is already off the ring and a later step failed. What
+    was taken off is in the checkout ledger as a 'partial' line, so a caller writes no line of its own;
+    the message says what is left."""
 
 
 def is_exact_name(name) -> bool:
@@ -148,6 +155,11 @@ def _drop_grants(doc: dict, name: str) -> list[str]:
     return sorted(held)
 
 
+def _service_of(entry) -> str:
+    service = entry.get("service") if isinstance(entry, dict) else None
+    return service if isinstance(service, str) else ""
+
+
 def _remove_entry(path: str, name: str) -> tuple[bool, str]:
     """Take ``name``'s entry out of the manifest at ``path``. Returns (it had one, its service)."""
     doc = _read_json(path)
@@ -155,8 +167,7 @@ def _remove_entry(path: str, name: str) -> tuple[bool, str]:
     if not found:
         return False, ""
     _write_json(path, doc)
-    service = entry.get("service") if isinstance(entry, dict) else None
-    return True, service if isinstance(service, str) else ""
+    return True, _service_of(entry)
 
 
 def _remove_grants(path: str, name: str) -> list[str]:
@@ -188,6 +199,18 @@ def _ledger_write(handle, entry: dict) -> bool:
         return False
 
 
+def _rotation_copies() -> str | None:
+    """The KeyRing's backups/ folder if a master key rotation left copies of the store in it, else None.
+    rotate-key backs the old store up there with the old master key beside it, so a key removed from
+    the live store stays readable in them until they are deleted."""
+    folder = os.path.join(user_keyring_dir(), "backups")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    return folder if any(n.startswith("secrets_") and n.endswith(".bak") for n in names) else None
+
+
 def remove_secret(name: str, *, store: str, manifest: str, permissions: str, ledger: str,
                   agent: str, via: str) -> dict:
     """Take ``name`` off the ring: its value, its manifest entry and its grants.
@@ -196,11 +219,13 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     so no copy of them keeps the key. ``ledger`` is the checkout ledger; ``agent`` and ``via`` are
     what its line says: who asked, and how (the command or the tool).
 
-    Returns {"secret", "store", "manifest_entry", "grants", "ledgered"}: what was removed, as a name
-    and flags, never a value. Raises RemoveRefused for a name that isn't exact, belongs to a license
-    record or isn't on the ring, a store that can't be used, or a ledger that can't be opened, and
-    changes nothing in any of those; and for a removal that stopped part-way, where the message says
-    what is left and running the same removal again finishes it.
+    Returns {"secret", "store", "manifest_entry", "grants", "ledgered", "backups"}: what was removed,
+    as a name and flags, never a value; "backups" is the folder of rotation copies that may still hold
+    the key, or None. Raises RemoveRefused for a name that isn't exact, belongs to a license record or
+    isn't on the ring, a store that can't be used, or a ledger that can't be opened, and changes
+    nothing in any of those. For a removal that stopped part-way it raises RemoveIncomplete: the
+    message says what is left, running the same removal again finishes it, and the ledger already
+    holds a 'partial' line with what was taken off.
     """
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
@@ -209,23 +234,34 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     if record:
         raise RemoveRefused(record)
     in_store = _in_store(store, name)
-    listed = _take_entry(_read_json(manifest), name)[0]
+    listed, entry = _take_entry(_read_json(manifest), name)
     granted = bool(_drop_grants(_read_json(permissions), name))
     if not (in_store or listed or granted):
         raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
 
     handle = _open_ledger(ledger)
+    removed_store = had_entry = False  # what is actually off the ring so far
+    principals: list[str] = []
     try:
         if in_store:
             _remove_from_store(store, name)
+            removed_store = True
         try:
             had_entry, service = _remove_entry(manifest, name)
             principals = _remove_grants(permissions, name)
         except (OSError, RemoveRefused) as e:
             first = "its value is out of the store, but " if in_store else ""
             why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
-            raise RemoveRefused(f"{first}its manifest entry or its grants could not be updated "
-                                f"({why}); run the same command again to finish.") from None
+            message = (f"{first}its manifest entry or its grants could not be updated "
+                       f"({why}); run the same command again to finish.")
+            if not (removed_store or had_entry):
+                raise RemoveRefused(message) from None
+            # Part of it is gone and part is not: the ledger says exactly that, not "denied" and not "removed".
+            left = [part for part, there in (("manifest", listed and not had_entry), ("grants", granted)) if there]
+            _ledger_write(handle, {
+                "status": "partial", "agent": agent, "secret": name, "service": _service_of(entry), "via": via,
+                "store": removed_store, "manifest": had_entry, "grants": principals, "left": left})
+            raise RemoveIncomplete(message) from None
     except BaseException:
         handle.close()
         raise
@@ -233,4 +269,4 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
         "status": "removed", "agent": agent, "secret": name, "service": service, "via": via,
         "store": in_store, "manifest": had_entry, "grants": principals})
     return {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
-            "ledgered": ledgered}
+            "ledgered": ledgered, "backups": _rotation_copies()}
