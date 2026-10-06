@@ -24,7 +24,8 @@ COREFORGED_CALLER set to that name. Every add and replace writes a line, without
 to the checkout ledger. A name declared in adapters/ (the Google Ads names, and DAM's GA4,
 Search Console and PageSpeed names) is checked against its declaration and bound to its host
 before it is stored. While a copy of DAM from before it required the KeyRing is installed, both
-commands refuse before anything else and name the free DAM upgrade (cfkr_intake_gate.py).
+commands refuse a name the ring doesn't hold, before anything else, and name the free DAM upgrade;
+a name already on the ring can still be replaced (cfkr_intake_gate.py).
 """
 from __future__ import annotations
 
@@ -207,11 +208,13 @@ def _permissions_with(perms: dict, principal: str, name: str) -> dict:
     return perms
 
 
-def _intake_open() -> None:
-    """Refuse every new key while an out-of-date DAM copy is installed (UPGRADEPATH-265 DEC-005).
-    It runs first, so nothing is read, typed or consented to before the refusal."""
+def _intake_open(name: str) -> None:
+    """Refuse a key the ring doesn't hold while an out-of-date DAM copy is installed (UPGRADEPATH-265
+    DEC-005). Replacing the value of a name already on the ring adds no key, so a token can be renewed
+    and a key rotated meanwhile. It runs first, so nothing is read, typed or consented to before the
+    refusal; the ring is read only when such a copy is installed."""
     refusal = cfkr_intake_gate.intake_refusal()
-    if refusal:
+    if refusal and name not in _load_store(_store_path()[0]):
         raise IntakeError(f"{refusal} Nothing was read or stored.")
 
 
@@ -371,7 +374,7 @@ def _commit(store_target: str, secrets: dict, writes: list[tuple[str, dict]], en
 # --- keyring add ----------------------------------------------------------------------------
 
 def cmd_add(args) -> int:
-    _intake_open()
+    _intake_open(args.name)
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
     prompt = bool(getattr(args, "prompt", False))
@@ -471,8 +474,8 @@ def _present_consent(no_browser: bool):
 
 
 def cmd_oauth(args) -> int:
-    _intake_open()
     gads = _google_ads()
+    _intake_open(gads.REFRESH_TOKEN)
     if args.provider not in _OAUTH_PROVIDERS:
         raise IntakeError(f"'{args.provider}' is not an OAuth provider intake knows; "
                           f"use one of: {', '.join(_OAUTH_PROVIDERS)}.")

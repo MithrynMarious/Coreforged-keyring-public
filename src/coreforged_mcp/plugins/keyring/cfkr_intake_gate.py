@@ -2,11 +2,13 @@
 
 A copy of Digital Analytics Manager whose plugin.json doesn't require the KeyRing (DAM 0.1.0 to
 0.1.4) opens the KeyRing's store itself and decrypts every key on it. The gateway still docks that
-copy (DEC-001), but while one is installed the KeyRing takes no new key: keyring add, keyring oauth,
-consolidate and the setup wizard's first key each ask intake_refusal() first and refuse with its
-message, which names the free DAM upgrade. Nothing else is gated. Reading, listing and using the
-keys already on the ring work as before, and so do the store's own reads and writes, which that
-copy's code still calls.
+copy (DEC-001), but while one is installed the KeyRing takes no new key. intake_refusal() says so
+and names the free DAM upgrade. keyring add and keyring oauth ask it first and refuse only a name
+the ring doesn't hold: replacing the value of a key already on the ring adds no key, so a token can
+be renewed and a key rotated meanwhile (intake.py). consolidate and the setup wizard's first key
+learn their names only after they scan or ask, so each refuses outright. Nothing else is gated.
+Reading, listing and using the keys already on the ring work as before, and so do the store's own
+reads and writes, which that copy's code still calls.
 
 "Installed" means a plugin.json on disk, found the way the gateway's discovery finds it, so the
 gateway and a separate `coreforged-mcp keyring add` process give the same answer.
@@ -19,8 +21,10 @@ import re
 
 _DAM = "digital-analytics"
 _PRODUCT = "Digital Analytics Manager"
-# Only a coreforged.com page, and only a plain version, from a manifest reach the message.
-_PAGE = re.compile(r"https://coreforged\.com/[A-Za-z0-9._~/-]*")
+# Only a plain version from a manifest reaches the message. Where to get the current version is fixed
+# here, as in the gateway's notice: the old copy's homepage is the purchase page, which has no download.
+_DOWNLOAD = ("Download the current version free at https://coreforged.com/download, or from the link "
+             "in your purchase email.")
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 _BUNDLED = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the gateway's plugins/
 
@@ -65,11 +69,7 @@ def intake_refusal() -> str | None:
     folder, manifest = found
     version = manifest.get("version")
     shown = f" ({version})" if isinstance(version, str) and _VERSION.fullmatch(version) else ""
-    page = manifest.get("homepage")
-    if not (isinstance(page, str) and _PAGE.fullmatch(page)):
-        page = f"https://coreforged.com/products/{_DAM}"
     return (f"The KeyRing takes no new keys while an out-of-date copy of {_PRODUCT}{shown} is "
-            f"installed at {folder}: that copy unlocks every key on the KeyRing itself. The current "
-            f"version is a free download from {page}. Install it with coreforged-mcp install-plugin "
-            "<the .zip>, restart Claude Code, then run this again. The keys already on the KeyRing "
-            "keep working.")
+            f"installed at {folder}: that copy unlocks every key on the KeyRing itself. {_DOWNLOAD} "
+            "Install it with coreforged-mcp install-plugin <the .zip>, restart Claude Code, then "
+            "run this again. The keys already on the KeyRing keep working.")
