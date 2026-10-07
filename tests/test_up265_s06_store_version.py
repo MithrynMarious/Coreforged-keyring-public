@@ -26,6 +26,8 @@ import pytest
 import cryptography.fernet  # noqa: F401
 import mcp.server.fastmcp  # noqa: F401
 
+from checkout_fixtures import child_env
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp"
 PLUGIN = SRC / "plugins" / "keyring"
 if str(PLUGIN) not in sys.path:
@@ -522,9 +524,7 @@ for i in range(count):
 def test_two_processes_writing_at_once_lose_no_key(home, store):
     """The gateway and the keyring CLI are separate processes. Each writes eight keys of its own, as
     fast as it can, into the one store."""
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "USERNAME": ""}  # no icacls: fast
-    for var in ("PYTHONPATH", "KEYRING_SECRET_STORE"):
-        env.pop(var, None)
+    env = child_env(home, drop=("KEYRING_SECRET_STORE",), USERNAME="")  # no icacls: fast
     procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(PLUGIN), str(store), who, "8"], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
              for who in ("gateway", "cli")]

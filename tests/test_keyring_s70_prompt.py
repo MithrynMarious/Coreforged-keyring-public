@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from checkout_fixtures import child_env
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 PLUGIN = SRC / "coreforged_mcp" / "plugins" / "keyring"
@@ -137,10 +139,7 @@ def test_prompt_refuses_without_a_terminal_and_never_prompts(home, monkeypatch, 
 
 
 def _child_env(home):
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
-    for var in ("KEYRING_SECRET_STORE", "COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER"):
-        env.pop(var, None)
-    return env
+    return child_env(home, drop=("KEYRING_SECRET_STORE", "COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER"))
 
 
 @pytest.mark.parametrize("stdin_kind", ["piped", "null"])

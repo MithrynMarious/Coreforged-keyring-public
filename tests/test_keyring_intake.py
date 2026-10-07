@@ -7,12 +7,13 @@ temp HOME, so the store, master key, manifest and permissions are scratch copies
 """
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from checkout_fixtures import child_env
 
 PLUGIN = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "plugins" / "keyring"
 SRC_ROOT = PLUGIN.parents[2]  # the src/ dir: `-m coreforged_mcp...` from here runs the branch
@@ -175,11 +176,9 @@ def test_keyring_secret_store_is_honoured(home, keyfile, tmp_path, monkeypatch):
 
 
 def test_the_module_runs_as_documented(home, keyfile):
-    # cwd=SRC_ROOT so `-m coreforged_mcp.plugins.keyring.intake` imports the branch's module, not
-    # whatever coreforged-mcp is installed in site-packages (finding 5).
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
-    env.pop("KEYRING_SECRET_STORE", None)
-    env.pop("PYTHONPATH", None)
+    # cwd=SRC_ROOT and child_env's PYTHONPATH, so `-m coreforged_mcp.plugins.keyring.intake` imports the
+    # branch's module, not whatever coreforged-mcp is installed in site-packages (finding 5).
+    env = child_env(home, drop=("KEYRING_SECRET_STORE",))
     proc = subprocess.run([sys.executable, "-m", "coreforged_mcp.plugins.keyring.intake", "add", "k1",
                            "--from-file", str(keyfile), "--grant", "sparta"],
                           capture_output=True, text=True, env=env, cwd=str(SRC_ROOT), timeout=120)
@@ -197,9 +196,7 @@ def test_the_module_refuses_an_oauth_user_credential_for_a_service_account_name(
     bad.write_text(json.dumps({"type": "authorized_user", "client_id": "x.apps.googleusercontent.com",
                                "client_secret": "dummy", "refresh_token": "dummy-not-a-real-token"}),
                    encoding="utf-8")
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
-    env.pop("KEYRING_SECRET_STORE", None)
-    env.pop("PYTHONPATH", None)
+    env = child_env(home, drop=("KEYRING_SECRET_STORE",))
     proc = subprocess.run([sys.executable, "-m", "coreforged_mcp.plugins.keyring.intake", "add",
                            "cf-ga4-credentials", "--from-file", str(bad), "--grant", "dam"],
                           capture_output=True, text=True, env=env, cwd=str(SRC_ROOT), timeout=120)
