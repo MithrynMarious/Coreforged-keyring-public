@@ -379,11 +379,15 @@ Shows discovered plugins, identity, and available secrets (names only).
 
 **Removing a key:**
 
-Currently requires editing the encrypted store directly — a future release will add a `remove-secret` command. For now, the safest approach is to re-consolidate from scratch:
+Check what your gateway can do: run `coreforged-mcp keyring --help`. If it lists `remove`, name the key:
 
-1. Delete `~/.coreforged/keyring/.secrets.json`
-2. Delete `~/.coreforged/keyring/.master_key` (a new one will be generated)
-3. Run `coreforged-mcp consolidate` to rebuild from your `.env` files, minus the key you want removed
+```
+coreforged-mcp keyring remove <name>
+```
+
+This takes that one key off the ring: its value in the encrypted store, its entry in the manifest, and every grant to it. Every other key stays, and nothing needs rebuilding. Give the key's exact name (your agent's `keyring_list_available` shows the names it can use); a pattern such as `*` is refused and removes nothing. Restart the gateway afterwards.
+
+If your gateway doesn't have `keyring remove`, leave the key in place, and revoke it at its service if it must stop working. Don't delete `~/.coreforged/keyring/.secrets.json` or `~/.coreforged/keyring/.master_key` to remove one key: that removes every key on the ring, including keys that exist nowhere else, such as those you added with `coreforged-mcp keyring add` and your claimed license.
 
 **Rotating a key:**
 
