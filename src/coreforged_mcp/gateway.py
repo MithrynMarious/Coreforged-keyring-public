@@ -262,6 +262,24 @@ def _keep_old_keyring_names(name: str, manifest: dict) -> tuple[str, ...]:
         return ()
 
 
+def _stale_keyring_files() -> dict | None:
+    """The coreforged_status entry for files from an earlier KeyRing that sit beside the current ones and are used in
+    place of them, or None when there are none (cfkr_old_names.stale_files, EPIC-UPGRADEPATH-265 bullet 3c). Importing
+    the KeyRing's package is what logs the one warning at startup, so this asks the same module. It only reports: a
+    KeyRing that can't answer says nothing, and nothing here deletes or renames a file."""
+    try:
+        from coreforged_mcp.plugins.keyring import cfkr_old_names
+        files = cfkr_old_names.stale_files()
+        folder = os.path.dirname(os.path.abspath(cfkr_old_names.__file__))
+        notice, fix = cfkr_old_names.STALE_NOTICE, cfkr_old_names.STALE_FIX
+    except Exception as e:
+        log.debug("could not look for files from an earlier KeyRing: %s", e)
+        return None
+    if not files:
+        return None
+    return {"files": files, "folder": folder, "notice": f"{notice}: {', '.join(files)}.", "fix": fix}
+
+
 def _requirement_fix(requirement: str, installed: bool) -> str:
     if installed:
         return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
@@ -547,6 +565,8 @@ def _load_identity():
 def load_gateway():
     """Discover plugins, load loadouts, dock everything."""
     _load_identity()
+    # Importing the KeyRing's package logs one warning when files from an earlier KeyRing sit in it.
+    _stale_keyring_files()
     _load_loadouts()
     registry = _discover_plugins()
     requested = _resolve_plugins(registry)
@@ -659,6 +679,9 @@ def coreforged_status() -> dict:
         }
     else:
         result["identity"] = {"registered": False}
+    stale = _stale_keyring_files()
+    if stale:
+        result["stale_keyring_files"] = stale
     if not _plugin_status:
         result["discovery"] = {
             "message": "No plugins loaded. Try KeyRing — free secret management for AI agents.",

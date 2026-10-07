@@ -3,8 +3,9 @@
 
 Every file in the KeyRing starts with cfkr_, so none is mistaken for a client's file or for another
 plugin's that shares its basename. Code written against the old names keeps working (Invariant 2),
-and no file with an old name stays on disk. The shipped DAM 0.1.0 to 0.1.4 and Paid Media 0.1.0
-zips reach a KeyRing module three ways, and each is kept:
+and no file with an old name stays on disk. (One that does, in a tree copied over an old one, is imported in
+place of the renamed module: stale_files() finds those and install() warns.) The shipped DAM 0.1.0 to 0.1.4
+and Paid Media 0.1.0 zips reach a KeyRing module three ways, and each is kept:
 
 1. By package path. `python -m coreforged_mcp.plugins.keyring.intake` is the command DAM 0.1.2 and
    0.1.3 print, and the README, the guides and the changelog show it and the hostbind_cli form.
@@ -114,12 +115,46 @@ class _Finder(importlib.abc.MetaPathFinder):
         return importlib.machinery.ModuleSpec(fullname, _Alias(self._head + new, file), origin=file)
 
 
+# What a file from an earlier KeyRing does when it sits beside the current ones, in the words an owner reads (the log
+# and coreforged_status). The finder above is last on sys.meta_path, so a real file under an old name is found first and
+# imported in place of the renamed module: what runs is the earlier code, without the current checks (the intake gate,
+# the store's lock and version check). It happens in a tree copied over an old one, after a repeated `pip install
+# --target`, and with a leftover in a checkout; pip itself removes what the old release listed. Nothing here deletes or
+# renames such a file: it is the owner's.
+STALE_NOTICE = ("Files from an earlier KeyRing sit beside the current ones and are used in place of them, "
+                "without the current checks")
+STALE_FIX = "Delete those files, or reinstall the gateway with pipx install --force coreforged-mcp."
+
+
+def stale_files(folder: str | None = None) -> list[str]:
+    """The files from an earlier KeyRing that sit in ``folder`` (the KeyRing's own by default) beside the current
+    ones: one for each name in RENAMED whose old file exists, as a path below the folder with / in it, sorted. It
+    only looks. Nothing here changes, deletes or renames a file."""
+    folder = folder or os.path.dirname(os.path.abspath(__file__))
+    found = []
+    for old in RENAMED:
+        relative = "/".join(old.split(".")) + ".py"
+        if os.path.isfile(os.path.join(folder, *relative.split("/"))):
+            found.append(relative)
+    return sorted(found)
+
+
+def _warn_if_stale(folder: str) -> None:
+    files = stale_files(folder)
+    if files:
+        log.warning("%s: %s (in %s). %s Nothing was changed.", STALE_NOTICE, ", ".join(files), folder, STALE_FIX)
+
+
 def install(package: str, folder: str | None = None) -> None:
     """Make the old dotted names under ``package`` resolve to the renamed modules. The finder goes
-    last on sys.meta_path, so it is asked only about a name nothing else found. Safe to call again."""
+    last on sys.meta_path, so it is asked only about a name nothing else found. Safe to call again.
+    The first call in a process also logs one warning if files from an earlier KeyRing sit in the folder
+    (stale_files): this runs whenever the KeyRing's package is imported, which every route into it does."""
     if any(getattr(f, "old_names_of", None) == package for f in sys.meta_path):
         return
-    sys.meta_path.append(_Finder(package, folder or os.path.dirname(os.path.abspath(__file__))))
+    folder = folder or os.path.dirname(os.path.abspath(__file__))
+    sys.meta_path.append(_Finder(package, folder))
+    _warn_if_stale(folder)
 
 
 def register_bare_names(modules=None) -> tuple[str, ...]:
