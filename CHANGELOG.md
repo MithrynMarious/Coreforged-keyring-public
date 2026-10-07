@@ -3,6 +3,65 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.3.0] — 2026-10-07
+
+Released with Digital Analytics Manager 0.2.0, Paid Media Manager 0.2.0 and the
+KeyRing guide 1.1.1. **Update this package before you install the new
+products:** both stop at start on a gateway older than 1.3.0 and say so in one
+line. Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`).
+Copies you already own keep running on this version.
+
+### Added
+
+- **Old copies of Digital Analytics Manager and Paid Media Manager keep running,
+  with an upgrade notice.** A copy whose `plugin.json` doesn't declare the
+  KeyRing (DAM 0.1.0 to 0.1.4, Paid Media 0.1.0) docks after the KeyRing and its
+  tools answer. Its entry in `coreforged_status` says the copy is out of date,
+  that the current version is a free download at
+  https://coreforged.com/download or from the link in the purchase email, and
+  how to install it. For DAM it also says why updating matters for your keys:
+  that copy opens the KeyRing's store and decrypts every key on it itself.
+- **While an out-of-date DAM is installed, the KeyRing takes no new key names.**
+  `keyring add`, `keyring oauth google-ads`, `consolidate` (its dry run still
+  reports) and the setup wizard's first key refuse with a message that names
+  the free upgrade. Replacing the value of a key already on the KeyRing still
+  works, so a token can be renewed and a key rotated. The KeyRing's MCP tools
+  add no key, and reading, listing and using keys work as before.
+- **Digital Analytics Manager 0.2.0 declares the KeyRing and checks its
+  gateway.** The bundled plugin is 0.2.0. Its `plugin.json` says
+  `"requires": ["keyring"]`, and on a gateway older than 1.3.0 it stops at start
+  with one line: `DAM 0.2.0 needs coreforged-mcp 1.3.0 or later. Update it with:
+  pipx upgrade coreforged-mcp`. Paid Media Manager 0.2.0, which ships as its own
+  zip, makes the same check.
+
+### Fixed
+
+- **`claim` and `decode` can no longer rewrite a damaged guide.** They rewrite a
+  guide file only when its whole encrypted envelope parsed and every section
+  decrypted. A cut-off file, a file with a watermark line but no ciphertext, and
+  a symlink are left exactly as they are; a refused scan (home folder, drive
+  root, too many entries) changes nothing; a different `.md` beside a `.gbk` is
+  kept once as `.md.bak`; rewriting a zip keeps its comment.
+- **A KeyRing store that can't be read is refused everywhere.** `claim` reads
+  `identity.json` as strictly as the store and writes nothing if either is
+  unreadable; the KeyRing's writer never replaces a store it can't read, and
+  mints no master key over one; the writes `claim`, `unclaim` and the plaintext
+  migration make are one swap; a store the system won't replace gives a
+  `Claim failed` line, not a traceback; and `consolidate` exits 1 when it
+  refuses.
+- **The KeyRing guide in the wheel no longer tells an owner to delete the store
+  or the master key to remove one key.** It says to run
+  `coreforged-mcp keyring --help`, use `keyring remove <name>` if it is listed,
+  and otherwise leave the key in place and revoke it at its service. The guide
+  is now generated from the one tracked guide. Guides in earlier releases still
+  carry the old text.
+- **The menu shown after a sweep, health check or rotation no longer suggests
+  three tools that don't exist** (`keyring_expiration_check`,
+  `keyring_provision` and `keyring_drift_detect`).
+- **The wheel's modules no longer carry internal tracker, doctrine or path
+  references**, and the decoder's docstring no longer calls its key derivation
+  HKDF (it is a SHA-256 of the shard and product).
+
 ## [1.2.0] — 2026-10-04
 
 The KeyRing learns Google Ads: a hidden prompt for short values, the OAuth
