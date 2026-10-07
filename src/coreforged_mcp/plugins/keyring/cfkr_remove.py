@@ -49,16 +49,45 @@ def is_exact_name(name) -> bool:
 _LICENSE_RECORD = re.compile(r"identity-(?:shard|product)(?:-(?P<product>.+))?")
 
 
-def license_record_refusal(name) -> str | None:
-    """The refusal for a name that belongs to a license record, which names `coreforged-mcp unclaim` as
-    the way to remove it; None for any other name."""
+# A product's slug as `unclaim --product` takes it. Only a value that looks like one is ever put in a command.
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def _pointed_at(store: str) -> str | None:
+    """The product the two legacy license keys point at (the latest claim), or None if the store can't say.
+    Failing to read it never changes a refusal: the sentence just stays general."""
+    try:
+        with open(store, encoding="utf-8") as f:
+            held = crypto.decrypt_store(f.read())
+    except Exception:
+        return None
+    product = held.get("identity-product") if isinstance(held, dict) else None
+    return product if isinstance(product, str) and _SLUG.fullmatch(product) else None
+
+
+def license_record_refusal(name, store: str | None = None) -> str | None:
+    """The refusal for a name that belongs to a license record, which names the `coreforged-mcp unclaim` that
+    removes it; None for any other name.
+
+    A product's own names name that product. The two legacy names hold the latest claim and name no product, and
+    a bare `unclaim` removes every product's record, so the sentence says what each form reaches. Given the
+    ``store`` to read (the command's door), it also names the product the legacy keys point at. The tool's door
+    passes none, so a caller it refuses learns nothing from the ring."""
     found = _LICENSE_RECORD.fullmatch(name) if isinstance(name, str) else None
     if found is None:
         return None
     product = found.group("product")
-    unclaim = f"coreforged-mcp unclaim --product {product}" if product else "coreforged-mcp unclaim"
-    return (f"'{name}' is part of a license record, which `keyring remove` does not change. Run "
-            f"`{unclaim}` to remove it; nothing was removed.")
+    head = f"'{name}' is part of a license record, which `keyring remove` does not change."
+    if product:
+        return f"{head} Run `coreforged-mcp unclaim --product {product}` to remove it; nothing was removed."
+    pointed = _pointed_at(store) if store else None
+    if pointed:
+        return (f"{head} It points at the product claimed most recently, '{pointed}': run `coreforged-mcp unclaim "
+                f"--product {pointed}` to remove that product's record and leave the others (`coreforged-mcp unclaim` "
+                "with no product removes every product's license record); nothing was removed.")
+    return (f"{head} It belongs to the product claimed most recently: `coreforged-mcp unclaim --product <product>` "
+            "removes that one product's record, and `coreforged-mcp unclaim` with no product removes every "
+            "product's license record; nothing was removed.")
 
 
 def _unusable(e: Exception) -> RemoveRefused:
@@ -230,7 +259,7 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
                             "patterns are never accepted; nothing was removed.")
-    record = license_record_refusal(name)
+    record = license_record_refusal(name, store)
     if record:
         raise RemoveRefused(record)
     in_store = _in_store(store, name)
