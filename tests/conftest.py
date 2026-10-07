@@ -1,14 +1,17 @@
-"""Every test runs against this checkout's code, never an installed copy of the package.
+"""Every test runs against this checkout's code, never an installed copy of the package, and under a scratch home folder,
+never the developer's.
 
-See checkout_fixtures.py for why. The path is set here, before any test module is collected, because a
-module-level `import coreforged_mcp` in a test file runs at collection, and a package imported once
-stays imported.
+See checkout_fixtures.py for the first and home_fixtures.py for the second. The path is set here, before any test module
+is collected, because a module-level `import coreforged_mcp` in a test file runs at collection, and a package imported
+once stays imported. The home folder is set here for the same reason: a module that reads it when it is imported
+(cfmcp_welcome's first-run marker, cfmcp_identity's identity.json) keeps what it read for every later test.
 """
 import sys
 
 import pytest
 
 import checkout_fixtures as checkout
+import home_fixtures as homes  # points HOME and USERPROFILE at a scratch folder as it is imported: keep it this early
 
 # src/ first: an installed coreforged-mcp can't answer `import coreforged_mcp` while this checkout's is ahead of it.
 while str(checkout.SRC) in sys.path:
@@ -24,3 +27,18 @@ def _a_test_never_leaves_a_copy_of_the_package_from_elsewhere_behind():
         "this test brought in module(s) of the package from outside this checkout's src/ (" + str(checkout.SRC)
         + "), so an installed copy could be answering later tests: "
         + ", ".join(f"{name} from {file}" for name, file in fresh))
+
+
+@pytest.fixture(autouse=True)
+def _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one(tmp_path_factory, monkeypatch):
+    """A home folder of this test's own (HOME and USERPROFILE, which is what os.path.expanduser and Path.home read), and
+    a failure for the test that writes the real one's .coreforged or .claude (home_fixtures.py)."""
+    homes.point_at(tmp_path_factory.mktemp("home"), monkeypatch)
+    already = len(homes.WRITES)
+    yield
+    wrote = homes.WRITES[already:]
+    assert not wrote, (
+        "this test wrote the real home folder (" + homes.REAL_HOME + "), which no test may: "
+        + "; ".join(f"{event} {path}" for event, path in wrote[:8]) + (" ..." if len(wrote) > 8 else "")
+        + ". A test points the code at its own folder (monkeypatch.setenv of HOME and USERPROFILE, or the module's "
+        "path constant), and a module that reads the home folder when it is imported must be imported after that.")
