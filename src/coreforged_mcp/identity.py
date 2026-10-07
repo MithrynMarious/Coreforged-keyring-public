@@ -185,6 +185,16 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
     return body
 
 
+def _store_not_written(error: OSError) -> str:
+    """The sentence for a store write the operating system refused: the swap is one step,
+    so the old store is still whole, and the buyer is told what to try."""
+    return (
+        f"KeyRing store at {KEYRING_SECRETS_PATH} could not be written ({type(error).__name__}): "
+        f"another program may have it open, or its folder may not be writable. "
+        f"Nothing was changed; the store is as it was."
+    )
+
+
 def _store_shard_on_keyring(shard: str, product: str):
     """Write an identity shard into the keyring's encrypted store (per-product).
 
@@ -224,7 +234,10 @@ def _store_shard_on_keyring(shard: str, product: str):
     # Keep legacy keys pointing to most recently claimed product for backward compat
     secrets["identity-shard"] = shard
     secrets["identity-product"] = product
-    write_secrets(KEYRING_SECRETS_PATH, secrets)
+    try:
+        write_secrets(KEYRING_SECRETS_PATH, secrets)
+    except OSError as e:
+        raise ValueError(_store_not_written(e)) from e
 
 
 def _remove_shard_from_keyring(product: str | None = None):
@@ -266,7 +279,10 @@ def _remove_shard_from_keyring(product: str | None = None):
             changed = True
 
     if changed:
-        write_secrets(KEYRING_SECRETS_PATH, secrets)
+        try:
+            write_secrets(KEYRING_SECRETS_PATH, secrets)
+        except OSError as e:
+            raise ValueError(_store_not_written(e)) from e
     return changed
 
 

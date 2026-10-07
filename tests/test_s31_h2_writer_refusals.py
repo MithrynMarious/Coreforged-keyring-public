@@ -293,6 +293,54 @@ class TestClaimRefusesAnUnreadableIdentityFile:
         assert "prod-b" in json.loads(Path(imod.IDENTITY_FILE).read_text(encoding="utf-8"))["products"]
 
 
+class TestAStoreTheSystemWillNotReplaceIsARefusalNotATraceback:
+    """On Windows a program holding the store open makes the swap raise PermissionError."""
+
+    def _store_is_locked(self, monkeypatch):
+        import contextlib
+        real_replace = os.replace
+
+        def replace(src, dst):
+            if Path(dst).name == ".secrets.json":
+                raise PermissionError("another program has the store open (simulated)")
+            return real_replace(src, dst)
+
+        @contextlib.contextmanager
+        def locked():
+            with monkeypatch.context() as m:
+                m.setattr(os, "replace", replace)
+                yield
+        return locked()
+
+    def test_claim_says_so_and_changes_nothing(self, imod, crypto, monkeypatch):
+        store = _store_path(crypto)
+        crypto.write_secrets(str(store), {"some-secret": "VALUE"})
+        before = store.read_bytes()
+
+        with self._store_is_locked(monkeypatch):
+            with pytest.raises(ValueError) as refused:
+                imod.claim("c" * 64)
+
+        message = str(refused.value)
+        assert "could not be written" in message and "Nothing was changed" in message
+        assert "PermissionError" in message
+        assert store.read_bytes() == before
+        assert not Path(imod.IDENTITY_FILE).exists(), "identity.json must not say 'claimed' when the ring didn't take it"
+        assert [f.name for f in store.parent.iterdir() if f.name.endswith(".tmp")] == []
+
+    def test_unclaim_says_so_too(self, imod, crypto, monkeypatch):
+        imod.claim("c" * 64)
+        store = _store_path(crypto)
+        before = store.read_bytes()
+
+        with self._store_is_locked(monkeypatch):
+            with pytest.raises(ValueError) as refused:
+                imod.unclaim("prod-b")
+
+        assert "could not be written" in str(refused.value)
+        assert store.read_bytes() == before
+
+
 class TestReadingNeverWipesAnIdentityFile:
     def test_a_legacy_file_with_a_shard_and_no_product_survives_a_read(self, imod):
         p = _write_identity(imod, json.dumps({"shard": "d" * 64}))
