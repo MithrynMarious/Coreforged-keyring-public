@@ -753,7 +753,7 @@ def cmd_scan(args):
 def cmd_consolidate(args):
     """Scan, consolidate, and write secrets to the KeyRing store.
 
-    A real run that refuses, or stops without writing, exits 1, for every refusal: cli.py drops this function's
+    A real run that refuses, or stops without writing, exits 1, for every refusal: cfmcp_cli.py drops this function's
     return value, so the exit status is set here and a script can tell (EPIC-UPGRADEPATH-265 bullet 3c, item 7).
     """
     refusal = _intake_refusal()
@@ -763,7 +763,7 @@ def cmd_consolidate(args):
         return
     if refusal:
         print(f"\n  REFUSED -- {refusal} Nothing was scanned or written.", file=sys.stderr)
-        sys.exit(1)  # cli.py drops this function's return value, so the exit status is set here
+        sys.exit(1)  # cfmcp_cli.py drops this function's return value, so the exit status is set here
 
     dirs = args.dir or default_scan_dirs()
     creds = []

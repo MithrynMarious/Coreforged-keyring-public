@@ -23,7 +23,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 PYPROJECT = REPO / "pyproject.toml"
 LOADOUTS = REPO / "src" / "coreforged_mcp" / "loadouts.json"
-MENU = REPO / "src" / "coreforged_mcp" / "menu.py"
+MENU = REPO / "src" / "coreforged_mcp" / "cfmcp_menu.py"
 
 DAM_WHEEL_FILES = {
     "coreforged_mcp/plugins/digital-analytics/__init__.py",

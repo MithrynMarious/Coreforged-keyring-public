@@ -40,8 +40,8 @@ def scratch(monkeypatch, tmp_path):
     home.mkdir()
     real_expanduser = os.path.expanduser
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(home) if p == "~" else real_expanduser(p))
-    _load_as(monkeypatch, "coreforged_mcp.welcome", SRC / "welcome.py")
-    cli = _load_as(monkeypatch, "_b1_cli", SRC / "cli.py")
+    _load_as(monkeypatch, "coreforged_mcp.cfmcp_welcome", SRC / "cfmcp_welcome.py")
+    cli = _load_as(monkeypatch, "_b1_cli", SRC / "cfmcp_cli.py")
     monkeypatch.chdir(tmp_path)
     return cli, home
 
@@ -125,9 +125,11 @@ def test_unreadable_loadouts_are_skipped(scratch, monkeypatch, tmp_path):
 
 
 def test_init_never_imports_the_gateway(scratch, monkeypatch, tmp_path):
-    """gateway.py docks every plugin when imported; init must read loadouts.json itself."""
+    """cfmcp_gateway.py docks every plugin when imported; init must read loadouts.json itself."""
     cli, _home = scratch
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.gateway", None)  # any import of it raises
+    # Any import of it raises, by the name it has and by the one it had: the old name answers for the same module.
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_gateway", None)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.gateway", None)
     _bundled(monkeypatch, cli, tmp_path, {"paid-media": {**PAID_MEDIA, "caller": "pmm"}})
     _run(monkeypatch, cli, "init", "--loadout", "paid-media")
     assert _entry(tmp_path)["env"]["COREFORGED_CALLER"] == "pmm"

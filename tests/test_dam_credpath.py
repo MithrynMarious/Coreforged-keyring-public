@@ -112,7 +112,7 @@ def consolidate_mod(monkeypatch, crypto_mod):
     guarantee. Pinning the seam function directly is simpler and more certain
     than fighting sys.modules import-order for a three-level dotted package.
     """
-    mod = _load("_credpath_consolidate", SRC / "consolidate.py")
+    mod = _load("_credpath_consolidate", SRC / "cfmcp_consolidate.py")
     monkeypatch.setattr(mod, "_crypto_module", lambda: crypto_mod)
     monkeypatch.setattr(mod, "_update_notes", lambda slots: 0)  # unrelated feature; avoid side effects
     return mod

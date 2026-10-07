@@ -160,7 +160,7 @@ def test_prompt_refuses_piped_and_null_stdin_in_a_child_process(home, stdin_kind
 def test_the_gateway_entrypoint_refuses_without_a_terminal_too(home, stdin_kind):
     """`coreforged-mcp keyring add ... --prompt` from this worktree's src, in a child process."""
     code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['coreforged-mcp'] + sys.argv[2:]; "
-            "from coreforged_mcp.cli import main; main()")
+            "from coreforged_mcp.cfmcp_cli import main; main()")
     kwargs = ({"input": TYPED + "\n"} if stdin_kind == "piped" else {"stdin": subprocess.DEVNULL})
     proc = subprocess.run([sys.executable, "-c", code, str(SRC), "--quiet", "keyring", "add",
                            "cf-gads-customer-id", "--prompt", "--grant", "pmm"],
@@ -365,12 +365,12 @@ def test_the_developer_token_is_retired_and_refused_with_the_reason(home, keyboa
 
 
 def test_coreforged_mcp_keyring_add_refuses_the_developer_token(home, keyboard, monkeypatch, capsys):
-    spec = importlib.util.spec_from_file_location("_s70_cli_retired", SRC / "coreforged_mcp" / "cli.py")
+    spec = importlib.util.spec_from_file_location("_s70_cli_retired", SRC / "coreforged_mcp" / "cfmcp_cli.py")
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
-    welcome = types.ModuleType("coreforged_mcp.welcome")
+    welcome = types.ModuleType("coreforged_mcp.cfmcp_welcome")
     welcome.show_welcome = lambda quiet=False: False
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.welcome", welcome)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_welcome", welcome)
     monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", "add",
                                       "cf-gads-developer-token", "--prompt", "--grant", "pmm"])
     with pytest.raises(SystemExit) as exc:
@@ -494,12 +494,12 @@ def test_from_file_intake_of_any_name_now_writes_a_ledger_line(home, tmp_path):
 # --- through the gateway entrypoint ---------------------------------------------------------
 
 def test_coreforged_mcp_keyring_add_prompt_delegates_to_intake(home, keyboard, monkeypatch, capsys):
-    spec = importlib.util.spec_from_file_location("_s70_cli", SRC / "coreforged_mcp" / "cli.py")
+    spec = importlib.util.spec_from_file_location("_s70_cli", SRC / "coreforged_mcp" / "cfmcp_cli.py")
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
-    welcome = types.ModuleType("coreforged_mcp.welcome")
+    welcome = types.ModuleType("coreforged_mcp.cfmcp_welcome")
     welcome.show_welcome = lambda quiet=False: False
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.welcome", welcome)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_welcome", welcome)
     keyboard.type("987-654-3210")
     monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", "add",
                                       "cf-gads-customer-id", "--prompt", "--grant", "pmm"])

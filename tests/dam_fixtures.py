@@ -58,11 +58,11 @@ def load_server(name="_dam_server_test"):
 
 
 def load_identity(name="_dam_identity_test"):
-    return load_module(name, GATEWAY_DIR / "identity.py")
+    return load_module(name, GATEWAY_DIR / "cfmcp_identity.py")
 
 
 def load_guidebook_decode(name="_dam_guidebook_decode_test"):
-    return load_module(name, GATEWAY_DIR / "guidebook_decode.py")
+    return load_module(name, GATEWAY_DIR / "cfmcp_guidebook_decode.py")
 
 
 def make_fake_keyring_crypto():

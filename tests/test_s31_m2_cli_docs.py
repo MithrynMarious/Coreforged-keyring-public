@@ -17,7 +17,7 @@ FOUNDRYLINE_INSTALL_MD = (
 
 
 def _load_cli():
-    spec = importlib.util.spec_from_file_location("_s31_m2_cli", SRC / "cli.py")
+    spec = importlib.util.spec_from_file_location("_s31_m2_cli", SRC / "cfmcp_cli.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

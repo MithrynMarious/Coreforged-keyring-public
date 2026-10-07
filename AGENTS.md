@@ -32,8 +32,8 @@ Directories starting with _ are excluded from discovery (_template is safe)
 
 | File | What |
 |------|------|
-| `src/coreforged_mcp/gateway.py` | Gateway engine — plugin discovery, loading, docking |
-| `src/coreforged_mcp/cli.py` | CLI — run, status, init, install-plugin |
+| `src/coreforged_mcp/cfmcp_gateway.py` | Gateway engine — plugin discovery, loading, docking |
+| `src/coreforged_mcp/cfmcp_cli.py` | CLI — run, status, init, install-plugin |
 | `src/coreforged_mcp/loadouts.json` | Starter loadout profiles |
 | `src/coreforged_mcp/plugins/keyring/` | KeyRing plugin (bundled default) |
 | `src/coreforged_mcp/plugins/_template/` | Plugin template for developers |
@@ -51,13 +51,13 @@ KeyRing ships with four layers. See `INTENT.md` for the product model.
 | CLI commands (scan, consolidate, claim, status) | Ships |
 | Fernet encryption at rest (crypto.py) | Ships |
 | Domain allowlist (allowlist.py) | Ships |
-| Identity verification (identity.py, agent_identity.py) | Ships |
+| Identity verification (cfmcp_identity.py, agent_identity.py) | Ships |
 | Test suite (20+ cases) | Ships |
 
 ### Tools (progressive discovery)
 | Tool | What It Does |
 |------|-------------|
-| **Sweeper** (`consolidate.py`) | Scans disk for scattered API keys — 50+ classifiers |
+| **Sweeper** (`cfmcp_consolidate.py`) | Scans disk for scattered API keys — 50+ classifiers |
 | **Health check** (`coreforged-mcp health`) | Expired, stale, expiring-soon, coverage gaps |
 | **Key rotation** (`coreforged-mcp rotate-key`) | Rotate master encryption key with backup |
 | **Migration** (`migrate_to_encrypted`) | Upgrade plaintext store to encrypted |

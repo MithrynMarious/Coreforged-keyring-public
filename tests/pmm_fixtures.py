@@ -20,7 +20,7 @@ PLUGINS = SRC / "plugins"
 PMM_DIR = PLUGINS / "paid-media"
 DAM_DIR = PLUGINS / "digital-analytics"
 KEYRING_DIR = PLUGINS / "keyring"
-GATEWAY_PY = SRC / "gateway.py"
+GATEWAY_PY = SRC / "cfmcp_gateway.py"
 
 KEYRING_MODULE = "_coreforged_plugin_keyring"
 

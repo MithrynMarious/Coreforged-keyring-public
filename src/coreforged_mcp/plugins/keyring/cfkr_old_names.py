@@ -26,6 +26,10 @@ and Paid Media 0.1.0 zips reach a KeyRing module three ways, and each is kept:
    server, so this route needs no alias.
 
 Files on a buyer's machine keep their names, in ~/.coreforged/keyring/ (cfkr_keyring_paths).
+
+The loader below is per package and holds nothing of the KeyRing's but its own table (RENAMED) and words. The gateway's
+top-level modules took the cfmcp_ prefix the same way (EPIC-UPGRADEPATH-265 S-15), and coreforged_mcp/__init__.py installs
+the same finder for them with its own table, so one mechanism answers for both packages.
 """
 from __future__ import annotations
 
@@ -98,17 +102,19 @@ class _Alias(importlib.abc.Loader):
 
 
 class _Finder(importlib.abc.MetaPathFinder):
-    """Answers for the old dotted names under one package, and for nothing else."""
+    """Answers for the old dotted names under one package, and for nothing else. ``renamed`` is that package's
+    table: each old name below it, and the name that replaced it."""
 
-    def __init__(self, package: str, folder: str):
+    def __init__(self, package: str, folder: str, renamed: dict):
         self.old_names_of = package
         self._head = package + "."
         self._folder = folder
+        self._renamed = renamed
 
     def find_spec(self, fullname, path=None, target=None):
         if not fullname.startswith(self._head):
             return None
-        new = RENAMED.get(fullname[len(self._head):])
+        new = self._renamed.get(fullname[len(self._head):])
         if new is None:
             return None
         file = os.path.join(self._folder, *new.split(".")) + ".py"
@@ -126,35 +132,37 @@ STALE_NOTICE = ("Files from an earlier KeyRing sit beside the current ones and a
 STALE_FIX = "Delete those files, or reinstall the gateway with pipx install --force coreforged-mcp."
 
 
-def stale_files(folder: str | None = None) -> list[str]:
-    """The files from an earlier KeyRing that sit in ``folder`` (the KeyRing's own by default) beside the current
-    ones: one for each name in RENAMED whose old file exists, as a path below the folder with / in it, sorted. It
-    only looks. Nothing here changes, deletes or renames a file."""
+def stale_files(folder: str | None = None, renamed: dict | None = None) -> list[str]:
+    """The files from an earlier release that sit in ``folder`` (the KeyRing's own by default) beside the current
+    ones: one for each name in ``renamed`` (RENAMED, the KeyRing's table, by default) whose old file exists, as a path
+    below the folder with / in it, sorted. It only looks. Nothing here changes, deletes or renames a file."""
     folder = folder or os.path.dirname(os.path.abspath(__file__))
     found = []
-    for old in RENAMED:
+    for old in RENAMED if renamed is None else renamed:
         relative = "/".join(old.split(".")) + ".py"
         if os.path.isfile(os.path.join(folder, *relative.split("/"))):
             found.append(relative)
     return sorted(found)
 
 
-def _warn_if_stale(folder: str) -> None:
-    files = stale_files(folder)
+def _warn_if_stale(folder: str, renamed: dict | None = None) -> None:
+    files = stale_files(folder, renamed)
     if files:
         log.warning("%s: %s (in %s). %s Nothing was changed.", STALE_NOTICE, ", ".join(files), folder, STALE_FIX)
 
 
-def install(package: str, folder: str | None = None) -> None:
-    """Make the old dotted names under ``package`` resolve to the renamed modules. The finder goes
+def install(package: str, folder: str | None = None, renamed: dict | None = None) -> None:
+    """Make the old dotted names under ``package`` resolve to the renamed modules. ``renamed`` is the package's table
+    (RENAMED, the KeyRing's, by default) and ``folder`` is where its files are (this file's by default). The finder goes
     last on sys.meta_path, so it is asked only about a name nothing else found. Safe to call again.
-    The first call in a process also logs one warning if files from an earlier KeyRing sit in the folder
-    (stale_files): this runs whenever the KeyRing's package is imported, which every route into it does."""
+    The first call in a process also logs one warning if files from an earlier release sit in the folder
+    (stale_files): this runs whenever the package is imported, which every route into it does."""
     if any(getattr(f, "old_names_of", None) == package for f in sys.meta_path):
         return
     folder = folder or os.path.dirname(os.path.abspath(__file__))
-    sys.meta_path.append(_Finder(package, folder))
-    _warn_if_stale(folder)
+    renamed = RENAMED if renamed is None else renamed
+    sys.meta_path.append(_Finder(package, folder, renamed))
+    _warn_if_stale(folder, renamed)
 
 
 def register_bare_names(modules=None) -> tuple[str, ...]:

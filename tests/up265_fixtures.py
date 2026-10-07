@@ -21,6 +21,23 @@ from pmm_fixtures import DAM_DIR, GATEWAY_PY, PMM_DIR
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
+# The gateway's top-level modules at ea37cc9, the layout S-15 renamed from, and the name each has now (DEC-004). A fixed
+# record, kept apart from the alias table in coreforged_mcp/__init__.py so the tests that hold the table to it are
+# checking evidence (tests/fixtures/wheel_files_ea37cc9.txt lists the same modules), not the table against itself.
+GATEWAY_RENAMED = {
+    "cli": "cfmcp_cli",
+    "consolidate": "cfmcp_consolidate",
+    "gateway": "cfmcp_gateway",
+    "guidebook_decode": "cfmcp_guidebook_decode",
+    "health": "cfmcp_health",
+    "identity": "cfmcp_identity",
+    "licensing": "cfmcp_licensing",
+    "menu": "cfmcp_menu",
+    "rotate": "cfmcp_rotate",
+    "setup_wizard": "cfmcp_setup_wizard",
+    "welcome": "cfmcp_welcome",
+}
+
 SHIPPED = {  # zip stem: SHA-256 of its plugin.json's canonical JSON
     "digital-analytics-v0.1.0": "f1a3631b09182b5b66c54f0af433a84d78dffe3423cd739eeb6f178a189f85d4",
     "digital-analytics-v0.1.1": "82aee0b6d2b968199b5c41437bc0a663f7d7e73c2fb9dc251a65e5198cff9f5a",

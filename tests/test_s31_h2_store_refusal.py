@@ -77,7 +77,7 @@ def imod(home, real_crypto):
     """identity.py computes COREFORGED_DIR/IDENTITY_FILE/KEYRING_SECRETS_PATH
     from os.path.expanduser("~") at import time -- load it AFTER HOME points
     at the scratch dir so those constants land under it."""
-    return _load("_s31_h2_identity", SRC / "identity.py")
+    return _load("_s31_h2_identity", SRC / "cfmcp_identity.py")
 
 
 def _ok_verify_shard(product="digital-analytics-manager"):

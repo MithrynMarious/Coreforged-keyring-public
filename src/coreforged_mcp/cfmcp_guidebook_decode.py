@@ -5,8 +5,8 @@ This tool ships alongside .guidebook files. Any AI agent (Claude, Codex, Gemini)
 call it with the customer's shard to read the encrypted AI-Assisted sections.
 
 Usage:
-    python guidebook_decode.py <file.guidebook> <shard> <product_slug>
-    python guidebook_decode.py <file.guidebook> --auto  # reads shard from ~/.coreforged/identity.json
+    python cfmcp_guidebook_decode.py <file.guidebook> <shard> <product_slug>
+    python cfmcp_guidebook_decode.py <file.guidebook> --auto  # reads shard from ~/.coreforged/identity.json
 
 Output goes to stdout (cleartext is never written to disk). The agent reads it, walks the
 customer through setup, and the cleartext disappears when the conversation ends.
@@ -67,7 +67,7 @@ class ScanRefused(Exception):
     defaults to the current directory, and if that happens to be the buyer's
     home directory (or a drive/filesystem root), an unrestricted recursive walk
     can run for tens of thousands of entries and reach into installed packages
-    (EPIC-BIAB-261 S-31 H1). Callers (cli.py) catch this and tell the user to
+    (EPIC-BIAB-261 S-31 H1). Callers (cfmcp_cli.py) catch this and tell the user to
     pass --path at the folder they actually mean.
     """
 
@@ -188,7 +188,7 @@ def _parse_identity_data(data: dict) -> tuple[str, str] | None:
     """Extract (shard, product) from identity.json's content.
 
     Understands both the legacy flat format ({"shard": ..., "product": ...})
-    and the migrated multi-product layout identity.py writes today
+    and the migrated multi-product layout cfmcp_identity.py writes today
     ({"products": {slug: {"shard": ...}, ...}}) — picking the first registered
     product, matching identity.load_identity()'s own backward-compat choice.
     Without this, a buyer whose keyring write didn't happen (crypto import

@@ -25,10 +25,10 @@ Usage:
   coreforged-mcp run
 
   # Specific plugins
-  COREFORGED_PLUGINS=keyring python -m coreforged_mcp.gateway
+  COREFORGED_PLUGINS=keyring python -m coreforged_mcp.cfmcp_gateway
 
   # Named loadout
-  COREFORGED_LOADOUT=analytics python -m coreforged_mcp.gateway
+  COREFORGED_LOADOUT=analytics python -m coreforged_mcp.cfmcp_gateway
 
   # In .mcp.json
   {
@@ -265,22 +265,31 @@ def _keep_old_keyring_names(name: str, manifest: dict) -> tuple[str, ...]:
         return ()
 
 
-def _stale_keyring_files() -> dict | None:
-    """The coreforged_status entry for files from an earlier KeyRing that sit beside the current ones and are used in
-    place of them, or None when there are none (cfkr_old_names.stale_files, EPIC-UPGRADEPATH-265 bullet 3c). Importing
-    the KeyRing's package is what logs the one warning at startup, so this asks the same module. It only reports: a
-    KeyRing that can't answer says nothing, and nothing here deletes or renames a file."""
+def _stale_files() -> dict | None:
+    """The coreforged_status entry for files from an earlier release that sit beside the current ones and are used in
+    place of them, in the gateway's own folder and in the KeyRing's, or None when there are none (cfkr_old_names.stale_files,
+    EPIC-UPGRADEPATH-265 bullet 3c and S-15). One entry covers both folders: ``files`` are paths below ``folder``, the
+    gateway's own, so the KeyRing's carry plugins/keyring/. Importing the two packages is what logs each folder's one
+    warning at startup, so this asks the same module. It only reports: a folder that can't answer says nothing, and never
+    hides what the other holds, and nothing here deletes or renames a file."""
     try:
+        import coreforged_mcp
         from coreforged_mcp.plugins.keyring import cfkr_old_names
-        files = cfkr_old_names.stale_files()
-        folder = os.path.dirname(os.path.abspath(cfkr_old_names.__file__))
         notice, fix = cfkr_old_names.STALE_NOTICE, cfkr_old_names.STALE_FIX
     except Exception as e:
-        log.debug("could not look for files from an earlier KeyRing: %s", e)
+        log.debug("could not look for files from an earlier release: %s", e)
         return None
-    if not files:
+    package = os.path.dirname(os.path.abspath(__file__))
+    found: list[str] = []
+    for below, look in (("", lambda: cfkr_old_names.stale_files(package, coreforged_mcp.RENAMED)),
+                        ("plugins/keyring/", lambda: cfkr_old_names.stale_files())):
+        try:
+            found += [below + name for name in look()]
+        except Exception as e:
+            log.debug("could not look for files from an earlier release in %s: %s", below or "the gateway's folder", e)
+    if not found:
         return None
-    return {"files": files, "folder": folder, "notice": f"{notice}: {', '.join(files)}.", "fix": fix}
+    return {"files": found, "folder": package, "notice": f"{notice}: {', '.join(found)}.", "fix": fix}
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -535,7 +544,7 @@ def _wrap_with_menu(fn, tool_name: str):
         if hasattr(result, "__await__"):
             result = await result
         try:
-            from coreforged_mcp.menu import record_tool_use, get_menu
+            from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
             record_tool_use(tool_name)
             menu = get_menu(tool_name)
             if menu and isinstance(result, str):
@@ -554,7 +563,7 @@ def _load_identity():
     """Load identity shard on startup if claimed."""
     global _identity
     try:
-        from coreforged_mcp.identity import load_identity
+        from coreforged_mcp.cfmcp_identity import load_identity
         _identity = load_identity()
         if _identity:
             log.info("Identity: %s — %s",
@@ -568,8 +577,9 @@ def _load_identity():
 def load_gateway():
     """Discover plugins, load loadouts, dock everything."""
     _load_identity()
-    # Importing the KeyRing's package logs one warning when files from an earlier KeyRing sit in it.
-    _stale_keyring_files()
+    # Importing the gateway's package and the KeyRing's logs one warning for each when files from an earlier release
+    # sit in its folder. Asking here too keeps that from depending on how this module was loaded.
+    _stale_files()
     _load_loadouts()
     registry = _discover_plugins()
     requested = _resolve_plugins(registry)
@@ -590,7 +600,7 @@ def load_gateway():
         manifest = registry[name]
         if manifest.get("license_required", False):
             try:
-                from coreforged_mcp.licensing import check_plugin_license
+                from coreforged_mcp.cfmcp_licensing import check_plugin_license
                 result = check_plugin_license(name, manifest)
                 if not result["allowed"]:
                     _plugin_status[name] = {
@@ -682,9 +692,9 @@ def coreforged_status() -> dict:
         }
     else:
         result["identity"] = {"registered": False}
-    stale = _stale_keyring_files()
+    stale = _stale_files()
     if stale:
-        result["stale_keyring_files"] = stale
+        result["stale_files"] = stale
     if not _plugin_status:
         result["discovery"] = {
             "message": "No plugins loaded. Try KeyRing — free secret management for AI agents.",

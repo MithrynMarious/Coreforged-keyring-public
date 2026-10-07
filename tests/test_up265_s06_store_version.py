@@ -570,7 +570,7 @@ def imod(home, monkeypatch):
     dotted = _load(PLUGIN / "cfkr_crypto.py", "coreforged_mcp.plugins.keyring.cfkr_crypto")
     monkeypatch.setattr(dotted, "_restrict_file_permissions", lambda path: None)
     monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.keyring.cfkr_crypto", dotted)
-    return _load(SRC / "identity.py", "_up265_s06_identity")
+    return _load(SRC / "cfmcp_identity.py", "_up265_s06_identity")
 
 
 def _verify(product):
@@ -618,7 +618,7 @@ def test_unclaim_names_the_keys_it_removes_so_the_guard_lets_it_through(imod, st
 
 @pytest.fixture
 def consolidate(home, store, monkeypatch):
-    module = _load(SRC / "consolidate.py", "_up265_s06_consolidate")
+    module = _load(SRC / "cfmcp_consolidate.py", "_up265_s06_consolidate")
     monkeypatch.setattr(module, "_crypto_module", lambda: crypto)
     monkeypatch.setattr(module, "_update_notes", lambda slots: 0)
     ring = _ring(home)

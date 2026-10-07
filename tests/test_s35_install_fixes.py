@@ -58,10 +58,10 @@ def _scratch_cli(monkeypatch, tmp_path):
     # Order matters: these compute MARKER_DIR/IDENTITY_FILE/etc. as
     # module-level constants at exec time, so they must load AFTER the
     # expanduser patch above to pick up the scratch home.
-    _load_as(monkeypatch, "coreforged_mcp.welcome", SRC / "welcome.py")
-    _load_as(monkeypatch, "coreforged_mcp.guidebook_decode", SRC / "guidebook_decode.py")
-    _load_as(monkeypatch, "coreforged_mcp.identity", SRC / "identity.py")
-    cli = _load_as(monkeypatch, "_s35_cli", SRC / "cli.py")
+    _load_as(monkeypatch, "coreforged_mcp.cfmcp_welcome", SRC / "cfmcp_welcome.py")
+    _load_as(monkeypatch, "coreforged_mcp.cfmcp_guidebook_decode", SRC / "cfmcp_guidebook_decode.py")
+    _load_as(monkeypatch, "coreforged_mcp.cfmcp_identity", SRC / "cfmcp_identity.py")
+    cli = _load_as(monkeypatch, "_s35_cli", SRC / "cfmcp_cli.py")
     return cli, home
 
 
@@ -192,7 +192,7 @@ def test_decode_defaulted_product_reports_wrong_product_not_wrong_shard(monkeypa
     cli, home = _scratch_cli(monkeypatch, tmp_path)
     _write_multi_product_identity(home)
 
-    gmod = sys.modules["coreforged_mcp.guidebook_decode"]
+    gmod = sys.modules["coreforged_mcp.cfmcp_guidebook_decode"]
     encoded = gmod.encode_guide(
         "<!-- ENCRYPTED: shard-required -->\nsome DA setup text\n<!-- /ENCRYPTED -->\n",
         DA_SHARD, "digital-analytics-manager",
@@ -222,7 +222,7 @@ def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp
     cli, home = _scratch_cli(monkeypatch, tmp_path)
     _write_multi_product_identity(home)
 
-    gmod = sys.modules["coreforged_mcp.guidebook_decode"]
+    gmod = sys.modules["coreforged_mcp.cfmcp_guidebook_decode"]
     encoded = gmod.encode_guide(
         "<!-- ENCRYPTED: shard-required -->\nsome DA setup text\n<!-- /ENCRYPTED -->\n",
         DA_SHARD, "digital-analytics-manager",

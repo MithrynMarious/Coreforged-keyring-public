@@ -136,7 +136,7 @@ def _wire_mcp_config(path: str) -> bool:
 
 def _intake_refusal():
     """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
-    as consolidate.py loads it: why no key may be added now, or None (UPGRADEPATH-265 DEC-005)."""
+    as cfmcp_consolidate.py loads it: why no key may be added now, or None (UPGRADEPATH-265 DEC-005)."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
                         "cfkr_intake_gate.py")
@@ -287,7 +287,7 @@ def run_setup(auto: bool = False):
 
     # Step 4: Identity check
     if existing["identity_exists"]:
-        from coreforged_mcp.identity import load_identity, format_identity_line
+        from coreforged_mcp.cfmcp_identity import load_identity, format_identity_line
         try:
             identity = load_identity()
         except Exception as e:

@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-# The bundled loadouts, read directly by init: importing gateway.py docks every plugin.
+# The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin.
 _BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
 # A loadout's caller becomes COREFORGED_CALLER, so it must be a name a grant can go to
 # (the keyring's intake refuses the same ones).
@@ -16,14 +16,14 @@ _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 
 def cmd_run(args):
     """Start the gateway server."""
-    from coreforged_mcp.gateway import gateway
+    from coreforged_mcp.cfmcp_gateway import gateway
     gateway.run()
 
 
 def cmd_status(args):
     """Show gateway status without starting the server."""
-    from coreforged_mcp.gateway import _discover_plugins, _plugin_status, _loadouts, _load_loadouts
-    from coreforged_mcp.identity import format_all_identities_line
+    from coreforged_mcp.cfmcp_gateway import _discover_plugins, _plugin_status, _loadouts, _load_loadouts
+    from coreforged_mcp.cfmcp_identity import format_all_identities_line
     _load_loadouts()
     registry = _discover_plugins()
     print(f"CoreforgedMCP v{_get_version()}")
@@ -85,7 +85,7 @@ def _loadout_caller(loadout: str) -> str | None:
 
     Reads loadouts.json the way the gateway merges it (the bundled file, then
     ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
-    without importing gateway.py, which docks every plugin on import. A caller that is not
+    without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
     a name a grant can go to is reported and skipped, never written.
     """
     profiles = {}
@@ -145,7 +145,7 @@ def cmd_install_plugin(args):
                 print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.licensing import validate_key, activate_key, _machine_label
+            from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
             print(f"Validating license key for '{plugin_name}'...")
             result = validate_key(args.key, manifest_data.get("organization_id"))
             if not result["valid"]:
@@ -238,7 +238,7 @@ def _skill_name_from_frontmatter(text: str) -> str | None:
 
 def cmd_claim(args):
     """Claim an identity shard from the activation page."""
-    from coreforged_mcp.identity import claim, load_all_identities, _friendly_product
+    from coreforged_mcp.cfmcp_identity import claim, load_all_identities, _friendly_product
 
     try:
         identity = claim(args.shard)
@@ -256,7 +256,7 @@ def cmd_claim(args):
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
-    from coreforged_mcp.guidebook_decode import deploy_guides, auto_decode_guides, decode_path, ScanRefused
+    from coreforged_mcp.cfmcp_guidebook_decode import deploy_guides, auto_decode_guides, decode_path, ScanRefused
     deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
     if deployed:
         print(f"\nFound {deployed} guidebook(s) ready for decoding.")
@@ -313,7 +313,7 @@ def cmd_claim(args):
 
 def cmd_unclaim(args):
     """Remove identity. With --product, removes only that product."""
-    from coreforged_mcp.identity import unclaim, _friendly_product
+    from coreforged_mcp.cfmcp_identity import unclaim, _friendly_product
     product = getattr(args, "product", None)
     try:
         removed = unclaim(product)
@@ -422,7 +422,7 @@ def _cmd_keyring_add(args):
     reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches cfkr_intake.py
     the same way cmd_allow_domain/cmd_remove_domain/cmd_list_domains already
     reach plugins/keyring (sys.path insert + bare import), not a dotted
-    import -- that is the proven-working route into this plugin from cli.py.
+    import -- that is the proven-working route into this plugin from cfmcp_cli.py.
     """
     _run_intake("cmd_add", argparse.Namespace(
         name=args.name,
@@ -441,7 +441,7 @@ def cmd_setup(args):
     if plugin_name:
         _run_plugin_setup(plugin_name, auto=args.auto)
         return
-    from coreforged_mcp.setup_wizard import run_setup
+    from coreforged_mcp.cfmcp_setup_wizard import run_setup
     run_setup(auto=args.auto)
 
 
@@ -517,19 +517,19 @@ def _load_user_plugin_setup(plugin_name: str):
 
 
 def _cmd_scan(args):
-    from coreforged_mcp.consolidate import cmd_scan
+    from coreforged_mcp.cfmcp_consolidate import cmd_scan
     cmd_scan(args)
 
 
 def _cmd_consolidate(args):
-    from coreforged_mcp.consolidate import cmd_consolidate
+    from coreforged_mcp.cfmcp_consolidate import cmd_consolidate
     cmd_consolidate(args)
 
 
 def cmd_health(args):
     """Show secret health dashboard — expired, stale, missing credentials."""
-    from coreforged_mcp.health import run_health_check, format_health_report
-    from coreforged_mcp.menu import record_tool_use, get_menu
+    from coreforged_mcp.cfmcp_health import run_health_check, format_health_report
+    from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
 
     result = run_health_check()
     print(format_health_report(result))
@@ -542,8 +542,8 @@ def cmd_health(args):
 
 def cmd_rotate_key(args):
     """Rotate the master encryption key with automatic backup."""
-    from coreforged_mcp.rotate import rotate_master_key, format_rotation_report
-    from coreforged_mcp.menu import record_tool_use, get_menu
+    from coreforged_mcp.cfmcp_rotate import rotate_master_key, format_rotation_report
+    from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
 
     result = rotate_master_key(dry_run=args.dry_run)
     print(format_rotation_report(result))
@@ -557,7 +557,7 @@ def cmd_rotate_key(args):
 
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
-    from coreforged_mcp.guidebook_decode import (
+    from coreforged_mcp.cfmcp_guidebook_decode import (
         NEWER_STORE_NOTE, decode_guide, decode_path, load_auto_identity_past_a_newer_store, peek_plugin_name,
         ScanRefused)
     import sys as _sys
@@ -616,7 +616,7 @@ def cmd_decode(args):
                     f"  The folder's plugin.json names it '{hint}' -- that's probably not '{product_slug}'.",
                     file=sys.stderr,
                 )
-            from coreforged_mcp.identity import load_all_identities
+            from coreforged_mcp.cfmcp_identity import load_all_identities
             try:
                 others = sorted(s for s in load_all_identities() if s != product_slug)
             except Exception as e:
@@ -645,7 +645,7 @@ def cmd_decode(args):
 
 def cmd_dashboard(args):
     """Generate a personalized KeyRing dashboard from your ring data."""
-    from coreforged_mcp.menu import record_tool_use, get_menu
+    from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
     from datetime import date
 
     output = args.output or os.path.join(
@@ -848,7 +848,7 @@ def main():
 
     args = parser.parse_args()
 
-    from coreforged_mcp.welcome import show_welcome
+    from coreforged_mcp.cfmcp_welcome import show_welcome
     show_welcome(quiet=args.quiet)
 
     commands = {

@@ -578,12 +578,12 @@ def test_the_address_is_printed_only_when_no_browser_opens(monkeypatch, capsys):
 # --- through the gateway entrypoint ---------------------------------------------------------
 
 def test_coreforged_mcp_keyring_oauth_delegates_to_intake(ring_with_client, monkeypatch, capsys):
-    spec = importlib.util.spec_from_file_location("_s71_cli", SRC / "coreforged_mcp" / "cli.py")
+    spec = importlib.util.spec_from_file_location("_s71_cli", SRC / "coreforged_mcp" / "cfmcp_cli.py")
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
-    welcome = types.ModuleType("coreforged_mcp.welcome")
+    welcome = types.ModuleType("coreforged_mcp.cfmcp_welcome")
     welcome.show_welcome = lambda quiet=False: False
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.welcome", welcome)
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_welcome", welcome)
     google = _google(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", "oauth", "google-ads",
                                       "--grant", "pmm", "--testing"])
