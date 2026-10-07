@@ -8,10 +8,13 @@ pip-installed coreforged_mcp in site-packages can be a stale copy.
 PMM's own modules load under the private names the plugin itself uses
 (_pmm_journey, _pmm_keyring, ...); nothing here registers a bare sibling name.
 """
+import contextlib
 import importlib.util
+import json
 import os
 import shutil
 import sys
+import types
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -61,8 +64,45 @@ def load_module(name: str, path: Path):
     return mod
 
 
-def load_pmm_server(name: str = "_pmm_server_test", plugin_dir: Path = PMM_DIR):
-    return load_module(name, Path(plugin_dir) / "server.py")
+# The oldest gateway plugin.json says PMM runs on. Tests that load PMM's server.py present a gateway
+# at exactly this version unless they say otherwise, whichever copy of coreforged_mcp the process has.
+GATEWAY_OK = json.loads((PMM_DIR / "plugin.json").read_text(encoding="utf-8"))["min_gateway"]
+
+
+@contextlib.contextmanager
+def gateway_at(version):
+    """`coreforged_mcp.__version__` reads `version` inside the block (none at all when `version` is
+    None), the way `coreforged-mcp --version` reads it. PMM's server.py checks the running gateway
+    that way and stops on one older than plugin.json's min_gateway, and the copy in site-packages
+    here can be 1.1.0, so a test says which gateway it runs on. A stand-in package is registered
+    when none can be imported, and everything is put back on the way out."""
+    try:
+        import coreforged_mcp
+        stand_in = False
+    except ImportError:
+        coreforged_mcp = types.ModuleType("coreforged_mcp")
+        sys.modules["coreforged_mcp"] = coreforged_mcp
+        stand_in = True
+    had = "__version__" in vars(coreforged_mcp)
+    old = vars(coreforged_mcp).get("__version__")
+    if version is None:
+        vars(coreforged_mcp).pop("__version__", None)
+    else:
+        coreforged_mcp.__version__ = version
+    try:
+        yield coreforged_mcp
+    finally:
+        if stand_in:
+            sys.modules.pop("coreforged_mcp", None)
+        elif had:
+            coreforged_mcp.__version__ = old
+        else:
+            vars(coreforged_mcp).pop("__version__", None)
+
+
+def load_pmm_server(name: str = "_pmm_server_test", plugin_dir: Path = PMM_DIR, gateway_version=GATEWAY_OK):
+    with gateway_at(gateway_version):
+        return load_module(name, Path(plugin_dir) / "server.py")
 
 
 def load_pmm_journey(name: str = "_pmm_journey_test"):
