@@ -19,6 +19,9 @@ Gateway discovers plugins from:
 
 Plugin = directory with plugin.json + server.py (FastMCP instance)
 Directories starting with _ are excluded from discovery (_template is safe)
+When both folders hold a copy of one plugin, the higher plugin.json version is used, by docking and by
+`coreforged-mcp setup --plugin` alike (cfmcp_plugin_copy.choose_copy, DEC-010). Equal versions use the installed
+copy, a version that can't be read counts as older, and the KeyRing is always the bundled one.
 ```
 
 ## Plugin Types
@@ -34,6 +37,7 @@ Directories starting with _ are excluded from discovery (_template is safe)
 |------|------|
 | `src/coreforged_mcp/cfmcp_gateway.py` | Gateway engine — plugin discovery, loading, docking |
 | `src/coreforged_mcp/cfmcp_cli.py` | CLI — run, status, init, install-plugin |
+| `src/coreforged_mcp/cfmcp_plugin_copy.py` | Which copy of a plugin is used when a bundled and an installed one meet; docking and `setup --plugin` both ask it |
 | `src/coreforged_mcp/loadouts.json` | Starter loadout profiles |
 | `src/coreforged_mcp/plugins/keyring/` | KeyRing plugin (bundled default) |
 | `src/coreforged_mcp/plugins/_template/` | Plugin template for developers |
