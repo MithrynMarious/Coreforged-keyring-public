@@ -6,7 +6,7 @@ Rotates the Fernet master key:
 3. Re-encrypt the store with the new key
 4. Back up the old key
 
-DC-1: Secret values are held in memory only during rotation. They never
+Secret values are held in memory only during rotation. They never
 appear in output, logs, or conversation context.
 """
 

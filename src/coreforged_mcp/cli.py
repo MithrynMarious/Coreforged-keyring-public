@@ -268,9 +268,8 @@ def cmd_claim(args):
     # stray file from another product) that fail to decrypt for the most
     # ordinary reason: they were never meant for this shard. Printing that as
     # a loud per-file error block between "Claimed!" and "Decrypted N
-    # file(s)" reads as this claim going wrong, when it didn't (walkie 108
-    # F-48). Collect skips from both scans into one quiet summary line at the
-    # end instead. `coreforged-mcp decode <path>` -- an explicit target the
+    # file(s)" reads as this claim going wrong, when it didn't. Collect skips
+    # from both scans into one quiet summary line at the end instead. `coreforged-mcp decode <path>` -- an explicit target the
     # buyer pointed at on purpose -- keeps its loud per-file error in
     # cmd_decode(); only the implicit scans here go quiet.
     skipped_files = []
@@ -418,7 +417,7 @@ def _cmd_keyring_add(args):
     no system `coreforged_mcp` on PYTHONPATH: `python -m coreforged_mcp...`
     raises ModuleNotFoundError there, while `coreforged-mcp` (this script)
     always runs inside whatever environment it was installed into and can
-    reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches intake.py
+    reach its own package. Reaches intake.py
     the same way cmd_allow_domain/cmd_remove_domain/cmd_list_domains already
     reach plugins/keyring (sys.path insert + bare import), not a dotted
     import -- that is the proven-working route into this plugin from cli.py.
@@ -589,8 +588,8 @@ def cmd_decode(args):
         # whatever product the stored identity defaults to -- which, with more than
         # one product claimed on this machine, is often the WRONG one. The failure
         # looks identical to a genuinely wrong shard (every file reports
-        # wrong_shard), so a defaulted product blames the shard instead of itself
-        # (EPIC-BIAB-261 S-35 F-36). Only fires when the product was defaulted, not
+        # wrong_shard), so a defaulted product blames the shard instead of itself.
+        # Only fires when the product was defaulted, not
         # when the caller explicitly named it -- an explicit --product that's still
         # wrong is a plain wrong_shard/wrong_product call for the caller to re-check.
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
@@ -637,7 +636,7 @@ def cmd_dashboard(args):
     )
     os.makedirs(os.path.dirname(output), exist_ok=True)
 
-    # Read key metadata from the manifest (DC-1 safe — no secret values)
+    # Read key metadata from the manifest (names and descriptions only, never a secret value)
     manifest_candidates = [
         os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", "secret_manifest.json"),
         os.path.join(os.path.dirname(__file__), "plugins", "keyring", "secret_manifest.json"),

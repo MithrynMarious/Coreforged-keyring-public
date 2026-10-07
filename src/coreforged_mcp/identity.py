@@ -191,7 +191,7 @@ def _store_shard_on_keyring(shard: str, product: str):
     Raises ValueError if an existing store can't be read. Callers must treat
     that as a hard refusal -- never fall through and write identity.json as if
     this succeeded. A store that fails to decrypt must never be silently
-    treated as empty and overwritten (EPIC-BIAB-261 S-31 H2); the broad except
+    treated as empty and overwritten; the broad except
     here is deliberate so this refuses the same way regardless of whether the
     real crypto module or a test's stand-in raised (StoreDecryptError,
     json.JSONDecodeError, or anything else).

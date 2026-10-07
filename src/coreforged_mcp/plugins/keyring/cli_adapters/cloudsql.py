@@ -1,6 +1,6 @@
 """Cloud SQL adapter (CROSSWORD-244 S-12, machine-aware S-17, pinned S-65 r4).
 
-Ported from the City keyring's cli_adapters/cloudsql.py. It injects a machine's
+It injects a machine's
 service-account key as FORGEMIND_CLOUDSQL_SA_JSON for its pinned scripts, which build
 IAM credentials from it without the key touching the conversation.
 

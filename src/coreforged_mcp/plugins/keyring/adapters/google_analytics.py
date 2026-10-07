@@ -42,7 +42,7 @@ GSC_CREDENTIALS = "cf-gsc-credentials"
 PAGESPEED_KEY = "cf-pagespeed-api-key"
 
 # The one scope each minting service is fixed to: the narrowest read-only scope DAM has used. A
-# caller never names or widens it. Scopes don't nest (K-21), so each service mints its own token.
+# caller never names or widens it. Scopes don't nest, so each service mints its own token.
 SCOPES = {
     SERVICE_GA4: "https://www.googleapis.com/auth/analytics.readonly",
     SERVICE_GSC: "https://www.googleapis.com/auth/webmasters.readonly",

@@ -92,8 +92,8 @@ class StoreDecryptError(Exception):
 
     Raised instead of ever returning {} for bad input: a caller that treats an
     unreadable store as "empty" will happily merge new data into it and write
-    that back, silently discarding whatever the store actually held (EPIC-BIAB-261
-    S-31 H2). Every caller must refuse on this, not fall through to a write.
+    that back, silently discarding whatever the store actually held. Every
+    caller must refuse on this, not fall through to a write.
     """
 
 
