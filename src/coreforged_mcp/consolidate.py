@@ -588,7 +588,7 @@ def _crypto_module():
 def _intake_refusal():
     """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
     so it is this package's own, never an installed copy's: why consolidate may not add keys now
-    (an out-of-date DAM copy is installed, UPGRADEPATH-265 DEC-005), or None. Like
+    (an out-of-date DAM copy is installed), or None. Like
     _crypto_module(), a failure to load it raises rather than letting the write through."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",

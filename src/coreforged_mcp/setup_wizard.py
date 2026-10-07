@@ -136,7 +136,7 @@ def _wire_mcp_config(path: str) -> bool:
 
 def _intake_refusal():
     """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
-    as consolidate.py loads it: why no key may be added now, or None (UPGRADEPATH-265 DEC-005)."""
+    as consolidate.py loads it: why no key may be added now, or None."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
                         "cfkr_intake_gate.py")

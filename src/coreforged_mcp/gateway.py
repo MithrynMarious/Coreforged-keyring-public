@@ -165,8 +165,7 @@ _KEYRING = "keyring"
 
 # The products that reach Google only through the KeyRing. A copy of one whose plugin.json doesn't
 # require it predates that route (DAM 0.1.4 read the KeyRing's store itself). It docks after the
-# KeyRing all the same, as a copy that requires it does, and its status carries an upgrade notice
-# (EPIC-UPGRADEPATH-265 S-01, DEC-001).
+# KeyRing all the same, as a copy that requires it does, and its status carries an upgrade notice.
 _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
 
 # Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
@@ -176,8 +175,8 @@ _DOWNLOAD = ("Download the current version free at https://coreforged.com/downlo
              "in your purchase email.")
 _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 
-# Why updating DAM 0.1.x matters for the buyer's keys. DRAFT: the Magistrate approves this wording
-# before release (EPIC-UPGRADEPATH-265 S-01), because it tells owners about a weakness in what they hold.
+# Why updating DAM 0.1.x matters for the buyer's keys. Buyer-facing wording: it tells owners about a
+# weakness in what they hold, so it changes only with the product owner's sign-off.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
     "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
