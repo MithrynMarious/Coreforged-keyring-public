@@ -8,6 +8,8 @@ import sys
 
 # The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin.
 _BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
+# The plugins the gateway ships, read directly by `setup --plugin` for the same reason.
+_BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 # A loadout's caller becomes COREFORGED_CALLER, so it must be a name a grant can go to
 # (the keyring's intake refuses the same ones).
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
@@ -446,32 +448,68 @@ def cmd_setup(args):
 
 
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
-    """Dispatch setup to a plugin's own setup module.
+    """Dispatch setup to a plugin's own setup module: the one of the copy docking would use.
 
-    A bundled plugin's setup imports as a package module. A plugin installed with
-    install-plugin lives in ~/.coreforged/plugins/<dir>/, outside any package, so its
+    The gateway can carry a copy of a plugin and the buyer can have installed one under the same name. Which copy's
+    setup runs is cfmcp_plugin_copy.choose_copy's answer, the function docking asks too (EPIC-UPGRADEPATH-265 DEC-010):
+    the copy with the higher plugin.json version, the installed copy when the versions are equal, a version that can't
+    be read counting as older, and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's
+    never does, so a newer wizard is not left behind an older one. A bundled plugin's setup imports as a package
+    module. A plugin installed with install-plugin lives in ~/.coreforged/plugins/<dir>/, outside any package, so its
     setup.py is found there by the plugin's manifest name and loaded by path.
     """
-    import importlib
-    module_name = f"coreforged_mcp.plugins.{plugin_name}.setup"
-    try:
-        mod = importlib.import_module(module_name)
-    except ImportError:
-        mod = _load_user_plugin_setup(plugin_name)
-        if mod is None:
-            print(f"Plugin '{plugin_name}' does not have a setup module.")
-            return
+    from coreforged_mcp.cfmcp_plugin_copy import choose_copy, why_not_installed
+    bundled = _copy_in(_BUNDLED_PLUGINS, plugin_name, "bundled")
+    installed = _copy_in(os.path.join(os.path.expanduser("~"), ".coreforged", "plugins"), plugin_name, "user")
+    used = choose_copy(plugin_name, bundled, installed)
+    loss = why_not_installed(plugin_name, bundled, installed)
+    if loss:
+        print(loss)
+    mod = None
+    if used is not None and used is bundled:
+        mod = _import_bundled_setup(used)
+    elif used is not None:
+        mod = _load_setup_at(used["_plugin_dir"], plugin_name)
+    if mod is None:
+        print(f"Plugin '{plugin_name}' does not have a setup module.")
+        return
     mod.run_setup(auto=auto)
 
 
-def _user_plugin_dir(plugin_name: str) -> str | None:
-    """The directory of the user-installed plugin whose plugin.json names ``plugin_name``.
+def _copy_in(root: str, plugin_name: str, source: str) -> dict | None:
+    """The manifest of the copy of ``plugin_name`` under ``root``, found as the gateway's discovery finds one (see
+    _plugin_folder), with its folder and ``source`` ("bundled" or "user") recorded the way discovery records them; None
+    when there is no such copy. A manifest that isn't a JSON object counts as one with no version."""
+    folder = _plugin_folder(root, plugin_name)
+    if folder is None:
+        return None
+    try:
+        with open(os.path.join(folder, "plugin.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    manifest = dict(manifest) if isinstance(manifest, dict) else {}
+    manifest["_plugin_dir"] = folder
+    manifest["_source"] = source
+    return manifest
+
+
+def _import_bundled_setup(copy: dict):
+    """The setup module of the bundled copy ``copy``, imported as the package module it is, or None."""
+    import importlib
+    try:
+        return importlib.import_module(f"coreforged_mcp.plugins.{os.path.basename(copy['_plugin_dir'])}.setup")
+    except ImportError:
+        return None
+
+
+def _plugin_folder(root: str, plugin_name: str) -> str | None:
+    """The directory under ``root`` of the plugin whose plugin.json names ``plugin_name``.
 
     Matches the gateway's discovery: entries starting with '_' are skipped, and a manifest
     with no name is known by its directory. The name is compared, never joined into a path.
     When more than one manifest claims the name, the directory spelled the same wins.
     """
-    root = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     if not os.path.isdir(root):
         return None
     matches = []
@@ -495,12 +533,9 @@ def _user_plugin_dir(plugin_name: str) -> str | None:
     return matches[0] if matches else None
 
 
-def _load_user_plugin_setup(plugin_name: str):
-    """The setup module of a user-installed plugin, loaded by path, or None."""
+def _load_setup_at(plugin_dir: str, plugin_name: str):
+    """The setup module in ``plugin_dir``, an installed plugin's folder, loaded by path, or None when it has no setup.py."""
     import importlib.util
-    plugin_dir = _user_plugin_dir(plugin_name)
-    if plugin_dir is None:
-        return None
     setup_path = os.path.join(plugin_dir, "setup.py")
     if not os.path.isfile(setup_path):
         return None

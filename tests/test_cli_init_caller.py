@@ -7,8 +7,10 @@
    so these tests use fixture loadouts and pass whether or not the shipped file has it. The
    analytics entry init writes stays byte-identical (test_s35_install_fixes.py pins its env).
 2. `coreforged-mcp setup --plugin NAME` finds a plugin installed with install-plugin in
-   ~/.coreforged/plugins/<dir>/ by its manifest name and runs its setup.py by path. A
-   bundled plugin's setup still wins.
+   ~/.coreforged/plugins/<dir>/ by its manifest name and runs its setup.py by path. When the
+   gateway ships a plugin of that name too, the copy with the higher plugin.json version runs,
+   the installed copy when the versions are equal (EPIC-UPGRADEPATH-265 DEC-010, the choice docking
+   makes too), and only the bundled copy for the KeyRing.
 
 Every test runs against a scratch home (cli.py and welcome.py are loaded fresh after
 os.path.expanduser is patched), so no real ~/.coreforged or ~/.claude is touched.
@@ -191,10 +193,12 @@ def record(data):
 '''
 
 
-def _install(home, dirname, manifest_name=None, with_setup=True, manifest=None):
+def _install(home, dirname, manifest_name=None, with_setup=True, manifest=None, version=None):
+    """A plugin installed under the scratch home; ``version`` goes in its plugin.json when given."""
     plugin = home / ".coreforged" / "plugins" / dirname
     plugin.mkdir(parents=True)
-    doc = manifest if manifest is not None else {"name": manifest_name or dirname, "type": "native"}
+    doc = manifest if manifest is not None else {"name": manifest_name or dirname, "type": "native",
+                                                 **({"version": version} if version is not None else {})}
     (plugin / "plugin.json").write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
     if with_setup:
         (plugin / "setup.py").write_text(f"PLUGIN = {dirname!r}\n" + SETUP_PY, encoding="utf-8")
@@ -223,44 +227,159 @@ def test_setup_runs_a_user_installed_plugin_found_by_path(scratch, monkeypatch, 
     assert _ran(plugin) == {"plugin": "demo-pm", "auto": True}
 
 
-# OPEN QUESTION FOR THE MAGISTRATE (EPIC-UPGRADEPATH-265, bullet 3c, item 3). When `setup --plugin NAME` finds a bundled
-# plugin and a user-installed one of that name, which runs? `setup` runs the bundled one (cli.py _run_plugin_setup: the
-# user's copy only when the bundled import fails), and the gateway's dock keeps the user's (gateway.py _discover_plugins:
-# a later directory replaces an earlier one). These two tests name their fake user plugin `paid-media`, written before
-# d0f0d19 (2026-10-04) bundled one, so a checkout now meets the real one and they fail. No spec settles the question
-# (PMMADVICE-263 says renaming the fixture needs the Magistrate's ruling; BIAB-261 lists the bundled-over-installed
-# setup as a post-sale loose end). Neither the code nor an assertion is changed until it is answered. The marker is
-# strict, so an answer that makes either test pass fails the run and says to remove it.
-WHICH_COPY_SETUP_RUNS = ("open question for the Magistrate: when setup finds a bundled plugin and a user-installed one of "
-                         "the same name, which runs? (EPIC-UPGRADEPATH-265 bullet 3c, item 3)")
+# --- which copy's setup runs when the gateway ships a plugin and the buyer installed one (DEC-010) -----------------------
+# The choice is cfmcp_plugin_copy.choose_copy's, the one docking asks too: the higher plugin.json version, the installed
+# copy when the versions are equal, a version that can't be read counting as older, and only the bundled copy for the
+# KeyRing. _bundle is the copy the gateway ships: a plugin folder in a scratch plugins folder that the cli reads in place
+# of its own, and a setup module standing in for the package's, which records that it ran. _install is the buyer's.
+
+def _bundle(monkeypatch, cli, tmp_path, name, calls, with_setup=True, **fields):
+    root = tmp_path / "gateway-plugins"
+    folder = root / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "plugin.json").write_text(json.dumps({"name": name, "type": "native", **fields}), encoding="utf-8")
+    module_name = f"coreforged_mcp.plugins.{name}.setup"
+    if with_setup:
+        module = types.ModuleType(module_name)
+        module.run_setup = lambda auto=False: calls.append(auto)
+        monkeypatch.setitem(sys.modules, module_name, module)
+    else:
+        monkeypatch.delitem(sys.modules, module_name, raising=False)
+    monkeypatch.setattr(cli, "_BUNDLED_PLUGINS", str(root))
+    return folder
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=WHICH_COPY_SETUP_RUNS)
-def test_setup_matches_the_manifest_name_not_the_directory(scratch, monkeypatch, clean_imports):
-    cli, home = scratch
-    plugin = _install(home, "paid-media-0.3.0", manifest_name="paid-media")
-    _run(monkeypatch, cli, "setup", "--plugin", "paid-media")
-    assert _ran(plugin) == {"plugin": "paid-media-0.3.0", "auto": False}
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=WHICH_COPY_SETUP_RUNS)
-def test_setup_prefers_the_directory_spelled_like_the_name(scratch, monkeypatch, clean_imports):
-    cli, home = scratch
-    other = _install(home, "aaa-copy", manifest_name="paid-media")
-    exact = _install(home, "paid-media")
-    _run(monkeypatch, cli, "setup", "--plugin", "paid-media")
-    assert _ran(exact) is not None and _ran(other) is None
-
-
-def test_a_bundled_plugin_setup_still_wins(scratch, monkeypatch, clean_imports):
+def test_setup_matches_the_manifest_name_not_the_directory(scratch, monkeypatch, tmp_path, clean_imports):
+    """The buyer installed paid-media 0.3.0 (the folder says so) and the gateway ships 0.1.0: the installed copy's setup
+    runs, found by the manifest's name and not the folder's."""
     cli, home = scratch
     calls = []
-    bundled = types.ModuleType("coreforged_mcp.plugins.dual.setup")
-    bundled.run_setup = lambda auto=False: calls.append(auto)
-    monkeypatch.setitem(sys.modules, "coreforged_mcp.plugins.dual.setup", bundled)
-    user_copy = _install(home, "dual")
+    _bundle(monkeypatch, cli, tmp_path, "paid-media", calls, version="0.1.0")
+    plugin = _install(home, "paid-media-0.3.0", manifest_name="paid-media", version="0.3.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "paid-media")
+    assert _ran(plugin) == {"plugin": "paid-media-0.3.0", "auto": False}
+    assert calls == [], "the gateway's older copy's setup did not run"
+
+
+def test_setup_prefers_the_directory_spelled_like_the_name(scratch, monkeypatch, tmp_path, clean_imports):
+    """Two installed folders claim paid-media, both newer than the gateway's own: the one spelled like the name runs."""
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "paid-media", calls, version="0.1.0")
+    other = _install(home, "aaa-copy", manifest_name="paid-media", version="0.3.0")
+    exact = _install(home, "paid-media", version="0.3.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "paid-media")
+    assert _ran(exact) is not None and _ran(other) is None
+    assert calls == []
+
+
+def test_a_bundled_plugin_setup_runs_when_its_copy_is_the_newer_one(scratch, monkeypatch, tmp_path, clean_imports):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, version="0.2.0")
+    user_copy = _install(home, "dual", version="0.1.0")
     _run(monkeypatch, cli, "setup", "--plugin", "dual", "--auto")
     assert calls == [True] and _ran(user_copy) is None
+
+
+def test_an_installed_plugin_setup_runs_when_its_copy_is_the_newer_one(scratch, monkeypatch, tmp_path, clean_imports):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, version="0.1.0")
+    user_copy = _install(home, "dual", version="0.2.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "dual", "--auto")
+    assert _ran(user_copy) == {"plugin": "dual", "auto": True} and calls == []
+
+
+@pytest.mark.parametrize("bundled,installed", [("0.1.4", "0.1.4"), ("1.0", "1.0.0"), ("1.0.0", "1.0")])
+def test_equal_versions_run_the_installed_copys_setup(scratch, monkeypatch, tmp_path, clean_imports, bundled, installed):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, version=bundled)
+    user_copy = _install(home, "dual", version=installed)
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert _ran(user_copy) == {"plugin": "dual", "auto": False} and calls == []
+
+
+UNREADABLE_VERSIONS = [{}, {"version": None}, {"version": 7}, {"version": "latest"}, {"version": "0.2.0-beta"},
+                       {"version": "9" * 5000}]
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_VERSIONS, ids=["none", "null", "a number", "a word", "a tag", "5000 digits"])
+def test_a_version_that_cannot_be_read_loses_to_one_that_can(scratch, monkeypatch, tmp_path, clean_imports, bad):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, **bad)
+    readable = _install(home, "dual", version="0.0.1")
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert _ran(readable) is not None and calls == [], "an unreadable bundled version loses"
+
+    calls.clear()
+    (readable / "plugin.json").write_text(json.dumps({"name": "dual", **bad}), encoding="utf-8")
+    (readable / "ran.json").unlink()
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, version="0.0.1")
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert _ran(readable) is None and calls == [False], "an unreadable installed version loses"
+
+
+def test_the_keyrings_setup_is_always_the_bundled_one(scratch, monkeypatch, tmp_path, clean_imports, capsys):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "keyring", calls, version="0.2.0")
+    folder = _install(home, "keyring", version="99.0.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "keyring")
+    assert calls == [False] and _ran(folder) is None
+    assert (f"The copy of keyring installed at {folder} is not used. Only the KeyRing that ships with the gateway runs."
+            in capsys.readouterr().out)
+
+
+def test_the_keyring_has_no_setup_of_its_own_and_no_installed_folder_stands_in_for_it(
+        scratch, monkeypatch, tmp_path, clean_imports, capsys):
+    """The real KeyRing ships no setup module, so `setup --plugin keyring` used to fall through to whatever folder a
+    buyer had named keyring under ~/.coreforged/plugins. It says what it said for a plugin with no setup."""
+    cli, home = scratch
+    _bundle(monkeypatch, cli, tmp_path, "keyring", [], with_setup=False, version="0.2.0")
+    folder = _install(home, "keyring", version="99.0.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "keyring")
+    out = capsys.readouterr().out
+    assert _ran(folder) is None
+    assert "Plugin 'keyring' does not have a setup module." in out and "is not used" in out
+
+
+def test_the_copy_that_is_used_is_the_one_whose_setup_runs_even_when_it_has_none(
+        scratch, monkeypatch, tmp_path, clean_imports, capsys):
+    """The newer copy has no setup module, so there is none to run: the older copy's wizard is not run in front of
+    the newer copy's code."""
+    cli, home = scratch
+    _bundle(monkeypatch, cli, tmp_path, "dual", [], with_setup=False, version="0.2.0")
+    older = _install(home, "dual", version="0.1.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert _ran(older) is None and "Plugin 'dual' does not have a setup module." in capsys.readouterr().out
+
+
+def test_the_installed_copy_losing_is_said_before_the_setup_runs_and_not_when_it_is_the_one_used(
+        scratch, monkeypatch, tmp_path, clean_imports, capsys):
+    cli, home = scratch
+    calls = []
+    _bundle(monkeypatch, cli, tmp_path, "dual", calls, version="0.2.0")
+    older = _install(home, "dual", version="0.1.0")
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert capsys.readouterr().out == (
+        f"The copy of dual installed at {older} (version 0.1.0) is not used, because the copy that ships with the "
+        "gateway has the higher version (0.2.0).\n")
+    assert calls == [False]
+    (older / "plugin.json").write_text(json.dumps({"name": "dual", "version": "0.2.0"}), encoding="utf-8")  # a tie
+    _run(monkeypatch, cli, "setup", "--plugin", "dual")
+    assert capsys.readouterr().out == "" and _ran(older) is not None
+
+
+def test_a_plugin_installed_with_no_copy_in_the_gateway_runs_as_it_always_did(scratch, monkeypatch, tmp_path,
+                                                                            clean_imports, capsys):
+    cli, home = scratch
+    monkeypatch.setattr(cli, "_BUNDLED_PLUGINS", str(tmp_path / "an-empty-gateway"))
+    plugin = _install(home, "only-mine", version="0.0.1")
+    _run(monkeypatch, cli, "setup", "--plugin", "only-mine")
+    assert _ran(plugin) == {"plugin": "only-mine", "auto": False} and capsys.readouterr().out == ""
 
 
 def test_setup_reports_a_plugin_it_cannot_find(scratch, monkeypatch, clean_imports, capsys):
