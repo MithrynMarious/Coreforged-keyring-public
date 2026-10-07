@@ -312,9 +312,11 @@ def claim(shard: str) -> dict:
 def unclaim(product: str | None = None) -> bool:
     """Remove identity. If product given, removes only that product. Otherwise removes all.
 
-    Returns True if any identity existed.
+    Returns True if any identity existed. The shard comes off the KeyRing first: a store that refuses the write (one a
+    newer KeyRing wrote, a replace the OS keeps refusing) raises before anything else has changed, so identity.json
+    and the ring never end up split, one saying claimed and the other not (EPIC-UPGRADEPATH-265 bullet 3c, item 7).
     """
-    existed = False
+    existed = _remove_shard_from_keyring(product)
 
     if os.path.isfile(IDENTITY_FILE):
         if product:
@@ -326,9 +328,6 @@ def unclaim(product: str | None = None) -> bool:
         else:
             os.remove(IDENTITY_FILE)
             existed = True
-
-    kr_removed = _remove_shard_from_keyring(product)
-    existed = existed or kr_removed
 
     return existed
 
