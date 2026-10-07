@@ -22,6 +22,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import time
@@ -402,7 +403,10 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
     """Decode all .guidebook/.gbk/.seidrbook files in ~/.coreforged/guides/.
 
     Returns a list of result dicts with keys: file, status, output.
-    Decoded content is written alongside the encrypted file with a .md extension.
+    Decoded content is written alongside the encrypted file with a .md extension,
+    and only for a file whose encrypted sections all parsed and decrypted. A file
+    with nothing to decrypt is "not_encrypted"; a cut-off one is "damaged".
+    A differing .md already there is kept as <name>.md.bak (see "backup").
     """
     if not os.path.isdir(GUIDES_DIR):
         return []
@@ -419,21 +423,24 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
             with open(src_path, encoding="utf-8") as f:
                 source = f.read()
 
-            decoded = decode_guide(source, shard, product_slug)
+            decoded, status = _decode_whole(source, shard, product_slug)
 
-            if "[DECRYPTION FAILED" in decoded:
-                results.append({
-                    "file": fname,
-                    "status": "wrong_shard",
-                    "hint": "This .gbk was encrypted for a different identity. "
-                            "Re-download from coreforged.com/download with your current shard.",
-                })
+            if decoded is None:
+                result = {"file": fname, "status": status}
+                if status == "wrong_shard":
+                    result["hint"] = ("This .gbk was encrypted for a different identity. "
+                                      "Re-download from coreforged.com/download with your current shard.")
+                elif status == "damaged":
+                    result["hint"] = _DAMAGED_HINT
+                results.append(result)
                 continue
 
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(decoded)
+            backup = _write_decoded_guide(out_path, decoded)
 
-            results.append({"file": fname, "status": "decoded", "output": os.path.basename(out_path)})
+            result = {"file": fname, "status": "decoded", "output": os.path.basename(out_path)}
+            if backup:
+                result["backup"] = os.path.basename(backup)
+            results.append(result)
         except Exception as e:
             results.append({"file": fname, "status": "error", "error": str(e)})
 
@@ -450,15 +457,85 @@ def _looks_encrypted(text: str) -> bool:
     return "ENCRYPTED: shard-required" in text or "CIPHERTEXT:" in text
 
 
+_DAMAGED_HINT = (
+    "The encrypted part of this file is incomplete (a cut-off or damaged download), "
+    "so it was left exactly as it is. Download it again from coreforged.com/download."
+)
+
+
+def _section_check(source: str) -> tuple[int, str | None]:
+    """How many CIPHERTEXT sections `source` holds, and whether its markers pair up.
+
+    Returns (sections, problem). problem is None when every CIPHERTEXT marker opens
+    and closes in order under the same number and every ENCRYPTED marker has its
+    closing marker; otherwise it says what is wrong. A file with no CIPHERTEXT marker
+    at all is (0, None): there is nothing in it to decrypt. This is the parse
+    decode_guide() does, asked as a yes or no, so a file is rewritten only when every
+    part of it was read.
+    """
+    sections = 0
+    open_number = None
+    encrypted_open = encrypted_close = 0
+    for line in source.split("\n"):
+        opening = CIPHERTEXT_OPEN.search(line)
+        if opening and open_number is None:
+            open_number = opening.group(1)
+            continue
+        closing = CIPHERTEXT_CLOSE.search(line)
+        if closing:
+            if open_number is None:
+                return sections, "a closing CIPHERTEXT marker has no opening one"
+            if closing.group(1) != open_number:
+                return sections, "a CIPHERTEXT section closes under a different number than it opened"
+            open_number = None
+            sections += 1
+            continue
+        if open_number is None:
+            if ENCRYPT_OPEN_ENC.search(line):
+                encrypted_open += 1
+            elif ENCRYPT_CLOSE_ENC.search(line):
+                encrypted_close += 1
+    if open_number is not None:
+        return sections, "a CIPHERTEXT section is never closed"
+    if sections and encrypted_open != encrypted_close:
+        return sections, "an ENCRYPTED marker has no matching closing marker"
+    return sections, None
+
+
+def _decode_whole(source: str, shard: str, product_slug: str) -> tuple[str | None, str]:
+    """Decrypt `source` for writing back, or say why it must be left alone.
+
+    Returns (cleartext, "decoded") when the envelope parsed complete and every
+    section decrypted. Otherwise (None, status): "not_encrypted" (no CIPHERTEXT
+    section, so nothing to decrypt), "damaged" (the markers don't pair up: a
+    cut-off or corrupted file) or "wrong_shard" (a section failed to decrypt).
+    Every place that writes decoded text over a file goes through this.
+    """
+    if WHOLE_FILE_ENVELOPE.match(source):
+        sections, problem = 1, None
+    else:
+        sections, problem = _section_check(source)
+    if problem:
+        return None, "damaged"
+    if sections == 0:
+        return None, "not_encrypted"
+    decoded = decode_guide(source, shard, product_slug)
+    if "[DECRYPTION FAILED" in decoded:
+        return None, "wrong_shard"
+    return decoded, "decoded"
+
+
 def _atomic_write_text(path: str, text: str) -> None:
     """Write `text` to `path` via temp-file-then-replace.
 
     A crash or interruption mid-write can truncate a direct open(path, "w");
     writing to a sibling temp file and os.replace()-ing it over the original
-    makes the swap atomic on both POSIX and Windows (EPIC-BIAB-261 S-31 H1).
+    makes the swap atomic on both POSIX and Windows. A symlink is written
+    through to the file it names, so the link itself survives.
     """
     import tempfile
 
+    path = os.path.realpath(path)
     directory = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp_path = tempfile.mkstemp(prefix=".guide-decode-", dir=directory)
     try:
@@ -470,18 +547,40 @@ def _atomic_write_text(path: str, text: str) -> None:
             os.remove(tmp_path)
 
 
+def _write_decoded_guide(out_path: str, decoded: str) -> str | None:
+    """Write a decoded guide beside its .gbk. Returns the backup's path if it kept one.
+
+    An .md already there that differs is not ours to destroy (a note someone wrote,
+    or an older decode): its content is kept once as <name>.md.bak before the swap.
+    The write is temp-then-replace, so a failure leaves the old file whole.
+    """
+    kept = None
+    if os.path.isfile(out_path):
+        try:
+            with open(out_path, encoding="utf-8") as f:
+                current = f.read()
+        except (OSError, UnicodeDecodeError):
+            current = None
+        if current == decoded:
+            return None
+        backup = out_path + ".bak"
+        if not os.path.exists(backup):
+            shutil.copyfile(out_path, backup)
+            kept = backup
+    _atomic_write_text(out_path, decoded)
+    return kept
+
+
 def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
     """Decrypt one file at `path` and overwrite it with the cleartext.
 
-    Returns a result dict shaped like auto_decode_guides()'s entries. Never
-    writes anything when decryption fails closed — the encrypted file is left
-    untouched so a wrong shard can't destroy the only copy of the ciphertext.
-    Also never writes when nothing actually changed: `_looks_encrypted` is a
-    cheap substring pre-filter and can false-positive on a cleartext file that
-    merely mentions the marker text (e.g. documentation); rewriting a file
-    whose content didn't change still risks line-ending churn on the
-    write-mode round trip, so a no-op decode is reported `not_encrypted`
-    instead of `decoded` (EPIC-BIAB-261 S-31 H1 probe ii).
+    Returns a result dict shaped like auto_decode_guides()'s entries. The file is
+    written only when its envelope parsed complete and every section decrypted
+    (see _decode_whole). Anything else leaves it byte for byte as it was: a wrong
+    shard can't destroy the only copy of the ciphertext, a cut-off file is not
+    shortened, and a cleartext file that merely mentions the marker text (or
+    carries a watermark line but no ciphertext) is reported `not_encrypted`
+    and not touched.
     """
     try:
         with open(path, encoding="utf-8") as f:
@@ -492,43 +591,31 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
     if not _looks_encrypted(source):
         return {"file": path, "status": "not_encrypted"}
 
-    decoded = decode_guide(source, shard, product_slug)
-    if "[DECRYPTION FAILED" in decoded:
-        return {
-            "file": path,
-            "status": "wrong_shard",
-            "hint": "Encrypted for a different identity shard or product. "
-                    "Re-download from coreforged.com/download with your current shard.",
-        }
-
-    if decoded == source:
-        # _looks_encrypted matched on marker text, but nothing was actually
-        # opened/decrypted (no real CIPHERTEXT section) -- not this file's job.
-        return {"file": path, "status": "not_encrypted"}
+    decoded, status = _decode_whole(source, shard, product_slug)
+    if decoded is None:
+        result = {"file": path, "status": status}
+        if status == "wrong_shard":
+            result["hint"] = ("Encrypted for a different identity shard or product. "
+                              "Re-download from coreforged.com/download with your current shard.")
+        elif status == "damaged":
+            result["hint"] = _DAMAGED_HINT
+        return result
 
     _atomic_write_text(path, decoded)
     return {"file": path, "status": "decoded", "output": path}
 
 
-def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[dict]:
-    """Walk root_dir for known guide files and decrypt each in place.
+def _guide_candidates(root_dir: str) -> list[tuple[str, str]]:
+    """The guide files under root_dir worth decoding, as (full path, path relative to root_dir).
 
     Bounded to _MAX_SCAN_DEPTH directories deep and _MAX_SCAN_ENTRIES total
     filesystem entries visited, restricted to the known guide filename shape
     (GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
-    _is_guide_candidate), and skips any site-packages/dist-packages subtree.
-    Raises ScanRefused outright for a root that looks like a home directory or
-    a filesystem/drive root, and again mid-walk if the entry cap is exceeded —
-    this never silently walks the whole disk (EPIC-BIAB-261 S-31 H1 probe iii).
+    _is_guide_candidate), and skips any site-packages/dist-packages subtree and
+    any symlink. Raises ScanRefused if the entry cap is exceeded. This only looks:
+    nothing is opened for writing, so a refusal leaves every file as it was.
     """
-    if _is_unsafe_scan_root(root_dir):
-        raise ScanRefused(
-            f"'{root_dir}' looks like a home or root directory — refusing to scan "
-            f"it recursively. Run from inside the unzipped product folder instead, "
-            f"or pass --path pointing at it directly."
-        )
-
-    results = []
+    found = []
     entries_visited = 0
     root_abs = os.path.abspath(root_dir)
 
@@ -546,22 +633,44 @@ def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[d
         if entries_visited > _MAX_SCAN_ENTRIES:
             raise ScanRefused(
                 f"'{root_dir}' has more than {_MAX_SCAN_ENTRIES} entries under it — "
-                f"refusing to keep scanning. Pass --path pointing at the unzipped "
-                f"product folder instead of a larger directory."
+                f"refusing to keep scanning, and nothing was changed. Pass --path "
+                f"pointing at the unzipped product folder instead of a larger directory."
             )
 
         for fname in sorted(filenames):
             rel_path = fname if rel_dir == "." else os.path.join(rel_dir, fname)
-            if not _is_guide_candidate(rel_path):
-                continue
             full_path = os.path.join(dirpath, fname)
-            result = _decode_file_in_place(full_path, shard, product_slug)
-            if result["status"] == "not_encrypted":
-                continue  # plain content files (LEXICON.md, AGENTS.md, ...) — not a finding
-            result["file"] = rel_path
-            if result.get("output"):
-                result["output"] = rel_path
-            results.append(result)
+            if os.path.islink(full_path) or not _is_guide_candidate(rel_path):
+                continue
+            found.append((full_path, rel_path))
+    return found
+
+
+def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[dict]:
+    """Walk root_dir for known guide files and decrypt each in place.
+
+    The walk is bounded and restricted to the known guide filename shape (see
+    _guide_candidates). Raises ScanRefused outright for a root that looks like a
+    home directory or a filesystem/drive root, and if the entry cap is exceeded.
+    The whole walk finishes before the first file is opened for writing, so a
+    refusal never leaves a half-decoded folder behind.
+    """
+    if _is_unsafe_scan_root(root_dir):
+        raise ScanRefused(
+            f"'{root_dir}' is your home folder or a drive root, which is too broad "
+            f"to scan, so nothing was changed. Run claim from inside the unzipped "
+            f"product folder, or pass --path with that folder's path."
+        )
+
+    results = []
+    for full_path, rel_path in _guide_candidates(root_dir):
+        result = _decode_file_in_place(full_path, shard, product_slug)
+        if result["status"] == "not_encrypted":
+            continue  # plain content files (LEXICON.md, AGENTS.md, ...) — not a finding
+        result["file"] = rel_path
+        if result.get("output"):
+            result["output"] = rel_path
+        results.append(result)
     return results
 
 
@@ -584,6 +693,7 @@ def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[d
     os.close(fd)
     try:
         with zipfile.ZipFile(zip_path, "r") as src, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as dst:
+            dst.comment = src.comment
             for item in src.infolist():
                 data = src.read(item.filename)
                 if _is_guide_candidate(item.filename):
@@ -592,14 +702,16 @@ def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[d
                     except UnicodeDecodeError:
                         text = None
                     if text is not None and _looks_encrypted(text):
-                        decoded = decode_guide(text, shard, product_slug)
-                        if "[DECRYPTION FAILED" in decoded:
+                        decoded, status = _decode_whole(text, shard, product_slug)
+                        if status == "wrong_shard":
                             results.append({
                                 "file": item.filename,
                                 "status": "wrong_shard",
                                 "hint": "Encrypted for a different identity shard or product.",
                             })
-                        elif decoded != text:
+                        elif status == "damaged":
+                            results.append({"file": item.filename, "status": "damaged", "hint": _DAMAGED_HINT})
+                        elif decoded is not None:
                             data = decoded.encode("utf-8")
                             any_changed = True
                             results.append({"file": item.filename, "status": "decoded", "output": item.filename})
