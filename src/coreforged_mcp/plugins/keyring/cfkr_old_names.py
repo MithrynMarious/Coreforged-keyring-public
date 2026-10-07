@@ -126,10 +126,13 @@ class _Finder(importlib.abc.MetaPathFinder):
 # imported in place of the renamed module: what runs is the earlier code, without the current checks (the intake gate,
 # the store's lock and version check). It happens in a tree copied over an old one, after a repeated `pip install
 # --target`, and with a leftover in a checkout; pip itself removes what the old release listed. Nothing here deletes or
-# renames such a file: it is the owner's.
+# renames such a file: it is the owner's. STALE_FIX names `pipx reinstall`, not `pipx install --force`: --force keeps the
+# old venv and only replaces the files its RECORD lists, so a stray file survived it in 4 of 4 runs (pip and uv backends),
+# and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11, EPIC-UPGRADEPATH-265). The Magistrate approved this
+# sentence on 2026-10-06 ("approved on all"). STALE_NOTICE is with the Magistrate and stays as it is.
 STALE_NOTICE = ("Files from an earlier KeyRing sit beside the current ones and are used in place of them, "
                 "without the current checks")
-STALE_FIX = "Delete those files, or reinstall the gateway with pipx install --force coreforged-mcp."
+STALE_FIX = "Delete those files, or reinstall the gateway with pipx reinstall coreforged-mcp."
 
 
 def stale_files(folder: str | None = None, renamed: dict | None = None) -> list[str]:
