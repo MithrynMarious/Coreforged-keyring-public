@@ -221,6 +221,19 @@ def test_setup_runs_a_user_installed_plugin_found_by_path(scratch, monkeypatch, 
     assert _ran(plugin) == {"plugin": "demo-pm", "auto": True}
 
 
+# OPEN QUESTION FOR THE MAGISTRATE (EPIC-UPGRADEPATH-265, bullet 3c, item 3). When `setup --plugin NAME` finds a bundled
+# plugin and a user-installed one of that name, which runs? `setup` runs the bundled one (cli.py _run_plugin_setup: the
+# user's copy only when the bundled import fails), and the gateway's dock keeps the user's (gateway.py _discover_plugins:
+# a later directory replaces an earlier one). These two tests name their fake user plugin `paid-media`, written before
+# d0f0d19 (2026-10-04) bundled one, so a checkout now meets the real one and they fail. No spec settles the question
+# (PMMADVICE-263 says renaming the fixture needs the Magistrate's ruling; BIAB-261 lists the bundled-over-installed
+# setup as a post-sale loose end). Neither the code nor an assertion is changed until it is answered. The marker is
+# strict, so an answer that makes either test pass fails the run and says to remove it.
+WHICH_COPY_SETUP_RUNS = ("open question for the Magistrate: when setup finds a bundled plugin and a user-installed one of "
+                         "the same name, which runs? (EPIC-UPGRADEPATH-265 bullet 3c, item 3)")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=WHICH_COPY_SETUP_RUNS)
 def test_setup_matches_the_manifest_name_not_the_directory(scratch, monkeypatch, clean_imports):
     cli, home = scratch
     plugin = _install(home, "paid-media-0.3.0", manifest_name="paid-media")
@@ -228,6 +241,7 @@ def test_setup_matches_the_manifest_name_not_the_directory(scratch, monkeypatch,
     assert _ran(plugin) == {"plugin": "paid-media-0.3.0", "auto": False}
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=WHICH_COPY_SETUP_RUNS)
 def test_setup_prefers_the_directory_spelled_like_the_name(scratch, monkeypatch, clean_imports):
     cli, home = scratch
     other = _install(home, "aaa-copy", manifest_name="paid-media")
