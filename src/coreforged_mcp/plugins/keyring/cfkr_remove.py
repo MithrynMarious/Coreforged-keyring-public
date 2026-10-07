@@ -37,7 +37,7 @@ class RemoveRefused(Exception):
 class RemoveIncomplete(RemoveRefused):
     """The removal stopped part-way: something is already off the ring and a later step failed. What
     was taken off is in the checkout ledger as a 'partial' line, so a caller writes no line of its own;
-    the message says what is left."""
+    the message says what is left, and says so when the ledger could not be written either."""
 
 
 def is_exact_name(name) -> bool:
@@ -254,7 +254,7 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     isn't on the ring, a store that can't be used, or a ledger that can't be opened, and changes
     nothing in any of those. For a removal that stopped part-way it raises RemoveIncomplete: the
     message says what is left, running the same removal again finishes it, and the ledger already
-    holds a 'partial' line with what was taken off.
+    holds a 'partial' line with what was taken off (the message says so when that line could not be written).
     """
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
@@ -287,9 +287,14 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
                 raise RemoveRefused(message) from None
             # Part of it is gone and part is not: the ledger says exactly that, not "denied" and not "removed".
             left = [part for part, there in (("manifest", listed and not had_entry), ("grants", granted)) if there]
-            _ledger_write(handle, {
+            ledgered = _ledger_write(handle, {
                 "status": "partial", "agent": agent, "secret": name, "service": _service_of(entry), "via": via,
                 "store": removed_store, "manifest": had_entry, "grants": principals, "left": left})
+            if not ledgered:
+                # The ledger was opened before anything changed and has stopped being writable since. Part of the
+                # removal is done and nothing records it, so the caller is told, as a finished removal's is.
+                message += (" The checkout ledger could not be written either, so what is already gone is not "
+                            "recorded there.")
             raise RemoveIncomplete(message) from None
     except BaseException:
         handle.close()
