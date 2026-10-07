@@ -176,19 +176,22 @@ _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-med
 # the loadout being docked, never because one is merely installed (EPIC-UPGRADEPATH-265 S-14).
 _DAM = "digital-analytics"
 
-# What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
-# name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
-# report the keys missing, and only the log said why. One sentence, no internals, and it names the fix.
-# DRAFT, like _DAM_KEY_SAFETY: the Magistrate approves this wording before release (EPIC-UPGRADEPATH-265 S-14).
-_KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
-                    "needs, so its tools report them missing until you update Digital Analytics Manager.")
-
 # Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
 # version is fixed here: that copy's homepage is the product's purchase page, which has no download,
 # and a copy that has shipped can't change it.
 _DOWNLOAD = ("Download the current version free at https://coreforged.com/download, or from the link "
              "in your purchase email.")
 _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+
+# What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
+# name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
+# report the keys missing, and only the log said why. It names the fix, then sends the owner to the upgrade with the
+# notice's own download line, word for word, so the two can't drift apart. No internals. The Magistrate approved this
+# wording on 2026-10-06 ("The copy is fine") and asked that it send owners to their upgrade (EPIC-UPGRADEPATH-265
+# S-14, bullet 3c item 8).
+_KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
+                    "needs, so its tools report them missing until you update Digital Analytics Manager. "
+                    + _DOWNLOAD)
 
 # Why updating DAM 0.1.x matters for the buyer's keys. DRAFT: the Magistrate approves this wording
 # before release (EPIC-UPGRADEPATH-265 S-01), because it tells owners about a weakness in what they hold.
