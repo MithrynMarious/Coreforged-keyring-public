@@ -233,6 +233,8 @@ def test_consolidate_refuses_rather_than_overwrite_an_undecryptable_store(
     (scan_dir / "my-test-api-key.txt").write_text(f"NEW-{MARK}-VALUE", encoding="utf-8")
 
     args = argparse.Namespace(dir=[str(scan_dir)], verbose=False, dry_run=False, force=False)
-    consolidate_mod.cmd_consolidate(args)
+    with pytest.raises(SystemExit) as exited:
+        consolidate_mod.cmd_consolidate(args)
+    assert exited.value.code == 1, "a refusal exits non-zero, so a script can tell (bullet 3c item 7)"
 
     assert store_path.read_bytes() == before, "an undecryptable store must be left byte-for-byte untouched"

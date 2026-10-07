@@ -635,7 +635,9 @@ def test_consolidate_refuses_a_newer_keyrings_store_and_does_not_blame_the_maste
     scan = tmp_path / "scan"
     scan.mkdir()
     (scan / "my-test-api-key.txt").write_text(C, encoding="utf-8")
-    consolidate.cmd_consolidate(argparse.Namespace(dir=[str(scan)], verbose=False, dry_run=False, force=False))
+    with pytest.raises(SystemExit) as exited:
+        consolidate.cmd_consolidate(argparse.Namespace(dir=[str(scan)], verbose=False, dry_run=False, force=False))
+    assert exited.value.code == 1, "a refusal exits non-zero, so a script can tell (bullet 3c item 7)"
     err = capsys.readouterr().err
     assert "REFUSED" in err and "newer KeyRing" in err and "pipx upgrade coreforged-mcp" in err
     assert "master_key" not in err and C not in err

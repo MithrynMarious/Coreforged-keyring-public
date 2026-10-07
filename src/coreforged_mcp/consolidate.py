@@ -686,7 +686,11 @@ def cmd_scan(args):
 
 
 def cmd_consolidate(args):
-    """Scan, consolidate, and write secrets to the KeyRing store."""
+    """Scan, consolidate, and write secrets to the KeyRing store.
+
+    A real run that refuses, or stops without writing, exits 1, for every refusal: cli.py drops this function's
+    return value, so the exit status is set here and a script can tell (EPIC-UPGRADEPATH-265 bullet 3c, item 7).
+    """
     refusal = _intake_refusal()
     if refusal and args.dry_run:
         # A real run stops here, before it scans, so the dry run says so rather than previewing a write.
@@ -719,6 +723,8 @@ def cmd_consolidate(args):
     if conflicts and not args.force:
         print(f"  {len(conflicts)} conflict(s) found. Resolve before consolidating,")
         print(f"  or use --force to pick the first value found.")
+        if not args.dry_run:
+            sys.exit(1)  # nothing was written; a dry run only previews, so it still exits 0
         return
 
     if args.dry_run:
@@ -734,7 +740,7 @@ def cmd_consolidate(args):
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        sys.exit(1)
 
     new_secrets = gen_secrets(slots)
     merged = {**existing_secrets, **new_secrets}
@@ -744,7 +750,7 @@ def cmd_consolidate(args):
         _write_encrypted_secrets(SECRETS_PATH, new_secrets)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        sys.exit(1)
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         json.dump(gen_manifest(slots), f, indent=2)
