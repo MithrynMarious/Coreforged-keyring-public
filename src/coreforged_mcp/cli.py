@@ -522,7 +522,7 @@ def _cmd_scan(args):
 
 def _cmd_consolidate(args):
     from coreforged_mcp.consolidate import cmd_consolidate
-    cmd_consolidate(args)
+    return cmd_consolidate(args)
 
 
 def cmd_health(args):
@@ -853,7 +853,9 @@ def main():
     }
 
     if args.command in commands:
-        commands[args.command](args)
+        rc = commands[args.command](args)
+        if isinstance(rc, int) and not isinstance(rc, bool) and rc:
+            sys.exit(rc)  # a command that refused says so in its exit status
     else:
         parser.print_help()
 

@@ -146,11 +146,14 @@ def decrypt_store(raw: str) -> dict:
         try:
             encrypted = parsed["data"].encode("ascii")
             plaintext = _fernet_decrypt(encrypted, key)
-            return json.loads(plaintext)
+            secrets = json.loads(plaintext)
         except Exception as e:
             raise StoreDecryptError(
                 f"store could not be decrypted with the current master key: {e}"
             ) from e
+        if not isinstance(secrets, dict):
+            raise StoreDecryptError("store does not hold a JSON object")
+        return secrets
 
     if not isinstance(parsed, dict):
         raise StoreDecryptError("store does not hold a JSON object")
@@ -180,20 +183,49 @@ def migrate_to_encrypted(path: str) -> bool:
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     secrets = json.loads(raw)
+    if not isinstance(secrets, dict):
+        raise StoreDecryptError("store does not hold a JSON object")
 
-    encrypted = encrypt_store(secrets)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(encrypted)
-
-    _restrict_file_permissions(path)
+    _atomic_write(path, encrypt_store(secrets))
     log.info("Migrated %s to encrypted format", path)
     return True
 
 
-def write_secrets(path: str, secrets: dict):
-    """Write secrets dict to file in encrypted format."""
+def _atomic_write(path: str, text: str):
+    """Write `text` to `path` in one swap, so a write that fails leaves the old file whole.
+
+    A direct open(path, "w") truncates the store before the first byte of its
+    replacement is down: a full disk or a killed process then leaves a store with
+    nothing readable in it.
+    """
     _ensure_dir(path)
-    encrypted = encrypt_store(secrets)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(encrypted)
-    _restrict_file_permissions(path)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        _restrict_file_permissions(tmp)  # the swap carries these onto `path`
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_secrets(path: str, secrets: dict):
+    """Write secrets dict to file in encrypted format.
+
+    A store already at `path` must be readable first. One that is not valid JSON, or
+    is encrypted and whose master key is gone, raises StoreDecryptError and is left
+    exactly as it is, and no master key is minted over it: writing here would
+    replace the only copy of whatever it held. The write is a single swap.
+    """
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            existing = f.read()
+        try:
+            decrypt_store(existing.decode("utf-8"))
+        except UnicodeDecodeError as e:
+            raise StoreDecryptError(f"store is not valid text: {e}") from e
+    _atomic_write(path, encrypt_store(secrets))

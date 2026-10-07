@@ -707,7 +707,7 @@ def cmd_consolidate(args):
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        return 1  # the CLI exits non-zero on this, so a script can tell it didn't run
 
     new_secrets = gen_secrets(slots)
     merged = {**existing_secrets, **new_secrets}
@@ -717,7 +717,7 @@ def cmd_consolidate(args):
         _write_encrypted_secrets(SECRETS_PATH, merged)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        return 1
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         json.dump(gen_manifest(slots), f, indent=2)

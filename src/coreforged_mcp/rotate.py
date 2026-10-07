@@ -38,6 +38,16 @@ def rotate_master_key(dry_run: bool = False) -> dict:
         decrypt_store, encrypt_store, _load_master_key, _generate_master_key, is_encrypted,
     )
 
+    try:
+        with open(SECRETS_PATH, encoding="utf-8") as f:
+            json.loads(f.read())
+    except (OSError, ValueError) as e:
+        return {
+            "status": "error",
+            "message": f"The secret store could not be read ({type(e).__name__}); nothing was changed. "
+                       f"Run 'coreforged-mcp health' to check it.",
+        }
+
     if not is_encrypted(SECRETS_PATH):
         return {"status": "error", "message": "Store is plaintext. Encrypt first with 'coreforged-mcp setup --auto'."}
 
