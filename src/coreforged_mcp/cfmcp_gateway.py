@@ -217,8 +217,10 @@ _KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this g
                     "needs, so its tools report them missing until you update Digital Analytics Manager. "
                     + _DOWNLOAD)
 
-# Why updating DAM 0.1.x matters for the buyer's keys. DRAFT: the Magistrate approves this wording
-# before release (EPIC-UPGRADEPATH-265 S-01), because it tells owners about a weakness in what they hold.
+# Why updating DAM 0.1.x matters for the buyer's keys. It tells owners about a weakness in what they hold, so its words
+# are the Magistrate's, and he approved them on 2026-10-06 (EPIC-UPGRADEPATH-265 S-01: "Great draft. Approved", then
+# "which keys it reads", "approved, keep going", then with the five sentences of bullet 3c, "approved on all"). A change
+# to them goes back to him; tests/test_up265_s01_grace_docking.py holds them word for word.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
     "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
