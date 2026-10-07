@@ -19,9 +19,11 @@ Gateway discovers plugins from:
 
 Plugin = directory with plugin.json + server.py (FastMCP instance)
 Directories starting with _ are excluded from discovery (_template is safe)
-When both folders hold a copy of one plugin, the higher plugin.json version is used, by docking and by
-`coreforged-mcp setup --plugin` alike (cfmcp_plugin_copy.choose_copy, DEC-010). Equal versions use the installed
-copy, a version that can't be read counts as older, and the KeyRing is always the bundled one.
+When both folders hold a copy of one plugin, the installed copy docks whatever the versions say, so a zip an owner
+installed keeps running with its upgrade notice (cfmcp_plugin_copy.dock_copy, DEC-001). `coreforged-mcp setup --plugin`
+runs the setup of the copy with the higher plugin.json version instead (cfmcp_plugin_copy.choose_copy, DEC-010: the
+Magistrate ruled it for setup only, 2026-10-06); equal versions use the installed copy and a version that can't be read
+counts as older. The KeyRing is always the bundled one, at both.
 ```
 
 ## Plugin Types
@@ -37,7 +39,7 @@ copy, a version that can't be read counts as older, and the KeyRing is always th
 |------|------|
 | `src/coreforged_mcp/cfmcp_gateway.py` | Gateway engine — plugin discovery, loading, docking |
 | `src/coreforged_mcp/cfmcp_cli.py` | CLI — run, status, init, install-plugin |
-| `src/coreforged_mcp/cfmcp_plugin_copy.py` | Which copy of a plugin is used when a bundled and an installed one meet; docking and `setup --plugin` both ask it |
+| `src/coreforged_mcp/cfmcp_plugin_copy.py` | Which copy of a plugin each door uses when a bundled and an installed one meet: docking asks `dock_copy`, `setup --plugin` asks `choose_copy` (DEC-010), and the sentences each says |
 | `src/coreforged_mcp/cfmcp_loadouts.json` | Starter loadout profiles (a buyer's own `~/.coreforged/loadouts.json` keeps its name and replaces a profile of the same name) |
 | `src/coreforged_mcp/plugins/keyring/` | KeyRing plugin (bundled default) |
 | `src/coreforged_mcp/plugins/_template/` | Plugin template for developers |

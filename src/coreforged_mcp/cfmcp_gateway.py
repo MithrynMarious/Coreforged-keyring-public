@@ -18,9 +18,10 @@ KeyRing predates their route through it. It docks as if it did, and its
 coreforged_status entry carries a notice that it is out of date and how to
 install the current version, a free download.
 
-When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the copy with the
-higher plugin.json version docks (cfmcp_plugin_copy.choose_copy, the same function `coreforged-mcp setup --plugin`
-asks): the installed copy when the versions are equal, and the bundled KeyRing always.
+When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the installed copy
+docks whatever the versions say, so a zip the buyer installed keeps running (cfmcp_plugin_copy.dock_copy); the KeyRing
+is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (DEC-010,
+the Magistrate's ruling of 2026-10-06: setup only).
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -92,12 +93,13 @@ def _discover_plugins() -> dict[str, dict]:
     1. src/coreforged_mcp/plugins/  (bundled with the package)
     2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
 
-    When both hold a copy of one plugin, cfmcp_plugin_copy.choose_copy says which is used: the higher plugin.json
-    version, the installed copy when they are equal, and the bundled KeyRing always (EPIC-UPGRADEPATH-265 DEC-010).
-    `coreforged-mcp setup --plugin` asks the same function, so the two never disagree about it. Of two copies in the
-    one folder claiming one name, the later one listed is the one that counts, as it always was.
+    When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
+    versions say, so an old zip keeps running with its upgrade notice (EPIC-UPGRADEPATH-265 DEC-001), and the bundled
+    KeyRing always, an installed one being ignored with a log line. `coreforged-mcp setup --plugin` chooses by version
+    instead (cfmcp_plugin_copy.choose_copy, DEC-010), by the Magistrate's ruling. Of two copies in the one folder
+    claiming one name, the later one listed is the one that counts, as it always was.
     """
-    from coreforged_mcp.cfmcp_plugin_copy import choose_copy, why_not_installed
+    from coreforged_mcp.cfmcp_plugin_copy import dock_copy, dock_note
 
     found: list[dict[str, dict]] = []  # each folder's plugins by name: the bundled ones, then the installed ones
     for search_dir in [_plugin_dir, _user_plugin_dir]:
@@ -125,8 +127,8 @@ def _discover_plugins() -> dict[str, dict]:
     registry = dict(bundled_copies)
     for name, installed in installed_copies.items():
         bundled = bundled_copies.get(name)
-        registry[name] = choose_copy(name, bundled, installed)
-        loss = why_not_installed(name, bundled, installed)
+        registry[name] = dock_copy(name, bundled, installed)
+        loss = dock_note(name, bundled, installed)
         if loss and loss not in _said:  # once, so a status call doesn't say it again
             _said.add(loss)
             log.warning("%s", loss)

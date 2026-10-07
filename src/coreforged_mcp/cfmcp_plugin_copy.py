@@ -1,19 +1,24 @@
 """Which copy of a plugin is used when the gateway carries one and the buyer has installed one
-(EPIC-UPGRADEPATH-265 DEC-010).
+(EPIC-UPGRADEPATH-265 DEC-010, and DEC-001 for what it leaves alone).
 
 A plugin the gateway ships (src/coreforged_mcp/plugins/<name>/) and a plugin the buyer installed with install-plugin
-(~/.coreforged/plugins/<folder>/) can claim the same name in their plugin.json. Two doors have to pick one, docking
-(cfmcp_gateway._discover_plugins) and `coreforged-mcp setup --plugin` (cfmcp_cli._run_plugin_setup), and both ask
-choose_copy, so they can't disagree about it. The rule is the Magistrate's (DEC-010, 2026-10-06):
+(~/.coreforged/plugins/<folder>/) can claim the same name in their plugin.json. Two doors have to pick one, and they
+pick by different rules, because the Magistrate ruled it so (2026-10-06: "Higher version wins, but the old one can
+continue to work. Setup only should be fine."):
 
-- The copy whose plugin.json version is higher is used. A newer zip beats an older bundled copy, and an older zip
-  never beats a newer bundled one, so nothing downgrades by accident.
-- With equal versions the installed copy is used, as docking always did.
-- A version that can't be read counts as older than any version that can. A readable version is a plain dotted
-  number such as 0.1.4, the only kind the gateway's notices show; anything else (missing, not text, "latest",
-  "0.2.0-beta") can't be compared, so it loses to a copy that has one.
-- The KeyRing is exempt. Only the KeyRing that ships with the gateway ever runs, so whatever sits in the buyer's
-  folder under that name is never chosen, whatever its version says.
+- `coreforged-mcp setup --plugin` (cfmcp_cli._run_plugin_setup) asks choose_copy, DEC-010's rule. The copy whose
+  plugin.json version is higher runs its setup: a newer zip beats an older bundled copy, and an older zip never beats a
+  newer bundled one, so a wizard is not run in front of code it doesn't belong to. With equal versions the installed
+  copy is used, as docking always did. A version that can't be read counts as older than any version that can: a
+  readable version is a plain dotted number such as 0.1.4, the only kind the gateway's notices show, and anything else
+  (missing, not text, "latest", "0.2.0-beta") can't be compared, so it loses to a copy that has one.
+- Docking (cfmcp_gateway._discover_plugins) asks dock_copy: the installed copy docks whatever the versions say, as it
+  always did, so a zip the buyer installed keeps running, with its upgrade notice (DEC-001), when the gateway ships a
+  newer one. That is what happens to the DAM 0.1.0 to 0.1.3 zips beside the gateway's own DAM 0.1.4.
+
+The two rules differ in one case: the gateway's copy has the higher version. Setup runs the gateway's copy and docking
+runs the installed one. The KeyRing is the exception to both: only the KeyRing that ships with the gateway ever runs,
+so whatever sits in the buyer's folder under that name is never chosen, whatever its version says.
 
 This module imports nothing of the gateway's: importing cfmcp_gateway.py docks every plugin, which `setup` must not do.
 """
@@ -41,10 +46,19 @@ def version_key(manifest) -> tuple[int, ...] | None:
     return tuple(parts)
 
 
+def dock_copy(name: str, bundled: dict | None, installed: dict | None) -> dict | None:
+    """The copy of plugin ``name`` that docks: ``installed`` (the buyer's) whatever the versions say, and ``bundled``
+    (the manifest of the one the gateway ships) when the buyer has none, or when ``name`` is the KeyRing. None when
+    neither copy exists. Returns one of the two objects it was given."""
+    if bundled is None or installed is None:
+        return installed if bundled is None else bundled
+    return bundled if name == KEYRING else installed
+
+
 def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict | None:
-    """The copy of plugin ``name`` that is used: ``bundled`` (the manifest of the one the gateway ships) or
-    ``installed`` (the buyer's), whichever is not None when only one exists, and None when neither does.
-    When both exist the rule in the module's docstring decides. Returns one of the two objects it was given."""
+    """The copy of plugin ``name`` whose setup runs: ``bundled`` or ``installed``, whichever is not None when only one
+    exists, and None when neither does. When both exist the rule in the module's docstring decides (DEC-010).
+    Returns one of the two objects it was given."""
     if bundled is None or installed is None:
         return installed if bundled is None else bundled
     if name == KEYRING:
@@ -55,19 +69,30 @@ def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict
     return installed  # the installed copy is newer, as new, or the bundled version can't be read
 
 
-# What both doors say when the copy the buyer installed is not the one used, in the words an owner reads (the gateway's log
-# at docking, the terminal at `setup --plugin`). DRAFT: the Magistrate approves this wording before release (EPIC-
-# UPGRADEPATH-265 bullet 4c), because it is the one place an installed copy's loss is said, and nothing else tells a buyer
-# the zip they installed isn't running.
-def why_not_installed(name: str, bundled: dict | None, installed: dict | None) -> str | None:
-    """A sentence saying why the installed copy of ``name`` is not the one used, or None when it is (or there is no
-    pair of copies to choose between)."""
+# What each door says when the copy the buyer installed is not the one it uses, in the words an owner reads (the gateway's
+# log at docking, the terminal at `setup --plugin`). DRAFT: the Magistrate approves this wording before release (EPIC-
+# UPGRADEPATH-265 bullet 4c), because it is the one place an installed copy's loss is said.
+def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
+    """The sentence the gateway logs when the installed copy of ``name`` does not dock, or None when it does (or there
+    is no pair of copies to choose between). The KeyRing's is the only installed copy that loses at docking."""
+    if bundled is None or installed is None or dock_copy(name, bundled, installed) is not bundled:
+        return None
+    where = installed.get("_plugin_dir", "the buyer's plugins folder")
+    return f"The copy of {name} installed at {where} is not used. Only the KeyRing that ships with the gateway runs."
+
+
+def setup_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
+    """The sentence `setup --plugin` prints when it runs the gateway's copy of ``name`` and not the one the buyer
+    installed, or None when it runs the installed copy (or there is no pair of copies to choose between). It says the
+    gateway still docks the installed copy, because docking doesn't follow the version."""
     if bundled is None or installed is None or choose_copy(name, bundled, installed) is not bundled:
         return None
     where = installed.get("_plugin_dir", "the buyer's plugins folder")
     if name == KEYRING:
-        return f"The copy of {name} installed at {where} is not used. Only the KeyRing that ships with the gateway runs."
+        return (f"Setup runs the KeyRing that ships with the gateway, not the copy installed at {where}. Only the "
+                "KeyRing that ships with the gateway ever runs.")
     mine = version_key(installed)
     shown = "version " + installed["version"] if mine is not None else "no version that can be read"
-    return (f"The copy of {name} installed at {where} ({shown}) is not used, because the copy that ships with the "
-            f"gateway has the higher version ({bundled['version']}).")
+    return (f"Setup runs the copy of {name} that ships with the gateway (version {bundled['version']}), not the one "
+            f"installed at {where} ({shown}), because the gateway's copy has the higher version. The gateway still "
+            "docks the installed copy.")

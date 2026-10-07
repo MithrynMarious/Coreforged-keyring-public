@@ -449,21 +449,23 @@ def cmd_setup(args):
 
 
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
-    """Dispatch setup to a plugin's own setup module: the one of the copy docking would use.
+    """Dispatch setup to a plugin's own setup module: the one of the copy with the higher version.
 
     The gateway can carry a copy of a plugin and the buyer can have installed one under the same name. Which copy's
-    setup runs is cfmcp_plugin_copy.choose_copy's answer, the function docking asks too (EPIC-UPGRADEPATH-265 DEC-010):
-    the copy with the higher plugin.json version, the installed copy when the versions are equal, a version that can't
-    be read counting as older, and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's
-    never does, so a newer wizard is not left behind an older one. A bundled plugin's setup imports as a package
-    module. A plugin installed with install-plugin lives in ~/.coreforged/plugins/<dir>/, outside any package, so its
-    setup.py is found there by the plugin's manifest name and loaded by path.
+    setup runs is cfmcp_plugin_copy.choose_copy's answer (EPIC-UPGRADEPATH-265 DEC-010): the copy with the higher
+    plugin.json version, the installed copy when the versions are equal, a version that can't be read counting as older,
+    and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's never does, so a newer wizard
+    is not left behind an older one. Docking doesn't follow the version: the installed copy docks, as it always did
+    (cfmcp_plugin_copy.dock_copy), because the Magistrate ruled DEC-010 for setup only, and the note this prints says so.
+    A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
+    ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
+    loaded by path.
     """
-    from coreforged_mcp.cfmcp_plugin_copy import choose_copy, why_not_installed
+    from coreforged_mcp.cfmcp_plugin_copy import choose_copy, setup_note
     bundled = _copy_in(_BUNDLED_PLUGINS, plugin_name, "bundled")
     installed = _copy_in(os.path.join(os.path.expanduser("~"), ".coreforged", "plugins"), plugin_name, "user")
     used = choose_copy(plugin_name, bundled, installed)
-    loss = why_not_installed(plugin_name, bundled, installed)
+    loss = setup_note(plugin_name, bundled, installed)
     if loss:
         print(loss)
     mod = None

@@ -9,8 +9,8 @@
 2. `coreforged-mcp setup --plugin NAME` finds a plugin installed with install-plugin in
    ~/.coreforged/plugins/<dir>/ by its manifest name and runs its setup.py by path. When the
    gateway ships a plugin of that name too, the copy with the higher plugin.json version runs,
-   the installed copy when the versions are equal (EPIC-UPGRADEPATH-265 DEC-010, the choice docking
-   makes too), and only the bundled copy for the KeyRing.
+   the installed copy when the versions are equal, and only the bundled copy for the KeyRing
+   (EPIC-UPGRADEPATH-265 DEC-010, which the Magistrate ruled for setup only: docking still docks the installed copy).
 
 Every test runs against a scratch home (cli.py and welcome.py are loaded fresh after
 os.path.expanduser is patched), so no real ~/.coreforged or ~/.claude is touched.
@@ -228,9 +228,10 @@ def test_setup_runs_a_user_installed_plugin_found_by_path(scratch, monkeypatch, 
 
 
 # --- which copy's setup runs when the gateway ships a plugin and the buyer installed one (DEC-010) -----------------------
-# The choice is cfmcp_plugin_copy.choose_copy's, the one docking asks too: the higher plugin.json version, the installed
-# copy when the versions are equal, a version that can't be read counting as older, and only the bundled copy for the
-# KeyRing. _bundle is the copy the gateway ships: a plugin folder in a scratch plugins folder that the cli reads in place
+# The choice is cfmcp_plugin_copy.choose_copy's (docking asks dock_copy instead: the installed copy, by the ruling that made
+# DEC-010 setup's alone): the higher plugin.json version, the installed copy when the versions are equal, a version that
+# can't be read counting as older, and only the bundled copy for the KeyRing. _bundle is the copy the gateway ships: a
+# plugin folder in a scratch plugins folder that the cli reads in place
 # of its own, and a setup module standing in for the package's, which records that it ran. _install is the buyer's.
 
 def _bundle(monkeypatch, cli, tmp_path, name, calls, with_setup=True, **fields):
@@ -329,8 +330,8 @@ def test_the_keyrings_setup_is_always_the_bundled_one(scratch, monkeypatch, tmp_
     folder = _install(home, "keyring", version="99.0.0")
     _run(monkeypatch, cli, "setup", "--plugin", "keyring")
     assert calls == [False] and _ran(folder) is None
-    assert (f"The copy of keyring installed at {folder} is not used. Only the KeyRing that ships with the gateway runs."
-            in capsys.readouterr().out)
+    assert (f"Setup runs the KeyRing that ships with the gateway, not the copy installed at {folder}. Only the KeyRing "
+            "that ships with the gateway ever runs." in capsys.readouterr().out)
 
 
 def test_the_keyring_has_no_setup_of_its_own_and_no_installed_folder_stands_in_for_it(
@@ -343,7 +344,8 @@ def test_the_keyring_has_no_setup_of_its_own_and_no_installed_folder_stands_in_f
     _run(monkeypatch, cli, "setup", "--plugin", "keyring")
     out = capsys.readouterr().out
     assert _ran(folder) is None
-    assert "Plugin 'keyring' does not have a setup module." in out and "is not used" in out
+    assert "Plugin 'keyring' does not have a setup module." in out
+    assert "Setup runs the KeyRing that ships with the gateway" in out
 
 
 def test_the_copy_that_is_used_is_the_one_whose_setup_runs_even_when_it_has_none(
@@ -365,8 +367,8 @@ def test_the_installed_copy_losing_is_said_before_the_setup_runs_and_not_when_it
     older = _install(home, "dual", version="0.1.0")
     _run(monkeypatch, cli, "setup", "--plugin", "dual")
     assert capsys.readouterr().out == (
-        f"The copy of dual installed at {older} (version 0.1.0) is not used, because the copy that ships with the "
-        "gateway has the higher version (0.2.0).\n")
+        f"Setup runs the copy of dual that ships with the gateway (version 0.2.0), not the one installed at {older} "
+        "(version 0.1.0), because the gateway's copy has the higher version. The gateway still docks the installed copy.\n")
     assert calls == [False]
     (older / "plugin.json").write_text(json.dumps({"name": "dual", "version": "0.2.0"}), encoding="utf-8")  # a tie
     _run(monkeypatch, cli, "setup", "--plugin", "dual")
