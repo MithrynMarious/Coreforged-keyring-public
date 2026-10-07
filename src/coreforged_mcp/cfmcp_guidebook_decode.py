@@ -11,6 +11,8 @@ Usage:
 Output goes to stdout (cleartext is never written to disk). The agent reads it, walks the
 customer through setup, and the cleartext disappears when the conversation ends.
 
+With --auto and more than one product claimed, the guide is decoded as the product whose shard opens it.
+
 Key derivation matches guidebook_encode.py: HKDF-SHA256(shard + ":" + product_slug).
 """
 
@@ -248,6 +250,75 @@ def load_auto_identity_past_a_newer_store() -> tuple[tuple[str, str] | None, Exc
         if not getattr(e, "needs_gateway_update", False):
             raise
         return _load_identity_file(), e
+
+
+def identity_file_choices() -> list[tuple[str, str]]:
+    """(shard, product) for every product identity.json holds, the most recently claimed first, or [].
+
+    identity.json keeps its products in the order they were claimed, and the ring's legacy pair names the latest claim,
+    so the first of these is the product the ring would have answered with. A product with no shard is left out.
+    """
+    if not os.path.isfile(IDENTITY_FILE):
+        return []
+    try:
+        with open(IDENTITY_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    products = data.get("products")
+    if isinstance(products, dict) and products:
+        pairs = [(entry.get("shard", ""), slug) for slug, entry in products.items() if isinstance(entry, dict)]
+    else:
+        pairs = [(data.get("shard", ""), data.get("product", ""))]
+    return [(shard, slug) for shard, slug in reversed(pairs) if shard and slug]
+
+
+def load_decode_choices() -> tuple[list[tuple[str, str]], Exception | None]:
+    """The identities decode may use, best first, and the error when a newer KeyRing's store kept the ring from being read.
+
+    The first is the one decode has always started from (load_auto_identity_past_a_newer_store: the ring's answer, its
+    legacy pair, or identity.json's first product when the ring answers nothing); after it come the other products
+    identity.json holds, the latest claimed first. A buyer with two products has two shards, and which one opens a guide
+    depends on the guide, so decode takes the one it is decoding (pick_identity_for), not only the first one found. With a
+    newer store the ring answers nothing and identity.json is all there is, which used to mean its first product alone, so
+    the guide of the product claimed last failed to decrypt (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-1).
+    """
+    identity, newer = load_auto_identity_past_a_newer_store()
+    first = [identity] if identity else []
+    return first + [choice for choice in identity_file_choices() if choice != identity], newer
+
+
+def _first_ciphertext(source: str) -> str | None:
+    """The first encrypted section of ``source``: the whole-file envelope's, else the first CIPHERTEXT block's."""
+    whole_file = WHOLE_FILE_ENVELOPE.match(source)
+    if whole_file:
+        return whole_file.group("ciphertext").strip()
+    lines, inside = [], False
+    for line in source.split("\n"):
+        if not inside:
+            inside = bool(CIPHERTEXT_OPEN.search(line))
+        elif CIPHERTEXT_CLOSE.search(line):
+            return "".join(lines).strip()
+        else:
+            lines.append(line)
+    return None
+
+
+def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str, str]:
+    """The (shard, product) among ``choices`` whose key opens the first encrypted section of ``source``: the product it
+    is a guide for. The first choice when none opens it, or when the text has no encrypted section, so what decode does
+    then, and says, is what it does for any wrong shard. Nothing is printed here, and no section is decoded."""
+    ciphertext = _first_ciphertext(source)
+    if ciphertext:
+        for shard, product_slug in choices:
+            try:
+                fernet_decrypt(ciphertext.encode("ascii"), derive_key(shard, product_slug))
+            except Exception:
+                continue
+            return shard, product_slug
+    return choices[0]
 
 
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
@@ -728,25 +799,24 @@ def main():
     args = parser.parse_args()
 
     if args.auto:
-        identity, newer = load_auto_identity_past_a_newer_store()
+        choices, newer = load_decode_choices()
         if newer is not None:
-            if identity is None:
+            if not choices:
                 print(f"ERROR: the KeyRing store can't be read: {newer}.", file=sys.stderr)
                 sys.exit(1)
             print(NEWER_STORE_NOTE, file=sys.stderr)
-        if identity is None:
+        if not choices:
             print(
                 "ERROR: no identity found. Run 'coreforged-mcp claim <shard>' first.",
                 file=sys.stderr,
             )
             sys.exit(1)
-        shard, product_slug = identity
     elif args.shard and args.product_slug:
-        shard = args.shard
-        product_slug = args.product_slug
+        choices = [(args.shard, args.product_slug)]
     else:
         parser.error("Provide shard + product_slug, or use --auto")
 
+    shard, product_slug = choices[0]
     if len(shard) != 64:
         print(f"ERROR: shard must be 64 hex characters, got {len(shard)}", file=sys.stderr)
         sys.exit(1)
@@ -754,6 +824,8 @@ def main():
     with open(args.guidebook, encoding="utf-8") as f:
         source = f.read()
 
+    # With more than one product claimed, the guide says which: the one whose key opens it.
+    shard, product_slug = pick_identity_for(source, choices)
     decoded = decode_guide(source, shard, product_slug)
     sys.stdout.buffer.write(decoded.encode("utf-8"))
 

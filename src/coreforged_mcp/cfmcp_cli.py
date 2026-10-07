@@ -593,29 +593,38 @@ def cmd_rotate_key(args):
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
-        NEWER_STORE_NOTE, decode_guide, decode_path, load_auto_identity_past_a_newer_store, peek_plugin_name,
+        NEWER_STORE_NOTE, decode_guide, decode_path, load_decode_choices, peek_plugin_name, pick_identity_for,
         ScanRefused)
     import sys as _sys
 
     product_explicit = bool(args.product)
     if args.shard and args.product:
-        shard, product_slug = args.shard, args.product
+        choices = [(args.shard, args.product)]
     else:
-        identity, newer = load_auto_identity_past_a_newer_store()
+        found, newer = load_decode_choices()
         if newer is not None:
-            if identity is None:
+            if not found:
                 # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
                 print(f"Error: the KeyRing store can't be read: {newer}.", file=sys.stderr)
                 print("You can still pass --shard and --product explicitly.", file=sys.stderr)
                 _sys.exit(1)
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
-        if identity is None:
+        if not found:
             print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
-        shard = args.shard or identity[0]
-        product_slug = args.product or identity[1]
+        # Decode takes the product it is decoding (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-1). Named --product: that
+        # product's own stored identity (its shard), where it used to be paired with the default product's shard. Nothing
+        # named: every stored identity in turn, and below, the one whose key opens the guide. A --shard named alone is
+        # paired with the default product as it always was, so the wrong-product report for that (S-35 F-36) is as it was.
+        if args.shard:
+            choices = [(args.shard, found[0][1])]
+        elif args.product:
+            choices = [c for c in found if c[1] == args.product] or [(found[0][0], args.product)]
+        else:
+            choices = found
+    shard, product_slug = choices[0]
 
     if len(shard) != 64:
         print(f"Shard must be 64 hex characters, got {len(shard)}")
@@ -625,11 +634,16 @@ def cmd_decode(args):
     # every encrypted one in place and report a summary. A single file keeps the
     # original behavior: decrypted text goes to stdout, nothing is written to disk.
     if os.path.isdir(args.guidebook) or args.guidebook.endswith(".zip"):
-        try:
-            results = decode_path(args.guidebook, shard, product_slug)
-        except ScanRefused as e:
-            print(f"Error: {e}", file=sys.stderr)
-            _sys.exit(1)
+        for shard, product_slug in choices:
+            try:
+                results = decode_path(args.guidebook, shard, product_slug)
+            except ScanRefused as e:
+                print(f"Error: {e}", file=sys.stderr)
+                _sys.exit(1)
+            # A shard that opens nothing leaves every file as it was, so the next identity can be tried.
+            if not (results and all(r["status"] == "wrong_shard" for r in results)):
+                break
+        product_slug = choices[0][1]  # what the hint below calls the stored identity: the first one tried
 
         # A returning buyer who passes --shard but not --product silently inherits
         # whatever product the stored identity defaults to -- which, with more than
@@ -674,6 +688,7 @@ def cmd_decode(args):
     with open(args.guidebook, encoding="utf-8") as f:
         source = f.read()
 
+    shard, product_slug = pick_identity_for(source, choices)
     decoded = decode_guide(source, shard, product_slug)
     _sys.stdout.buffer.write(decoded.encode("utf-8"))
 
