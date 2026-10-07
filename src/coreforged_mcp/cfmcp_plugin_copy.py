@@ -53,3 +53,21 @@ def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict
     if ours is not None and (theirs is None or ours > theirs):
         return bundled
     return installed  # the installed copy is newer, as new, or the bundled version can't be read
+
+
+# What both doors say when the copy the buyer installed is not the one used, in the words an owner reads (the gateway's log
+# at docking, the terminal at `setup --plugin`). DRAFT: the Magistrate approves this wording before release (EPIC-
+# UPGRADEPATH-265 bullet 4c), because it is the one place an installed copy's loss is said, and nothing else tells a buyer
+# the zip they installed isn't running.
+def why_not_installed(name: str, bundled: dict | None, installed: dict | None) -> str | None:
+    """A sentence saying why the installed copy of ``name`` is not the one used, or None when it is (or there is no
+    pair of copies to choose between)."""
+    if bundled is None or installed is None or choose_copy(name, bundled, installed) is not bundled:
+        return None
+    where = installed.get("_plugin_dir", "the buyer's plugins folder")
+    if name == KEYRING:
+        return f"The copy of {name} installed at {where} is not used. Only the KeyRing that ships with the gateway runs."
+    mine = version_key(installed)
+    shown = "version " + installed["version"] if mine is not None else "no version that can be read"
+    return (f"The copy of {name} installed at {where} ({shown}) is not used, because the copy that ships with the "
+            f"gateway has the higher version ({bundled['version']}).")

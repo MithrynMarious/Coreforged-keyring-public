@@ -18,6 +18,10 @@ KeyRing predates their route through it. It docks as if it did, and its
 coreforged_status entry carries a notice that it is out of date and how to
 install the current version, a free download.
 
+When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the copy with the
+higher plugin.json version docks (cfmcp_plugin_copy.choose_copy, the same function `coreforged-mcp setup --plugin`
+asks): the installed copy when the versions are equal, and the bundled KeyRing always.
+
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
@@ -87,10 +91,18 @@ def _discover_plugins() -> dict[str, dict]:
     Plugins are discovered by finding plugin.json manifests in:
     1. src/coreforged_mcp/plugins/  (bundled with the package)
     2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
-    """
-    registry = {}
 
+    When both hold a copy of one plugin, cfmcp_plugin_copy.choose_copy says which is used: the higher plugin.json
+    version, the installed copy when they are equal, and the bundled KeyRing always (EPIC-UPGRADEPATH-265 DEC-010).
+    `coreforged-mcp setup --plugin` asks the same function, so the two never disagree about it. Of two copies in the
+    one folder claiming one name, the later one listed is the one that counts, as it always was.
+    """
+    from coreforged_mcp.cfmcp_plugin_copy import choose_copy, why_not_installed
+
+    found: list[dict[str, dict]] = []  # each folder's plugins by name: the bundled ones, then the installed ones
     for search_dir in [_plugin_dir, _user_plugin_dir]:
+        copies: dict[str, dict] = {}
+        found.append(copies)
         if not os.path.isdir(search_dir):
             continue
         for entry in os.listdir(search_dir):
@@ -105,11 +117,23 @@ def _discover_plugins() -> dict[str, dict]:
                     manifest = json.load(f)
                 manifest["_plugin_dir"] = plugin_path
                 manifest["_source"] = "bundled" if search_dir == _plugin_dir else "user"
-                registry[manifest.get("name", entry)] = manifest
+                copies[manifest.get("name", entry)] = manifest
             except (json.JSONDecodeError, OSError) as e:
                 log.warning("Bad plugin manifest at %s: %s", manifest_path, e)
 
+    bundled_copies, installed_copies = found
+    registry = dict(bundled_copies)
+    for name, installed in installed_copies.items():
+        bundled = bundled_copies.get(name)
+        registry[name] = choose_copy(name, bundled, installed)
+        loss = why_not_installed(name, bundled, installed)
+        if loss and loss not in _said:  # once, so a status call doesn't say it again
+            _said.add(loss)
+            log.warning("%s", loss)
     return registry
+
+
+_said: set[str] = set()  # what _discover_plugins has already logged about an installed copy that is not used
 
 
 def _load_loadouts() -> dict:

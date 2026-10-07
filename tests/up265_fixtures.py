@@ -60,6 +60,20 @@ def current(plugin: str) -> dict:
     return json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
 
 
+def older_than_the_gateways_own(stem: str) -> bool:
+    """Is the shipped copy ``stem`` older than the copy of that plugin the gateway ships? Under DEC-010 (bullet 4c) such
+    a zip never beats the gateway's own copy: the DAM 0.1.0 to 0.1.3 zips lose to the bundled 0.1.4. A copy of the same
+    version (DAM 0.1.4, Paid Media 0.1.0) is a tie, and the installed copy docks, as it always did."""
+    from coreforged_mcp.cfmcp_plugin_copy import version_key
+    manifest = shipped(stem)
+    return version_key(manifest) < version_key(current(manifest["name"]))
+
+
+# The shipped copies the gateway's own copy doesn't outrank (they dock, with the upgrade notice) and the ones it does.
+DOCKED_COPIES = sorted(stem for stem in SHIPPED if not older_than_the_gateways_own(stem))
+SUPERSEDED_COPIES = sorted(stem for stem in SHIPPED if older_than_the_gateways_own(stem))
+
+
 def canonical_sha256(manifest: dict) -> str:
     return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
