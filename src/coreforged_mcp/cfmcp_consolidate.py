@@ -703,6 +703,23 @@ def _manifest_with(doc, slots):
     return doc
 
 
+def _checked_before_writing(slots):
+    """What a real run reads before it writes anything, and a dry run reads to say what a real one would do: (the store's
+    secrets, None), or (None, why a real run would be refused). Read-only, and nothing is created. A store this run can't
+    use says its own next step (the update, the master key); a manifest it can't use says to fix that file or move it aside
+    and run consolidate again (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-4). DRAFT: the Magistrate approves that last
+    sentence before release, as he approved the other refusals'."""
+    try:
+        existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
+    except RuntimeError as e:
+        return None, str(e)
+    try:
+        _manifest_with(_read_manifest(MANIFEST_PATH), slots)
+    except RuntimeError as e:
+        return None, f"{e} Fix {MANIFEST_PATH}, or move it aside, then run consolidate again."
+    return existing_secrets, None
+
+
 def _write_manifest(path, doc):
     """Replace the manifest at ``path`` atomically, as the store is: a run that stops part-way leaves the old one."""
     crypto = _crypto_module()
@@ -793,6 +810,11 @@ def cmd_consolidate(args):
         return
 
     if args.dry_run:
+        _, refusal = _checked_before_writing(slots)
+        if refusal:
+            # A real run would stop at the same place, so the preview says that and not "would write".
+            print(f"DRY RUN -- a real run would be refused: {refusal}")
+            return
         print(f"DRY RUN -- would write to {KEYRING_DIR}:")
         print(f"  .secrets.json        ({len(slots)} keys, encrypted)")
         print(f"  secret_manifest.json ({len(slots)} entries added or updated; the others stay)")
@@ -801,11 +823,10 @@ def cmd_consolidate(args):
 
     os.makedirs(KEYRING_DIR, exist_ok=True)
 
-    try:
-        existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
-        _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # refuse a manifest it can't use before the store is touched
-    except RuntimeError as e:
-        print(f"\n  REFUSED -- {e}", file=sys.stderr)
+    # A store or a manifest this run can't use is refused before anything is written.
+    existing_secrets, refusal = _checked_before_writing(slots)
+    if refusal:
+        print(f"\n  REFUSED -- {refusal}", file=sys.stderr)
         sys.exit(1)
 
     new_secrets = gen_secrets(slots)
