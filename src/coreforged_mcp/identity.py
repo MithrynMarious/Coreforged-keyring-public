@@ -36,25 +36,69 @@ def _migrate_identity(data: dict) -> dict:
     return {"products": {slug: entry}}
 
 
-def _read_identity_file() -> dict:
-    """Read and auto-migrate identity.json. Returns multi-product format."""
+def _is_identity_shape(data) -> bool:
+    """Is this parsed identity.json something a writer may merge into?
+
+    The multi-product shape, a legacy flat file that names its shard and product,
+    or an empty object. Anything else (a legacy file with a shard and no product, a
+    list, products that aren't objects) holds data this code can't place.
+    """
+    if not isinstance(data, dict):
+        return False
+    if "products" in data:
+        products = data["products"]
+        return isinstance(products, dict) and all(isinstance(v, dict) for v in products.values())
+    return not data or bool(data.get("shard") and data.get("product"))
+
+
+def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
+    """Read and auto-migrate identity.json. Returns multi-product format.
+
+    For display an unreadable file counts as empty. A writer passes strict=True:
+    merging its entry into "empty" and writing that back would drop every other
+    product's entry, so an unreadable or unrecognised file raises ValueError and
+    nothing is changed. A file is written back only when a legacy file really
+    migrated; reading never replaces content this code could not place.
+    """
     if not os.path.isfile(IDENTITY_FILE):
         return {"products": {}}
     try:
         with open(IDENTITY_FILE, encoding="utf-8") as f:
             data = json.load(f)
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        if strict:
+            raise ValueError(
+                f"{IDENTITY_FILE} could not be read ({type(e).__name__}). Nothing was "
+                f"changed. Fix that file or move it aside, then run claim again."
+            ) from e
+        return {"products": {}}
+    if strict and not _is_identity_shape(data):
+        raise ValueError(
+            f"{IDENTITY_FILE} does not look like an identity file. Nothing was changed. "
+            f"Fix that file or move it aside, then run claim again."
+        )
+    if not isinstance(data, dict):
         return {"products": {}}
     migrated = _migrate_identity(data)
-    if migrated is not data:
+    if write_back and migrated is not data and migrated.get("products"):
         _write_identity_file(migrated)
     return migrated
 
 
 def _write_identity_file(data: dict):
+    """Write identity.json in one swap, so a failed write leaves the old file whole."""
     os.makedirs(COREFORGED_DIR, exist_ok=True)
-    with open(IDENTITY_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    tmp = IDENTITY_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, IDENTITY_FILE)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_identity(product: str | None = None) -> dict | None:
@@ -141,13 +185,23 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
     return body
 
 
+def _store_not_written(error: OSError) -> str:
+    """The sentence for a store write the operating system refused: the swap is one step,
+    so the old store is still whole, and the buyer is told what to try."""
+    return (
+        f"KeyRing store at {KEYRING_SECRETS_PATH} could not be written ({type(error).__name__}): "
+        f"another program may have it open, or its folder may not be writable. "
+        f"Nothing was changed; the store is as it was."
+    )
+
+
 def _store_shard_on_keyring(shard: str, product: str):
     """Write an identity shard into the keyring's encrypted store (per-product).
 
     Raises ValueError if an existing store can't be read. Callers must treat
     that as a hard refusal -- never fall through and write identity.json as if
     this succeeded. A store that fails to decrypt must never be silently
-    treated as empty and overwritten (EPIC-BIAB-261 S-31 H2); the broad except
+    treated as empty and overwritten; the broad except
     here is deliberate so this refuses the same way regardless of whether the
     real crypto module or a test's stand-in raised (StoreDecryptError,
     json.JSONDecodeError, or anything else).
@@ -180,7 +234,10 @@ def _store_shard_on_keyring(shard: str, product: str):
     # Keep legacy keys pointing to most recently claimed product for backward compat
     secrets["identity-shard"] = shard
     secrets["identity-product"] = product
-    write_secrets(KEYRING_SECRETS_PATH, secrets)
+    try:
+        write_secrets(KEYRING_SECRETS_PATH, secrets)
+    except OSError as e:
+        raise ValueError(_store_not_written(e)) from e
 
 
 def _remove_shard_from_keyring(product: str | None = None):
@@ -222,7 +279,10 @@ def _remove_shard_from_keyring(product: str | None = None):
             changed = True
 
     if changed:
-        write_secrets(KEYRING_SECRETS_PATH, secrets)
+        try:
+            write_secrets(KEYRING_SECRETS_PATH, secrets)
+        except OSError as e:
+            raise ValueError(_store_not_written(e)) from e
     return changed
 
 
@@ -265,10 +325,11 @@ def claim(shard: str) -> dict:
 
     Adds to the multi-product identity — does not overwrite other products.
     Returns the identity dict that was stored.
-    Raises ValueError if the shard is invalid, or if the keyring's existing
-    store can't be read (checked BEFORE identity.json is written, so a bad
-    store refuses the whole claim instead of leaving identity.json saying
-    "claimed" while the keyring never got the shard — EPIC-BIAB-261 S-31 H2).
+    Raises ValueError if the shard is invalid, if identity.json exists but can't
+    be read, or if the keyring's existing store can't be read. Both reads happen
+    BEFORE anything is written, so a bad file refuses the whole claim instead of
+    leaving identity.json saying "claimed" while the keyring never got the shard,
+    or replacing an unreadable identity.json and dropping the other products in it.
     """
     result = verify_shard(shard)
     slug = result.get("product", "unknown")
@@ -280,9 +341,9 @@ def claim(shard: str) -> dict:
         "capabilities": result.get("capabilities", []),
     }
 
+    file_data = _read_identity_file(strict=True, write_back=False)
     _store_shard_on_keyring(shard, slug)
 
-    file_data = _read_identity_file()
     file_data["products"][slug] = entry
     _write_identity_file(file_data)
 

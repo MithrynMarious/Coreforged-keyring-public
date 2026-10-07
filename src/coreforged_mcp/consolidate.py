@@ -4,11 +4,8 @@ Scans directory trees for scattered credentials (.env files, JSON client secrets
 API key text files), classifies by service, detects duplicates and conflicts,
 generates .secrets.json and secret_manifest.json for the KeyRing plugin.
 
-Security (DC-1): values are held in memory for file generation and hashed for
+Security: values are held in memory for file generation and hashed for
 conflict detection. They are NEVER printed to stdout/stderr.
-
-Adapted from a larger internal credential-scanning implementation (1,488 lines,
-50+ service classifiers, battle-tested on Windows).
 """
 
 import hashlib
@@ -554,24 +551,17 @@ def _update_notes(slots):
 
 # ── Encrypted store seam ──
 #
-# This command used to read SECRETS_PATH with a bare json.load and write it
-# with a bare json.dump. On a plaintext store that is harmless, but once the
-# store is encrypted (plugins/keyring/crypto.py wraps it in a
-# {"__coreforged_encrypted__": ...} envelope) that read silently treats the
-# envelope's own fields as "existing secrets," and the write merges new secrets
-# into the envelope as plaintext siblings of "data" -- present in the file,
-# invisible to every real reader (server.py / credentials.py decrypt only
-# "data"). The fix: never touch SECRETS_PATH directly here. Go through the same
-# crypto.decrypt_store / crypto.encrypt_store seam server.py and intake.py
-# already use, so a write here produces exactly what those readers expect.
-#
-# The pattern this follows, generally:
-#   1. Route every store write through the module that understands the store's
-#      encryption, never a raw json.dump.
-#   2. Fail closed: a write that can't go through the seam is REFUSED with that
-#      exact word, never silently downgraded to plaintext.
-# The by-path-with-dotted-fallback loader below mirrors this file's own
-# _update_notes() above, applied to plugins/keyring/crypto.py.
+# The KeyRing's store is encrypted (plugins/keyring/crypto.py wraps it in a
+# {"__coreforged_encrypted__": ...} envelope), so SECRETS_PATH is never read
+# with a bare json.load or written with a bare json.dump. A bare read would take
+# the envelope's own fields for existing secrets, and a bare write would put new
+# secrets beside "data" as plaintext, where no reader looks. Every read goes
+# through crypto.decrypt_store and every write through crypto.encrypt_store, the
+# same seam the server and intake use, so what is written here is what they read.
+# A store that can't go through the seam is refused, never rewritten or
+# downgraded to plaintext.
+# The by-path-with-dotted-fallback loader below mirrors _update_notes() above,
+# applied to plugins/keyring/crypto.py.
 
 def _crypto_module():
     """Load plugins/keyring/crypto.py -- the module server.py and intake.py use
@@ -730,7 +720,7 @@ def cmd_consolidate(args):
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        return 1  # the CLI exits non-zero on this, so a script can tell it didn't run
 
     new_secrets = gen_secrets(slots)
     merged = {**existing_secrets, **new_secrets}
@@ -740,7 +730,7 @@ def cmd_consolidate(args):
         _write_encrypted_secrets(SECRETS_PATH, merged)
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        return
+        return 1
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         json.dump(gen_manifest(slots), f, indent=2)

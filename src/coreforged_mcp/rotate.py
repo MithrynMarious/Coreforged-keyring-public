@@ -6,7 +6,7 @@ Rotates the Fernet master key:
 3. Re-encrypt the store with the new key
 4. Back up the old key
 
-DC-1: Secret values are held in memory only during rotation. They never
+Secret values are held in memory only during rotation. They never
 appear in output, logs, or conversation context.
 """
 
@@ -37,6 +37,16 @@ def rotate_master_key(dry_run: bool = False) -> dict:
     from coreforged_mcp.plugins.keyring.crypto import (
         decrypt_store, encrypt_store, _load_master_key, _generate_master_key, is_encrypted,
     )
+
+    try:
+        with open(SECRETS_PATH, encoding="utf-8") as f:
+            json.loads(f.read())
+    except (OSError, ValueError) as e:
+        return {
+            "status": "error",
+            "message": f"The secret store could not be read ({type(e).__name__}); nothing was changed. "
+                       f"Run 'coreforged-mcp health' to check it.",
+        }
 
     if not is_encrypted(SECRETS_PATH):
         return {"status": "error", "message": "Store is plaintext. Encrypt first with 'coreforged-mcp setup --auto'."}
