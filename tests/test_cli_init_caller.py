@@ -330,8 +330,8 @@ def test_the_keyrings_setup_is_always_the_bundled_one(scratch, monkeypatch, tmp_
     folder = _install(home, "keyring", version="99.0.0")
     _run(monkeypatch, cli, "setup", "--plugin", "keyring")
     assert calls == [False] and _ran(folder) is None
-    assert (f"Setup runs the KeyRing that ships with the gateway, not the copy installed at {folder}. Only the KeyRing "
-            "that ships with the gateway ever runs." in capsys.readouterr().out)
+    assert (f"The copy of keyring installed at {folder} is not used. Only the KeyRing that ships with the gateway runs."
+            in capsys.readouterr().out)
 
 
 def test_the_keyring_has_no_setup_of_its_own_and_no_installed_folder_stands_in_for_it(
@@ -344,8 +344,7 @@ def test_the_keyring_has_no_setup_of_its_own_and_no_installed_folder_stands_in_f
     _run(monkeypatch, cli, "setup", "--plugin", "keyring")
     out = capsys.readouterr().out
     assert _ran(folder) is None
-    assert "Plugin 'keyring' does not have a setup module." in out
-    assert "Setup runs the KeyRing that ships with the gateway" in out
+    assert "Plugin 'keyring' does not have a setup module." in out and "is not used" in out
 
 
 def test_the_copy_that_is_used_is_the_one_whose_setup_runs_even_when_it_has_none(

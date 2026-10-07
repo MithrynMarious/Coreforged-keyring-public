@@ -74,7 +74,8 @@ def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict
 # UPGRADEPATH-265 bullet 4c), because it is the one place an installed copy's loss is said.
 def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The sentence the gateway logs when the installed copy of ``name`` does not dock, or None when it does (or there
-    is no pair of copies to choose between). The KeyRing's is the only installed copy that loses at docking."""
+    is no pair of copies to choose between). The KeyRing's is the only installed copy that loses at docking, and
+    `setup --plugin` says it in the same words, because that copy is passed over at both doors."""
     if bundled is None or installed is None or dock_copy(name, bundled, installed) is not bundled:
         return None
     where = installed.get("_plugin_dir", "the buyer's plugins folder")
@@ -83,14 +84,14 @@ def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | 
 
 def setup_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The sentence `setup --plugin` prints when it runs the gateway's copy of ``name`` and not the one the buyer
-    installed, or None when it runs the installed copy (or there is no pair of copies to choose between). It says the
-    gateway still docks the installed copy, because docking doesn't follow the version."""
+    installed, or None when it runs the installed copy (or there is no pair of copies to choose between). For the
+    KeyRing it is docking's sentence. For any other plugin it says the gateway still docks the installed copy, because
+    docking doesn't follow the version."""
     if bundled is None or installed is None or choose_copy(name, bundled, installed) is not bundled:
         return None
-    where = installed.get("_plugin_dir", "the buyer's plugins folder")
     if name == KEYRING:
-        return (f"Setup runs the KeyRing that ships with the gateway, not the copy installed at {where}. Only the "
-                "KeyRing that ships with the gateway ever runs.")
+        return dock_note(name, bundled, installed)
+    where = installed.get("_plugin_dir", "the buyer's plugins folder")
     mine = version_key(installed)
     shown = "version " + installed["version"] if mine is not None else "no version that can be read"
     return (f"Setup runs the copy of {name} that ships with the gateway (version {bundled['version']}), not the one "
