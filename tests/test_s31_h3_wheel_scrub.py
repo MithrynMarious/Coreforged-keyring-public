@@ -18,6 +18,12 @@ plain SHA-256, and a wheel module must not say otherwise.
 
 Story numbers (S-45) and unprefixed tracker names (BIAB-261, KEYRING-220) are not in the
 gate's list and are not scanned here.
+
+Two hits are held on purpose, not forgotten (HELD_FOR_THE_DAM_PARITY_GATE below): DAM's
+credentials.py and server.py are byte-compared with FoundryLine's copy by
+foundryline/output/digital-analytics/assemble_digital_analytics.py --check, so an edit to
+one copy alone fails that gate. They are scrubbed in both places in one commit, in DAM's
+lane, and their entries come out of the list then.
 """
 import importlib.util
 import re
@@ -60,6 +66,18 @@ ALSO = [
     (r"\bConstruction Type\b", "internal guard vocabulary"),
 ]
 PATTERNS = [(re.compile(p), label) for p, label in K240 + ALSO]
+
+# One wheel file and one fragment of the hit line per entry. Not a place to park new leaks: the
+# guard below fails an entry for any file but DAM's two.
+HELD_FOR_THE_DAM_PARITY_GATE = [
+    ("coreforged_mcp/plugins/digital-analytics/credentials.py", "(EPIC-BIAB-261 S-45)"),
+    ("coreforged_mcp/plugins/digital-analytics/server.py", "(walkie 108 F-50)"),
+]
+
+
+def _held(hit: str) -> bool:
+    return any(hit.startswith(member + ":") and fragment in hit
+               for member, fragment in HELD_FOR_THE_DAM_PARITY_GATE)
 
 
 def scan(name: str, text: str) -> list[str]:
@@ -144,8 +162,23 @@ def test_the_scan_covers_the_wheel_it_claims_to(wheel_text):
 def test_the_wheel_carries_none_of_the_citys_internal_language(wheel_text):
     hits = []
     for member, text in sorted(wheel_text.items()):
-        hits.extend(scan(member, text))
+        hits.extend(h for h in scan(member, text) if not _held(h))
     assert hits == [], "City-internal language in the wheel:\n  " + "\n  ".join(hits)
+
+
+def test_the_held_list_names_only_the_two_dam_files_the_parity_gate_compares():
+    assert sorted(m for m, _ in HELD_FOR_THE_DAM_PARITY_GATE) == [
+        "coreforged_mcp/plugins/digital-analytics/credentials.py",
+        "coreforged_mcp/plugins/digital-analytics/server.py",
+    ]
+    assert all(len(fragment) > 10 for _, fragment in HELD_FOR_THE_DAM_PARITY_GATE), "an entry names one line, not a file"
+
+
+def test_a_held_hit_is_held_only_in_its_own_file_and_line():
+    credentials = "coreforged_mcp/plugins/digital-analytics/credentials.py"
+    assert any(_held(h) for h in scan(credentials, '"""DAM\'s one connection (EPIC-BIAB-261 S-45).\n'))
+    assert not any(_held(h) for h in scan(credentials, "# a new leak: EPIC-BIAB-262 S-1\n"))
+    assert not any(_held(h) for h in scan("coreforged_mcp/cli.py", "# (EPIC-BIAB-261 S-45)\n"))
 
 
 # ── the two sites the AFM named ──
