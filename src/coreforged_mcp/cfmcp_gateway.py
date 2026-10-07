@@ -297,7 +297,7 @@ def _keep_old_keyring_names(name: str, manifest: dict) -> tuple[str, ...]:
 
 
 def _stale_files() -> dict | None:
-    """The coreforged_status entry for files from an earlier release that sit beside the current ones and are used in
+    """The coreforged_status entry for files from an earlier release that sit beside the current ones and can run in
     place of them, in the gateway's own folder and in the KeyRing's, or None when there are none (cfkr_old_names.stale_files,
     EPIC-UPGRADEPATH-265 bullet 3c and S-15). One entry covers both folders: ``files`` are paths below ``folder``, the
     gateway's own, so the KeyRing's carry plugins/keyring/. Importing the two packages is what logs each folder's one

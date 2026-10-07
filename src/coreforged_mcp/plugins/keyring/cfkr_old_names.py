@@ -121,7 +121,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         return importlib.machinery.ModuleSpec(fullname, _Alias(self._head + new, file), origin=file)
 
 
-# What a file from an earlier KeyRing does when it sits beside the current ones, in the words an owner reads (the log
+# What a file from an earlier release does when it sits beside the current ones, in the words an owner reads (the log
 # and coreforged_status). The finder above is last on sys.meta_path, so a real file under an old name is found first and
 # imported in place of the renamed module: what runs is the earlier code, without the current checks (the intake gate,
 # the store's lock and version check). It happens in a tree copied over an old one, after a repeated `pip install
@@ -129,8 +129,11 @@ class _Finder(importlib.abc.MetaPathFinder):
 # renames such a file: it is the owner's. STALE_FIX names `pipx reinstall`, not `pipx install --force`: --force keeps the
 # old venv and only replaces the files its RECORD lists, so a stray file survived it in 4 of 4 runs (pip and uv backends),
 # and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11, EPIC-UPGRADEPATH-265). The Magistrate approved this
-# sentence on 2026-10-06 ("approved on all"). STALE_NOTICE is with the Magistrate and stays as it is.
-STALE_NOTICE = ("Files from an earlier KeyRing sit beside the current ones and are used in place of them, "
+# sentence on 2026-10-06 ("approved on all"). STALE_NOTICE says "an earlier release", not "an earlier KeyRing", because
+# the leftover files can be the gateway's own as well as the KeyRing's, and "can run", not "are used", because an old file
+# runs only on a route that imports the old name, and inside the gateway nothing does (judge-3bc L-3). The Magistrate
+# agreed that wording on 2026-10-06.
+STALE_NOTICE = ("Files from an earlier release sit beside the current ones and can run in place of them, "
                 "without the current checks")
 STALE_FIX = "Delete those files, or reinstall the gateway with pipx reinstall coreforged-mcp."
 
