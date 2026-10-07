@@ -654,6 +654,71 @@ def _write_encrypted_secrets(path, secrets):
         raise RuntimeError(crypto.not_written_message(path, e)) from None
 
 
+# The manifest follows the store's rule (EPIC-UPGRADEPATH-265 S-06, bullet 3c item 7): a run adds or updates the slots it
+# names and never drops one it didn't. It used to replace the whole file with this run's slots, so a key `keyring add` had
+# put on the ring stayed in the store but lost its entry here, and the server, which lists the manifest, stopped listing it.
+
+def _read_manifest(path):
+    """The manifest at ``path`` as a dict ({} when there is none yet). Refuses -- raises -- one that exists and can't
+    be read as a JSON object, as the store's reader above does: a run must not write over what it can't see."""
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"{path} could not be read ({type(e).__name__}). Not written.") from None
+    if not isinstance(doc, dict):
+        raise RuntimeError(f"{path} does not hold a JSON object. Not written.")
+    return doc
+
+
+# What a run computes for a slot it names. Whatever else an entry holds (the host binding `keyring add` set, when it was
+# added, how it got there) is left as it is.
+_OWN_FIELDS = ("description", "service", "sources")
+
+
+def _manifest_with(doc, slots):
+    """``doc`` with this run's slots added or updated and nothing else changed. An entry the run names takes the
+    description, service and sources it found, as the slot takes the run's value, and keeps the rest. The map form and
+    the list form of "secrets" are both kept as they are."""
+    fresh = gen_manifest(slots)
+    doc.setdefault("_comment", fresh["_comment"])
+    secrets = doc.setdefault("secrets", {})
+    if not isinstance(secrets, (dict, list)):
+        raise RuntimeError("the manifest's 'secrets' entry is neither a map nor a list. Not written.")
+    for name, entry in fresh["secrets"].items():
+        if isinstance(secrets, dict):
+            old = secrets.get(name)
+            if not isinstance(old, dict):
+                secrets[name] = entry
+                continue
+        else:
+            old = next((e for e in secrets if isinstance(e, dict) and e.get("name") == name), None)
+            if old is None:
+                secrets.append({"name": name, **entry})
+                continue
+        old.update({field: entry[field] for field in _OWN_FIELDS})
+        old.setdefault("added", entry["added"])
+    return doc
+
+
+def _write_manifest(path, doc):
+    """Replace the manifest at ``path`` atomically, as the store is: a run that stops part-way leaves the old one."""
+    crypto = _crypto_module()
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2)
+        crypto._replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 # ── CLI commands ──
 
 def cmd_scan(args):
@@ -730,7 +795,7 @@ def cmd_consolidate(args):
     if args.dry_run:
         print(f"DRY RUN -- would write to {KEYRING_DIR}:")
         print(f"  .secrets.json        ({len(slots)} keys, encrypted)")
-        print(f"  secret_manifest.json ({len(slots)} entries)")
+        print(f"  secret_manifest.json ({len(slots)} entries added or updated; the others stay)")
         print(f"  permissions.json     (template)")
         return
 
@@ -738,6 +803,7 @@ def cmd_consolidate(args):
 
     try:
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
+        _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # refuse a manifest it can't use before the store is touched
     except RuntimeError as e:
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
         sys.exit(1)
@@ -752,8 +818,14 @@ def cmd_consolidate(args):
         print(f"\n  REFUSED -- {e}", file=sys.stderr)
         sys.exit(1)
 
-    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
-        json.dump(gen_manifest(slots), f, indent=2)
+    try:
+        manifest = _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # read again: an entry added meanwhile is kept
+        _write_manifest(MANIFEST_PATH, manifest)
+    except (RuntimeError, OSError) as e:
+        why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        print(f"\n  The keys are on the KeyRing, but secret_manifest.json could not be updated ({why}), so the server "
+              "won't list them until this is run again.", file=sys.stderr)
+        sys.exit(1)
 
     if not os.path.exists(PERMISSIONS_PATH):
         with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
@@ -767,7 +839,7 @@ def cmd_consolidate(args):
     print(f"{'=' * W}")
     print(f"  KeyRing store: {KEYRING_DIR} (encrypted)")
     print(f"  Total keys:    {len(merged)} ({added} new, {len(existing_secrets)} existing)")
-    print(f"  Manifest:      {len(slots)} entries")
+    print(f"  Manifest:      {len(manifest['secrets'])} entries ({len(slots)} set by this run)")
     if notes_added:
         print(f"  Notes:         {notes_added} new service section(s) in KEYRING_NOTES.md")
     if conflicts:
