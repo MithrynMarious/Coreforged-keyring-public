@@ -36,24 +36,6 @@ KEYRING_TOOLS = [
         "command": "coreforged-mcp rotate-key",
         "description": "Rotate the master encryption key with automatic backup",
     },
-    {
-        "id": "expiration",
-        "name": "Expiration Tracking",
-        "command": "keyring_expiration_check",
-        "description": "Proactive warnings before credentials expire",
-    },
-    {
-        "id": "provision",
-        "name": "Deployment Provisioner",
-        "command": "keyring_provision",
-        "description": "Push secrets to Supabase, Cloud Run, or GitHub Actions",
-    },
-    {
-        "id": "drift",
-        "name": "Drift Detection",
-        "command": "keyring_drift_detect",
-        "description": "Spot out-of-band secret changes in deployed environments",
-    },
 ]
 
 COREFORGED_PRODUCTS = [
