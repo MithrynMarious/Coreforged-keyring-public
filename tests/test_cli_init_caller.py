@@ -1,8 +1,8 @@
 """Two cli.py changes for Paid Media's install (KEYRING-220 lane B1).
 
 1. `coreforged-mcp init --loadout NAME` also writes COREFORGED_CALLER when that loadout
-   declares a `caller`. loadouts.json is read directly, the way the gateway merges it
-   (bundled, then ~/.coreforged/loadouts.json), never by importing gateway.py, which docks
+   declares a `caller`. The loadouts are read directly, the way the gateway merges them
+   (the bundled cfmcp_loadouts.json, then the buyer's ~/.coreforged/loadouts.json), never by importing gateway.py, which docks
    every plugin on import. The paid-media loadout gains "caller": "pmm" on another branch,
    so these tests use fixture loadouts and pass whether or not the shipped file has it. The
    analytics entry init writes stays byte-identical (test_s35_install_fixes.py pins its env).
@@ -127,7 +127,7 @@ def test_unreadable_loadouts_are_skipped(scratch, monkeypatch, tmp_path):
 
 
 def test_init_never_imports_the_gateway(scratch, monkeypatch, tmp_path):
-    """cfmcp_gateway.py docks every plugin when imported; init must read loadouts.json itself."""
+    """cfmcp_gateway.py docks every plugin when imported; init must read the loadouts itself."""
     cli, _home = scratch
     # Any import of it raises, by the name it has and by the one it had: the old name answers for the same module.
     monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_gateway", None)
@@ -156,7 +156,7 @@ ANALYTICS_MCP_JSON = (
 
 
 def test_the_analytics_entry_is_byte_identical(scratch, monkeypatch, tmp_path):
-    """The shipped loadouts.json, unpatched: analytics declares caller dam. init writes in
+    """The shipped cfmcp_loadouts.json, unpatched: analytics declares caller dam. init writes in
     text mode, so the platform's line ending is part of the bytes, as it always was."""
     cli, _home = scratch
     _run(monkeypatch, cli, "init", "--loadout", "analytics")
@@ -165,7 +165,7 @@ def test_the_analytics_entry_is_byte_identical(scratch, monkeypatch, tmp_path):
 
 
 def test_the_shipped_paid_media_loadout_works_with_or_without_its_caller(scratch, monkeypatch, tmp_path):
-    """Whatever the shipped loadouts.json says today, init writes exactly that."""
+    """Whatever the shipped cfmcp_loadouts.json says today, init writes exactly that."""
     cli, _home = scratch
     shipped = json.loads(Path(cli._BUNDLED_LOADOUTS).read_text(encoding="utf-8"))["loadouts"]
     _run(monkeypatch, cli, "init", "--loadout", "paid-media")

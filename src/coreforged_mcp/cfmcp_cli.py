@@ -6,8 +6,9 @@ import os
 import re
 import sys
 
-# The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin.
-_BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
+# The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin. The buyer's own file,
+# ~/.coreforged/loadouts.json, keeps its name; the gateway's carries the cfmcp_ prefix (EPIC-UPGRADEPATH-265 DEC-004).
+_BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cfmcp_loadouts.json")
 # The plugins the gateway ships, read directly by `setup --plugin` for the same reason.
 _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 # A loadout's caller becomes COREFORGED_CALLER, so it must be a name a grant can go to
@@ -85,8 +86,8 @@ def cmd_init(args):
 def _loadout_caller(loadout: str) -> str | None:
     """The `caller` the named loadout declares, or None.
 
-    Reads loadouts.json the way the gateway merges it (the bundled file, then
-    ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
+    Reads the loadouts the way the gateway merges them (the bundled cfmcp_loadouts.json, then the
+    buyer's ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
     without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
     a name a grant can go to is reported and skipped, never written.
     """

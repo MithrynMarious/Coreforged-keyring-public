@@ -137,10 +137,13 @@ _said: set[str] = set()  # what _discover_plugins has already logged about an in
 
 
 def _load_loadouts() -> dict:
-    """Load loadout profiles from bundled and user config."""
+    """Load loadout profiles from bundled and user config.
+
+    The gateway's own file carries the cfmcp_ prefix like every other file it ships (EPIC-UPGRADEPATH-265 DEC-004). The
+    buyer's, ~/.coreforged/loadouts.json, is theirs and keeps its name; a profile of theirs replaces one of ours."""
     global _loadouts
 
-    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loadouts.json")
+    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cfmcp_loadouts.json")
     user = os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")
 
     for path in [bundled, user]:

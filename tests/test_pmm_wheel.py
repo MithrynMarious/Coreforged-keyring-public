@@ -3,12 +3,12 @@
 PMM ships only in its own product zip. pyproject.toml excludes its package
 from discovery, and exclude-package-data drops the plugin.json that the
 `plugins/*/plugin.json` package-data glob would otherwise carry in. The loadout
-that docks it does ship (loadouts.json), the same way the analytics loadout does.
+that docks it does ship (cfmcp_loadouts.json), the same way the analytics loadout does.
 
 The build test makes a real wheel from a scratch copy of the project, because
 reading pyproject.toml is not evidence of what ships.
 
-Target: pyproject.toml, src/coreforged_mcp/loadouts.json, src/coreforged_mcp/menu.py
+Target: pyproject.toml, src/coreforged_mcp/cfmcp_loadouts.json, src/coreforged_mcp/cfmcp_menu.py
 """
 import importlib.util
 import json
@@ -22,7 +22,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 PYPROJECT = REPO / "pyproject.toml"
-LOADOUTS = REPO / "src" / "coreforged_mcp" / "loadouts.json"
+LOADOUTS = REPO / "src" / "coreforged_mcp" / "cfmcp_loadouts.json"
 MENU = REPO / "src" / "coreforged_mcp" / "cfmcp_menu.py"
 
 DAM_WHEEL_FILES = {
@@ -69,7 +69,7 @@ class TestMenu:
 def _build_wheel(tmp_path: Path, extra: dict[str, str] | None = None) -> tuple[list[str], dict]:
     """Build the wheel from a scratch copy, so no build/ or egg-info lands in the repo. ``extra`` maps a
     path under src/coreforged_mcp to the text of a file added to the copy before it is built.
-    Returns the wheel's file list and its loadouts.json."""
+    Returns the wheel's file list and its cfmcp_loadouts.json."""
     project = tmp_path / "project"
     project.mkdir()
     for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
@@ -90,7 +90,7 @@ def _build_wheel(tmp_path: Path, extra: dict[str, str] | None = None) -> tuple[l
     wheels = list(out.glob("*.whl"))
     assert len(wheels) == 1, wheels
     with zipfile.ZipFile(wheels[0]) as zf:
-        return zf.namelist(), json.loads(zf.read("coreforged_mcp/loadouts.json"))
+        return zf.namelist(), json.loads(zf.read("coreforged_mcp/cfmcp_loadouts.json"))
 
 
 @pytest.mark.skipif(importlib.util.find_spec("setuptools") is None,
