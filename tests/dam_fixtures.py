@@ -15,6 +15,7 @@ via `import coreforged_mcp...`. Two independent reasons force this, not just one
    pin the repo's actual current behavior. See test_dam_identity.py for the
    `# finding:` this produced.
 """
+import contextlib
 import importlib.util
 import sys
 import types
@@ -41,6 +42,32 @@ def load_credentials(name="_dam_credentials_test"):
     return load_module(name, DAM_DIR / "credentials.py")
 
 
+GATEWAY_VERSION = "1.3.0"   # DAM 0.2.0's floor: what a gateway that can host it says it is
+
+
+@contextlib.contextmanager
+def as_gateway(version=GATEWAY_VERSION):
+    """Run the body as a gateway that states `version` (EPIC-LAUNCHTRAIN-266 S-02).
+
+    DAM's startup check reads coreforged_mcp.__version__, the way `coreforged-mcp --version` does, and the
+    `coreforged_mcp` a test imports by name is whatever sys.path finds first: a stale site-packages copy here (see
+    the module docstring), not this repo. A load that isn't about the check is made as a gateway at DAM's floor,
+    which is what the released gateway says. The package's own value is put back afterwards.
+    """
+    import coreforged_mcp
+
+    had = hasattr(coreforged_mcp, "__version__")
+    saved = getattr(coreforged_mcp, "__version__", None)
+    coreforged_mcp.__version__ = version
+    try:
+        yield
+    finally:
+        if had:
+            coreforged_mcp.__version__ = saved
+        else:
+            del coreforged_mcp.__version__
+
+
 def load_server(name="_dam_server_test"):
     """Load server.py.
 
@@ -54,7 +81,8 @@ def load_server(name="_dam_server_test"):
     server.py test, patch `server_mod.creds` / `server_mod.journey`
     attributes directly -- that's the same object either way.
     """
-    return load_module(name, DAM_DIR / "server.py")
+    with as_gateway():
+        return load_module(name, DAM_DIR / "server.py")
 
 
 def load_identity(name="_dam_identity_test"):

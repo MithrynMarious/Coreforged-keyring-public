@@ -13,7 +13,8 @@ continue to work. Setup only should be fine."):
   (missing, not text, "latest", "0.2.0-beta") can't be compared, so it loses to a copy that has one.
 - Docking (cfmcp_gateway._discover_plugins) asks dock_copy: the installed copy docks whatever the versions say, as it
   always did, so a zip the buyer installed keeps running, with its upgrade notice, when the gateway ships a
-  newer one. That is what happens to the DAM 0.1.0 to 0.1.3 zips beside the gateway's own DAM 0.1.4.
+  newer one. That is what happens to every shipped DAM 0.1.x zip, and to the Paid Media 0.1.0 zip, beside the
+  gateway's own 0.2.0 copies.
 
 The two rules differ in one case: the gateway's copy has the higher version. Setup runs the gateway's copy and docking
 runs the installed one. The KeyRing is the exception to both: only the KeyRing that ships with the gateway ever runs,

@@ -276,13 +276,17 @@ def cmd_claim(args):
     # buyer pointed at on purpose -- keeps its loud per-file error in
     # cmd_decode(); only the implicit scans here go quiet.
     skipped_files = []
+    damaged_files = []
     if decoded:
         ok = [r for r in decoded if r["status"] == "decoded"]
-        skip = [r for r in decoded if r["status"] != "decoded"]
+        skip = [r for r in decoded if r["status"] not in ("decoded", "not_encrypted", "damaged")]
+        damaged_files.extend(r["file"] for r in decoded if r["status"] == "damaged")
         if ok:
             print(f"\nDecoded {len(ok)} guide(s):")
             for r in ok:
                 print(f"  {r['file']} -> {r['output']}")
+                if r.get("backup"):
+                    print(f"    (the {r['output']} already there differed; it is kept as {r['backup']})")
         skipped_files.extend(r["file"] for r in skip)
 
     # Some products (e.g. Digital Analytics Manager) ship GUIDE.md/journey/*.md
@@ -299,7 +303,8 @@ def cmd_claim(args):
         tree_results = None
     if tree_results:
         ok = [r for r in tree_results if r["status"] == "decoded"]
-        skip = [r for r in tree_results if r["status"] != "decoded"]
+        skip = [r for r in tree_results if r["status"] not in ("decoded", "not_encrypted", "damaged")]
+        damaged_files.extend(r["file"] for r in tree_results if r["status"] == "damaged")
         if ok:
             print(f"\nDecrypted {len(ok)} file(s) in {tree_path}:")
             for r in ok:
@@ -310,6 +315,12 @@ def cmd_claim(args):
         print(
             f"\nSkipped {len(skipped_files)} file(s) that didn't match this "
             f"shard/product: {', '.join(skipped_files)}"
+        )
+    if damaged_files:
+        print(
+            f"\n{len(damaged_files)} file(s) look cut off or damaged and were left exactly "
+            f"as they are: {', '.join(damaged_files)}. Download them again from "
+            f"coreforged.com/download."
         )
 
 
@@ -561,7 +572,7 @@ def _cmd_scan(args):
 
 def _cmd_consolidate(args):
     from coreforged_mcp.cfmcp_consolidate import cmd_consolidate
-    cmd_consolidate(args)
+    return cmd_consolidate(args)
 
 
 def cmd_health(args):
@@ -926,7 +937,9 @@ def main():
     }
 
     if args.command in commands:
-        commands[args.command](args)
+        rc = commands[args.command](args)
+        if isinstance(rc, int) and not isinstance(rc, bool) and rc:
+            sys.exit(rc)  # a command that refused says so in its exit status
     else:
         parser.print_help()
 

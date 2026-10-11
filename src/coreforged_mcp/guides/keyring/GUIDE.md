@@ -40,7 +40,7 @@ KeyRing ships as part of the CoreforgedMCP gateway. Install it from PyPI.
 **Step 2.** Install the package:
 
 ```
-pip install coreforged-mcp
+pip install "coreforged-mcp>=1.3.0"
 ```
 
 If you use a virtual environment or conda, activate it first. The package installs globally by default.
@@ -51,11 +51,11 @@ If you use a virtual environment or conda, activate it first. The package instal
 coreforged-mcp --version
 ```
 
-You should see a version number (e.g., `coreforged-mcp 0.1.3`). If you get "command not found," check that your Python Scripts directory is on your PATH.
+You should see a version number (e.g., `coreforged-mcp 1.3.0`). If you get "command not found," check that your Python Scripts directory is on your PATH.
 
 **Troubleshooting:**
 - Windows: The Scripts folder is typically at `C:\Users\YourName\AppData\Local\Programs\Python\Python3XX\Scripts\`
-- Mac/Linux: Try `python3 -m pip install coreforged-mcp` if `pip` points to the wrong Python
+- Mac/Linux: Try `python3 -m pip install "coreforged-mcp>=1.3.0"` if `pip` points to the wrong Python
 - If you see permission errors, add `--user` to the pip command
 
 ### AI-Assisted Method
@@ -379,7 +379,7 @@ Shows discovered plugins, identity, and available secrets (names only).
 
 **Removing a key:**
 
-Name the key:
+Check what your gateway can do: run `coreforged-mcp keyring --help`. If it lists `remove`, name the key:
 
 ```
 coreforged-mcp keyring remove <name>
@@ -387,9 +387,7 @@ coreforged-mcp keyring remove <name>
 
 This takes that one key off the ring: its value in the encrypted store, its entry in the manifest, and every grant to it. Every other key stays, and nothing needs rebuilding. Give the key's exact name (your agent's `keyring_list_available` shows the names it can use); a pattern such as `*` is refused and removes nothing. Restart the gateway afterwards.
 
-Don't delete `~/.coreforged/keyring/.secrets.json` or `~/.coreforged/keyring/.master_key` to remove one key. That removes every key on the ring, including keys that exist nowhere else, such as those you added with `coreforged-mcp keyring add` and your claimed license.
-
-If you have rotated the master key (`coreforged-mcp rotate-key`), the copies of the store in `~/.coreforged/keyring/backups/` can still hold the removed key, with the old master key beside them. The command tells you when it finds them. Delete those copies, and revoke the key at its service if it must stop working.
+If your gateway doesn't have `keyring remove`, leave the key in place, and revoke it at its service if it must stop working. Don't delete `~/.coreforged/keyring/.secrets.json` or `~/.coreforged/keyring/.master_key` to remove one key: that removes every key on the ring, including keys that exist nowhere else, such as those you added with `coreforged-mcp keyring add` and your claimed license.
 
 **Rotating a key:**
 

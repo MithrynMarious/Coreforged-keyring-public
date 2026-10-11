@@ -200,11 +200,14 @@ def decrypt_store(raw: str) -> dict:
         try:
             encrypted = parsed["data"].encode("ascii")
             plaintext = _fernet_decrypt(encrypted, key)
-            return json.loads(plaintext)
+            secrets = json.loads(plaintext)
         except Exception as e:
             raise StoreDecryptError(
                 f"store could not be decrypted with the current master key: {e}"
             ) from e
+        if not isinstance(secrets, dict):
+            raise StoreDecryptError("store does not hold a JSON object")
+        return secrets
 
     if not isinstance(parsed, dict):
         raise StoreDecryptError("store does not hold a JSON object")
@@ -318,8 +321,12 @@ def _read_current(path: str, seed: str | None) -> dict:
     replaced, and the master key is never minted over it."""
     for source in (path, seed):
         if source and os.path.exists(source):
-            with open(source, encoding="utf-8") as f:
-                data = decrypt_store(f.read())
+            try:
+                with open(source, encoding="utf-8") as f:
+                    raw = f.read()
+            except UnicodeDecodeError as e:
+                raise StoreDecryptError(f"store is not valid text: {e}") from e
+            data = decrypt_store(raw)
             if not isinstance(data, dict):
                 raise StoreDecryptError("store does not hold a JSON object")
             return data
@@ -358,12 +365,17 @@ def _flush_to_disk(f) -> None:
             raise
 
 
+def _owner_only(path: str, flags: int) -> int:
+    """open()'s opener for the temp file: it is created readable and writable by its owner alone (0o600)."""
+    return os.open(path, flags, 0o600)
+
+
 def _write_blob(path: str, blob: str) -> None:
-    """Write ``blob`` as the whole store in one replace, so a failed write leaves the old store."""
+    """Write ``blob`` as the whole store in one replace, so a failed write leaves the old store. The temp file is
+    opened with open(), as every other file here is, and created for its owner alone."""
     tmp = path + ".tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", opener=_owner_only) as f:
             f.write(blob)
             _flush_to_disk(f)
         _restrict_file_permissions(tmp)
@@ -459,6 +471,8 @@ def migrate_to_encrypted(path: str) -> bool:
         with open(path, encoding="utf-8") as f:
             raw = f.read()
         secrets = json.loads(raw)
+        if not isinstance(secrets, dict):
+            raise StoreDecryptError("store does not hold a JSON object")
         _write_blob(path, encrypt_store(secrets))
     log.info("Migrated %s to encrypted format", path)
     return True
