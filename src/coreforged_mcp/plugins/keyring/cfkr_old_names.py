@@ -30,6 +30,12 @@ Files on a buyer's machine keep their names, in ~/.coreforged/keyring/ (cfkr_key
 The loader below is per package and holds nothing of the KeyRing's but its own table (RENAMED) and words. The gateway's
 top-level modules took the cfmcp_ prefix the same way (EPIC-UPGRADEPATH-265 S-15), and coreforged_mcp/__init__.py installs
 the same finder for them with its own table, so one mechanism answers for both packages.
+
+An old name is the running module from the moment that module starts, not only once its import has finished. A module
+that does work as it is imported can be reached by its old name while it runs: the gateway docks its plugins as it is
+imported, and a plugin that imports the gateway uses the name it always had. The old name finds that one module whether
+it was imported first by its new name or by its old one, or runs as __main__ under either (`python -m`), and it never
+starts a second copy of it.
 """
 from __future__ import annotations
 
@@ -69,6 +75,12 @@ RENAMED = {
 BARE = {"crypto": "cfkr_crypto"}
 
 
+def _running_as_main(*names: str):
+    """The module `python -m` runs as __main__, if it was given one of ``names``; else None."""
+    main = sys.modules.get("__main__")
+    return main if getattr(getattr(main, "__spec__", None), "name", None) in names else None
+
+
 class _Alias(importlib.abc.Loader):
     """Loads an old dotted name as the module that replaced it."""
 
@@ -83,9 +95,23 @@ class _Alias(importlib.abc.Loader):
         return None
 
     def exec_module(self, module) -> None:
-        # The import system returns what sits under the old name once this returns, so the renamed
-        # module itself goes there: one module under two names.
-        sys.modules[module.__spec__.name] = importlib.import_module(self._new)
+        # The import system returns what sits under the old name once this returns, so the renamed module itself goes
+        # there: one module under two names. It is that module from the start of its run, not the end, because a module
+        # that does work as it is imported can be reached by its old name meanwhile (the gateway docks plugins as it is
+        # imported, and a plugin may import it by the name it had):
+        #   - already under its new name, finished or still running: that module;
+        #   - running as __main__ under either name (`python -m`): __main__, not a second copy that runs it again;
+        #   - not started: it starts here, with the empty module the import system put under the old name taken out
+        #     first, so an import of the old name while it runs comes back here and finds it under its new name.
+        old = module.__spec__.name
+        if self._new not in sys.modules:
+            running = _running_as_main(old, self._new)
+            if running is not None:
+                sys.modules[old] = running
+                return
+            if sys.modules.get(old) is module:
+                del sys.modules[old]
+        sys.modules[old] = importlib.import_module(self._new)
 
     def get_filename(self, fullname: str) -> str:
         return self._path

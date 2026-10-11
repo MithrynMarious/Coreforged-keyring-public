@@ -783,6 +783,12 @@ def coreforged_plugin_list() -> dict:
     return result
 
 
+# `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway
+# while it runs, by either name, and must find this module rather than start a second copy that docks every plugin again:
+# the new name is pointed at it here, and the old name finds it through the loader (plugins/keyring/cfkr_old_names.py).
+if __name__ == "__main__" and __spec__ is not None and getattr(sys.modules.get(__name__), "__dict__", None) is globals():
+    sys.modules.setdefault(__spec__.parent + ".cfmcp_gateway", sys.modules[__name__])
+
 load_gateway()
 
 if __name__ == "__main__":
