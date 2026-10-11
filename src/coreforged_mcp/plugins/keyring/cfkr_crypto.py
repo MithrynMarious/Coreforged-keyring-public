@@ -7,8 +7,8 @@ and never leaves the machine.
 Plaintext .secrets.json files are auto-migrated to encrypted format on
 first read.
 
-The store knows its version and shrinks only on purpose (EPIC-UPGRADEPATH-265
-S-06). decrypt_store reads the envelope's "v" and refuses one it doesn't know.
+The store knows its version and shrinks only on purpose. decrypt_store reads the
+envelope's "v" and refuses one it doesn't know.
 Every write goes through update_store, which re-reads the store under a lock and
 applies only what its caller names.
 """
@@ -108,8 +108,8 @@ class StoreDecryptError(Exception):
 
     Raised instead of ever returning {} for bad input: a caller that treats an
     unreadable store as "empty" will happily merge new data into it and write
-    that back, silently discarding whatever the store actually held (EPIC-BIAB-261
-    S-31 H2). Every caller must refuse on this, not fall through to a write.
+    that back, silently discarding whatever the store actually held. Every
+    caller must refuse on this, not fall through to a write.
     """
 
 
@@ -224,14 +224,13 @@ def is_encrypted(path: str) -> bool:
             return False
 
 
-# --- Writing: one guarded writer (EPIC-UPGRADEPATH-265 S-06) -----------------------------------
+# --- Writing: one guarded writer --------------------------------------------------------------
 #
 # Every write to the store goes through update_store. It takes the store's lock, re-reads the
 # store, applies only the change its caller names and replaces the file whole. The gateway and
 # `coreforged-mcp keyring ...` can run at once, and a writer that worked from a copy it read
 # earlier would otherwise save over the other's keys. A store shrinks only by names a caller
-# gives it, the rule the City's own keyring follows (K-258): there is no way to ask for a shrink
-# in general, only to remove named keys.
+# gives it: there is no way to ask for a shrink in general, only to remove named keys.
 
 _LOCK_WAIT = 10.0  # seconds one writer waits for another; each holds the lock for a read and a replace
 _LOCK_POLL = 0.05

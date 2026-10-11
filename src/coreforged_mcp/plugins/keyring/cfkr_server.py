@@ -96,8 +96,8 @@ def _load_secrets() -> dict:
 
     A store that exists but can't be read raises StoreDecryptError rather than
     returning {} -- silently treating a broken store as "no secrets" would
-    make every lookup report "secret not found" instead of the real problem
-    (EPIC-BIAB-261 S-31 H2 class). Both read paths are covered: decrypt_store()
+    make every lookup report "secret not found" instead of the real problem.
+    Both read paths are covered: decrypt_store()
     already raises its own typed StoreDecryptError, but migrate_to_encrypted()
     runs first and has its own unguarded json.loads() on a plaintext-shaped
     store, which otherwise raises a raw json.JSONDecodeError straight past
@@ -138,7 +138,7 @@ def _store_unreadable(e: Exception) -> str:
 
 
 def _get_secret(name: str) -> str | None:
-    """Read a secret value. DC-1: value used only for API calls, never returned."""
+    """Read a secret value. It is used only for API calls and never returned."""
     secrets = _load_secrets()
     return secrets.get(name)
 
@@ -152,8 +152,8 @@ def _check_permission(caller_id: str, secret_name: str) -> bool:
 def _granted_by_name(caller_id: str, secret_name: str) -> bool:
     """Is ``secret_name`` listed, as that exact name, in the caller's own entry in the grants? A "*"
     grant doesn't count, and neither does _default, the entry an unlisted caller falls back to: using
-    a secret and destroying one are different powers, and removal can't be undone (EPIC-UPGRADEPATH-265
-    S-06). Only keyring_remove_secret asks."""
+    a secret and destroying one are different powers, and removal can't be undone. Only
+    keyring_remove_secret asks."""
     own = _load_json(PERMISSIONS_PATH).get(caller_id)
     return isinstance(own, list) and secret_name in own
 
@@ -244,9 +244,8 @@ _METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254"}
 
 
 def _host_matches(hostname: str, allowed: str) -> bool:
-    """Exact match, or a single leading ``*.`` wildcard over one-or-more labels —
-    the same semantics as the City's hostbind.host_matches (S-65 r2). Not a suffix
-    match: 'example.com' never authorises 'sub.example.com'."""
+    """Exact match, or a single leading ``*.`` wildcard over one-or-more labels.
+    Not a suffix match: 'example.com' never authorises 'sub.example.com'."""
     hostname = (hostname or "").lower().rstrip(".")
     allowed = (allowed or "").lower().rstrip(".")
     if not hostname or not allowed:
@@ -1268,8 +1267,8 @@ def keyring_authenticated_request(
         _log_denial(caller, secret_name, service, "secret_not_found")
         return {"error": f"Secret '{secret_name}' not found in store."}
 
-    # A signing key never leaves the keyring on any path (S-64). The full signing
-    # toolchain lives in the City copy; the product carries only the refusal.
+    # A signing key never leaves the keyring on any path (S-64). The product
+    # carries only the refusal.
     if _manifest_entry(secret_name).get("service") == "git-signing":
         _log_denial(caller, secret_name, service, "signing_key")
         return {"error": f"'{secret_name}' is a signing key and never leaves the keyring."}

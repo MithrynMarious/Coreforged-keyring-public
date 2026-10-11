@@ -13,7 +13,7 @@ customer through setup, and the cleartext disappears when the conversation ends.
 
 With --auto and more than one product claimed, the guide is decoded as the product whose shard opens it.
 
-Key derivation matches guidebook_encode.py: HKDF-SHA256(shard + ":" + product_slug).
+Key derivation matches the download service's encoder: SHA-256 of shard + ":" + product_slug.
 """
 
 import argparse
@@ -35,7 +35,7 @@ WATERMARK_PATTERN = re.compile(r"<!--\s*WATERMARK:\s*\w+\s*-->")
 ENCRYPT_OPEN = re.compile(r"<!--\s*ENCRYPTED:\s*shard-required\s*-->")
 ENCRYPT_CLOSE = re.compile(r"<!--\s*/ENCRYPTED\s*-->")
 
-# Whole-file envelope emitted by generate-download-url/index.ts's encodeJourneyFile()
+# Whole-file envelope the product download's per-buyer encoder emits
 # for GUIDE.md (when it has no inline ENCRYPTED markers) and every journey/*.md file:
 # the ENTIRE source is the one ciphertext section, wrapped in a fixed preamble/postamble.
 # Matching this exactly lets decode_guide() return pure original bytes instead of the
@@ -52,8 +52,8 @@ WHOLE_FILE_ENVELOPE = re.compile(
     re.DOTALL,
 )
 
-# Filename patterns the buyer zip's per-buyer encoder targets (generate-download-url/
-# index.ts's isGuideFile): exact "GUIDE.md" at the tree root, or anything under journey/.
+# Filename patterns the buyer zip's per-buyer encoder targets: exact "GUIDE.md" at the
+# tree root, or anything under journey/.
 # Used by decode_path() to decide which files in an unzipped product directory are
 # candidates for decryption, without having to hardcode a product's exact file list.
 GUIDE_FILE_NAMES = {"GUIDE.md"}
@@ -68,9 +68,9 @@ class ScanRefused(Exception):
     Raised instead of silently walking an unbounded tree: a no---path `claim`
     defaults to the current directory, and if that happens to be the buyer's
     home directory (or a drive/filesystem root), an unrestricted recursive walk
-    can run for tens of thousands of entries and reach into installed packages
-    (EPIC-BIAB-261 S-31 H1). Callers (cfmcp_cli.py) catch this and tell the user to
-    pass --path at the folder they actually mean.
+    can run for tens of thousands of entries and reach into installed packages.
+    Callers (cfmcp_cli.py) catch this and tell the user to pass --path at the folder
+    they actually mean.
     """
 
 
@@ -114,7 +114,7 @@ def _under_site_packages(path: str) -> bool:
 def _is_guide_candidate(rel_path: str) -> bool:
     """Does this path (relative to the scan root) match the known guide shape?
 
-    Mirrors generate-download-url/index.ts's isGuideFile on the encoder side:
+    Mirrors the shape the product download's encoder targets:
     exactly GUIDE_FILE_NAMES at the root, or any .md under GUIDE_FILE_PREFIX
     (journey/), or a raw guidebook extension. Restricting the walk to these
     candidates is what keeps a no---path `claim` from treating every .md file
@@ -133,7 +133,7 @@ def _is_guide_candidate(rel_path: str) -> bool:
 
 
 def derive_key(shard: str, product_slug: str) -> bytes:
-    """Must match guidebook_encode.py exactly."""
+    """Must match the download service's encoder exactly."""
     raw = hashlib.sha256(f"{shard}:{product_slug}".encode("utf-8")).digest()
     return base64.urlsafe_b64encode(raw)
 
@@ -181,7 +181,7 @@ def _load_shard_from_keyring() -> tuple[str, str] | None:
     except Exception as e:
         if getattr(e, "needs_gateway_update", False):
             # A newer KeyRing wrote the store. None would read as "no identity" and send the buyer to
-            # claim again; say what is true (EPIC-UPGRADEPATH-265 S-06). The two callers catch it.
+            # claim again; say what is true. The two callers catch it.
             raise
     return None
 
@@ -194,9 +194,9 @@ def _parse_identity_data(data: dict) -> tuple[str, str] | None:
     ({"products": {slug: {"shard": ...}, ...}}) — picking the first registered
     product, matching identity.load_identity()'s own backward-compat choice.
     Without this, a buyer whose keyring write didn't happen (crypto import
-    unavailable, or refused per S-31 H2) has ONLY the multi-product file, and
-    decode/auto-decode couldn't find their identity even though claim()
-    reported success (EPIC-BIAB-261 S-31 M1).
+    unavailable, or the store was refused as unreadable) has ONLY the
+    multi-product file, and decode/auto-decode couldn't find their identity
+    even though claim() reported success.
     """
     products = data.get("products")
     if isinstance(products, dict) and products:
@@ -234,7 +234,7 @@ def load_auto_identity() -> tuple[str, str] | None:
 
 
 # What `coreforged-mcp decode` and the decoder run by itself say, on stderr, when they used identity.json
-# because a newer KeyRing wrote the store (EPIC-UPGRADEPATH-265 S-06, bullet 3b item 7). One line.
+# because a newer KeyRing wrote the store. One line.
 NEWER_STORE_NOTE = ("Note: a newer KeyRing wrote the KeyRing store, so this used the shard saved in identity.json "
                     "(update the gateway to read the store).")
 
@@ -283,7 +283,7 @@ def load_decode_choices() -> tuple[list[tuple[str, str]], Exception | None]:
     identity.json holds, the latest claimed first. A buyer with two products has two shards, and which one opens a guide
     depends on the guide, so decode takes the one it is decoding (pick_identity_for), not only the first one found. With a
     newer store the ring answers nothing and identity.json is all there is, which used to mean its first product alone, so
-    the guide of the product claimed last failed to decrypt (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-1).
+    the guide of the product claimed last failed to decrypt.
     """
     identity, newer = load_auto_identity_past_a_newer_store()
     first = [identity] if identity else []
@@ -393,7 +393,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
         # download or a corrupted file. Report failure instead of silently
         # dropping the unterminated section's content: without this, `output`
         # ends here and the buffered lines simply vanish, producing a shorter
-        # "successfully decoded" file (EPIC-BIAB-261 S-31 H1 probe i).
+        # "successfully decoded" file.
         failed_count += 1
         output.append(
             f"[DECRYPTION FAILED — section {current_section}: unclosed "
@@ -435,7 +435,7 @@ def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
 
 
 def encode_guide(source: str, shard: str, product_slug: str) -> str:
-    """Encrypt Layer 3 sections in a cleartext guide. Mirrors guidebook_encode.py."""
+    """Encrypt Layer 3 sections in a cleartext guide. Mirrors the download service's encoder."""
     key = derive_key(shard, product_slug)
     fp = hashlib.sha256(f"wm:{shard}:{product_slug}".encode()).hexdigest()[:16]
     lines = source.split("\n")
@@ -745,12 +745,11 @@ def peek_plugin_name(path: str) -> str | None:
     product slug used for key derivation (those can differ -- e.g. the
     license slug "digital-analytics-manager" vs. the plugin.json name
     "digital-analytics"), so it is surfaced only as a hint in wrong-product
-    messages (EPIC-BIAB-261 S-35 F-36), never used to pick a slug to retry
-    decryption with.
+    messages, never used to pick a slug to retry decryption with.
 
     Checks only the shallow, known shape (top level and one directory down)
-    -- not a recursive walk, so this can't reopen S-31 H1's unbounded-scan
-    risk for what is ultimately a cosmetic hint.
+    -- not a recursive walk, so this can't reopen the unbounded-scan risk
+    for what is ultimately a cosmetic hint.
     """
     try:
         if os.path.isdir(path):

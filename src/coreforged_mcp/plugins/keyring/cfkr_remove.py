@@ -1,4 +1,4 @@
-"""Take a secret off the KeyRing on purpose (EPIC-UPGRADEPATH-265 S-06).
+"""Take a secret off the KeyRing on purpose.
 
 A store shrinks only by names someone gave it, and this is the door for that: `coreforged-mcp
 keyring remove <name>` (cfkr_intake.cmd_remove) and the keyring_remove_secret tool each come here, each

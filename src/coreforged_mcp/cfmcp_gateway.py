@@ -20,8 +20,8 @@ install the current version, a free download.
 
 When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the installed copy
 docks whatever the versions say, so a zip the buyer installed keeps running (cfmcp_plugin_copy.dock_copy); the KeyRing
-is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (DEC-010,
-the Magistrate's ruling of 2026-10-06: setup only).
+is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (the
+product owner's ruling of 2026-10-06: setup only).
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -94,9 +94,9 @@ def _discover_plugins() -> dict[str, dict]:
     2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
 
     When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
-    versions say, so an old zip keeps running with its upgrade notice (EPIC-UPGRADEPATH-265 DEC-001), and the bundled
+    versions say, so an old zip keeps running with its upgrade notice, and the bundled
     KeyRing always, an installed one being ignored with a log line. `coreforged-mcp setup --plugin` chooses by version
-    instead (cfmcp_plugin_copy.choose_copy, DEC-010), by the Magistrate's ruling. Of two copies in the one folder
+    instead (cfmcp_plugin_copy.choose_copy), by the product owner's ruling. Of two copies in the one folder
     claiming one name, the later one listed is the one that counts, as it always was.
     """
     from coreforged_mcp.cfmcp_plugin_copy import dock_copy, dock_note
@@ -141,7 +141,7 @@ _said: set[str] = set()  # what _discover_plugins has already logged about an in
 def _load_loadouts() -> dict:
     """Load loadout profiles from bundled and user config.
 
-    The gateway's own file carries the cfmcp_ prefix like every other file it ships (EPIC-UPGRADEPATH-265 DEC-004). The
+    The gateway's own file carries the cfmcp_ prefix like every other file it ships. The
     buyer's, ~/.coreforged/loadouts.json, is theirs and keeps its name; a profile of theirs replaces one of ours."""
     global _loadouts
 
@@ -194,15 +194,14 @@ _KEYRING = "keyring"
 
 # The products that reach Google only through the KeyRing. A copy of one whose plugin.json doesn't
 # require it predates that route (DAM 0.1.4 read the KeyRing's store itself). It docks after the
-# KeyRing all the same, as a copy that requires it does, and its status carries an upgrade notice
-# (EPIC-UPGRADEPATH-265 S-01, DEC-001).
+# KeyRing all the same, as a copy that requires it does, and its status carries an upgrade notice.
 _KEYRING_PRODUCTS = {"digital-analytics": "Digital Analytics Manager", "paid-media": "Paid Media Manager"}
 
 # Digital Analytics Manager 0.1.0 to 0.1.4 read the KeyRing's store with `from crypto import ...`, the name its
 # crypto module had before the KeyRing's files took the cfkr_ prefix. No other product's copy imports a KeyRing
 # module by a bare name. Just before the gateway docks such a copy it asks the KeyRing to answer to that name
 # (_keep_old_keyring_names), so the name is in the shared module namespace only while a copy that uses it is in
-# the loadout being docked, never because one is merely installed (EPIC-UPGRADEPATH-265 S-14).
+# the loadout being docked, never because one is merely installed.
 _DAM = "digital-analytics"
 
 # Of an outdated copy's plugin.json, only a plain version reaches its notice. Where to get the current
@@ -215,17 +214,16 @@ _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 # What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
 # name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
 # report the keys missing, and only the log said why. It names the fix, then sends the owner to the upgrade with the
-# notice's own download line, word for word, so the two can't drift apart. No internals. The Magistrate approved this
-# wording on 2026-10-06 ("The copy is fine") and asked that it send owners to their upgrade (EPIC-UPGRADEPATH-265
-# S-14, bullet 3c item 8).
+# notice's own download line, word for word, so the two can't drift apart. No internals. The product owner approved
+# this wording on 2026-10-06 ("The copy is fine") and asked that it send owners to their upgrade.
 _KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
                     "needs, so its tools report them missing until you update Digital Analytics Manager. "
                     + _DOWNLOAD)
 
 # Why updating DAM 0.1.x matters for the buyer's keys. It tells owners about a weakness in what they hold, so its words
-# are the Magistrate's, and he approved them on 2026-10-06 (EPIC-UPGRADEPATH-265 S-01: "Great draft. Approved", then
-# "which keys it reads", "approved, keep going", then with the five sentences of bullet 3c, "approved on all"). A change
-# to them goes back to him; tests/test_up265_s01_grace_docking.py holds them word for word.
+# are the product owner's, who approved them on 2026-10-06 ("Great draft. Approved", then "which keys it reads",
+# "approved, keep going", then with five other sentences, "approved on all"). A change to them goes back to the product
+# owner; tests/test_up265_s01_grace_docking.py holds them word for word.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
     "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
@@ -298,8 +296,8 @@ def _keep_old_keyring_names(name: str, manifest: dict) -> tuple[str, ...]:
 
 def _stale_files() -> dict | None:
     """The coreforged_status entry for files from an earlier release that sit beside the current ones and can run in
-    place of them, in the gateway's own folder and in the KeyRing's, or None when there are none (cfkr_old_names.stale_files,
-    EPIC-UPGRADEPATH-265 bullet 3c and S-15). One entry covers both folders: ``files`` are paths below ``folder``, the
+    place of them, in the gateway's own folder and in the KeyRing's, or None when there are none
+    (cfkr_old_names.stale_files). One entry covers both folders: ``files`` are paths below ``folder``, the
     gateway's own, so the KeyRing's carry plugins/keyring/. Importing the two packages is what logs each folder's one
     warning at startup, so this asks the same module. It only reports: a folder that can't answer says nothing, and never
     hides what the other holds, and nothing here deletes or renames a file."""
@@ -648,7 +646,7 @@ def load_gateway():
 
     log.info("Loading plugins: %s", ", ".join(licensed_plugins))
 
-    keys_unreadable = set()  # out-of-date copies whose old KeyRing name another module holds (S-14, judge-3 F-2)
+    keys_unreadable = set()  # out-of-date copies whose old KeyRing name another module holds
     for name in licensed_plugins:
         manifest = registry[name]
         # A requirement that failed its license check or its dock keeps this plugin undocked.

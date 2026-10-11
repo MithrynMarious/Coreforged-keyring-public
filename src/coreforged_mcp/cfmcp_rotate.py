@@ -9,9 +9,9 @@ Rotates the Fernet master key:
 The read, the rewrite and the rollback are one write: they run while this
 process holds the store's lock, the one every other KeyRing write takes
 (crypto.update_store), so a key another process stores meanwhile waits for the
-rotation and then lands on the rotated store. It is never lost (EPIC-UPGRADEPATH-265 S-06).
+rotation and then lands on the rotated store. It is never lost.
 
-DC-1: Secret values are held in memory only during rotation. They never
+Secret values are held in memory only during rotation. They never
 appear in output, logs, or conversation context.
 """
 

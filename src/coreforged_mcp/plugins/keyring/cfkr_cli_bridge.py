@@ -1,13 +1,12 @@
-"""CLI bridge: run a command with a KeyRing secret in its environment (KEYRING-220 S-44).
+"""CLI bridge: run a command with a KeyRing secret in its environment.
 
 Some tools take a credential from an environment variable or stdin, not from an HTTP
 header: twine, gh, the Supabase CLI, a service-account script. The bridge runs such a
 command with the secret injected, returns its output with the secret scrubbed, and never
-puts the value in the result. Construction Type 2 (one door): every CLI use of a KeyRing
-secret passes through here.
+puts the value in the result. It is the one door: every CLI use of a KeyRing secret
+passes through here.
 
-Ported from the City keyring (tools/keyring/cli_bridge.py: S-44, the S-65 r4 pins, the
-2026-09-23 binary and npx fixes). What differs in the product:
+How the bridge keeps a command contained:
 
 - A relative pin resolves against the adapter's pin root, an absolute directory the
   operator names in the keyring's launch environment (``pin_root_env``). An installed

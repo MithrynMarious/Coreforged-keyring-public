@@ -136,7 +136,7 @@ def _wire_mcp_config(path: str) -> bool:
 
 def _intake_refusal():
     """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
-    as cfmcp_consolidate.py loads it: why no key may be added now, or None (UPGRADEPATH-265 DEC-005)."""
+    as cfmcp_consolidate.py loads it: why no key may be added now, or None."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
                         "cfkr_intake_gate.py")
@@ -193,7 +193,7 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     secrets_path = os.path.join(KEYRING_DIR, ".secrets.json")
 
     # This step is offered only when no store existed when the run began, and the prompts above can take
-    # minutes. Look again now: a store that has appeared since is never rewritten here (EPIC-UPGRADEPATH-265 S-06).
+    # minutes. Look again now: a store that has appeared since is never rewritten here.
     if os.path.exists(secrets_path):
         print("  A KeyRing store appeared while you were answering, so nothing was written.")
         print("  Add this key with: coreforged-mcp keyring add <name> --from-file <file> --grant <caller>")

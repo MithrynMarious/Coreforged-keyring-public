@@ -1,19 +1,18 @@
-"""Which copy of a plugin is used when the gateway carries one and the buyer has installed one
-(EPIC-UPGRADEPATH-265 DEC-010, and DEC-001 for what it leaves alone).
+"""Which copy of a plugin is used when the gateway carries one and the buyer has installed one.
 
 A plugin the gateway ships (src/coreforged_mcp/plugins/<name>/) and a plugin the buyer installed with install-plugin
 (~/.coreforged/plugins/<folder>/) can claim the same name in their plugin.json. Two doors have to pick one, and they
-pick by different rules, because the Magistrate ruled it so (2026-10-06: "Higher version wins, but the old one can
+pick by different rules, because the product owner ruled it so (2026-10-06: "Higher version wins, but the old one can
 continue to work. Setup only should be fine."):
 
-- `coreforged-mcp setup --plugin` (cfmcp_cli._run_plugin_setup) asks choose_copy, DEC-010's rule. The copy whose
+- `coreforged-mcp setup --plugin` (cfmcp_cli._run_plugin_setup) asks choose_copy. The copy whose
   plugin.json version is higher runs its setup: a newer zip beats an older bundled copy, and an older zip never beats a
   newer bundled one, so a wizard is not run in front of code it doesn't belong to. With equal versions the installed
   copy is used, as docking always did. A version that can't be read counts as older than any version that can: a
   readable version is a plain dotted number such as 0.1.4, the only kind the gateway's notices show, and anything else
   (missing, not text, "latest", "0.2.0-beta") can't be compared, so it loses to a copy that has one.
 - Docking (cfmcp_gateway._discover_plugins) asks dock_copy: the installed copy docks whatever the versions say, as it
-  always did, so a zip the buyer installed keeps running, with its upgrade notice (DEC-001), when the gateway ships a
+  always did, so a zip the buyer installed keeps running, with its upgrade notice, when the gateway ships a
   newer one. That is what happens to the DAM 0.1.0 to 0.1.3 zips beside the gateway's own DAM 0.1.4.
 
 The two rules differ in one case: the gateway's copy has the higher version. Setup runs the gateway's copy and docking
@@ -57,7 +56,7 @@ def dock_copy(name: str, bundled: dict | None, installed: dict | None) -> dict |
 
 def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict | None:
     """The copy of plugin ``name`` whose setup runs: ``bundled`` or ``installed``, whichever is not None when only one
-    exists, and None when neither does. When both exist the rule in the module's docstring decides (DEC-010).
+    exists, and None when neither does. When both exist the rule in the module's docstring decides.
     Returns one of the two objects it was given."""
     if bundled is None or installed is None:
         return installed if bundled is None else bundled

@@ -1,5 +1,4 @@
-"""The names KeyRing files had before they took the cfkr_ prefix, and how those names keep resolving
-(EPIC-UPGRADEPATH-265 S-14, DEC-004).
+"""The names KeyRing files had before they took the cfkr_ prefix, and how those names keep resolving.
 
 Every file in the KeyRing starts with cfkr_, so none is mistaken for a client's file or for another
 plugin's that shares its basename. Code written against the old names keeps working (Invariant 2),
@@ -28,7 +27,7 @@ and Paid Media 0.1.0 zips reach a KeyRing module three ways, and each is kept:
 Files on a buyer's machine keep their names, in ~/.coreforged/keyring/ (cfkr_keyring_paths).
 
 The loader below is per package and holds nothing of the KeyRing's but its own table (RENAMED) and words. The gateway's
-top-level modules took the cfmcp_ prefix the same way (EPIC-UPGRADEPATH-265 S-15), and coreforged_mcp/__init__.py installs
+top-level modules took the cfmcp_ prefix the same way, and coreforged_mcp/__init__.py installs
 the same finder for them with its own table, so one mechanism answers for both packages.
 
 An old name is the running module from the moment that module starts, not only once its import has finished. A module
@@ -154,10 +153,10 @@ class _Finder(importlib.abc.MetaPathFinder):
 # --target`, and with a leftover in a checkout; pip itself removes what the old release listed. Nothing here deletes or
 # renames such a file: it is the owner's. STALE_FIX names `pipx reinstall`, not `pipx install --force`: --force keeps the
 # old venv and only replaces the files its RECORD lists, so a stray file survived it in 4 of 4 runs (pip and uv backends),
-# and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11, EPIC-UPGRADEPATH-265). The Magistrate approved this
+# and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11). The product owner approved this
 # sentence on 2026-10-06 ("approved on all"). STALE_NOTICE says "an earlier release", not "an earlier KeyRing", because
 # the leftover files can be the gateway's own as well as the KeyRing's, and "can run", not "are used", because an old file
-# runs only on a route that imports the old name, and inside the gateway nothing does (judge-3bc L-3). The Magistrate
+# runs only on a route that imports the old name, and inside the gateway nothing does. The product owner
 # agreed that wording on 2026-10-06.
 STALE_NOTICE = ("Files from an earlier release sit beside the current ones and can run in place of them, "
                 "without the current checks")

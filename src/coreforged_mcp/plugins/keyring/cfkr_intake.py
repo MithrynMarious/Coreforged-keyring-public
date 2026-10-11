@@ -236,8 +236,8 @@ def _permissions_with(perms: dict, principal: str, name: str) -> dict:
 
 
 def _intake_open(name: str) -> None:
-    """Refuse a key the ring doesn't hold while an out-of-date DAM copy is installed (UPGRADEPATH-265
-    DEC-005). Replacing the value of a name already on the ring adds no key, so a token can be renewed
+    """Refuse a key the ring doesn't hold while an out-of-date DAM copy is installed. Replacing
+    the value of a name already on the ring adds no key, so a token can be renewed
     and a key rotated meanwhile. It runs first, so nothing is read, typed or consented to before the
     refusal; the ring is read only when such a copy is installed."""
     refusal = cfkr_intake_gate.intake_refusal()

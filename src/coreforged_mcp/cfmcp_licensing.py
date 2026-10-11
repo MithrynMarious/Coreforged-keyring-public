@@ -1,6 +1,6 @@
 """License validation via Polar's unauthenticated API.
 
-No API token needed in the distributed product (DC-1 clean). Polar generates
+No API token is needed in the distributed product. Polar generates
 license keys on purchase; we validate them here. Cached results allow offline
 grace periods.
 """

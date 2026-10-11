@@ -11,7 +11,7 @@ it, and the commands that may receive it. Adapters come from two places:
   built-in's secret, so it cannot widen what that secret may run (S-67).
 
 Every adapter, built in or yours, passes ``validate`` before it is used. The schema is the
-City keyring's (service, description, secret_name, env_mapping, allowed_commands,
+(service, description, secret_name, env_mapping, allowed_commands,
 argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
 variable that names the directory a relative pin resolves against, and ``subcommands``, the
 subcommands each program may run (S-67). Reading on every call is safe to keep because of

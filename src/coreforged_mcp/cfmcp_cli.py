@@ -7,7 +7,7 @@ import re
 import sys
 
 # The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin. The buyer's own file,
-# ~/.coreforged/loadouts.json, keeps its name; the gateway's carries the cfmcp_ prefix (EPIC-UPGRADEPATH-265 DEC-004).
+# ~/.coreforged/loadouts.json, keeps its name; the gateway's carries the cfmcp_ prefix.
 _BUNDLED_LOADOUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cfmcp_loadouts.json")
 # The plugins the gateway ships, read directly by `setup --plugin` for the same reason.
 _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
@@ -271,9 +271,8 @@ def cmd_claim(args):
     # stray file from another product) that fail to decrypt for the most
     # ordinary reason: they were never meant for this shard. Printing that as
     # a loud per-file error block between "Claimed!" and "Decrypted N
-    # file(s)" reads as this claim going wrong, when it didn't (walkie 108
-    # F-48). Collect skips from both scans into one quiet summary line at the
-    # end instead. `coreforged-mcp decode <path>` -- an explicit target the
+    # file(s)" reads as this claim going wrong, when it didn't. Collect skips
+    # from both scans into one quiet summary line at the end instead. `coreforged-mcp decode <path>` -- an explicit target the
     # buyer pointed at on purpose -- keeps its loud per-file error in
     # cmd_decode(); only the implicit scans here go quiet.
     skipped_files = []
@@ -422,7 +421,7 @@ def _cmd_keyring_add(args):
     no system `coreforged_mcp` on PYTHONPATH: `python -m coreforged_mcp...`
     raises ModuleNotFoundError there, while `coreforged-mcp` (this script)
     always runs inside whatever environment it was installed into and can
-    reach its own package (EPIC-BIAB-261 S-41, walkie F-57). Reaches cfkr_intake.py
+    reach its own package. Reaches cfkr_intake.py
     the same way cmd_allow_domain/cmd_remove_domain/cmd_list_domains already
     reach plugins/keyring (sys.path insert + bare import), not a dotted
     import -- that is the proven-working route into this plugin from cfmcp_cli.py.
@@ -452,11 +451,12 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     """Dispatch setup to a plugin's own setup module: the one of the copy with the higher version.
 
     The gateway can carry a copy of a plugin and the buyer can have installed one under the same name. Which copy's
-    setup runs is cfmcp_plugin_copy.choose_copy's answer (EPIC-UPGRADEPATH-265 DEC-010): the copy with the higher
+    setup runs is cfmcp_plugin_copy.choose_copy's answer: the copy with the higher
     plugin.json version, the installed copy when the versions are equal, a version that can't be read counting as older,
     and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's never does, so a newer wizard
     is not left behind an older one. Docking doesn't follow the version: the installed copy docks, as it always did
-    (cfmcp_plugin_copy.dock_copy), because the Magistrate ruled DEC-010 for setup only, and the note this prints says so.
+    (cfmcp_plugin_copy.dock_copy), because the product owner ruled the higher version wins at setup only, and the note
+    this prints says so.
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
     loaded by path.
@@ -617,7 +617,7 @@ def cmd_decode(args):
             print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
-        # Decode takes the product it is decoding (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-1). Named --product: that
+        # Decode takes the product it is decoding. Named --product: that
         # product's own stored identity (its shard), where it used to be paired with the default product's shard. Nothing
         # named: every stored identity in turn, and below, the one whose key opens the guide. A --shard named alone is
         # paired with the default product as it always was, so the wrong-product report for that (S-35 F-36) is as it was.
@@ -652,8 +652,8 @@ def cmd_decode(args):
         # whatever product the stored identity defaults to -- which, with more than
         # one product claimed on this machine, is often the WRONG one. The failure
         # looks identical to a genuinely wrong shard (every file reports
-        # wrong_shard), so a defaulted product blames the shard instead of itself
-        # (EPIC-BIAB-261 S-35 F-36). Only fires when the product was defaulted, not
+        # wrong_shard), so a defaulted product blames the shard instead of itself.
+        # Only fires when the product was defaulted, not
         # when the caller explicitly named it -- an explicit --product that's still
         # wrong is a plain wrong_shard/wrong_product call for the caller to re-check.
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
@@ -706,9 +706,9 @@ def cmd_dashboard(args):
     )
     os.makedirs(os.path.dirname(output), exist_ok=True)
 
-    # Read key metadata from the manifest (DC-1 safe — no secret values). It is the one the server and
-    # `keyring add` read: the user's copy, else a copy beside the code under the buyer's name (a bare
-    # install), else the packaged template (cfkr_keyring_paths.resolve_path).
+    # Read key metadata from the manifest (names and descriptions only, never a secret value). It is the
+    # one the server and `keyring add` read: the user's copy, else a copy beside the code under the buyer's
+    # name (a bare install), else the packaged template (cfkr_keyring_paths.resolve_path).
     keyring_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
     sys.path.insert(0, keyring_dir)
     from cfkr_keyring_paths import resolve_path

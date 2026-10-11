@@ -18,7 +18,7 @@ def user_keyring_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", "keyring")
 
 
-# The two files the package ships as templates carry the product prefix (EPIC-UPGRADEPATH-265 S-14),
+# The two files the package ships as templates carry the product prefix,
 # and the copies a buyer keeps (in ~/.coreforged/keyring/, or beside the code in a bare install) keep
 # their names, so a rollback finds them and an install upgraded in place keeps its manifest and
 # grants. Callers name a file as the buyer's machine does; only the template is looked up by its

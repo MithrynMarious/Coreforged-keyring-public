@@ -219,7 +219,7 @@ def run_health_check() -> dict:
     """Run all health checks and return structured results.
 
     Returns dict with 'findings' list and 'summary' dict.
-    DC-1: No secret values appear in any output.
+    No secret values appear in any output.
     """
     all_findings: list[HealthFinding] = []
     all_findings.extend(_check_store_exists())

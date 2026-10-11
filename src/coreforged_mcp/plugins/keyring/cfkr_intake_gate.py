@@ -1,8 +1,8 @@
-"""The KeyRing's one check on new keys (EPIC-UPGRADEPATH-265 S-01, DEC-005).
+"""The KeyRing's one check on new keys.
 
 A copy of Digital Analytics Manager whose plugin.json doesn't require the KeyRing (DAM 0.1.0 to
 0.1.4) opens the KeyRing's store itself and decrypts every key on it. The gateway still docks that
-copy (DEC-001), but while one is installed the KeyRing takes no new key. intake_refusal() says so
+copy, but while one is installed the KeyRing takes no new key. intake_refusal() says so
 and names the free DAM upgrade. keyring add and keyring oauth ask it first and refuse only a name
 the ring doesn't hold: replacing the value of a key already on the ring adds no key, so a token can
 be renewed and a key rotated meanwhile (cfkr_intake.py). consolidate and the setup wizard's first key

@@ -4,11 +4,8 @@ Scans directory trees for scattered credentials (.env files, JSON client secrets
 API key text files), classifies by service, detects duplicates and conflicts,
 generates .secrets.json and secret_manifest.json for the KeyRing plugin.
 
-Security (DC-1): values are held in memory for file generation and hashed for
+Security: values are held in memory for file generation and hashed for
 conflict detection. They are NEVER printed to stdout/stderr.
-
-Adapted from a larger internal credential-scanning implementation (1,488 lines,
-50+ service classifiers, battle-tested on Windows).
 """
 
 import hashlib
@@ -554,24 +551,18 @@ def _update_notes(slots):
 
 # ── Encrypted store seam ──
 #
-# This command used to read SECRETS_PATH with a bare json.load and write it
-# with a bare json.dump. On a plaintext store that is harmless, but once the
-# store is encrypted (plugins/keyring/cfkr_crypto.py wraps it in a
-# {"__coreforged_encrypted__": ...} envelope) that read silently treats the
-# envelope's own fields as "existing secrets," and the write merges new secrets
-# into the envelope as plaintext siblings of "data" -- present in the file,
-# invisible to every real reader (cfkr_server.py / credentials.py decrypt only
-# "data"). The fix: never touch SECRETS_PATH directly here. Go through the same
-# crypto.decrypt_store / crypto.encrypt_store seam cfkr_server.py and cfkr_intake.py
-# already use, so a write here produces exactly what those readers expect.
-#
-# The pattern this follows, generally:
-#   1. Route every store write through the module that understands the store's
-#      encryption, never a raw json.dump.
-#   2. Fail closed: a write that can't go through the seam is REFUSED with that
-#      exact word, never silently downgraded to plaintext.
-# The by-path-with-dotted-fallback loader below mirrors this file's own
-# _update_notes() above, applied to plugins/keyring/cfkr_crypto.py.
+# The KeyRing's store is encrypted (plugins/keyring/cfkr_crypto.py wraps it in a
+# {"__coreforged_encrypted__": ...} envelope), so SECRETS_PATH is never read
+# with a bare json.load or written with a bare json.dump. A bare read would take
+# the envelope's own fields for existing secrets, and a bare write would put new
+# secrets beside "data" as plaintext, where no reader looks. Every read goes
+# through crypto.decrypt_store and every write through crypto.update_store, which
+# encrypts with crypto.encrypt_store: the same seam the server and intake use, so
+# what is written here is what they read.
+# A store that can't go through the seam is refused, never rewritten or
+# downgraded to plaintext.
+# The by-path-with-dotted-fallback loader below mirrors _update_notes() above,
+# applied to plugins/keyring/cfkr_crypto.py.
 
 def _crypto_module():
     """Load plugins/keyring/cfkr_crypto.py -- the module cfkr_server.py and cfkr_intake.py use
@@ -598,7 +589,7 @@ def _crypto_module():
 def _intake_refusal():
     """The KeyRing's one check on new keys (plugins/keyring/cfkr_intake_gate.py), loaded by path
     so it is this package's own, never an installed copy's: why consolidate may not add keys now
-    (an out-of-date DAM copy is installed, UPGRADEPATH-265 DEC-005), or None. Like
+    (an out-of-date DAM copy is installed), or None. Like
     _crypto_module(), a failure to load it raises rather than letting the write through."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring",
@@ -640,8 +631,8 @@ def _write_encrypted_secrets(path, secrets):
 
     It replaces the file atomically (temp file + os.replace), re-reads the store under its lock and
     changes only the keys named here, so a key `coreforged-mcp keyring add` or `keyring oauth` stored or
-    renewed while this run was scanning is kept as it is now, never put back to the copy this run read
-    (EPIC-UPGRADEPATH-265 S-06, L-2). The run is refused, and nothing is written, for a store it can't read.
+    renewed while this run was scanning is kept as it is now, never put back to the copy this run read.
+    The run is refused, and nothing is written, for a store it can't read.
     """
     crypto = _crypto_module()
     try:
@@ -654,7 +645,7 @@ def _write_encrypted_secrets(path, secrets):
         raise RuntimeError(crypto.not_written_message(path, e)) from None
 
 
-# The manifest follows the store's rule (EPIC-UPGRADEPATH-265 S-06, bullet 3c item 7): a run adds or updates the slots it
+# The manifest follows the store's rule: a run adds or updates the slots it
 # names and never drops one it didn't. It used to replace the whole file with this run's slots, so a key `keyring add` had
 # put on the ring stayed in the store but lost its entry here, and the server, which lists the manifest, stopped listing it.
 
@@ -773,7 +764,7 @@ def cmd_consolidate(args):
     """Scan, consolidate, and write secrets to the KeyRing store.
 
     A real run that refuses, or stops without writing, exits 1, for every refusal: cfmcp_cli.py drops this function's
-    return value, so the exit status is set here and a script can tell (EPIC-UPGRADEPATH-265 bullet 3c, item 7).
+    return value, so the exit status is set here and a script can tell.
     """
     refusal = _intake_refusal()
     if refusal and args.dry_run:

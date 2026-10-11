@@ -147,7 +147,7 @@ def _store_shard_on_keyring(shard: str, product: str):
     Raises ValueError if an existing store can't be read. Callers must treat
     that as a hard refusal -- never fall through and write identity.json as if
     this succeeded. A store that fails to decrypt must never be silently
-    treated as empty and overwritten (EPIC-BIAB-261 S-31 H2); the broad except
+    treated as empty and overwritten; the broad except
     here is deliberate so this refuses the same way regardless of whether the
     real crypto module or a test's stand-in raised (StoreDecryptError,
     json.JSONDecodeError, or anything else).
@@ -159,7 +159,7 @@ def _store_shard_on_keyring(shard: str, product: str):
 
     # The store is read first only to refuse one that can't be used, with the words below. The write itself
     # hands the writer just the four identity keys: it re-reads the store under its lock and changes nothing
-    # else, so a key another KeyRing writer added or renewed meanwhile is kept (EPIC-UPGRADEPATH-265 S-06, L-2).
+    # else, so a key another KeyRing writer added or renewed meanwhile is kept.
     if os.path.exists(KEYRING_SECRETS_PATH):
         with open(KEYRING_SECRETS_PATH, encoding="utf-8") as f:
             raw = f.read()
@@ -193,7 +193,7 @@ def _store_shard_on_keyring(shard: str, product: str):
         })
     except OSError as e:
         # A replace still refused after update_store's retries, or a folder that can't be written: the owner is
-        # told what `keyring add` tells them, and claim writes no identity.json (EPIC-UPGRADEPATH-265 S-06, L-6).
+        # told what `keyring add` tells them, and claim writes no identity.json.
         raise ValueError(not_written_message(KEYRING_SECRETS_PATH, e)) from None
 
 
@@ -258,7 +258,7 @@ def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:
     except Exception as e:
         if getattr(e, "needs_gateway_update", False):
             # A newer KeyRing wrote the store. {} would read as "no license shard here" and send the buyer
-            # to claim again; say what is true (EPIC-UPGRADEPATH-265 S-06). Callers that show a result catch it.
+            # to claim again; say what is true. Callers that show a result catch it.
             raise
         return {}
 
@@ -314,7 +314,7 @@ def unclaim(product: str | None = None) -> bool:
 
     Returns True if any identity existed. The shard comes off the KeyRing first: a store that refuses the write (one a
     newer KeyRing wrote, a replace the OS keeps refusing) raises before anything else has changed, so identity.json
-    and the ring never end up split, one saying claimed and the other not (EPIC-UPGRADEPATH-265 bullet 3c, item 7).
+    and the ring never end up split, one saying claimed and the other not.
     """
     existed = _remove_shard_from_keyring(product)
 
