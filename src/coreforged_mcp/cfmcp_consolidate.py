@@ -707,8 +707,10 @@ def _checked_before_writing(slots):
     """What a real run reads before it writes anything, and a dry run reads to say what a real one would do: (the store's
     secrets, None), or (None, why a real run would be refused). Read-only, and nothing is created. A store this run can't
     use says its own next step (the update, the master key); a manifest it can't use says to fix that file or move it aside
-    and run consolidate again. That sentence, and the dry run's line that a real run would be refused, were approved as they
-    stand, as the other refusals were: a change to them goes back for approval, and the tests hold them word for word."""
+    and run consolidate again. That sentence, "<reason> Fix <manifest path>, or move it aside, then run consolidate again.",
+    is the product owner's approved wording: approved on 2026-10-07 ("Yes to all 4") and again on 2026-10-11 ("approve
+    both"). A change to it goes back to the product owner; tests/test_up265_s06b_fixes.py holds it word for word
+    (test_consolidates_next_step_and_its_dry_run_line_are_the_approved_sentences_word_for_word)."""
     try:
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
     except RuntimeError as e:
@@ -812,7 +814,10 @@ def cmd_consolidate(args):
     if args.dry_run:
         _, refusal = _checked_before_writing(slots)
         if refusal:
-            # A real run would stop at the same place, so the preview says that and not "would write".
+            # A real run would stop at the same place, so the preview says that and not "would write": "DRY RUN -- a real
+            # run would be refused: <reason>", the product owner's approved wording, approved on 2026-10-07 ("Yes to all
+            # 4"). A change to it goes back to the product owner; tests/test_up265_s06b_fixes.py holds it word for word
+            # (test_consolidates_next_step_and_its_dry_run_line_are_the_approved_sentences_word_for_word).
             print(f"DRY RUN -- a real run would be refused: {refusal}")
             return
         print(f"DRY RUN -- would write to {KEYRING_DIR}:")

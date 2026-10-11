@@ -70,8 +70,11 @@ def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict
 
 
 # What each door says when the copy the buyer installed is not the one it uses, in the words an owner reads (the gateway's
-# log at docking, the terminal at `setup --plugin`). It is the one place an installed copy's loss is said, so these words
-# were approved as they stand: a change to them goes back for approval, and the tests hold them word for word.
+# log at docking, the terminal at `setup --plugin`): the one place an installed copy's loss is said. The sentence below,
+# "The copy of {name} installed at {where} is not used. Only the KeyRing that ships with the gateway runs.", which both
+# doors print for the KeyRing, is the product owner's approved wording: approved on 2026-10-07 ("Yes to all 4") and again
+# on 2026-10-11 ("approve both"). A change to it goes back to the product owner; tests/test_up265_dec010_which_copy.py
+# holds it word for word (test_the_keyring_line_both_doors_print_is_the_approved_sentence_word_for_word).
 def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The sentence the gateway logs when the installed copy of ``name`` does not dock, or None when it does (or there
     is no pair of copies to choose between). The KeyRing's is the only installed copy that loses at docking, and
@@ -82,6 +85,11 @@ def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | 
     return f"The copy of {name} installed at {where} is not used. Only the KeyRing that ships with the gateway runs."
 
 
+# Setup's note for any other plugin, "Setup runs the copy of {name} that ships with the gateway (version {X}), not the one
+# installed at {where} ({version Y, or no version that can be read}), because the gateway's copy has the higher version.
+# The gateway still docks the installed copy.", is the product owner's approved wording: approved on 2026-10-07 ("Yes to
+# all 4"). A change to it goes back to the product owner; tests/test_up265_dec010_which_copy.py holds it word for word
+# (test_setups_note_for_a_lower_installed_copy_is_the_approved_sentence_word_for_word).
 def setup_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The sentence `setup --plugin` prints when it runs the gateway's copy of ``name`` and not the one the buyer
     installed, or None when it runs the installed copy (or there is no pair of copies to choose between). For the
