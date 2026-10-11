@@ -70,8 +70,8 @@ def choose_copy(name: str, bundled: dict | None, installed: dict | None) -> dict
 
 
 # What each door says when the copy the buyer installed is not the one it uses, in the words an owner reads (the gateway's
-# log at docking, the terminal at `setup --plugin`). DRAFT: the Magistrate approves this wording before release (EPIC-
-# UPGRADEPATH-265 bullet 4c), because it is the one place an installed copy's loss is said.
+# log at docking, the terminal at `setup --plugin`). It is the one place an installed copy's loss is said, so these words
+# were approved as they stand: a change to them goes back for approval, and the tests hold them word for word.
 def dock_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The sentence the gateway logs when the installed copy of ``name`` does not dock, or None when it does (or there
     is no pair of copies to choose between). The KeyRing's is the only installed copy that loses at docking, and

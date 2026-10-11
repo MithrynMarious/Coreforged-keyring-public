@@ -707,8 +707,8 @@ def _checked_before_writing(slots):
     """What a real run reads before it writes anything, and a dry run reads to say what a real one would do: (the store's
     secrets, None), or (None, why a real run would be refused). Read-only, and nothing is created. A store this run can't
     use says its own next step (the update, the master key); a manifest it can't use says to fix that file or move it aside
-    and run consolidate again (EPIC-UPGRADEPATH-265 bullet 4c, judge-3bc L-4). DRAFT: the Magistrate approves that last
-    sentence before release, as he approved the other refusals'."""
+    and run consolidate again. That sentence, and the dry run's line that a real run would be refused, were approved as they
+    stand, as the other refusals were: a change to them goes back for approval, and the tests hold them word for word."""
     try:
         existing_secrets, _ = _read_existing_secrets(SECRETS_PATH)
     except RuntimeError as e:
