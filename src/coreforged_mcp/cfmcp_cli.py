@@ -750,10 +750,11 @@ def cmd_dashboard(args):
             "exposure_events": info.get("exposure_events", 0),
         })
 
-    # Find the dashboard template
+    # Find the dashboard template: the packaged one, which carries the KeyRing's cfkr_ prefix, or in a checkout of the
+    # repo the staging copy, which isn't shipped and keeps its name. The page written for the buyer keeps its name too.
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     template_candidates = [
-        os.path.join(pkg_dir, "templates", "keyring-dashboard.html"),
+        os.path.join(pkg_dir, "templates", "cfkr_keyring-dashboard.html"),
         os.path.join(os.path.dirname(os.path.dirname(pkg_dir)), "staging", "keyring-dashboard.html"),
     ]
     template_path = None

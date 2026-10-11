@@ -129,7 +129,7 @@ SCRUBBED_FILES = [
     PLUGIN / "cli_adapters" / "cfkr_cloudsql.py",
     PLUGIN / "cfkr_intake.py",
     PLUGIN / "cfkr_server.py",
-    ROOT / "src" / "coreforged_mcp" / "templates" / "keyring-dashboard.html",
+    ROOT / "src" / "coreforged_mcp" / "templates" / "cfkr_keyring-dashboard.html",
 ]
 
 # Every hit left in cloudsql.py must be explained by one of these -- the exact
