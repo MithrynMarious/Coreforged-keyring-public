@@ -174,8 +174,8 @@ def test_the_encoder_reproduces_each_vector_byte_for_byte(gmod, name):
     assert (aead_key.hex(), key_check.hex()) == (vector["aead_key_hex"], vector["key_check_hex"])
     aad = gmod._aad_v3(vector["product"], vector["source"], vector["key_check_hex"], vector["watermark"])
     assert aad.hex() == vector["aad_hex"]
-    envelope = gmod.encode_whole_file_v3(
-        plaintext, vector["shard"], vector["product"], vector["source"], nonce=bytes.fromhex(vector["nonce_hex"]))
+    envelope = gmod.encode_whole_file_v3_for_tests_only(
+        plaintext, vector["shard"], vector["product"], vector["source"], bytes.fromhex(vector["nonce_hex"]))
     assert envelope == vector["envelope"]
     assert hashlib.sha256(envelope.encode("utf-8")).hexdigest() == vector["envelope_sha256"]
     assert "\r" not in envelope and not envelope.startswith("\ufeff") and not envelope.endswith("\n")
@@ -626,7 +626,10 @@ def test_the_decoder_run_by_itself_opens_a_v3_file_and_exits_1_when_it_does_not(
         "empty-product", "11-byte-nonce", "13-byte-nonce", "empty-nonce"])
 def test_the_encoder_refuses_what_it_cannot_write_on_one_line(gmod, product, source, nonce):
     with pytest.raises(ValueError):
-        gmod.encode_whole_file_v3(b"x", S1, product, source, nonce=nonce)
+        if nonce is None:  # the production encoder takes none
+            gmod.encode_whole_file_v3(b"x", S1, product, source)
+        else:
+            gmod.encode_whole_file_v3_for_tests_only(b"x", S1, product, source, nonce)
 
 
 def test_each_encoding_draws_a_fresh_nonce_and_a_given_nonce_is_used(gmod, monkeypatch):
@@ -637,7 +640,7 @@ def test_each_encoding_draws_a_fresh_nonce_and_a_given_nonce_is_used(gmod, monke
     assert len(base64.urlsafe_b64decode(blob_of(first))) == 12 + len(b"same") + 16
     monkeypatch.setattr(gmod.os, "urandom", lambda n: bytes(range(n)))
     drawn = gmod.encode_whole_file_v3(b"same", S1, KEYRING, "KeyRing_Guide.md")
-    assert drawn == gmod.encode_whole_file_v3(b"same", S1, KEYRING, "KeyRing_Guide.md", nonce=bytes(range(12)))
+    assert drawn == gmod.encode_whole_file_v3_for_tests_only(b"same", S1, KEYRING, "KeyRing_Guide.md", bytes(range(12)))
 
 
 def test_two_files_for_one_buyer_never_share_a_nonce_and_both_open(gmod, monkeypatch):

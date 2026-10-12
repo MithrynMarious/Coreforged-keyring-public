@@ -630,22 +630,19 @@ def encode_guide(source: str, shard: str, product_slug: str) -> str:
     return "\n".join(output)
 
 
-def encode_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str, nonce: bytes | None = None) -> str:
-    """``data`` as a v3 whole-file envelope for this shard and product: nine lines joined with LF, no trailing newline.
-    Mirrors the download service's encoder, for tests and tools.
+def _seal_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str, nonce: bytes) -> str:
+    """``data`` as a v3 whole-file envelope for this shard and product, sealed under ``nonce``: nine lines joined with LF,
+    no trailing newline. The two encoders below are its only callers.
 
     ``source`` is the file's path inside the zip, as the download writes it. The envelope is written a line at a
     time, so a ValueError refuses a source with a CR, an LF or "-->" in it, a product slug with a CR or an LF in it,
-    and either one empty. ``nonce`` is for test vectors and is 12 bytes; left out, it is 12 fresh bytes from
-    os.urandom for every file.
+    and either one empty, and a nonce that is not 12 bytes.
     """
     if not product_slug or "\r" in product_slug or "\n" in product_slug:
         raise ValueError("the product slug can't go into a v3 envelope")
     if not source or "\r" in source or "\n" in source or "-->" in source:
         raise ValueError("the source path can't go into a v3 envelope")
-    if nonce is None:
-        nonce = os.urandom(_V3_NONCE_LEN)
-    elif len(nonce) != _V3_NONCE_LEN:
+    if not isinstance(nonce, (bytes, bytearray)) or len(nonce) != _V3_NONCE_LEN:
         raise ValueError(f"the nonce must be {_V3_NONCE_LEN} bytes")
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -664,6 +661,22 @@ def encode_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str
         f"<!-- WATERMARK: {watermark} -->",
         "<!-- /ENCRYPTED -->",
     ])
+
+
+def encode_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str) -> str:
+    """``data`` as a v3 whole-file envelope for this shard and product (see _seal_whole_file_v3 for what it refuses).
+    Mirrors the download service's production encoder, for tools.
+
+    The nonce is 12 fresh bytes from os.urandom for every file, and no caller can pass one: the key is fixed for a shard
+    and product, so a nonce repeated under it breaks AES-GCM.
+    """
+    return _seal_whole_file_v3(data, shard, product_slug, source, os.urandom(_V3_NONCE_LEN))
+
+
+def encode_whole_file_v3_for_tests_only(data: bytes, shard: str, product_slug: str, source: str, nonce: bytes) -> str:
+    """FOR TESTS ONLY. The cross-language vectors fix their nonces, so the tests need an encoder that takes one. Nothing in
+    the package calls this, and a test holds that."""
+    return _seal_whole_file_v3(data, shard, product_slug, source, nonce)
 
 
 def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
