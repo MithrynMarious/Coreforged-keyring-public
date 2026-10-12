@@ -1,4 +1,5 @@
-"""`coreforged-mcp keyring bind SECRET HOST [HOST ...] [--custom]` (LAUNCHTRAIN-266 S-08, bullets S08w and S08x).
+"""`coreforged-mcp keyring bind SECRET HOST [HOST ...] [--custom]` and `keyring unbind SECRET [HOST ...]`
+(LAUNCHTRAIN-266 S-08, bullets S08w and S08x).
 
 The Magistrate ruled that the subcommand goes into 1.4.0 if it sized small, reusing cfkr_hostbind_cli: a pipx install
 can't run `python -m coreforged_mcp.plugins.keyring.hostbind_cli`, and `coreforged-mcp` always reaches its own package.
@@ -6,7 +7,10 @@ It runs that module's own bind on the manifest the server reads, so its checks a
 its --help reuses the sentence he approved for the command's README row. He approved the addendum's clean refusal
 (item 12): a manifest the command can't read, that isn't a JSON object or that it can't write is refused in one line,
 the first two in cfkr_intake.py's existing sentences and the write in the one new sentence, and a failed write leaves no
-.tmp beside the manifest. Every test runs under a scratch HOME with fabricated names; no store is decrypted.
+.tmp beside the manifest. He approved unbind too (item 13), with its own help line, through the same helper, so the
+refusals hold for both commands; and the module fix that makes unbind's line true: naming every bound host leaves an
+empty list, which binds the secret to no host at all, and the line now shows `-> []`. Every test runs under a scratch
+HOME with fabricated names; no store is decrypted.
 """
 import importlib.util
 import json
@@ -24,7 +28,13 @@ PLUGIN = SRC / "plugins" / "keyring"
 TEMPLATE = PLUGIN / "cfkr_secret_manifest.json"
 # The approved sentence, as --help shows it (the README's row has backticks around --custom).
 SENTENCE = "Bind a secret to the hosts you name; add --custom for a service KeyRing does not know"
+UNBIND_SENTENCE = "Remove the hosts you name from a secret's binding; name none to clear it"
 PLAIN = {"secrets": {"acme-tok": {"service": "acme"}}}
+BOUND = {"secrets": {"acme-tok": {"service": "acme", "hosts": ["a.example.test", "b.example.test"]}}}
+CUSTOM = {"secrets": {"acme-tok": {"service": "acme", "custom": True, "hosts": ["api.example.test"]}}}
+# Each command on a manifest it changes: the manifest, the command's arguments, and the hosts it leaves.
+CHANGES = {"bind": (PLAIN, ["acme-tok", "api.example.test"], ["api.example.test"]),
+           "unbind": (BOUND, ["acme-tok", "b.example.test"], ["a.example.test"])}
 
 
 def _load(path, name):
@@ -52,15 +62,20 @@ def _manifest(home, doc=PLAIN) -> Path:
     return path
 
 
-def _bind(monkeypatch, *args) -> int:
-    """`coreforged-mcp keyring bind <args>` in this process; its exit code."""
+def _keyring(monkeypatch, *args) -> int:
+    """`coreforged-mcp keyring <args>` in this process; its exit code."""
     cli = _load(SRC / "cfmcp_cli.py", "_up265_bind_cli")
-    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", "bind", *args])
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "keyring", *args])
     try:
         cli.main()
     except SystemExit as exited:
         return exited.code
     return 0
+
+
+def _bind(monkeypatch, *args) -> int:
+    """`coreforged-mcp keyring bind <args>` in this process; its exit code."""
+    return _keyring(monkeypatch, "bind", *args)
 
 
 def test_the_command_binds_the_hosts_named_on_the_manifest_the_server_reads(home):
@@ -142,7 +157,8 @@ def test_bind_never_opens_the_store(home, monkeypatch):
     assert "api.example.test" in json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"]
 
 
-def test_the_manifest_is_the_one_the_server_reads_when_the_command_runs(home, monkeypatch, tmp_path):
+@pytest.mark.parametrize("command", ["bind", "unbind"])
+def test_the_manifest_is_the_one_the_server_reads_when_the_command_runs(home, monkeypatch, tmp_path, command):
     # The module resolves its default once, when it is first imported. Here that happens under another HOME,
     # with no manifest of its own, so its default is the packaged template.
     other = tmp_path / "other-home"
@@ -155,10 +171,11 @@ def test_the_manifest_is_the_one_the_server_reads_when_the_command_runs(home, mo
     import cfkr_hostbind_cli  # noqa: F401
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    manifest = _manifest(home)
+    doc, args, left = CHANGES[command]
+    manifest = _manifest(home, doc)
     template = TEMPLATE.read_bytes()
-    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 0
-    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"] == ["api.example.test"]
+    assert _keyring(monkeypatch, command, *args) == 0
+    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"] == left
     assert TEMPLATE.read_bytes() == template
 
 
@@ -186,35 +203,40 @@ def _refuse_replace(monkeypatch):
     monkeypatch.setattr(os, "replace", refuse)
 
 
+@pytest.mark.parametrize("command", ["bind", "unbind"])
 @pytest.mark.parametrize("raw,error", [
     (b"{not json", "JSONDecodeError"),
     (json.dumps(PLAIN).encode("utf-16"), "UnicodeDecodeError"),
 ], ids=["not JSON", "not UTF-8"])
-def test_a_manifest_bind_cannot_read_is_refused_in_one_line(home, monkeypatch, capsys, raw, error):
+def test_a_manifest_the_command_cannot_read_is_refused_in_one_line(home, monkeypatch, capsys, raw, error, command):
     manifest = _manifest(home)
     manifest.write_bytes(raw)
-    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    assert _keyring(monkeypatch, command, *CHANGES[command][1]) == 1
     printed = capsys.readouterr()
     assert printed.err == f"error: '{manifest}' could not be read ({error}); nothing was written.\n"
     assert printed.out == ""
     assert manifest.read_bytes() == raw
 
 
-def test_a_manifest_that_is_not_a_json_object_is_refused_in_one_line(home, monkeypatch, capsys):
+@pytest.mark.parametrize("command", ["bind", "unbind"])
+def test_a_manifest_that_is_not_a_json_object_is_refused_in_one_line(home, monkeypatch, capsys, command):
     manifest = _manifest(home, ["acme-tok"])
     before = manifest.read_bytes()
-    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    assert _keyring(monkeypatch, command, *CHANGES[command][1]) == 1
     printed = capsys.readouterr()
     assert printed.err == f"error: '{manifest}' is not a JSON object; nothing was written.\n"
     assert printed.out == ""
     assert manifest.read_bytes() == before
 
 
-def test_a_manifest_bind_cannot_write_is_refused_in_one_line_and_nothing_is_left_beside_it(home, monkeypatch, capsys):
-    manifest = _manifest(home)
+@pytest.mark.parametrize("command", ["bind", "unbind"])
+def test_a_manifest_the_command_cannot_write_is_refused_in_one_line_and_nothing_is_left_beside_it(
+        home, monkeypatch, capsys, command):
+    doc, args, _ = CHANGES[command]
+    manifest = _manifest(home, doc)
     before = manifest.read_bytes()
     _refuse_replace(monkeypatch)
-    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    assert _keyring(monkeypatch, command, *args) == 1
     printed = capsys.readouterr()
     assert printed.err == (f"error: the manifest at '{manifest}' could not be written (PermissionError); "
                            "nothing was changed.\n")
@@ -223,13 +245,69 @@ def test_a_manifest_bind_cannot_write_is_refused_in_one_line_and_nothing_is_left
     assert sorted(p.name for p in manifest.parent.iterdir()) == ["secret_manifest.json"]
 
 
-def test_the_module_run_by_itself_leaves_no_tmp_when_its_write_fails(home, monkeypatch, tmp_path):
+@pytest.mark.parametrize("command", ["bind", "unbind"])
+def test_the_module_run_by_itself_leaves_no_tmp_when_its_write_fails(home, monkeypatch, tmp_path, command):
     hostbind = _load(PLUGIN / "cfkr_hostbind_cli.py", "_up265_bind_module")
+    doc, args, _ = CHANGES[command]
     folder = tmp_path / "ring"
     folder.mkdir()
     manifest = folder / "secret_manifest.json"
-    manifest.write_text(json.dumps(PLAIN), encoding="utf-8")
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
     _refuse_replace(monkeypatch)
     with pytest.raises(PermissionError):  # run by itself, the module still reports with a traceback
-        hostbind.main(["--manifest", str(manifest), "bind", "acme-tok", "api.example.test"])
+        hostbind.main(["--manifest", str(manifest), command, *args])
     assert sorted(p.name for p in folder.iterdir()) == ["secret_manifest.json"]
+
+
+# --- keyring unbind -------------------------------------------------------------------------------------------------
+
+def test_unbind_takes_the_hosts_named_off_and_keeps_the_rest(home, monkeypatch, capsys):
+    manifest = _manifest(home, BOUND)
+    assert _keyring(monkeypatch, "unbind", "acme-tok", "a.example.test") == 0
+    assert capsys.readouterr().out.strip() == (
+        "unbound acme-tok: ['a.example.test', 'b.example.test'] -> ['b.example.test']")
+    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"] == ["b.example.test"]
+    assert _load(PLUGIN / "cfkr_server.py", "_up265_unbind_server")._host_binding("acme-tok") == ["b.example.test"]
+
+
+def test_unbind_with_no_host_clears_the_binding_and_leaves_custom_as_it_was(home, monkeypatch, capsys):
+    manifest = _manifest(home, CUSTOM)
+    assert _keyring(monkeypatch, "unbind", "acme-tok") == 0
+    assert capsys.readouterr().out.strip() == "unbound acme-tok: ['api.example.test'] -> (no binding)"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"] == {"service": "acme", "custom": True}
+    assert _load(PLUGIN / "cfkr_server.py", "_up265_unbind_server_clear")._host_binding("acme-tok") is None
+
+
+@pytest.mark.parametrize("door", ["coreforged-mcp", "the module by itself"])
+def test_unbinding_every_host_by_name_shows_the_empty_list_it_leaves(home, monkeypatch, capsys, door):
+    manifest = _manifest(home, BOUND)
+    hosts = ["a.example.test", "b.example.test"]
+    if door == "coreforged-mcp":
+        assert _keyring(monkeypatch, "unbind", "acme-tok", *hosts) == 0
+    else:
+        hostbind = _load(PLUGIN / "cfkr_hostbind_cli.py", "_up265_unbind_module")
+        assert hostbind.main(["--manifest", str(manifest), "unbind", "acme-tok", *hosts]) == 0
+    assert capsys.readouterr().out.strip() == "unbound acme-tok: ['a.example.test', 'b.example.test'] -> []"
+    # The empty list stays, and the server reads it as a binding to no host: the stricter behavior, now named.
+    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"] == []
+    assert _load(PLUGIN / "cfkr_server.py", "_up265_unbind_server_empty")._host_binding("acme-tok") == []
+
+
+def test_unbind_refuses_an_unknown_secret_and_writes_nothing(home, monkeypatch, capsys):
+    manifest = _manifest(home, BOUND)
+    before = manifest.read_bytes()
+    assert _keyring(monkeypatch, "unbind", "nope", "a.example.test") == 1
+    assert capsys.readouterr().err == "error: 'nope' is not in the manifest.\n"
+    assert manifest.read_bytes() == before
+
+
+def test_unbind_help_uses_its_sentence(monkeypatch, capsys):
+    cli = _load(SRC / "cfmcp_cli.py", "_up265_unbind_help")
+    assert cli.KEYRING_UNBIND_HELP == UNBIND_SENTENCE
+    for argv in (["keyring", "--help"], ["keyring", "unbind", "--help"]):
+        monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", *argv])
+        with pytest.raises(SystemExit):
+            cli.main()
+        out = " ".join(capsys.readouterr().out.split())
+        assert UNBIND_SENTENCE in out, argv
+    assert "usage: coreforged-mcp keyring unbind [-h] SECRET [HOST ...]" in out

@@ -140,7 +140,9 @@ def cmd_unbind(doc: dict, args) -> int:
         after = []
         entry.pop("hosts", None)
     _save(args.manifest, doc)
-    print(f"unbound {args.secret}: {before or '(none)'} -> {after or '(no binding)'}")
+    # Naming every bound host leaves "hosts": [], which the server reads as a binding to no host at all, so the
+    # line shows the list that is left. Naming none removes the binding.
+    print(f"unbound {args.secret}: {before or '(none)'} -> {after if args.hosts else '(no binding)'}")
     return 0
 
 

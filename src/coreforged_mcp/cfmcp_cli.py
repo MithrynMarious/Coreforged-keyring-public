@@ -390,9 +390,13 @@ def cmd_list_domains(args):
 # reuses as he ruled. A change goes back to him; tests/test_up265_keyring_bind.py holds the words exactly.
 KEYRING_BIND_HELP = "Bind a secret to the hosts you name; add --custom for a service KeyRing does not know"
 
+# What `keyring unbind` does, in the product owner's approved words, which --help shows. A change goes back to him;
+# tests/test_up265_keyring_bind.py holds the words exactly.
+KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name none to clear it"
+
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove` and `bind`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `bind` and `unbind`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
@@ -401,6 +405,8 @@ def cmd_keyring(args):
         _cmd_keyring_remove(args)
     elif args.keyring_command == "bind":
         _cmd_keyring_bind(args)
+    elif args.keyring_command == "unbind":
+        _cmd_keyring_unbind(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -479,6 +485,12 @@ def _run_hostbind(func_name: str, **fields):
 def _cmd_keyring_bind(args):
     """Bind a secret to the hosts named, as `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind` does."""
     _run_hostbind("cmd_bind", secret=args.secret, hosts=args.hosts, custom=args.custom)
+
+
+def _cmd_keyring_unbind(args):
+    """Take the hosts named off a secret's binding, or clear the binding when none is named, as
+    `python -m coreforged_mcp.plugins.keyring.hostbind_cli unbind` does."""
+    _run_hostbind("cmd_unbind", secret=args.secret, hosts=args.hosts)
 
 
 def _cmd_keyring_add(args):
@@ -1000,6 +1012,9 @@ def main():
     keyring_bind.add_argument("--custom", action="store_true",
                               help="also mark the secret custom, opening the generic caller-directed "
                                    "path (off by default; refused with a wildcard host)")
+    keyring_unbind = keyring_sub.add_parser("unbind", help=KEYRING_UNBIND_HELP, description=KEYRING_UNBIND_HELP)
+    keyring_unbind.add_argument("secret", metavar="SECRET")
+    keyring_unbind.add_argument("hosts", nargs="*", metavar="HOST")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
