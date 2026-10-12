@@ -11,25 +11,22 @@ Two things proven here:
    and keyring_authenticated_request did not -- a corrupt store would have
    raised straight through the MCP tool boundary.
 
-2. The wheel-shipped keyring plugin files named in S-27's acceptance criteria
-   (cli_adapters/cloudsql.py, intake.py, server.py, templates/keyring-dashboard.html)
-   carry no City-internal names, with one documented, load-bearing exception:
-   cloudsql.py's FORGEMIND_MACHINE/FORGEMIND_CLOUDSQL_SA_JSON/KEYRING_FORGEMIND_ROOT
-   env var names, its "forgemind-{machine}-sa-key" secret-name format (default
-   machine "claudecode"), and its tools/forgemind-mcp/*.py pinned script paths
-   are asserted *literally* by tests/test_keyring_run_cli.py
-   (test_cloudsql_secret_name_follows_the_machine, test_cloudsql_runs_its_pinned_scripts,
-   the `forgemind` fixture, test_a_relative_pin_never_resolves_against_the_working_dir,
-   and others) and tests/test_keyring_intake.py
-   (test_add_encrypts_records_and_grants_without_echoing) -- neither of which
-   this story's lane may touch. Renaming those identifiers breaks the full
-   suite; since the module's own docstring says it is "ported from the City
-   keyring" verbatim, renaming them would also orphan whatever secret the
-   City's real ForgeMind Cloud SQL automation already holds on its ring under
-   these exact names. Only the prose around them was scrubbed: the module
-   title, the config() description, "the ForgeMind scripts" -> "these pinned
-   scripts" / "its pinned scripts", and the illustrative "sparta" example
-   machine name -> "teammate".
+2. The wheel-shipped keyring files carry no City-internal names, with no
+   exception. S-27's acceptance criteria named four files
+   (cli_adapters/cloudsql.py, intake.py, server.py, templates/keyring-dashboard.html),
+   and cloudsql.py was the one documented exception: its FORGEMIND_MACHINE,
+   FORGEMIND_CLOUDSQL_SA_JSON and KEYRING_FORGEMIND_ROOT variables, its
+   "forgemind-{machine}-sa-key" secret names and its tools/forgemind-mcp/ pins
+   were asserted literally by tests/test_keyring_run_cli.py and
+   tests/test_keyring_intake.py, so only the prose around them was scrubbed.
+   The Magistrate ruled on 2026-10-11 that the cloudsql adapter comes out of
+   the product ("CloudSQL is city infrastructure not something we can rely on
+   in a product"; EPIC-LAUNCHTRAIN-266 bullet S08g). The file is gone, those
+   tests run on a built-in adapter only the tests ship
+   (tests/cli_adapter_fixtures.py), and the exception went with them: the
+   sweep reads every file in the KeyRing's folder and the dashboard template,
+   and allows nothing. Each of the exception's names contains "forgemind",
+   which the pattern below matches.
 """
 import importlib.util
 import json
@@ -116,8 +113,8 @@ def test_keyring_authenticated_request_denial_is_ledgered_as_store_unreadable(sr
 
 
 # =============================================================================
-# 2. The grep sweep: wheel-shipped keyring files carry no City-internal names
-#    outside the one documented, test-coupled exception (see module docstring)
+# 2. The grep sweep: wheel-shipped keyring files carry no City-internal names,
+#    with no exception (see module docstring)
 # =============================================================================
 
 CITY_NAME_RE = re.compile(
@@ -125,26 +122,16 @@ CITY_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
+DASHBOARD = ROOT / "src" / "coreforged_mcp" / "templates" / "cfkr_keyring-dashboard.html"
+# The three of S-27's four files the package still ships.
 SCRUBBED_FILES = [
-    PLUGIN / "cli_adapters" / "cfkr_cloudsql.py",
     PLUGIN / "cfkr_intake.py",
     PLUGIN / "cfkr_server.py",
-    ROOT / "src" / "coreforged_mcp" / "templates" / "cfkr_keyring-dashboard.html",
+    DASHBOARD,
 ]
-
-# Every hit left in cloudsql.py must be explained by one of these -- the exact
-# identifiers test_keyring_run_cli.py / test_keyring_intake.py assert on
-# literally (see the module docstring above for the full trace). A hit that
-# matches none of these is a fresh, unexplained leak and must fail the test.
-CLOUDSQL_LOAD_BEARING_TOKENS = (
-    "FORGEMIND_MACHINE",
-    "FORGEMIND_CLOUDSQL_SA_JSON",
-    "KEYRING_FORGEMIND_ROOT",
-    "forgemind-{machine}-sa-key",
-    "forgemind-teammate-sa-key",
-    "forgemind-claudecode-sa-key",
-    "tools/forgemind-mcp/",
-)
+# Every file the KeyRing ships: its folder, and the dashboard template the gateway serves for it.
+KEYRING_FILES = sorted(p for p in PLUGIN.rglob("*")
+                       if p.is_file() and "__pycache__" not in p.parts) + [DASHBOARD]
 
 
 def _matching_lines(path: Path) -> list[str]:
@@ -153,31 +140,19 @@ def _matching_lines(path: Path) -> list[str]:
 
 def test_intake_server_and_dashboard_carry_no_city_names():
     for path in SCRUBBED_FILES:
-        if path.name == "cfkr_cloudsql.py":
-            continue
         hits = _matching_lines(path)
         assert not hits, f"{path}: City-name leak: {hits}"
 
 
-def test_cloudsql_only_keeps_the_documented_load_bearing_names():
-    path = PLUGIN / "cli_adapters" / "cfkr_cloudsql.py"
-    hits = _matching_lines(path)
-    assert hits, "expected cloudsql.py to still carry its load-bearing forgemind identifiers"
-    unexplained = [line for line in hits if not any(tok in line for tok in CLOUDSQL_LOAD_BEARING_TOKENS)]
-    assert not unexplained, (
-        "cloudsql.py has a City-name hit outside the documented, test-coupled exception "
-        f"(see this file's module docstring): {unexplained}")
-
-
-def test_cloudsql_title_and_description_are_scrubbed():
-    """The parts of cloudsql.py that were NOT test-coupled (prose only) are the
-    actual, positive proof the scrub happened -- not just an absence check."""
-    text = (PLUGIN / "cli_adapters" / "cfkr_cloudsql.py").read_text(encoding="utf-8")
-    assert '"""Cloud SQL adapter' in text, "the module title should no longer brand itself ForgeMind"
-    assert "ForgeMind Cloud SQL adapter" not in text
-    assert "the City's main station" not in text
-    assert "the pinned ForgeMind scripts" not in text
-    assert "sparta -> forgemind-sparta-sa-key" not in text, "the illustrative example should be neutral"
+def test_every_keyring_file_carries_no_city_name_and_none_is_excepted():
+    """cloudsql.py's exception went with the file, by the Magistrate's ruling of 2026-10-11:
+    every file the KeyRing ships is swept, S-27's three among them, and no hit is allowed,
+    its old load-bearing names included."""
+    assert not (PLUGIN / "cli_adapters" / "cfkr_cloudsql.py").exists()
+    assert set(SCRUBBED_FILES) <= set(KEYRING_FILES) and len(KEYRING_FILES) > len(SCRUBBED_FILES)
+    hits = {path.relative_to(ROOT).as_posix(): lines
+            for path in KEYRING_FILES if (lines := _matching_lines(path))}
+    assert hits == {}, f"City-name leaks: {hits}"
 
 
 # =============================================================================

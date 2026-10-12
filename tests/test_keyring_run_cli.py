@@ -46,8 +46,7 @@ def home(monkeypatch, tmp_path):
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE",
-                "FORGEMIND_MACHINE", "KEYRING_FORGEMIND_ROOT"):
+    for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE"):
         monkeypatch.delenv(var, raising=False)
     # "python" in a command resolves to the interpreter running the tests.
     monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
@@ -326,6 +325,16 @@ def test_every_builtin_is_valid_and_pins_its_interpreters(home):
             assert cfg.get("argv_prefixes"), f"{cfg['service']} runs an interpreter unpinned"
 
 
+def test_a_builtin_that_runs_an_interpreter_unpinned_is_not_loaded(builtin, monkeypatch):
+    # The package ships no built-in now, so the test above checks none; this one holds the
+    # registry to the rule itself: a built-in, like a file, pins what its interpreter runs.
+    shipped = builtin.config
+    monkeypatch.setattr(builtin, "config",
+                        lambda: {k: v for k, v in shipped().items() if k != "argv_prefixes"})
+    registry = cli_adapters.load()
+    assert acme.SERVICE not in registry.adapters and "argv_prefixes" in registry.problems[acme.SERVICE]
+
+
 def _user_adapter(home, name, cfg):
     path = home / ".coreforged" / "keyring" / "cli_adapters" / name
     _file(path, json.dumps(cfg) if not isinstance(cfg, str) else cfg)
@@ -373,13 +382,15 @@ def test_a_python_file_in_the_adapter_dir_is_never_run(home):
 
 
 def test_a_user_adapter_cannot_replace_a_builtin(builtin, home, tmp_path):
-    _user_adapter(home, "acme.json", {"service": acme.SERVICE, "secret_name": "local-sa-key",
+    # The file names a secret of its own, so only the rule for the built-in's name can refuse it:
+    # with the built-in's secret, the rule for that secret refused it first and hid the name rule.
+    _user_adapter(home, "acme.json", {"service": acme.SERVICE, "secret_name": "mine-sa-key",
                                       "env_mapping": {"ACME_KEY_JSON": "{secret}"},
                                       "allowed_commands": ["python"],
                                       "argv_prefixes": [["python", str(_file(tmp_path / "mine.py"))]]})
     registry = cli_adapters.load()
     assert registry.adapters[acme.SERVICE]["_origin"] == "built-in"
-    assert any("built-in" in p for p in registry.problems.values())
+    assert any(f"reuses the built-in name '{acme.SERVICE}'" in p for p in registry.problems.values())
 
 
 def test_two_files_claiming_one_name_are_both_ignored(home):

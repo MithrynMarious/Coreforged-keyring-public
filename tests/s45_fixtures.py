@@ -32,10 +32,10 @@ KEYRING_MODULE = "_coreforged_plugin_keyring"  # where the gateway docks the Key
 
 # What each KeyRing module was called before its file took the cfkr_ prefix (EPIC-UPGRADEPATH-265
 # S-14), each with the name that replaced it. A fixed record of the layout at 414a86a, the commit S-14
-# renamed them from, never read from the folder: the 15 modules gateway 1.2.0 shipped, and
-# adapters.google_analytics, which S-45 added after 1.2.0 and master already carries, so gateway 1.3.0 ships
-# it under that name. The old names still resolve (cfkr_old_names), so DAM's code is refused them as well as
-# the new ones. The adapter packages and their __init__ files kept their names.
+# renamed them from, never read from the folder: the 15 modules gateway 1.2.0 shipped but the one in
+# KEYRING_REMOVED below, and adapters.google_analytics, which S-45 added after 1.2.0 and master already
+# carries, so gateway 1.3.0 ships it under that name. The old names still resolve (cfkr_old_names), so DAM's
+# code is refused them as well as the new ones. The adapter packages and their __init__ files kept their names.
 KEYRING_RENAMED = {
     "agent_identity": "cfkr_agent_identity",
     "allowlist": "cfkr_allowlist",
@@ -52,9 +52,13 @@ KEYRING_RENAMED = {
     "server": "cfkr_server",
     "adapters.google_ads": "adapters.cfkr_google_ads",
     "adapters.google_analytics": "adapters.cfkr_google_analytics",
-    "cli_adapters.cloudsql": "cli_adapters.cfkr_cloudsql",
 }
 KEYRING_OLD_NAMES = frozenset(old for old in KEYRING_RENAMED if "." not in old)  # importable from the folder
+# The KeyRing modules 414a86a had that the package no longer ships, by their name there: removed on purpose, not
+# renamed, so no old name answers for them. The cloudsql CLI adapter (cli_adapters/cloudsql.py, later
+# cli_adapters/cfkr_cloudsql.py) came out by the Magistrate's ruling of 2026-10-11 ("CloudSQL is city infrastructure
+# not something we can rely on in a product"; EPIC-LAUNCHTRAIN-266 bullet S08g), and no shipped zip imports it.
+KEYRING_REMOVED = frozenset({"cli_adapters.cloudsql"})
 
 GA4_NAME = "cf-ga4-credentials"
 GSC_NAME = "cf-gsc-credentials"

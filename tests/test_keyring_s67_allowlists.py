@@ -46,8 +46,7 @@ def home(monkeypatch, tmp_path):
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE",
-                "FORGEMIND_MACHINE", "KEYRING_FORGEMIND_ROOT"):
+    for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE"):
         monkeypatch.delenv(var, raising=False)
     return h
 

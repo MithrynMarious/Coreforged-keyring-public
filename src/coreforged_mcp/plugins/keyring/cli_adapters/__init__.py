@@ -1,14 +1,15 @@
 """CLI adapter registry for keyring_run_cli (KEYRING-220 S-44).
 
 An adapter names the KeyRing secret a command needs, the environment variables that carry
-it, and the commands that may receive it. Adapters come from two places:
+it, and the commands that may receive it. Adapters are yours: JSON files in
+~/.coreforged/keyring/cli_adapters/, read on every call, so adding a service needs no code
+change and no restart. They are data only: a Python file there is ignored, because loading
+it would run code inside the keyring.
 
-- Built in: the modules in ``_BUILTINS``, shipped and reviewed with the package.
-- Yours: JSON files in ~/.coreforged/keyring/cli_adapters/, read on every call, so adding a
-  service needs no code change and no restart. They are data only: a Python file there is
-  ignored, because loading it would run code inside the keyring. A file may not reuse a
-  built-in's name, so a planted file cannot replace a built-in's pins, and it may not name a
-  built-in's secret, so it cannot widen what that secret may run (S-67).
+The package ships no adapter of its own: ``_BUILTINS``, the modules that would ship and be
+reviewed with the package, is empty. ``load`` still reads it before your files. A file may
+not reuse a built-in's name, so a planted file could not replace a built-in's pins, and it
+may not name a built-in's secret, so it could not widen what that secret may run.
 
 Every adapter, built in or yours, passes ``validate`` before it is used. The schema is the
 (service, description, secret_name, env_mapping, allowed_commands,
@@ -37,9 +38,7 @@ import cfkr_cli_policy as cli_policy  # noqa: E402
 import cfkr_declarations as declarations  # noqa: E402
 from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
-from . import cfkr_cloudsql as cloudsql  # noqa: E402
-
-_BUILTINS = (cloudsql,)
+_BUILTINS = ()
 
 _KEYS = {"service", "description", "secret_name", "env_mapping", "allowed_commands",
          "argv_prefixes", "argv_prefix", "stdin_inject", "executable_pins", "pin_root_env",

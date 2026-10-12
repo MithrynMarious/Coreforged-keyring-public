@@ -8,8 +8,9 @@ What counts is the company's own release gate for products, the K-240 leak sweep
 decision IDs, City paths, the Magistrate, tailnet hostnames. Three more are added here
 because the gate's list missed them in this package: "the City" in prose, the names of the
 download service's own functions, and the encoder's internal file name. test_s27_scrub.py
-already covers four files for forgemind/sparta-style names, with its one documented
-exception (cloudsql.py's test-pinned identifiers); this test does not repeat that list.
+already covers every KeyRing file for forgemind/sparta-style names, with no exception since
+cloudsql.py left the package (the Magistrate's ruling of 2026-10-11); this test does not
+repeat that list.
 
 The AFM named two sites for H3: the "Encrypted store seam" comment block in consolidate.py
 and the download service's function names in guidebook_decode.py. Both are pinned below,

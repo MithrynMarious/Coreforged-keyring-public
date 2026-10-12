@@ -67,7 +67,6 @@ RENAMED = {
     "server": "cfkr_server",
     "adapters.google_ads": "adapters.cfkr_google_ads",
     "adapters.google_analytics": "adapters.cfkr_google_analytics",
-    "cli_adapters.cloudsql": "cli_adapters.cfkr_cloudsql",
 }
 
 # The old names a pre-contract copy imports bare (2 above), and what each became.
