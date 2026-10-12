@@ -215,13 +215,17 @@ def test_decode_with_a_shard_named_alone_decodes_as_the_product_it_is_recorded_u
     assert "Decrypted 1 of 1 file(s):" in captured.out and "GUIDE.md: decoded" in captured.out, captured.err
     decoded = (folder / "GUIDE.md").read_text(encoding="utf-8")
     assert "some DA setup text" in decoded and "CIPHERTEXT" not in decoded
-    assert "stored identity is for" not in captured.err
+    # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no
+    # file in the folder opened, and this one did; check expected "stored identity is for" absent from stderr, words
+    # the hint no longer has, so the check would pass for any hint; spec says the Magistrate's approval of addendum
+    # item 10 (2026-10-12).
+    assert "don't open for any product claimed on this machine" not in captured.err
 
 
 def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp_path, capsys):
     """Control: when --product is given explicitly (not defaulted) and it's
     still wrong, behavior is unchanged -- the per-file wrong_shard listing,
-    not the new defaulted-product message (there's nothing to default-blame
+    not the folder hint (there's nothing to blame on a default
     when the caller named the product themselves)."""
     cli, home = _scratch_cli(monkeypatch, tmp_path)
     _write_multi_product_identity(home)
@@ -245,5 +249,8 @@ def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp
     assert exc_info.value.code == 1
 
     captured = capsys.readouterr()
-    assert "stored identity is for" not in captured.err
+    # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no
+    # product was named; check expected "stored identity is for" absent from stderr, words the hint no longer has, so
+    # the check would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
+    assert "don't open for any product claimed on this machine" not in captured.err
     assert "wrong_shard" in captured.out

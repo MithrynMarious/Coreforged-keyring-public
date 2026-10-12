@@ -711,12 +711,11 @@ def cmd_rotate_key(args):
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
-        NEWER_STORE_NOTE, claimed_records, decode_guide, decode_path, load_auto_identity_past_a_newer_store,
+        NEWER_STORE_NOTE, claimed_records, decode_guide, decode_path,
         peek_plugin_name, pick_identity_for, ScanRefused)
     import sys as _sys
 
     product_explicit = bool(args.product)
-    default_product = None  # the product the folder hint below calls this machine's stored identity
     per_file = None  # claimed records: a folder or zip gives each of its files the one whose key opens it
     if args.shard and args.product:
         choices = [(args.shard, args.product)]
@@ -737,11 +736,7 @@ def cmd_decode(args):
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
         # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide,
         # file by file in a folder or zip. --shard named alone: the record it belongs to, or, when it is recorded for
-        # no product, the shard with each claimed product, and the guide picks. The product claimed last, which decode
-        # used to start from, picks no shard any more. It still names the stored identity in the folder hint: what that
-        # says instead waits for the product owner's approval of its wording.
-        default = load_auto_identity_past_a_newer_store()[0] or records[0]
-        default_product = default[1]
+        # no product, the shard with each claimed product, and the guide picks.
         if args.shard:
             choices = per_file = ([r for r in records if r[0] == args.shard]
                                   or [(args.shard, product) for _, product in records])
@@ -770,35 +765,24 @@ def cmd_decode(args):
         except ScanRefused as e:
             print(f"Error: {e}", file=sys.stderr)
             _sys.exit(1)
-        product_slug = default_product or product_slug  # what the hint below calls the stored identity
-
         # No product was named and nothing in the folder opened: every file reports
         # wrong_shard, which looks like a bad shard when the folder may be another
-        # product's. The hint names this machine's stored identity, the folder's
-        # plugin.json and the other products claimed. It doesn't fire when the caller
+        # product's. The hint says so, names the folder's plugin.json and lists the
+        # products claimed. It doesn't fire when the caller
         # named a product -- an explicit --product that's still wrong is a plain
         # wrong_shard/wrong_product call for the caller to re-check.
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
-                f"\nThis machine's stored identity is for '{product_slug}'; "
-                f"pass --product <slug> or run claim for the product you're decoding.",
+                f"\nThe guide files in '{args.guidebook}' don't open for any product claimed on this machine. "
+                f"Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with "
+                f"--product.",
                 file=sys.stderr,
             )
             hint = peek_plugin_name(args.guidebook)
-            if hint and hint != product_slug:
-                print(
-                    f"  The folder's plugin.json names it '{hint}' -- that's probably not '{product_slug}'.",
-                    file=sys.stderr,
-                )
-            from coreforged_mcp.cfmcp_identity import load_all_identities
-            try:
-                others = sorted(s for s in load_all_identities() if s != product_slug)
-            except Exception as e:
-                if not getattr(e, "needs_gateway_update", False):
-                    raise
-                others = []  # the other products are in the store a newer KeyRing wrote; the note above said so
-            if others:
-                print(f"  Other registered products on this machine: {', '.join(others)}", file=sys.stderr)
+            if hint:
+                print(f"  The folder's plugin.json names it '{hint}'.", file=sys.stderr)
+            print(f"  Products claimed on this machine: {', '.join(product for _, product in records)}",
+                  file=sys.stderr)
             _sys.exit(1)
 
         if not results:

@@ -4,9 +4,8 @@
 A buyer who owns two products holds two shards. claim writes one record per product (identity.json's products and the
 KeyRing store's identity-shard-<product> names) and, for gateways up to 1.3.0, a pair naming the product claimed last.
 Decode used to start from that pair. Now every door gives each guide the claimed record whose key opens it, and the pair
-picks nothing. An unclaimed --product is refused before anything is decrypted, in the words the product owner approved
-(2026-10-12). What decode says when no record opens a folder keeps its old words until the product owner approves new
-ones.
+picks nothing. When no record opens a folder, decode says so and lists the products claimed; an unclaimed --product is
+refused before anything is decrypted. Both are in the words the product owner approved (2026-10-12).
 
 Two products are claimed here, in both orders: the KeyRing and DAM, each with its own made-up shard. A third shard
 belongs to a product never claimed. Every case runs main() under the test's scratch HOME with only the online shard check
@@ -27,7 +26,7 @@ TEXT = {KEYRING: b"# Made-up KeyRing guide\n\nStep one.\n", DAM: b"# Made-up DAM
         NEVER: b"# Made-up guide for a product not claimed\n"}
 SHARD_OF = {KEYRING: K_SHARD, DAM: D_SHARD, NEVER: N_SHARD}
 ORDERS = {"KeyRing then DAM": (K_SHARD, D_SHARD), "DAM then KeyRing": (D_SHARD, K_SHARD)}
-# The products claimed in the order they were claimed, as decode lists them in its refusal.
+# The products claimed in the order they were claimed, as decode lists them in its refusal and in its hint.
 CLAIMED_HERE = {"KeyRing then DAM": f"{KEYRING}, {DAM}", "DAM then KeyRing": f"{DAM}, {KEYRING}"}
 
 
@@ -83,6 +82,15 @@ def refusal(product, claimed):
             "Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.\n")
 
 
+def folder_hint(folder, claimed, plugin=None):
+    """Everything decode writes on stderr when no claimed product opens a file in ``folder``, word for word. The
+    plugin.json line is there only when the folder has a plugin.json with a name."""
+    named = f"  The folder's plugin.json names it '{plugin}'.\n" if plugin else ""
+    return (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
+            "Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with --product.\n"
+            f"{named}  Products claimed on this machine: {claimed}\n")
+
+
 # --- claimed_records and the decode doors ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
@@ -119,18 +127,37 @@ def test_with_identity_json_gone_a_named_product_uses_its_own_record(gateway, mo
         assert (code, out) == (0, TEXT[product].decode()), (product, err)
 
 
-@pytest.mark.parametrize("order,last", [("KeyRing then DAM", DAM), ("DAM then KeyRing", KEYRING)])
-def test_a_folder_no_record_opens_keeps_the_hint_naming_the_product_claimed_last(
-        gateway, monkeypatch, capsys, tmp_path, order, last):
-    """The hint's words wait for approval, so it says what it said before: the product claimed last."""
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_folder_no_record_opens_gets_the_hint_listing_the_products_claimed(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """The hint says the folder's guide files open for no claimed product and lists every claimed product, in the order
+    they were claimed. The product claimed last gets no mention of its own."""
+    # INTENT: code does say the guide files in the folder don't open for any product claimed on this machine, and list
+    # every claimed product; check expected (this test, named ..._keeps_the_hint_naming_the_product_claimed_last) "This
+    # machine's stored identity is for '<the product claimed last>'; pass --product <slug> or run claim ..." and "Other
+    # registered products on this machine: <the other>"; spec says the Magistrate's approval of addendum item 10
+    # (2026-10-12).
     claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
     folder = tmp_path / "unclaimed"
     before = guide(gateway, folder / "GUIDE.md", NEVER).read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
-    assert code == 1 and (folder / "GUIDE.md").read_bytes() == before
-    assert f"This machine's stored identity is for '{last}'; pass --product <slug> or run claim" in err
-    other = KEYRING if last == DAM else DAM
-    assert f"Other registered products on this machine: {other}" in err
+    assert (code, out) == (1, ""), "it stops before the summary"
+    assert err == folder_hint(folder, CLAIMED_HERE[order])
+    assert (folder / "GUIDE.md").read_bytes() == before
+
+
+def test_the_folder_hint_names_the_plugin_json_name_when_the_folder_has_one(gateway, monkeypatch, capsys, tmp_path):
+    # INTENT: code does print "The folder's plugin.json names it '<name>'." between the two other lines of the hint; check
+    # expects (a new test: no test pinned the plugin.json line before) the line word for word, and its absence when the
+    # folder has no plugin.json (the test above); spec says the Magistrate's approval of addendum item 10 (2026-10-12).
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD, D_SHARD)
+    folder = tmp_path / "unclaimed"
+    before = guide(gateway, folder / "GUIDE.md", NEVER).read_bytes()
+    put(folder / "plugin.json", json.dumps({"name": "paid-media"}).encode("utf-8"))
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
+    assert (code, out) == (1, "")
+    assert err == folder_hint(folder, CLAIMED_HERE["KeyRing then DAM"], plugin="paid-media")
+    assert (folder / "GUIDE.md").read_bytes() == before
 
 
 @pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
@@ -294,7 +321,10 @@ def test_a_shard_named_alone_decodes_its_own_products_files_in_a_folder(gateway,
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", D_SHARD)
     assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
-    assert "WARNING" not in err and "stored identity is for" not in err
+    # INTENT: code does print the hint ("... don't open for any product claimed on this machine") only when no file in the
+    # folder opened, and one did; check expected "stored identity is for" absent from stderr, words the hint no longer has,
+    # so the check would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
+    assert "WARNING" not in err and "don't open for any product claimed on this machine" not in err
 
 
 def test_a_shard_recorded_for_no_product_fails_on_a_guide_as_any_wrong_shard_does(gateway, monkeypatch, capsys, tmp_path):
@@ -305,15 +335,21 @@ def test_a_shard_recorded_for_no_product_fails_on_a_guide_as_any_wrong_shard_doe
     assert code == 1 and "[DECRYPTION FAILED" in out and "whole-file decryption failed" in err
 
 
-@pytest.mark.parametrize("order,last", [("KeyRing then DAM", DAM), ("DAM then KeyRing", KEYRING)])
-def test_a_shard_recorded_for_no_product_that_opens_nothing_in_a_folder_keeps_the_hint(
-        gateway, monkeypatch, capsys, tmp_path, order, last):
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_shard_recorded_for_no_product_that_opens_nothing_in_a_folder_gets_the_hint(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """Tried with each claimed product, the shard opens nothing, so the hint is the one a folder gets with no flags."""
+    # INTENT: code does say the guide files in the folder don't open for any product claimed on this machine, and list every
+    # claimed product, for a --shard recorded for no product too; check expected (this test, named ..._keeps_the_hint)
+    # "This machine's stored identity is for '<the product claimed last>'; pass --product <slug> or run claim ...";
+    # spec says the Magistrate's approval of addendum item 10 (2026-10-12).
     claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
     folder = tmp_path / "unclaimed"
     before = guide(gateway, folder / "GUIDE.md", NEVER).read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", N_SHARD)
-    assert code == 1 and (folder / "GUIDE.md").read_bytes() == before
-    assert f"This machine's stored identity is for '{last}'; pass --product <slug> or run claim" in err
+    assert (code, out) == (1, ""), "it stops before the summary"
+    assert err == folder_hint(folder, CLAIMED_HERE[order])
+    assert (folder / "GUIDE.md").read_bytes() == before
 
 
 # --- stage shards: a stage of a guide, encrypted whole with its own shard and the product's slug ------------------------

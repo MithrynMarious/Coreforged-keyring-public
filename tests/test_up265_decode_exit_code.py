@@ -7,8 +7,9 @@ when every file in it failed. Now:
 
 - one file: decode writes what it always wrote, then exits 1 when the text says decryption failed;
 - a folder or a zip: the run prints its summary, then exits 1 when any file it tried was left encrypted (wrong_shard,
-  damaged or error), whether the product was named or defaulted. A defaulted product that opens nothing keeps its own
-  message and exit, as before. A file with nothing encrypted in it is not one decode tried, so it fails nothing.
+  damaged or error), whether the product was named or defaulted. With no product named, a folder where nothing opens gets
+  the hint on stderr and exit 1, with no summary. A file with nothing encrypted in it is not one decode tried, so it fails
+  nothing.
 
 The shapes, on both paths: the whole-file envelope the product download writes for GUIDE.md, and encode_guide's sections,
 each with the right shard (0) and locked for another shard (1). Every case runs main() under the test's scratch HOME
@@ -87,7 +88,10 @@ def test_a_folder_with_a_named_product_exits_1_after_its_summary_when_its_guide_
     assert code == expected, err
     status = "wrong_shard" if expected else "decoded"
     assert out == f"Decrypted {1 - expected} of 1 file(s):\n  GUIDE.md: {status}\n", "the summary comes first, as before"
-    assert "stored identity is for" not in err, "a named product gets no defaulted-product message"
+    # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no product
+    # was named; check expected "stored identity is for" absent from stderr, words the hint no longer has, so the check
+    # would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
+    assert "don't open for any product claimed on this machine" not in err, "a named product gets no folder hint"
     if expected:
         assert (folder / "GUIDE.md").read_bytes() == before, "a guide it couldn't open is left as it was"
 
@@ -104,18 +108,27 @@ def test_a_folder_where_one_of_several_guides_failed_exits_1_after_its_summary(
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), *(NAMED if product == "named" else ()))
     assert code == 1, err
     assert out == f"Decrypted 1 of 2 file(s):\n  GUIDE.md: decoded\n  {journey}: wrong_shard\n"
-    assert "stored identity is for" not in err, "the defaulted-product message is for a product that opens nothing"
+    # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no file in
+    # the folder opened, and one did; check expected "stored identity is for" absent from stderr, words the hint no longer
+    # has, so the check would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
+    assert "don't open for any product claimed on this machine" not in err, "the hint is for a folder that opens nothing"
     assert (folder / "GUIDE.md").read_bytes().replace(b"\r\n", b"\n") == GUIDE and (folder / journey).read_bytes() == before
 
 
-def test_a_defaulted_product_that_opens_nothing_keeps_its_message_and_its_exit(gateway, monkeypatch, capsys, tmp_path):
+def test_a_folder_no_claimed_product_opens_gets_the_hint_and_its_exit(gateway, monkeypatch, capsys, tmp_path):
+    # INTENT: code does say the guide files in the folder don't open for any product claimed on this machine, and tell the
+    # buyer to claim the folder's product or pass --shard with --product; check expected (this test, named
+    # ..._a_defaulted_product_that_opens_nothing_keeps_its_message_and_its_exit) "This machine's stored identity is for
+    # 'prod-x'; pass --product <slug> or run claim for the product you're decoding."; spec says the Magistrate's approval
+    # of addendum item 10 (2026-10-12).
     _claimed(gateway, **{"prod-x": OTHER_SHARD})
     folder = tmp_path / "unzipped"
     put(folder / "GUIDE.md", whole_file(gateway.decode, GUIDE))
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
     assert code == 1
-    assert ("This machine's stored identity is for 'prod-x'; pass --product <slug> or run claim for the product "
-            "you're decoding.") in err
+    assert err == (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
+                   "Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with --product.\n"
+                   "  Products claimed on this machine: prod-x\n")
     assert "Decrypted" not in out, "it stops before the summary, as it always did"
 
 
