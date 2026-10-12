@@ -486,7 +486,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             return decrypt_whole_file_v3(source, shard, product_slug).decode("utf-8")
         except Exception as e:
             print(
-                f"WARNING: whole-file decryption failed — {e}. "
+                f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
@@ -501,7 +501,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             return cleartext.decode("utf-8")
         except (ValueError, Exception) as e:
             print(
-                f"WARNING: whole-file decryption failed — {e}. "
+                f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
