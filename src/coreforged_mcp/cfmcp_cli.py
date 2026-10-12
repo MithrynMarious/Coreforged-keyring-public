@@ -738,17 +738,21 @@ def cmd_decode(args):
         # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide,
         # file by file in a folder or zip. --shard named alone: the record it belongs to, or, when it is recorded for
         # no product, the shard with each claimed product, and the guide picks. The product claimed last, which decode
-        # used to start from, picks no shard any more. It still names the stored identity in the folder hint, and an
-        # unclaimed --product still borrows its shard: what both say and do instead waits for the product owner's
-        # approval of their wording.
+        # used to start from, picks no shard any more. It still names the stored identity in the folder hint: what that
+        # says instead waits for the product owner's approval of its wording.
         default = load_auto_identity_past_a_newer_store()[0] or records[0]
         default_product = default[1]
         if args.shard:
             choices = per_file = ([r for r in records if r[0] == args.shard]
                                   or [(args.shard, product) for _, product in records])
         elif args.product:
-            per_file = [r for r in records if r[1] == args.product] or None
-            choices = per_file or [(default[0], args.product)]
+            per_file = [r for r in records if r[1] == args.product]
+            if not per_file:
+                claimed = ", ".join(product for _, product in records)
+                print(f"Error: no shard for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
+                      f"Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.", file=sys.stderr)
+                _sys.exit(1)
+            choices = per_file
         else:
             choices = per_file = records
     shard, product_slug = choices[0]

@@ -4,8 +4,9 @@
 A buyer who owns two products holds two shards. claim writes one record per product (identity.json's products and the
 KeyRing store's identity-shard-<product> names) and, for gateways up to 1.3.0, a pair naming the product claimed last.
 Decode used to start from that pair. Now every door gives each guide the claimed record whose key opens it, and the pair
-picks nothing. What decode says when no record opens a folder, and what an unclaimed --product does, keep their old words
-until the product owner approves new ones.
+picks nothing. An unclaimed --product is refused before anything is decrypted, in the words the product owner approved
+(2026-10-12). What decode says when no record opens a folder keeps its old words until the product owner approves new
+ones.
 
 Two products are claimed here, in both orders: the KeyRing and DAM, each with its own made-up shard. A third shard
 belongs to a product never claimed. Every case runs main() under the test's scratch HOME with only the online shard check
@@ -26,6 +27,8 @@ TEXT = {KEYRING: b"# Made-up KeyRing guide\n\nStep one.\n", DAM: b"# Made-up DAM
         NEVER: b"# Made-up guide for a product not claimed\n"}
 SHARD_OF = {KEYRING: K_SHARD, DAM: D_SHARD, NEVER: N_SHARD}
 ORDERS = {"KeyRing then DAM": (K_SHARD, D_SHARD), "DAM then KeyRing": (D_SHARD, K_SHARD)}
+# The products claimed in the order they were claimed, as decode lists them in its refusal.
+CLAIMED_HERE = {"KeyRing then DAM": f"{KEYRING}, {DAM}", "DAM then KeyRing": f"{DAM}, {KEYRING}"}
 
 
 @pytest.fixture
@@ -72,6 +75,12 @@ def decoder(gateway, monkeypatch, capsys, *args):
 
 def no_identity_json(gateway):
     (gateway.home / ".coreforged" / "identity.json").unlink()
+
+
+def refusal(product, claimed):
+    """Everything decode writes on stderr for a --product that is not claimed here, word for word."""
+    return (f"Error: no shard for '{product}' is claimed on this machine (claimed here: {claimed}). "
+            "Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.\n")
 
 
 # --- claimed_records and the decode doors ------------------------------------------------------------------------------
@@ -125,15 +134,37 @@ def test_a_folder_no_record_opens_keeps_the_hint_naming_the_product_claimed_last
 
 
 @pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
-def test_an_unclaimed_named_product_fails_as_before(gateway, monkeypatch, capsys, tmp_path, order):
-    """--product naming a product not claimed keeps its old behaviour until its own refusal is approved: it borrows the
-    shard of the product claimed last, the decode fails, and the exit status is 1."""
+def test_an_unclaimed_named_product_is_refused_before_anything_is_decrypted(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """--product naming a product not claimed is refused before anything is decrypted: one line on stderr that names the
+    product and the products claimed, exit 1, nothing on stdout, and the guide is left as it was."""
+    # INTENT: code does refuse an unclaimed --product in one line on stderr, before anything is decrypted, with exit 1 and
+    # nothing on stdout; check expected (this test, named ..._fails_as_before) the shard of the product claimed last
+    # borrowed, "[DECRYPTION FAILED" on stdout and "whole-file decryption failed" on stderr; spec says the Magistrate's
+    # approval of addendum item 9 (2026-10-12).
     claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
     path = guide(gateway, tmp_path / "never.gbk", NEVER)
+    before = path.read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--product", NEVER)
-    assert code == 1 and "[DECRYPTION FAILED" in out and "whole-file decryption failed" in err
+    assert (code, out) == (1, "")
+    assert err == refusal(NEVER, CLAIMED_HERE[order])
+    assert path.read_bytes() == before
     assert json.loads((gateway.home / ".coreforged" / "identity.json").read_text(encoding="utf-8"))["products"].keys() \
         == {KEYRING, DAM}
+
+
+def test_a_named_product_with_nothing_claimed_still_gets_no_identity_found_first(gateway, monkeypatch, capsys, tmp_path):
+    """The refusal lists the products claimed, so it needs one: with none claimed, decode says what it said before it
+    had a refusal, on stdout, with exit 1."""
+    # INTENT: code does reach the refusal only when a product is claimed; check expects (a new test) "No identity found"
+    # first when none is, as the same command printed before; spec says the Magistrate's approval of addendum item 9
+    # (2026-10-12): "With none claimed, it still prints 'No identity found' first".
+    path = guide(gateway, tmp_path / "never.gbk", NEVER)
+    before = path.read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--product", NEVER)
+    assert (code, out, err) == (1, "No identity found. Run 'coreforged-mcp claim <shard>' first,\n"
+                                   "or pass --shard and --product explicitly.\n", "")
+    assert path.read_bytes() == before
 
 
 # --- a folder or zip: each file with its own product's record ----------------------------------------------------------
@@ -202,6 +233,29 @@ def test_a_named_product_decodes_its_own_files_in_a_folder_and_leaves_the_others
     assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
     assert "WARNING" not in err
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_an_unclaimed_named_product_is_refused_for_a_folder_and_every_file_stays_as_it_was(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """The refusal comes before the folder is read, so the guides of the claimed products in it are left locked too."""
+    # INTENT: code does refuse an unclaimed --product for a folder as it does for a file, before any file in the folder is
+    # read, with exit 1, nothing on stdout (no summary) and every file as it was; check expects (a new test; the old code
+    # borrowed the shard of the product claimed last and listed each file as wrong_shard); spec says the Magistrate's
+    # approval of addendum item 9 (2026-10-12).
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = two_products_folder(gateway, tmp_path / "unzipped")
+    guide(gateway, folder / "journey" / "02-never.md", NEVER, filename="journey/02-never.md")
+
+    def files():
+        return {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+    before = files()
+    assert len(before) == 3, "the KeyRing's guide, DAM's journey step and the unclaimed product's"
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--product", NEVER)
+    assert (code, out) == (1, "")
+    assert err == refusal(NEVER, CLAIMED_HERE[order])
+    assert files() == before
 
 
 def test_choosing_a_guides_record_decrypts_nothing(gateway, monkeypatch):
