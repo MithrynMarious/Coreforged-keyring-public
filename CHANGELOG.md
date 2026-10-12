@@ -84,6 +84,14 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
   after a master key rotation can still hold a key you removed, and its PyPI
   install lines now ask for 1.4.0 or later.
 
+### Removed
+
+- **The built-in `cloudsql` CLI adapter is gone.** It ran scripts for
+  CoreForged's own infrastructure, which a buyer's machine doesn't have.
+  `keyring_run_cli` now ships with no adapter of its own. The adapters you write
+  as JSON files in `~/.coreforged/keyring/cli_adapters/` work as before. If you
+  used `cloudsql`, you can write it as one of them under the same name.
+
 ### Fixed
 
 - **`claim` no longer sends you for a `.gbk` file after it has unlocked your

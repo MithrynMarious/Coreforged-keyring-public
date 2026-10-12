@@ -9,11 +9,11 @@ checkout ledger. The value never appears in the tool result.
 
 ```
 keyring_run_cli(
-  service="cloudsql",
-  command=["python", "tools/forgemind-mcp/sync.py", "status"],
-  working_dir="C:/work/claudecode",
+  service="mytool",
+  command=["python", "scripts/deploy.py", "status"],
+  working_dir="C:/work/mytool",
   timeout=300,
-  purpose="nightly sync status",
+  purpose="deploy status",
 )
 → {"exit_code": 0, "success": true, "stdout": "...", "stderr": "", "command": ["python", "<path>", "status"]}
 ```
@@ -82,22 +82,9 @@ written to `~/.coreforged/keyring/checkout_ledger.jsonl`.
 
 ## Adapters
 
-### Built in: `cloudsql`
-
-This adapter serves ForgeMind's Cloud SQL scripts. It injects the machine's
-service-account key as `FORGEMIND_CLOUDSQL_SA_JSON`.
-
-| Setting | Value |
-|---|---|
-| Secret | `forgemind-<FORGEMIND_MACHINE>-sa-key`, where `FORGEMIND_MACHINE` comes from the gateway's launch environment (`claudecode` when unset) |
-| Programs | `python`, `python3` |
-| Pinned scripts | `tools/forgemind-mcp/cloud.py`, `sync.py`, `sync_live_check.py`, `migrations/migrate.py`, `tools/perpendicular_lens/cross_grid.py` |
-| Pin root | `KEYRING_FORGEMIND_ROOT`: the absolute path of the checkout that holds those scripts. Until it is set, every `cloudsql` command is refused. |
-
-### Your own adapters
-
-Put a JSON file in `~/.coreforged/keyring/cli_adapters/`. It is read on every call, so
-adding a service needs no code change and no restart.
+The KeyRing ships no adapter of its own: you write one for each service. Put a JSON
+file in `~/.coreforged/keyring/cli_adapters/`. It is read on every call, so adding a
+service needs no code change and no restart.
 
 ```json
 {
@@ -127,16 +114,13 @@ The registry applies these rules to every adapter:
 
 - Adapter files are data only. A `.py` file in the folder is ignored, because loading it
   would run code inside the KeyRing.
-- A file cannot reuse a built-in adapter's name. If two files claim the same name, neither
-  is used.
+- If two files claim the same name, neither is used.
 - An adapter may not set a variable that decides which code runs, where configuration is
   read from, or where a connection goes. Examples are `PATH`, `PYTHON*`, `NODE_*`, `HOME`,
   `*_PROXY`, `GIT_*` and `LD_*`. A program's own host variables, such as
   `TWINE_REPOSITORY_URL` and `GH_HOST`, aren't on that list yet (see Honest limits).
 - An adapter may not name a program that runs whatever it is handed, or declare a subcommand
   above the KeyRing's ceiling for its program.
-- A file may not name a built-in adapter's secret, so it cannot widen what that secret may
-  run.
 - No adapter may receive a secret whose destination is declared, such as the Google Ads
   names (`cf-gads-*`) or the Digital Analytics Manager's (`cf-ga4-credentials`,
   `cf-gsc-credentials`, `cf-pagespeed-api-key`). Those travel only by
@@ -163,23 +147,36 @@ For example, a PyPI publishing adapter:
 
 ## A second machine: putting its own key on its own ring
 
-This section uses Sparta running ForgeMind's Cloud SQL sync as the example. No City code is
-needed beyond the checkout that holds the pinned scripts.
+This section uses a deploy script that reads a service-account key as the example. Nothing
+is needed beyond the checkout that holds the pinned script.
 
 1. Install the product: `pip install "coreforged-mcp>=1.1.0"`.
-2. Put the machine's key on the ring and grant it to the caller the gateway runs as:
+2. Write the adapter, `~/.coreforged/keyring/cli_adapters/deploy.json`:
+
+   ```json
+   {
+     "service": "deploy",
+     "description": "Run the deploy script with this machine's key",
+     "secret_name": "deploy-sa-key",
+     "env_mapping": {"DEPLOY_SA_JSON": "{secret}"},
+     "allowed_commands": ["python"],
+     "argv_prefixes": [["python", "scripts/deploy.py"]],
+     "pin_root_env": "DEPLOY_ROOT"
+   }
+   ```
+
+3. Put the machine's key on the ring and grant it to the caller the gateway runs as:
 
    ```bash
-   python -m coreforged_mcp.plugins.keyring.intake add forgemind-sparta-sa-key \
-       --from-file /path/to/sparta-sa-key.json --grant sparta --service cloudsql
+   python -m coreforged_mcp.plugins.keyring.intake add deploy-sa-key \
+       --from-file /path/to/deploy-sa-key.json --grant deployer --service deploy
    ```
 
    The key is encrypted into `~/.coreforged/keyring/.secrets.json`, recorded in the
-   manifest, and granted to `sparta` in `permissions.json`. The output names only the
+   manifest, and granted to `deployer` in `permissions.json`. The output names only the
    secret, the store and the grant. Use `--replace` to rotate. A grant to `default`,
    `_default` or the admin principal is refused.
-3. Launch the gateway with the caller, the machine and the pin root in its environment
-   (`.mcp.json`):
+4. Launch the gateway with the caller and the pin root in its environment (`.mcp.json`):
 
    ```json
    "coreforged": {
@@ -187,17 +184,16 @@ needed beyond the checkout that holds the pinned scripts.
      "args": ["run"],
      "env": {
        "COREFORGED_PLUGINS": "keyring",
-       "COREFORGED_CALLER": "sparta",
-       "FORGEMIND_MACHINE": "sparta",
-       "KEYRING_FORGEMIND_ROOT": "C:\\work\\claudecode"
+       "COREFORGED_CALLER": "deployer",
+       "DEPLOY_ROOT": "C:\\work\\deploy"
      }
    }
    ```
 
-4. Restart the gateway, since it reads the store location when it starts. Check that
-   `keyring_list_available` lists `cloudsql` under `cli_services`.
-5. Run: `keyring_run_cli(service="cloudsql", command=["python", "tools/forgemind-mcp/sync.py", "status"], working_dir="C:/work/claudecode")`.
-6. Delete the key file you took in.
+5. Restart the gateway, since it reads the store location when it starts. Check that
+   `keyring_list_available` lists `deploy` under `cli_services`.
+6. Run: `keyring_run_cli(service="deploy", command=["python", "scripts/deploy.py", "status"], working_dir="C:/work/deploy")`.
+7. Delete the key file you took in.
 
 On Windows, a bare `python` resolves to the directory of the interpreter process running
 the gateway, and Windows searches that directory before PATH. For a gateway installed in a
