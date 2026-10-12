@@ -281,7 +281,13 @@ KeyRing checks where a request goes before it sends the key.
 coreforged-mcp keyring bind my-service-key api.your-service.com --custom
 ```
 
-Your agent then passes the URL as `base_url` in the request's `params`. KeyRing sends the key only if the URL uses https and its host is one you bound. Each bind call adds to the hosts already bound.
+Your agent then passes the URL as `base_url` in the request's `params`. KeyRing sends the key only if the URL uses https and its host is one you bound. Each bind call adds to the hosts already bound. `unbind` takes hosts off again: it removes the hosts you name, or clears the binding if you name none.
+
+```
+coreforged-mcp keyring unbind my-service-key api.your-service.com
+```
+
+A key you marked custom stays custom, so with no binding KeyRing refuses it until you bind a host again. If you name every host, the binding becomes an empty list (the command prints `-> []`), and KeyRing refuses the key for every host. To clear a binding, name no host.
 
 You can bind a key for a known service too. KeyRing then refuses the call unless that service's host is in the binding.
 

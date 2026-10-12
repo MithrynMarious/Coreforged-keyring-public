@@ -22,6 +22,7 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | `coreforged-mcp rotate-key [--dry-run]` | Rotate master encryption key |
 | `coreforged-mcp claim <shard>` | Claim identity shard |
 | `coreforged-mcp keyring bind [--custom] SECRET HOST [HOST ...]` | Bind a secret to the hosts you name; add `--custom` for a service KeyRing does not know |
+| `coreforged-mcp keyring unbind SECRET [HOST ...]` | Remove the hosts you name from a secret's binding; name none to clear it |
 | `coreforged-mcp allow-domain <domain>` | Add a domain to `allowed_domains.json`. No request reads that file |
 | `coreforged-mcp remove-domain <domain>` | Remove a domain from `allowed_domains.json`. No request reads that file |
 | `coreforged-mcp list-domains` | Show the built-in domains and the ones in `allowed_domains.json`. No request reads either |
