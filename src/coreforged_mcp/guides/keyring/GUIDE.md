@@ -317,7 +317,7 @@ You cannot remove built-in domains — only user-added ones.
 
 ### Manual Method
 
-Once KeyRing is configured, your AI agent accesses secrets through two MCP tools:
+Once KeyRing is configured, your AI agent accesses secrets through MCP tools, including these two:
 
 **`keyring_list_available`** — Shows what secrets are on the ring (names and descriptions only, never values):
 ```
