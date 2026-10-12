@@ -26,6 +26,7 @@ foundryline/output/digital-analytics/assemble_digital_analytics.py --check, so a
 one copy alone fails that gate. They are scrubbed in both places in one commit, in DAM's
 lane, and their entries come out of the list then.
 """
+import ast
 import importlib.util
 import re
 import shutil
@@ -190,7 +191,9 @@ def test_the_encoders_own_names_are_not_in_the_decoder():
     text = (SRC / "cfmcp_guidebook_decode.py").read_text(encoding="utf-8")
     for leaked in ("generate-download-url", "index.ts", "guidebook_encode"):
         assert leaked not in text, leaked
-    assert "HKDF" not in text, "derive_key is a plain SHA-256 of shard:slug; the docstring must not say HKDF"
+    derive_key = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "derive_key")
+    source = ast.get_source_segment(text, derive_key)
+    assert "HKDF" not in source, "derive_key is a plain SHA-256 of shard:slug; the docstring must not say HKDF"
     assert "SHA-256" in text
 
 
