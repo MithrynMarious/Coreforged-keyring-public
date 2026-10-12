@@ -616,7 +616,7 @@ def cmd_remove(args) -> int:
     if done["backups"]:
         print(f"warning: {done['backups']} holds copies of the store from a master key rotation, which may "
               f"still hold '{name}'; delete them to finish the removal.", file=sys.stderr)
-    print("Restart the gateway so nothing it cached from this key outlives it.")
+    print("Restart the gateway so nothing it cached from this key survives.")
     return 0
 
 
@@ -648,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
     oauth.add_argument("--no-browser", action="store_true",
                        help="print the consent address instead of opening a browser")
     oauth.set_defaults(func=cmd_oauth)
-    remove = sub.add_parser("remove", help="remove one secret from the ring, naming it exactly")
+    remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
     args = parser.parse_args(argv)

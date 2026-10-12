@@ -937,7 +937,7 @@ def main():
     keyring_oauth.add_argument("--no-browser", action="store_true",
                                help="print the consent address instead of opening a browser")
     keyring_remove = keyring_sub.add_parser(
-        "remove", help="Remove one secret from the KeyRing, naming it exactly (value, manifest entry and grants)"
+        "remove", help="Remove one secret from the KeyRing by its exact name (value, manifest entry and grants)"
     )
     keyring_remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
 

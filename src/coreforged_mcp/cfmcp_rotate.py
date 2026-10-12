@@ -105,7 +105,7 @@ def _rotate(dry_run: bool) -> dict:
         encrypted = encrypt_store(secrets)
         _write_blob(SECRETS_PATH, encrypted)
     except Exception as e:
-        return roll_back(f"Cannot write the re-encrypted store ({type(e).__name__}) — rolled back to previous key.")
+        return roll_back(f"Cannot write the re-encrypted store ({type(e).__name__}); rolled back to previous key.")
 
     try:
         verify = decrypt_store(encrypted)

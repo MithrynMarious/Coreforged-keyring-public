@@ -1615,9 +1615,9 @@ def keyring_add_note(
 def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     """Remove one secret from the KeyRing, on purpose. Name it exactly: a pattern is refused.
 
-    The secret's value, its manifest entry and its grants all go, and the removal is written to the
-    checkout ledger. A secret can be removed only if its exact name is in the calling agent's own
-    grants: a wildcard grant lets an agent use secrets, not remove them. A license record
+    The secret's value, its manifest entry and its grants all go, and the KeyRing writes the removal
+    to the checkout ledger. A secret can be removed only if its exact name is in the calling agent's
+    own grants: a wildcard grant lets an agent use secrets, not remove them. A license record
     (identity-shard-...) is never removed here; `coreforged-mcp unclaim` does that. The value never
     appears in the result. A person adds a key with `coreforged-mcp keyring add`; no tool does.
 
