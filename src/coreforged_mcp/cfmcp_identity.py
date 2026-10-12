@@ -185,6 +185,35 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
     return body
 
 
+def _claim_refusal(e: Exception) -> ValueError:
+    """claim's words for a store it can't use: found so by its own read of the store, or by the writer's read under
+    the store's lock just after it."""
+    if getattr(e, "needs_gateway_update", False):
+        # A newer KeyRing wrote it: the remedy is the update, never a fresh store.
+        return ValueError(
+            f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
+            f"Refusing to touch it -- nothing was changed."
+        )
+    return ValueError(
+        f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
+        f"Refusing to touch it -- nothing was changed. Run 'coreforged-mcp "
+        f"health' to check the store, or back it up and remove it to start fresh."
+    )
+
+
+def _unclaim_refusal(e: Exception) -> ValueError:
+    """unclaim's words for the same."""
+    if getattr(e, "needs_gateway_update", False):
+        return ValueError(
+            f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
+            f"Refusing to modify it -- nothing was changed."
+        )
+    return ValueError(
+        f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
+        f"Refusing to modify it -- nothing was changed."
+    )
+
+
 def _store_shard_on_keyring(shard: str, product: str):
     """Write an identity shard into the keyring's encrypted store (per-product).
 
@@ -194,7 +223,8 @@ def _store_shard_on_keyring(shard: str, product: str):
     treated as empty and overwritten; the broad except
     here is deliberate so this refuses the same way regardless of whether the
     real crypto module or a test's stand-in raised (StoreDecryptError,
-    json.JSONDecodeError, or anything else).
+    json.JSONDecodeError, or anything else). The writer's own read under the
+    store's lock is refused the same way.
     """
     try:
         from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, not_written_message, update_store
@@ -210,17 +240,7 @@ def _store_shard_on_keyring(shard: str, product: str):
         try:
             secrets = decrypt_store(raw)
         except Exception as e:
-            if getattr(e, "needs_gateway_update", False):
-                # A newer KeyRing wrote it: the remedy is the update, never a fresh store.
-                raise ValueError(
-                    f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
-                    f"Refusing to touch it -- nothing was changed."
-                ) from e
-            raise ValueError(
-                f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
-                f"Refusing to touch it -- nothing was changed. Run 'coreforged-mcp "
-                f"health' to check the store, or back it up and remove it to start fresh."
-            ) from e
+            raise _claim_refusal(e) from e
         if not isinstance(secrets, dict):
             raise ValueError(
                 f"KeyRing store at {KEYRING_SECRETS_PATH} does not hold the expected "
@@ -239,6 +259,12 @@ def _store_shard_on_keyring(shard: str, product: str):
         # A replace still refused after update_store's retries, or a folder that can't be written: the owner is
         # told what `keyring add` tells them, and claim writes no identity.json.
         raise ValueError(not_written_message(KEYRING_SECRETS_PATH, e)) from None
+    except ValueError:
+        raise  # the writer's own refusal, in its own words (another KeyRing process kept the lock)
+    except Exception as e:
+        # The writer reads the store again under its lock and can refuse it there although the read above passed:
+        # it stopped being text or decrypting, or a newer KeyRing wrote it, in between.
+        raise _claim_refusal(e) from e
 
 
 def _remove_shard_from_keyring(product: str | None = None):
@@ -256,15 +282,7 @@ def _remove_shard_from_keyring(product: str | None = None):
     try:
         secrets = decrypt_store(raw)
     except Exception as e:
-        if getattr(e, "needs_gateway_update", False):
-            raise ValueError(
-                f"KeyRing store at {KEYRING_SECRETS_PATH} cannot be used: {e}. "
-                f"Refusing to modify it -- nothing was changed."
-            ) from e
-        raise ValueError(
-            f"KeyRing store at {KEYRING_SECRETS_PATH} could not be read ({e}). "
-            f"Refusing to modify it -- nothing was changed."
-        ) from e
+        raise _unclaim_refusal(e) from e
 
     # The names this removal chooses, from what the read above found. The write hands the writer those names
     # and nothing else, so a key another KeyRing writer added or renewed since the read is kept (S-06, L-2).
@@ -283,6 +301,10 @@ def _remove_shard_from_keyring(product: str | None = None):
             update_store(KEYRING_SECRETS_PATH, remove=sorted(names))
         except OSError as e:
             raise ValueError(not_written_message(KEYRING_SECRETS_PATH, e)) from None
+        except ValueError:
+            raise
+        except Exception as e:
+            raise _unclaim_refusal(e) from e  # the writer's read under the lock refused the store, as in claim
     return bool(names)
 
 

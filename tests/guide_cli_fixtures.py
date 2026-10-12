@@ -47,7 +47,8 @@ def load_gateway(monkeypatch, product=PRODUCT):
         "product": product, "email_masked": "b***@example.com", "activated_at": "2026-10-11T00:00:00Z",
         "capabilities": []})
     cli = _load_as(monkeypatch, "_guide_cli_fixtures_cli", SRC / "cfmcp_cli.py")
-    return types.SimpleNamespace(cli=cli, decode=decode, identity=identity, home=Path(os.path.expanduser("~")))
+    return types.SimpleNamespace(cli=cli, decode=decode, identity=identity, crypto=crypto,
+                                 home=Path(os.path.expanduser("~")))
 
 
 def run(gateway, monkeypatch, capsys, *args, cwd=None) -> tuple[int, str, str]:
