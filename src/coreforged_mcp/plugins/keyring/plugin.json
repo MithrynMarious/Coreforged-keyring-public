@@ -1,6 +1,6 @@
 {
   "name": "keyring",
-  "version": "0.2.0",
+  "version": "1.4.0",
   "description": "Sovereign secrets — API keys never enter agent context",
   "type": "native",
   "module": "cfkr_server",
