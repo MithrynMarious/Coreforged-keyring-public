@@ -133,7 +133,8 @@ def cmd_unbind(doc: dict, args) -> int:
         print(f"error: '{args.secret}' is not in the manifest.", file=sys.stderr)
         return 1
     before = list(entry.get("hosts", []))
-    if args.hosts:
+    bound = "hosts" in entry
+    if args.hosts and bound:
         after = [h for h in before if h not in set(args.hosts)]
         entry["hosts"] = after
     else:
@@ -141,8 +142,9 @@ def cmd_unbind(doc: dict, args) -> int:
         entry.pop("hosts", None)
     _save(args.manifest, doc)
     # Naming every bound host leaves "hosts": [], which the server reads as a binding to no host at all, so the
-    # line shows the list that is left. Naming none removes the binding.
-    print(f"unbound {args.secret}: {before or '(none)'} -> {after if args.hosts else '(no binding)'}")
+    # line shows the list that is left. Naming none removes the binding. A secret with no binding keeps none:
+    # unbind never creates a binding it was asked to shrink.
+    print(f"unbound {args.secret}: {before or '(none)'} -> {after if args.hosts and bound else '(no binding)'}")
     return 0
 
 

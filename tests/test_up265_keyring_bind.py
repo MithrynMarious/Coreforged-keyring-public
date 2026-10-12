@@ -9,8 +9,9 @@ its --help reuses the sentence he approved for the command's README row. He appr
 the first two in cfkr_intake.py's existing sentences and the write in the one new sentence, and a failed write leaves no
 .tmp beside the manifest. He approved unbind too (item 13), with its own help line, through the same helper, so the
 refusals hold for both commands; and the module fix that makes unbind's line true: naming every bound host leaves an
-empty list, which binds the secret to no host at all, and the line now shows `-> []`. Every test runs under a scratch
-HOME with fabricated names; no store is decrypted.
+empty list, which binds the secret to no host at all, and the line now shows `-> []`. Unbind never creates a binding:
+naming a host on a secret that has none leaves it with none (the lead's fix under the same answer). Every test runs
+under a scratch HOME with fabricated names; no store is decrypted.
 """
 import importlib.util
 import json
@@ -291,6 +292,22 @@ def test_unbinding_every_host_by_name_shows_the_empty_list_it_leaves(home, monke
     # The empty list stays, and the server reads it as a binding to no host: the stricter behavior, now named.
     assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["acme-tok"]["hosts"] == []
     assert _load(PLUGIN / "cfkr_server.py", "_up265_unbind_server_empty")._host_binding("acme-tok") == []
+
+
+@pytest.mark.parametrize("door", ["coreforged-mcp", "the module by itself"])
+def test_unbinding_a_host_from_a_secret_never_bound_leaves_it_unbound(home, monkeypatch, capsys, door):
+    # A known service's key with no binding goes to the service's fixed host. "hosts": [] would bind it to no host at
+    # all, so a key that worked would be refused for every host: unbind must not create a binding it was asked to
+    # shrink. No request is made here; the host is only a name in the scratch manifest.
+    manifest = _manifest(home, {"secrets": {"gh-tok": {"service": "github"}}})
+    if door == "coreforged-mcp":
+        assert _keyring(monkeypatch, "unbind", "gh-tok", "api.github.com") == 0
+    else:
+        hostbind = _load(PLUGIN / "cfkr_hostbind_cli.py", "_up265_unbind_module_never")
+        assert hostbind.main(["--manifest", str(manifest), "unbind", "gh-tok", "api.github.com"]) == 0
+    assert capsys.readouterr().out.strip() == "unbound gh-tok: (none) -> (no binding)"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["secrets"]["gh-tok"] == {"service": "github"}
+    assert _load(PLUGIN / "cfkr_server.py", "_up265_unbind_server_never")._host_binding("gh-tok") is None
 
 
 def test_unbind_refuses_an_unknown_secret_and_writes_nothing(home, monkeypatch, capsys):
