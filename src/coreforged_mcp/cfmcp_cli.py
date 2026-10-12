@@ -648,37 +648,41 @@ def cmd_rotate_key(args):
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
-        NEWER_STORE_NOTE, decode_guide, decode_path, load_decode_choices, peek_plugin_name, pick_identity_for,
-        ScanRefused)
+        NEWER_STORE_NOTE, claimed_records, decode_guide, decode_path, load_auto_identity_past_a_newer_store,
+        peek_plugin_name, pick_identity_for, ScanRefused)
     import sys as _sys
 
     product_explicit = bool(args.product)
+    default_product = None  # the product the folder hint below calls this machine's stored identity
     if args.shard and args.product:
         choices = [(args.shard, args.product)]
     else:
-        found, newer = load_decode_choices()
+        records, newer = claimed_records()
         if newer is not None:
-            if not found:
+            if not records:
                 # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
                 print(f"Error: the KeyRing store can't be read: {newer}.", file=sys.stderr)
                 print("You can still pass --shard and --product explicitly.", file=sys.stderr)
                 _sys.exit(1)
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
-        if not found:
+        if not records:
             print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
-        # Decode takes the product it is decoding. Named --product: that
-        # product's own stored identity (its shard), where it used to be paired with the default product's shard. Nothing
-        # named: every stored identity in turn, and below, the one whose key opens the guide. A --shard named alone is
-        # paired with the default product as it always was, so the wrong-product report for that (S-35 F-36) is as it was.
+        # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
+        # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide.
+        # The product claimed last, which decode used to start from, picks no shard any more. It still names the
+        # stored identity in the folder hint, and an unclaimed --product still borrows its shard: what both say and do
+        # instead waits for the product owner's approval of their wording.
+        default = load_auto_identity_past_a_newer_store()[0] or records[0]
+        default_product = default[1]
         if args.shard:
-            choices = [(args.shard, found[0][1])]
+            choices = [(args.shard, default_product)]
         elif args.product:
-            choices = [c for c in found if c[1] == args.product] or [(found[0][0], args.product)]
+            choices = [r for r in records if r[1] == args.product] or [(default[0], args.product)]
         else:
-            choices = found
+            choices = records
     shard, product_slug = choices[0]
 
     if len(shard) != 64:
@@ -698,7 +702,7 @@ def cmd_decode(args):
             # A shard that opens nothing leaves every file as it was, so the next identity can be tried.
             if not (results and all(r["status"] == "wrong_shard" for r in results)):
                 break
-        product_slug = choices[0][1]  # what the hint below calls the stored identity: the first one tried
+        product_slug = default_product or choices[0][1]  # what the hint below calls the stored identity
 
         # A returning buyer who passes --shard but not --product silently inherits
         # whatever product the stored identity defaults to -- which, with more than

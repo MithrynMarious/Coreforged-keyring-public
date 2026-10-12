@@ -131,9 +131,11 @@ def load_identity(product: str | None = None) -> dict | None:
     return {**products[slug], "product": slug}
 
 
-def load_all_identities() -> dict[str, dict]:
-    """Load all registered product identities. Returns {slug: identity_dict}."""
-    file_data = _read_identity_file()
+def load_all_identities(write_back: bool = True) -> dict[str, dict]:
+    """Load all registered product identities. Returns {slug: identity_dict}.
+
+    write_back=False reads without migrating a legacy identity.json on disk, for a caller that must write nothing."""
+    file_data = _read_identity_file(write_back=write_back)
     products = dict(file_data.get("products", {}))
 
     kr_products = _load_shards_from_keyring()

@@ -256,8 +256,7 @@ def load_auto_identity_past_a_newer_store() -> tuple[tuple[str, str] | None, Exc
 def identity_file_choices() -> list[tuple[str, str]]:
     """(shard, product) for every product identity.json holds, the most recently claimed first, or [].
 
-    identity.json keeps its products in the order they were claimed, and the ring's legacy pair names the latest claim,
-    so the first of these is the product the ring would have answered with. A product with no shard is left out.
+    identity.json keeps its products in the order they were claimed. A product with no shard is left out.
     """
     if not os.path.isfile(IDENTITY_FILE):
         return []
@@ -276,19 +275,26 @@ def identity_file_choices() -> list[tuple[str, str]]:
     return [(shard, slug) for shard, slug in reversed(pairs) if shard and slug]
 
 
-def load_decode_choices() -> tuple[list[tuple[str, str]], Exception | None]:
-    """The identities decode may use, best first, and the error when a newer KeyRing's store kept the ring from being read.
+def claimed_records() -> tuple[list[tuple[str, str]], Exception | None]:
+    """(shard, product) for every product claimed on this machine, and the error when a newer KeyRing's store kept the
+    store's names from being read.
 
-    The first is the one decode has always started from (load_auto_identity_past_a_newer_store: the ring's answer, its
-    legacy pair, or identity.json's first product when the ring answers nothing); after it come the other products
-    identity.json holds, the latest claimed first. A buyer with two products has two shards, and which one opens a guide
-    depends on the guide, so decode takes the one it is decoding (pick_identity_for), not only the first one found. With a
-    newer store the ring answers nothing and identity.json is all there is, which used to mean its first product alone, so
-    the guide of the product claimed last failed to decrypt.
+    Each product has its own shard, so each has one record: identity.json's per-product records and the KeyRing store's
+    identity-shard-<product> names, merged by cfmcp_identity.load_all_identities(). The pair claim also writes for
+    gateways up to 1.3.0, which names whichever product was claimed last, is not one of them. Which record decodes a guide
+    is the guide's to say (pick_identity_for), so the order here, the order of claiming, decides nothing but which record a
+    failure is reported with. With a store a newer KeyRing wrote, the store's names can't be read and identity.json
+    answers alone. Nothing is written: a legacy identity.json is read as it is, not migrated.
     """
-    identity, newer = load_auto_identity_past_a_newer_store()
-    first = [identity] if identity else []
-    return first + [choice for choice in identity_file_choices() if choice != identity], newer
+    from coreforged_mcp.cfmcp_identity import load_all_identities
+    try:
+        products = load_all_identities(write_back=False)
+    except Exception as e:
+        if not getattr(e, "needs_gateway_update", False):
+            raise
+        return list(reversed(identity_file_choices())), e
+    return [(entry["shard"], slug) for slug, entry in products.items()
+            if isinstance(entry, dict) and isinstance(entry.get("shard"), str) and entry["shard"]], None
 
 
 def _first_ciphertext(source: str) -> str | None:
@@ -916,7 +922,7 @@ def main():
     args = parser.parse_args()
 
     if args.auto:
-        choices, newer = load_decode_choices()
+        choices, newer = claimed_records()
         if newer is not None:
             if not choices:
                 print(f"ERROR: the KeyRing store can't be read: {newer}.", file=sys.stderr)
