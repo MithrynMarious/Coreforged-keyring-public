@@ -450,7 +450,7 @@ def not_written_message(path: str, error: OSError) -> str:
     words, so an owner is told the same thing wherever the store refuses a write. update_store itself still raises
     the error as it is: a caller that wants the error gets it, and the words are the caller's to add."""
     return (f"the store at '{path}' could not be written ({type(error).__name__}): another program may have it open, "
-            "or its folder may not be writable. Nothing was written; the store is as it was.")
+            "or its folder may not be writable. Nothing was changed; the store is as it was.")
 
 
 def migrate_to_encrypted(path: str) -> bool:
