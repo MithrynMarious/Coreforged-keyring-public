@@ -23,7 +23,7 @@ KeyRing keeps secrets encrypted on your machine. When your agent needs to make a
 
 **What you get:**
 - Encrypted storage (Fernet/AES-128-CBC) with a machine-local master key
-- Domain allowlist preventing credential exfiltration
+- Fixed API hosts for known services, and host binding for any other service
 - Audit trail of every secret checkout
 - 40+ service classifiers that auto-detect your existing API keys
 
@@ -241,6 +241,7 @@ The file is now encrypted with a machine-local master key stored at `~/.coreforg
 - The master key has **no recovery mechanism**. If `~/.coreforged/keyring/.master_key` is deleted, all encrypted secrets are unrecoverable. Back up this file.
 - On Mac/Linux, the secrets file is automatically set to `chmod 600` (owner read/write only).
 - On Windows, standard NTFS permissions apply. Don't put the keyring directory in a shared or synced folder (OneDrive, Dropbox, Google Drive).
+- An agent that can read files in `~/.coreforged/` can read the store and the master key, and decrypt every secret without any KeyRing tool. An agent that can write there can also change where a key may be sent. Keep your agent and its file tools out of that folder.
 
 ### AI-Assisted Method
 <!-- ENCRYPTED: shard-required -->
@@ -253,54 +254,43 @@ The file is now encrypted with a machine-local master key stored at `~/.coreforg
 
 ---
 
-## Section 5: Configure the Domain Allowlist
+## Section 5: Bind Keys to Hosts
 
 ### Manual Method
 
-KeyRing prevents credential exfiltration by restricting which domains can receive your secrets. Only requests to allowed domains go through.
+KeyRing checks where a request goes before it sends the key.
 
-**Built-in allowed domains (no configuration needed):**
+**A service KeyRing knows always goes to its own API host.** If your agent passes another URL for one of these services, KeyRing ignores it.
 
-KeyRing ships with 25 pre-configured service domains:
-
-| Service | Domain |
-|---------|--------|
+| Service | Host |
+|---------|------|
 | GitHub | api.github.com |
 | Stripe | api.stripe.com |
 | OpenAI | api.openai.com |
 | Anthropic | api.anthropic.com |
-| Supabase | *.supabase.co |
-| Google APIs | *.googleapis.com |
-| Slack | *.slack.com |
-| Discord | *.discord.com |
-| HuggingFace | *.huggingface.co |
-| AWS | *.amazonaws.com |
 | Linear | api.linear.app |
-| Vercel | api.vercel.com |
-| Sentry | *.sentry.io |
+| Polar | api.polar.sh |
+| AgentMail | api.agentmail.to |
+| Google Analytics 4 | analyticsdata.googleapis.com |
+| Search Console | searchconsole.googleapis.com |
+| PageSpeed Insights | pagespeedonline.googleapis.com |
 
-(Full list: run `coreforged-mcp list-domains`)
-
-**Adding a custom domain:**
-
-If you use a service not in the built-in list (your own API, a niche SaaS tool), add it:
-
-```
-coreforged-mcp allow-domain api.your-service.com
-```
-
-**Removing a custom domain:**
+**For any other service, mark the key custom and bind it to exact hosts.** KeyRing refuses the request otherwise. Add the key to the ring first (Section 4), then bind it:
 
 ```
-coreforged-mcp remove-domain api.your-service.com
+coreforged-mcp keyring bind my-service-key api.your-service.com --custom
 ```
 
-You cannot remove built-in domains — only user-added ones.
+Your agent then passes the URL as `base_url` in the request's `params`. KeyRing sends the key only if the URL uses https and its host is one you bound. Each bind call adds to the hosts already bound.
+
+You can bind a key for a known service too. KeyRing then refuses the call unless that service's host is in the binding.
 
 **Security notes:**
-- The allowlist blocks private/internal IP ranges (10.x.x.x, 192.168.x.x, 127.0.0.1) to prevent SSRF attacks
-- Localhost is blocked — your agent cannot send credentials to local services by default
-- The allowlist file is stored at `~/.coreforged/keyring/allowed_domains.json`
+- A custom key takes exact hosts only. KeyRing refuses a wildcard such as `*.example.com`.
+- KeyRing refuses a host that resolves to a private, loopback, link-local or cloud-metadata address, which blocks SSRF attacks. That includes localhost.
+- KeyRing does not follow redirects. Your agent gets the 3xx response, and the key is not forwarded.
+
+The commands `coreforged-mcp allow-domain`, `remove-domain` and `list-domains` edit and show a list in `allowed_domains.json`. No request reads that list, so they do not change where a key can go.
 
 ### AI-Assisted Method
 <!-- ENCRYPTED: shard-required -->
@@ -345,7 +335,7 @@ Agent: "Check my GitHub repos"
 If the agent reports the key isn't found, check:
 - Is the gateway running? (`coreforged-mcp status`)
 - Is the secret name correct? (names are case-sensitive, use lowercase-with-hyphens)
-- Is the target domain allowlisted? (`coreforged-mcp list-domains`)
+- Was the request refused for its host? The refusal message says why (Section 5).
 
 ### AI-Assisted Method
 <!-- ENCRYPTED: shard-required -->
