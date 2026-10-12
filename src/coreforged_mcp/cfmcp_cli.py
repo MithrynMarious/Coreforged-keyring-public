@@ -697,6 +697,10 @@ def cmd_decode(args):
         print(f"Decrypted {len(ok)} of {len(results)} file(s):")
         for r in results:
             print(f"  {r['file']}: {r['status']}")
+        # decode_path lists only the files it tried, and any status but decoded (wrong_shard, damaged, error) is a file
+        # it left encrypted: the run fails then, and main() makes the 1 its exit status.
+        if len(ok) < len(results):
+            return 1
         return
 
     with open(args.guidebook, encoding="utf-8") as f:
@@ -705,6 +709,9 @@ def cmd_decode(args):
     shard, product_slug = pick_identity_for(source, choices)
     decoded = decode_guide(source, shard, product_slug)
     _sys.stdout.buffer.write(decoded.encode("utf-8"))
+    # decode_guide marks each part it could not decrypt in the text it returns, and has said so on stderr.
+    if "[DECRYPTION FAILED" in decoded:
+        return 1
 
 
 def cmd_dashboard(args):

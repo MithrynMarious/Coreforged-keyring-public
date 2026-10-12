@@ -236,7 +236,9 @@ def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp
         "--shard", DA_SHARD, "--product", "coreforgedmcp-keyring",
     ])
 
-    cli.main()  # explicit --product: no SystemExit, falls through to the plain report
+    with pytest.raises(SystemExit) as exc_info:  # explicit --product: the plain report, then exit 1 (every file failed)
+        cli.main()
+    assert exc_info.value.code == 1
 
     captured = capsys.readouterr()
     assert "stored identity is for" not in captured.err
