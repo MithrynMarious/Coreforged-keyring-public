@@ -31,9 +31,9 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
-# Path B (DuckDB/HTML) is the default dashboard path as of DEC-011, so duckdb
-# moved into core dependencies above. This extra is kept empty, not removed,
-# so an existing `pip install 'coreforged-mcp[dashboard]'` still resolves.
+# The DuckDB/HTML dashboard is the default dashboard, so duckdb moved into the
+# core dependencies above. This extra is kept empty, not removed, so an
+# existing `pip install 'coreforged-mcp[dashboard]'` still resolves.
 dashboard = []
 
 [project.urls]
@@ -41,7 +41,7 @@ Homepage = "https://coreforged.com/products/coreforged-mcp"
 Repository = "https://github.com/MithrynMarious/coreforged-mcp"
 Documentation = "https://github.com/MithrynMarious/coreforged-mcp#readme"
 
-# The console script names the renamed module (S-15). The one an earlier release wrote names coreforged_mcp.cli:main,
+# The console script names the renamed module. The one an earlier release wrote names coreforged_mcp.cli:main,
 # which still resolves: coreforged_mcp/__init__.py answers for the old names.
 [project.scripts]
 coreforged-mcp = "coreforged_mcp.cfmcp_cli:main"
@@ -49,15 +49,15 @@ coreforged-mcp = "coreforged_mcp.cfmcp_cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["coreforged_mcp*"]
-# digital-analytics' journey/pipeline modules (~90KB, DEC-009) are the paid
-# product surface and do not ship in the MIT wheel; the 4 files the 9-tool
-# wheel surface needs are re-admitted individually below via package-data.
+# digital-analytics' journey and pipeline modules are the paid product
+# surface and do not ship in the MIT wheel; the 4 files its tools in the
+# wheel need are re-admitted individually below via package-data.
 # paid-media ships only in its own product zip: no file of it is in the wheel.
 exclude = ["coreforged_mcp.plugins.digital-analytics*", "coreforged_mcp.plugins.paid-media*"]
 
-# The KeyRing's two templates ship as cfkr_permissions.json and cfkr_secret_manifest.json (S-14). The names a
+# The KeyRing's two templates ship as cfkr_permissions.json and cfkr_secret_manifest.json. The names a
 # buyer's copies keep stay listed beside them, so a plugin that ships a file under either name still ships it,
-# as the wheel did before the rename. The gateway's own loadouts file ships as cfmcp_loadouts.json (DEC-004), and nothing under
+# as the wheel did before the rename. The gateway's own loadouts file ships as cfmcp_loadouts.json, and nothing under
 # its old name: no shipped copy reads it (the buyer's ~/.coreforged/loadouts.json is theirs, and keeps its name).
 [tool.setuptools.package-data]
 "coreforged_mcp" = ["plugins/*/plugin.json", "plugins/*/permissions.json", "plugins/*/secret_manifest.json", "plugins/*/cfkr_permissions.json", "plugins/*/cfkr_secret_manifest.json", "cfmcp_loadouts.json", "guides/*/*.md", "templates/*.html", "plugins/digital-analytics/__init__.py", "plugins/digital-analytics/server.py", "plugins/digital-analytics/credentials.py", "plugins/digital-analytics/setup.py"]
