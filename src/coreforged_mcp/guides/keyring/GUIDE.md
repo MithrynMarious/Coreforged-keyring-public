@@ -432,3 +432,5 @@ For services not in this list, the generic adapter handles any REST API with bea
 ---
 
 *Your keys stay on the ring. Your agent stays sovereign.*
+
+CoreForged and KeyRing are trademarks of CoreForged LLC. © 2026 CoreForged LLC. Released 2026-10-12.

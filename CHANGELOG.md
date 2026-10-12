@@ -3,7 +3,7 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.4.0] — unreleased
+## [1.4.0] — 2026-10-12
 
 Digital Analytics Manager 0.2.0 and Paid Media Manager 0.2.0 work with this
 version as they are. Run `pipx upgrade coreforged-mcp` (or `pip install -U
