@@ -60,13 +60,13 @@ import functools
 
 from mcp.server.fastmcp import FastMCP
 
+from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
+
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
     format="[coreforged] %(message)s",
 )
 log = logging.getLogger("coreforged")
-
-GATEWAY_VERSION = "0.1.0"
 
 gateway = FastMCP(
     "coreforged",
@@ -76,6 +76,10 @@ gateway = FastMCP(
         "Use coreforged_status to see which plugins are loaded and healthy."
     ),
 )
+# FastMCP takes no version, and the server inside it says the mcp SDK's when none is set, so a client would read the SDK's
+# version as the gateway's. Setting it makes the handshake say what coreforged_status says.
+if getattr(gateway, "_mcp_server", None) is not None:
+    gateway._mcp_server.version = GATEWAY_VERSION
 
 _plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 _user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
