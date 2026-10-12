@@ -386,14 +386,21 @@ def cmd_list_domains(args):
         print("\nNo user-added domains.")
 
 
+# What `keyring bind` does: the product owner's approved words for its README row, backticks dropped, which --help
+# reuses as he ruled. A change goes back to him; tests/test_up265_keyring_bind.py holds the words exactly.
+KEYRING_BIND_HELP = "Bind a secret to the hosts you name; add --custom for a service KeyRing does not know"
+
+
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth` and `remove`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove` and `bind`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
         _cmd_keyring_oauth(args)
     elif args.keyring_command == "remove":
         _cmd_keyring_remove(args)
+    elif args.keyring_command == "bind":
+        _cmd_keyring_bind(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -433,6 +440,25 @@ def _cmd_keyring_remove(args):
     purpose, and unlike adding one it is never refused for an out-of-date DAM.
     """
     _run_intake("cmd_remove", argparse.Namespace(name=args.name))
+
+
+def _cmd_keyring_bind(args):
+    """Bind a secret to the hosts named, as `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind` does.
+
+    Runs plugins/keyring/cfkr_hostbind_cli.py's own bind, so the checks and the messages are the module's. The
+    manifest is the one the server reads, resolved here when the command runs (cfkr_keyring_paths.resolve_path):
+    the module's own default is resolved once, when it is first imported, and that can be under another HOME.
+    """
+    keyring_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+    sys.path.insert(0, keyring_dir)
+    import cfkr_hostbind_cli as hostbind
+    from cfkr_keyring_paths import resolve_path
+
+    manifest = resolve_path("secret_manifest.json", keyring_dir)
+    custom = ["--custom"] if args.custom else []
+    rc = hostbind.main(["--manifest", manifest, "bind", *custom, "--", args.secret, *args.hosts])
+    if rc:
+        sys.exit(rc)
 
 
 def _cmd_keyring_add(args):
@@ -948,6 +974,12 @@ def main():
         "remove", help="Remove one secret from the KeyRing by its exact name (value, manifest entry and grants)"
     )
     keyring_remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
+    keyring_bind = keyring_sub.add_parser("bind", help=KEYRING_BIND_HELP, description=KEYRING_BIND_HELP)
+    keyring_bind.add_argument("secret", metavar="SECRET")
+    keyring_bind.add_argument("hosts", nargs="+", metavar="HOST")
+    keyring_bind.add_argument("--custom", action="store_true",
+                              help="also mark the secret custom, opening the generic caller-directed "
+                                   "path (off by default; refused with a wildcard host)")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
