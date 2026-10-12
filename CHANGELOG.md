@@ -24,6 +24,14 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
   for an AI agent.** The agent needs a grant that names the key: a wildcard grant
   lets an agent use a key, not remove it. The KeyRing writes every removal to
   the checkout ledger, and the owner at a terminal keeps `keyring remove`.
+- **`coreforged-mcp keyring bind <secret> <host>` binds a secret to the hosts
+  you name.** Add `--custom` for a service KeyRing does not know. It does what
+  `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind` does, with the
+  same checks and messages, and it works under pipx, where `python -m` can't
+  find the package. `keyring bind` and `keyring unbind` refuse a manifest they
+  can't read or write in one line, where `python -m` shows a traceback.
+  `coreforged-mcp keyring unbind <secret> <host>` takes a host off again, and
+  `unbind <secret>` clears the binding.
 - **The store records its format version.** A KeyRing that meets a store a newer
   KeyRing wrote says so and tells you to update the gateway. It leaves the store as
   it is and never calls it a lost key. `keyring add`, `keyring remove`, `claim`,
@@ -48,6 +56,21 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
   release sit beside the current ones, `coreforged_status` gains a `stale_files`
   entry and the gateway logs a warning that names the files, the folder and how to
   clear them. It deletes nothing.
+- **`claim` and `decode` find a guide by more names than `GUIDE.md`.** At the
+  top of a folder or zip they take `GUIDE.md`, `KeyRing_Guide.md`,
+  `DAM_Guide.md` and `PMM_Guide.md`, and the RefinedWisdom guides:
+  `RefinedWisdom.md` and `RefinedWisdom<N>.md`, with or without a product
+  prefix such as `KeyRing_`. Capitals don't matter. Files under `journey/` and
+  `.gbk`, `.guidebook` and `.seidrbook` files are found as before. A file with
+  any other name is still left alone.
+- **`claim` and `decode` open guides locked with AES-256-GCM, and still open
+  the older ones.** The key comes from your shard and the product, through
+  HKDF-SHA256. The lock also covers the file's source name and watermark, so
+  altering either of those lines or the locked text makes the guide fail to
+  open. It stays as it was. `claim` and `decode` report it as a wrong shard.
+  Windows line endings and a byte-order mark change nothing. With several
+  products claimed, a line in the file says which product's shard opens it,
+  so nothing is decrypted to choose.
 
 ### Changed
 
@@ -58,10 +81,22 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
   so when that is not the one you installed. Docking does not change: the copy you
   installed keeps docking, with its upgrade notice, so nothing you own stops
   working. The KeyRing always runs the one that ships with the gateway.
-- **`decode` uses the product the guide was made for.** It used to try the
-  product you claimed first. With `--product` it uses that product's shard.
-  Without `--product` it tries each product you claimed, the latest first, and
-  uses the one whose key opens the guide.
+- **`decode` opens each guide with the shard of the product it was made for.**
+  In 1.3.0 it used one shard, the one for the product you claimed last, so
+  another product's guide failed to decrypt and `--product` paired that same
+  shard with the product you named. Now `decode` reads one record for each
+  product you claimed, from `identity.json` and the KeyRing store. Each guide
+  gets the record whose key opens it. `decode` chooses by the guide's
+  check value, so it decrypts nothing to choose, and the order you claimed in
+  doesn't matter. A folder or zip goes file by file. One that holds two
+  products' guides opens both, and a file made for a product you haven't
+  claimed stays as it was, with no `WARNING`. `--product` uses that product's
+  own shard. `--shard` on its own decodes as the product the shard belongs to.
+  The decoder run by itself chooses the same way. Without `identity.json`, the
+  KeyRing store's records are enough. Given `--product` alone, `decode` refuses
+  a product you haven't claimed, in one line, before it decrypts anything. When
+  nothing in a folder opens, the hint lists the products you claimed instead of
+  naming one as this machine's stored identity.
 - **`consolidate` adds to the manifest and never drops an entry.** A run adds or
   updates the entries it found and keeps every other entry, so keys you added with
   `keyring add` stay listed. It exits 1 whenever it refuses, so a script can tell.
@@ -77,12 +112,29 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
 - **`decode` exits 1 when a guide fails to decrypt.** That holds for one file, a
   folder or a zip, and for the decoder run by itself (`python -m
   coreforged_mcp.cfmcp_guidebook_decode`). They exited 0 on a wrong shard, which
-  let a script or an AI assistant take a failed decode for a good one. What they
-  print has not changed, and a folder run that leaves any file encrypted exits 1
-  after its summary.
-- **The KeyRing guide in the wheel** adds that copies of the store in `backups/`
-  after a master key rotation can still hold a key you removed, and its PyPI
-  install lines now ask for 1.4.0 or later.
+  let a script or an AI assistant take a failed decode for a good one. A folder
+  run that leaves any file encrypted still exits 1.
+- **The KeyRing guide in the wheel has new notes for owners and AI
+  assistants.** It adds that copies of the store in `backups/` after a master
+  key rotation can still hold a key you removed, and its PyPI install lines ask
+  for 1.4.0 or later. Its note to AI assistants asks them to use the guide to
+  do the work for you, and not to explain how the guide was made. In this copy
+  each AI-Assisted section is a notice; your own copy opens them once you run
+  `coreforged-mcp claim <shard>` in its folder. The note still forbids
+  decoding, reproducing, paraphrasing or sharing those sections. The license
+  notice after it now reads "You can use this in your system." The closing
+  Important Notice is gone. It also teaches `coreforged-mcp keyring bind` in
+  place of a domain allowlist that no request reads, and warns that an agent
+  that can read `~/.coreforged/` can decrypt every key without KeyRing.
+- **The README's KeyRing section says what the code does.** It no longer says
+  requests are kept to an allowlist of domains. A service KeyRing knows always
+  goes to its own API host, whatever URL the agent passes. Any other service
+  needs a secret you mark custom and bind to exact hosts, and KeyRing reaches
+  those hosts only over https. The `allow-domain` and `list-domains` rows say
+  that neither changes where a secret can go. The section says KeyRing's tools
+  keep your keys out of the conversation, and where that stops: an agent that
+  can read files in `~/.coreforged/` can decrypt the store without any KeyRing
+  tool. Keep your agent and its file tools out of that folder.
 
 ### Removed
 
@@ -100,6 +152,22 @@ installed keep working, and the files in `~/.coreforged/` keep their names.
 - **A guide that `claim` or `decode` unlocks in place keeps its line endings.**
   On Windows, a guide with Windows line endings came out with a blank line
   between every line.
+- **`claim` unlocks the guides of every product you have claimed.** It used to
+  try only the shard you were claiming. A guide for a product you claimed
+  earlier stayed locked, and `claim` printed a `WARNING` for it. Now any
+  `claim` opens such a guide with that product's shard, in the folder it scans
+  or in `~/.coreforged/guides/`. A guide made for a product you haven't claimed
+  is left as it is, without a `WARNING`, and named in the closing "Skipped"
+  line as before.
+- **A host that sends your key back no longer puts it in the conversation.**
+  `keyring_authenticated_request` returned a host's response and error body as
+  they came, so a host that echoed the key, such as an echo service you bound a
+  custom key to, showed it to your agent. KeyRing now replaces the key there
+  with `***REDACTED***`, in its plain, URL-encoded and base64 forms, as the
+  Google Ads and Digital Analytics routes already did.
+- **Unbinding every host by name no longer says "(no binding)".** The key was
+  left with an empty host list, which refuses it for every host, and the message
+  now shows `[]`. `unbind <secret>` with no host clears the binding.
 
 ## [1.3.0] — 2026-10-07
 
