@@ -715,8 +715,8 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
     """Decode all .guidebook/.gbk/.seidrbook files in ~/.coreforged/guides/.
 
     Returns a list of result dicts with keys: file, status, output. A "wrong_shard" one also has
-    "no_claimed_record": True when no claimed record's key opens the file at all (claim calls such a file
-    a leftover), as against a file whose first section opens and a later one fails.
+    "no_claimed_record": True when no claimed record's key opens the file at all (claim names such a file
+    and leaves it alone), as against a file whose first section opens and a later one fails.
     Decoded content is written alongside the encrypted file with a .md extension,
     and only for a file whose encrypted sections all parsed and decrypted. A file
     with nothing to decrypt is "not_encrypted"; a cut-off one is "damaged".

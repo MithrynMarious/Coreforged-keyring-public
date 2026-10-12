@@ -5,7 +5,8 @@ that didn't match this shard/product: GUIDE.guidebook". The file was a leftover 
 the buyer was in. The first line counted the guidebook files in that folder, whether or not any claimed product's key opens
 them. It now counts what opens, which is what it says and what the "Decoded" line lists next. A guidebook in the guides folder
 that no claimed product opens also gets a line of its own, before the closing "Skipped" line, that says where it is, why it
-was skipped and that it looks like a leftover. claim deletes nothing.
+was skipped, that claim left it alone and what to do next: claim its product if it is for one not claimed yet, or delete it.
+claim deletes nothing.
 
 Each test runs `coreforged-mcp claim` through main() under the test's scratch HOME (guide_cli_fixtures.py).
 """
@@ -42,9 +43,10 @@ def gateway(monkeypatch):
 
 
 def _leftover_line(gateway, name: str) -> str:
+    """The Magistrate's approved wording ("all as recommended", with this revision of the line), word for word."""
     path = os.path.join(gateway.decode.GUIDES_DIR, name)
-    return (f"{path} doesn't open for any product you have claimed. It looks like a leftover from an older download; "
-            "delete the file if you don't need it.")
+    return (f"{path} doesn't open for any product you have claimed, so claim left it alone. "
+            "If it's for a product you haven't claimed yet, claim that one too; if not, you can delete it.")
 
 
 def _guide_of_kind(gateway, kind: str) -> bytes:
@@ -172,7 +174,7 @@ def test_a_file_no_claimed_product_opens_in_the_folder_claim_scans_gets_no_lefto
     put(where / "GUIDE.md", whole_file(gateway.decode, GUIDE, shard=OTHER_SHARD))
     code, out, err = run(gateway, monkeypatch, capsys, "claim", SHARD, "--path", str(where))
     assert code == 0, err
-    assert "leftover" not in out
+    assert "so claim left it alone" not in out and "you can delete it" not in out
     assert out.endswith("Skipped 1 file(s) that didn't match this shard/product: GUIDE.md\n")
 
 

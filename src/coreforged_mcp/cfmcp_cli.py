@@ -333,14 +333,15 @@ def cmd_claim(args):
         skipped_files.extend(r["file"] for r in skip)
 
     # A guidebook in the guides folder that no claimed product opens usually sits outside the folder the buyer is in, so
-    # the summary below can't say where it is. It gets a line of its own with the folder, the reason and how to remove it.
-    # Nothing is deleted here.
+    # the summary below can't say where it is. It gets a line of its own with its path, the reason and what to do next:
+    # claim its product if it is for one not claimed yet, or delete it. Nothing is deleted here.
     leftovers = [r["file"] for r in decoded if r.get("no_claimed_record")]
     if leftovers:
         print()
         for name in leftovers:
-            print(f"{os.path.join(GUIDES_DIR, name)} doesn't open for any product you have claimed. "
-                  "It looks like a leftover from an older download; delete the file if you don't need it.")
+            print(f"{os.path.join(GUIDES_DIR, name)} doesn't open for any product you have claimed, "
+                  "so claim left it alone. If it's for a product you haven't claimed yet, claim that one too; "
+                  "if not, you can delete it.")
     if skipped_files:
         print(
             f"\nSkipped {len(skipped_files)} file(s) that didn't match this "
