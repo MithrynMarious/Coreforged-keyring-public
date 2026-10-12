@@ -649,12 +649,12 @@ def _load_identity():
     """Load identity shard on startup if claimed."""
     global _identity
     try:
-        from coreforged_mcp.cfmcp_identity import load_identity
+        from coreforged_mcp.cfmcp_identity import load_identity, _friendly_product
         _identity = load_identity()
         if _identity:
             log.info("Identity: %s — %s",
                      _identity.get("email_masked", "?"),
-                     _identity.get("product", "?").title())
+                     _friendly_product(_identity.get("product", "?")))
     except Exception as e:
         log.warning("Failed to load identity: %s", e)
         _identity = None
