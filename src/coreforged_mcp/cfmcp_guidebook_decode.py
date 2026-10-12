@@ -313,19 +313,36 @@ def _first_ciphertext(source: str) -> str | None:
     return None
 
 
+def _key_opens(ciphertext: str, key: bytes) -> bool:
+    """Does ``key`` open ``ciphertext``? Only the signature is checked, the first thing fernet_decrypt checks, so the
+    answer comes without decrypting anything. Every section is signed with its product's key, so one key opens it."""
+    try:
+        raw = base64.urlsafe_b64decode(ciphertext.encode("ascii"))
+        signing_key = base64.urlsafe_b64decode(key)[:16]
+    except (ValueError, TypeError):
+        return False
+    if len(raw) <= 32:
+        return False
+    return hmac.compare_digest(raw[-32:], hmac.new(signing_key, raw[:-32], hashlib.sha256).digest())
+
+
+def _opener(source: str, choices: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """The (shard, product) among ``choices`` whose key opens the first encrypted section of ``source``, or None when
+    none does or the text has no encrypted section. Nothing is decrypted, printed or written, and the order of
+    ``choices`` can't change the answer."""
+    ciphertext = _first_ciphertext(source)
+    if ciphertext:
+        for shard, product_slug in choices:
+            if _key_opens(ciphertext, derive_key(shard, product_slug)):
+                return shard, product_slug
+    return None
+
+
 def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str, str]:
     """The (shard, product) among ``choices`` whose key opens the first encrypted section of ``source``: the product it
     is a guide for. The first choice when none opens it, or when the text has no encrypted section, so what decode does
     then, and says, is what it does for any wrong shard. Nothing is printed here, and no section is decoded."""
-    ciphertext = _first_ciphertext(source)
-    if ciphertext:
-        for shard, product_slug in choices:
-            try:
-                fernet_decrypt(ciphertext.encode("ascii"), derive_key(shard, product_slug))
-            except Exception:
-                continue
-            return shard, product_slug
-    return choices[0]
+    return _opener(source, choices) or choices[0]
 
 
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
@@ -609,7 +626,8 @@ def _section_check(source: str) -> tuple[int, str | None]:
     return sections, None
 
 
-def _decode_whole(source: str, shard: str, product_slug: str) -> tuple[str | None, str]:
+def _decode_whole(source: str, shard: str, product_slug: str,
+                  choices: list[tuple[str, str]] | None = None) -> tuple[str | None, str]:
     """Decrypt `source` for writing back, or say why it must be left alone.
 
     Returns (cleartext, "decoded") when the envelope parsed complete and every
@@ -617,6 +635,11 @@ def _decode_whole(source: str, shard: str, product_slug: str) -> tuple[str | Non
     section, so nothing to decrypt), "damaged" (the markers don't pair up: a
     cut-off or corrupted file) or "wrong_shard" (a section failed to decrypt).
     Every place that writes decoded text over a file goes through this.
+
+    Given `choices`, the (shard, product) of every product claimed, the file is
+    decrypted with the one whose key opens it, in place of shard and
+    product_slug. When none opens it, it is "wrong_shard" with no attempt to
+    decrypt it, so another product's guide brings no warning.
     """
     if WHOLE_FILE_ENVELOPE.match(source):
         sections, problem = 1, None
@@ -626,6 +649,11 @@ def _decode_whole(source: str, shard: str, product_slug: str) -> tuple[str | Non
         return None, "damaged"
     if sections == 0:
         return None, "not_encrypted"
+    if choices is not None:
+        opener = _opener(source, choices)
+        if opener is None:
+            return None, "wrong_shard"
+        shard, product_slug = opener
     decoded = decode_guide(source, shard, product_slug)
     if "[DECRYPTION FAILED" in decoded:
         return None, "wrong_shard"
@@ -680,7 +708,8 @@ def _write_decoded_guide(out_path: str, decoded: str) -> str | None:
     return kept
 
 
-def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
+def _decode_file_in_place(path: str, shard: str, product_slug: str,
+                          choices: list[tuple[str, str]] | None = None) -> dict:
     """Decrypt one file at `path` and overwrite it with the cleartext.
 
     Returns a result dict shaped like auto_decode_guides()'s entries. The file is
@@ -689,7 +718,7 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
     shard can't destroy the only copy of the ciphertext, a cut-off file is not
     shortened, and a cleartext file that merely mentions the marker text (or
     carries a watermark line but no ciphertext) is reported `not_encrypted`
-    and not touched.
+    and not touched. `choices`: as for _decode_whole.
     """
     try:
         with open(path, encoding="utf-8") as f:
@@ -700,7 +729,7 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str) -> dict:
     if not _looks_encrypted(source):
         return {"file": path, "status": "not_encrypted"}
 
-    decoded, status = _decode_whole(source, shard, product_slug)
+    decoded, status = _decode_whole(source, shard, product_slug, choices=choices)
     if decoded is None:
         result = {"file": path, "status": status}
         if status == "wrong_shard":
@@ -755,7 +784,8 @@ def _guide_candidates(root_dir: str) -> list[tuple[str, str]]:
     return found
 
 
-def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[dict]:
+def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str,
+                         choices: list[tuple[str, str]] | None = None) -> list[dict]:
     """Walk root_dir for known guide files and decrypt each in place.
 
     The walk is bounded and restricted to the known guide filename shape (see
@@ -773,7 +803,7 @@ def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[d
 
     results = []
     for full_path, rel_path in _guide_candidates(root_dir):
-        result = _decode_file_in_place(full_path, shard, product_slug)
+        result = _decode_file_in_place(full_path, shard, product_slug, choices=choices)
         if result["status"] == "not_encrypted":
             continue  # plain content files (LEXICON.md, AGENTS.md, ...) — not a finding
         result["file"] = rel_path
@@ -783,7 +813,8 @@ def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str) -> list[d
     return results
 
 
-def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[dict]:
+def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str,
+                         choices: list[tuple[str, str]] | None = None) -> list[dict]:
     """Decrypt matching guide entries inside a zip, rewriting the archive in place.
 
     Restricted to the same known guide-file shape as _decode_dir_in_place (see
@@ -811,7 +842,7 @@ def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[d
                     except UnicodeDecodeError:
                         text = None
                     if text is not None and _looks_encrypted(text):
-                        decoded, status = _decode_whole(text, shard, product_slug)
+                        decoded, status = _decode_whole(text, shard, product_slug, choices=choices)
                         if status == "wrong_shard":
                             results.append({
                                 "file": item.filename,
@@ -833,7 +864,8 @@ def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str) -> list[d
     return results
 
 
-def decode_path(path: str, shard: str, product_slug: str) -> list[dict]:
+def decode_path(path: str, shard: str, product_slug: str,
+                choices: list[tuple[str, str]] | None = None) -> list[dict]:
     """Find and decrypt a product's encrypted guide files in place.
 
     `path` may be:
@@ -849,14 +881,18 @@ def decode_path(path: str, shard: str, product_slug: str) -> list[dict]:
     shaped like auto_decode_guides()'s entries. A path with nothing to decrypt
     (already plaintext, or not a guide at all) returns an empty list — this is
     meant to be safe to call speculatively (e.g. claim scanning the cwd).
+
+    With `choices`, the (shard, product) of every product claimed, each file is
+    decrypted with the one whose key opens it, so a folder holding two
+    products' guides decrypts both (see _decode_whole).
     """
     if not os.path.exists(path):
         return []
     if os.path.isdir(path):
-        return _decode_dir_in_place(path, shard, product_slug)
+        return _decode_dir_in_place(path, shard, product_slug, choices=choices)
     if path.endswith(".zip"):
-        return _decode_zip_in_place(path, shard, product_slug)
-    result = _decode_file_in_place(path, shard, product_slug)
+        return _decode_zip_in_place(path, shard, product_slug, choices=choices)
+    result = _decode_file_in_place(path, shard, product_slug, choices=choices)
     return [] if result["status"] == "not_encrypted" else [result]
 
 

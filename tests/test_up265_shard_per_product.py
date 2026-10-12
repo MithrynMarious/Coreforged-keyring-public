@@ -12,6 +12,8 @@ belongs to a product never claimed. Every case runs main() under the test's scra
 replaced (guide_cli_fixtures.py).
 """
 import json
+import os
+import zipfile
 
 import pytest
 
@@ -49,9 +51,9 @@ def claim(gateway, monkeypatch, capsys, tmp_path, *shards):
         assert code == 0 and out.startswith("Claimed!"), out + err
 
 
-def guide(gateway, path, product):
+def guide(gateway, path, product, filename="GUIDE.md"):
     """``product``'s guide locked for its own shard, as the download writes GUIDE.md, at ``path``."""
-    put(path, whole_file(gateway.decode, TEXT[product], shard=SHARD_OF[product], product=product))
+    put(path, whole_file(gateway.decode, TEXT[product], shard=SHARD_OF[product], product=product, filename=filename))
     return path
 
 
@@ -132,3 +134,86 @@ def test_an_unclaimed_named_product_fails_as_before(gateway, monkeypatch, capsys
     assert code == 1 and "[DECRYPTION FAILED" in out and "whole-file decryption failed" in err
     assert json.loads((gateway.home / ".coreforged" / "identity.json").read_text(encoding="utf-8"))["products"].keys() \
         == {KEYRING, DAM}
+
+
+# --- a folder or zip: each file with its own product's record ----------------------------------------------------------
+
+JOURNEY = "journey/01-discovery.md"  # a journey step, beside the KeyRing's GUIDE.md
+
+
+def two_products_folder(gateway, folder, second=DAM):
+    """The KeyRing's GUIDE.md and ``second``'s first journey step in one folder, each locked for its own product."""
+    guide(gateway, folder / "GUIDE.md", KEYRING)
+    guide(gateway, folder / JOURNEY, second, filename=JOURNEY)
+    return folder
+
+
+def summary(*lines):
+    """decode's summary for a folder: (file, status) per line, the journey step's path as the folder walk writes it."""
+    ok = sum(status == "decoded" for _, status in lines)
+    return f"Decrypted {ok} of {len(lines)} file(s):\n" + "".join(f"  {name}: {status}\n" for name, status in lines)
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_folder_holding_two_products_guides_decodes_each_with_its_own_products_record(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """One identity used to be chosen for the whole folder: the first that opened any file in it."""
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = two_products_folder(gateway, tmp_path / "unzipped")
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
+    assert (code, out) == (0, summary(("GUIDE.md", "decoded"), (os.path.normpath(JOURNEY), "decoded"))), err
+    assert (folder / "GUIDE.md").read_bytes() == TEXT[KEYRING] and (folder / JOURNEY).read_bytes() == TEXT[DAM]
+    assert "WARNING" not in err
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_zip_holding_two_products_guides_decodes_each_with_its_own_products_record(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    archive = tmp_path / "product.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("GUIDE.md", whole_file(gateway.decode, TEXT[KEYRING], shard=K_SHARD, product=KEYRING))
+        zf.writestr(JOURNEY, whole_file(gateway.decode, TEXT[DAM], shard=D_SHARD, product=DAM, filename=JOURNEY))
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(archive))
+    assert (code, out) == (0, summary(("GUIDE.md", "decoded"), (JOURNEY, "decoded"))), err
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read("GUIDE.md") == TEXT[KEYRING] and zf.read(JOURNEY) == TEXT[DAM]
+    assert "WARNING" not in err
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_in_a_folder_a_guide_no_claimed_product_opens_is_left_as_it_was_with_no_warning(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """No claimed record opens it, so no decryption is tried: the summary lists it and the exit status is 1."""
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = two_products_folder(gateway, tmp_path / "unzipped", second=NEVER)
+    before = (folder / JOURNEY).read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
+    assert (code, out) == (1, summary(("GUIDE.md", "decoded"), (os.path.normpath(JOURNEY), "wrong_shard"))), err
+    assert (folder / "GUIDE.md").read_bytes() == TEXT[KEYRING] and (folder / JOURNEY).read_bytes() == before
+    assert "WARNING" not in err
+
+
+def test_a_named_product_decodes_its_own_files_in_a_folder_and_leaves_the_others(gateway, monkeypatch, capsys, tmp_path):
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD, D_SHARD)
+    folder = two_products_folder(gateway, tmp_path / "unzipped")
+    before = (folder / "GUIDE.md").read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--product", DAM)
+    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
+    assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
+    assert "WARNING" not in err
+
+
+def test_choosing_a_guides_record_decrypts_nothing(gateway, monkeypatch):
+    """The record is chosen by the signature alone, so no key decrypts anything while the choice is made."""
+    calls = []
+    real = gateway.decode.fernet_decrypt
+    monkeypatch.setattr(gateway.decode, "fernet_decrypt", lambda token, key: calls.append(key) or real(token, key))
+    source = whole_file(gateway.decode, TEXT[DAM], shard=D_SHARD, product=DAM).decode("utf-8")
+    records = [(K_SHARD, KEYRING), (N_SHARD, NEVER), (D_SHARD, DAM)]
+    assert gateway.decode.pick_identity_for(source, records) == (D_SHARD, DAM)
+    assert gateway.decode.pick_identity_for(source, list(reversed(records))) == (D_SHARD, DAM)
+    assert gateway.decode.pick_identity_for(source, records[:2]) == (K_SHARD, KEYRING), "none opens it: the first"
+    not_a_token = "<!-- CIPHERTEXT:1 -->\nnot a token\n<!-- /CIPHERTEXT:1 -->\n"
+    assert gateway.decode.pick_identity_for(not_a_token, records) == (K_SHARD, KEYRING)
+    assert calls == []

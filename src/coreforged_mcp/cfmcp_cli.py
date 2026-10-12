@@ -654,6 +654,7 @@ def cmd_decode(args):
 
     product_explicit = bool(args.product)
     default_product = None  # the product the folder hint below calls this machine's stored identity
+    per_file = None  # claimed records: a folder or zip gives each of its files the one whose key opens it
     if args.shard and args.product:
         choices = [(args.shard, args.product)]
     else:
@@ -671,18 +672,19 @@ def cmd_decode(args):
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
-        # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide.
-        # The product claimed last, which decode used to start from, picks no shard any more. It still names the
-        # stored identity in the folder hint, and an unclaimed --product still borrows its shard: what both say and do
-        # instead waits for the product owner's approval of their wording.
+        # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide,
+        # file by file in a folder or zip. The product claimed last, which decode used to start from, picks no shard
+        # any more. It still names the stored identity in the folder hint, and an unclaimed --product still borrows its
+        # shard: what both say and do instead waits for the product owner's approval of their wording.
         default = load_auto_identity_past_a_newer_store()[0] or records[0]
         default_product = default[1]
         if args.shard:
             choices = [(args.shard, default_product)]
         elif args.product:
-            choices = [r for r in records if r[1] == args.product] or [(default[0], args.product)]
+            per_file = [r for r in records if r[1] == args.product] or None
+            choices = per_file or [(default[0], args.product)]
         else:
-            choices = records
+            choices = per_file = records
     shard, product_slug = choices[0]
 
     if len(shard) != 64:
@@ -693,16 +695,12 @@ def cmd_decode(args):
     # every encrypted one in place and report a summary. A single file keeps the
     # original behavior: decrypted text goes to stdout, nothing is written to disk.
     if os.path.isdir(args.guidebook) or args.guidebook.endswith(".zip"):
-        for shard, product_slug in choices:
-            try:
-                results = decode_path(args.guidebook, shard, product_slug)
-            except ScanRefused as e:
-                print(f"Error: {e}", file=sys.stderr)
-                _sys.exit(1)
-            # A shard that opens nothing leaves every file as it was, so the next identity can be tried.
-            if not (results and all(r["status"] == "wrong_shard" for r in results)):
-                break
-        product_slug = default_product or choices[0][1]  # what the hint below calls the stored identity
+        try:
+            results = decode_path(args.guidebook, shard, product_slug, choices=per_file)
+        except ScanRefused as e:
+            print(f"Error: {e}", file=sys.stderr)
+            _sys.exit(1)
+        product_slug = default_product or product_slug  # what the hint below calls the stored identity
 
         # A returning buyer who passes --shard but not --product silently inherits
         # whatever product the stored identity defaults to -- which, with more than
