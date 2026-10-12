@@ -953,7 +953,7 @@ def main():
     )
     claim_parser.add_argument(
         "--path",
-        help="Directory or .zip holding the product's GUIDE.md/journey files to decrypt in place "
+        help="Directory or .zip holding the product's guide and journey files to decrypt in place "
              "(default: current directory — run claim from the folder you unzipped the product into)",
     )
 
