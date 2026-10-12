@@ -53,11 +53,16 @@ WHOLE_FILE_ENVELOPE = re.compile(
     re.DOTALL,
 )
 
-# Filename patterns the buyer zip's per-buyer encoder targets: exact "GUIDE.md" at the
-# tree root, or anything under journey/.
+# The guide files the per-buyer encoder targets: a guide name at the tree root, or
+# anything under journey/. A guide name, compared without regard to case, is GUIDE.md,
+# a product's <Product>_Guide.md, or one of the stage family RefinedWisdom<N>.md, which
+# may carry a <Product>_ in front and may leave out the number. Every accepted name is
+# in these two, so a rename is a change here and in its tests; the download's encoder
+# has to encrypt a name before a guide ships under it.
 # Used by decode_path() to decide which files in an unzipped product directory are
 # candidates for decryption, without having to hardcode a product's exact file list.
-GUIDE_FILE_NAMES = {"GUIDE.md"}
+GUIDE_FILE_NAMES = frozenset({"guide.md", "keyring_guide.md", "dam_guide.md", "pmm_guide.md"})  # lowercase
+GUIDE_STAGE_NAME = re.compile(r"^(?:[A-Za-z0-9-]+_)?RefinedWisdom\d*\.md$", re.IGNORECASE | re.ASCII)
 GUIDE_FILE_PREFIX = "journey" + os.sep
 
 IDENTITY_FILE = os.path.join(os.path.expanduser("~"), ".coreforged", "identity.json")
@@ -112,18 +117,23 @@ def _under_site_packages(path: str) -> bool:
     return any(marker in parts for marker in _SITE_PACKAGES_MARKERS)
 
 
+def _is_guide_name(name: str) -> bool:
+    """Is ``name`` one a guide may have at the tree root, in any case (GUIDE_FILE_NAMES, GUIDE_STAGE_NAME)?"""
+    return name.isascii() and (name.lower() in GUIDE_FILE_NAMES or GUIDE_STAGE_NAME.fullmatch(name) is not None)
+
+
 def _is_guide_candidate(rel_path: str) -> bool:
     """Does this path (relative to the scan root) match the known guide shape?
 
     Mirrors the shape the product download's encoder targets:
-    exactly GUIDE_FILE_NAMES at the root, or any .md under GUIDE_FILE_PREFIX
+    a guide name at the root (_is_guide_name), or any .md under GUIDE_FILE_PREFIX
     (journey/), or a raw guidebook extension. Restricting the walk to these
     candidates is what keeps a no---path `claim` from treating every .md file
     under the scan root as fair game.
     """
     norm = rel_path.replace("\\", "/")
     base = os.path.basename(norm)
-    if norm in GUIDE_FILE_NAMES:
+    if "/" not in norm and _is_guide_name(norm):
         return True
     prefix = GUIDE_FILE_PREFIX.replace("\\", "/")
     if norm.startswith(prefix) and base.endswith(".md"):
@@ -748,7 +758,7 @@ def _guide_candidates(root_dir: str) -> list[tuple[str, str]]:
 
     Bounded to _MAX_SCAN_DEPTH directories deep and _MAX_SCAN_ENTRIES total
     filesystem entries visited, restricted to the known guide filename shape
-    (GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
+    (a guide name such as GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
     _is_guide_candidate), and skips any site-packages/dist-packages subtree and
     any symlink. Raises ScanRefused if the entry cap is exceeded. This only looks:
     nothing is opened for writing, so a refusal leaves every file as it was.

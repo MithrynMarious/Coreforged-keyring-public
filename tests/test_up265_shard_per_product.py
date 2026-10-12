@@ -297,3 +297,77 @@ def test_a_stage_shard_named_alone_opens_its_stage_file_when_it_is_recorded(gate
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--shard", STAGE)
     assert (code, out) == (0, STAGE_TEXT.decode()), err
     assert "WARNING" not in err
+
+
+# --- the names a guide may have at the folder's root -------------------------------------------------------------------
+
+# Each name a guide may have, one of them in a second casing at least; and names that are not a guide's.
+ACCEPTED = ("GUIDE.md", "guide.md", "KeyRing_Guide.md", "KEYRING_GUIDE.MD", "DAM_Guide.md", "dam_guide.md", "PMM_Guide.md",
+            "pmm_GUIDE.md", "RefinedWisdom1.md", "refinedwisdom12.md", "RefinedWisdom.md", "KeyRing_RefinedWisdom.md",
+            "KeyRing_RefinedWisdom1.md", "KEYRING_REFINEDWISDOM1.MD")
+IGNORED = ("RefinedWisdomNotes.md", "Guide1.md", "notes.md", "KeyRing_Guide.txt", "Refined_Wisdom1.md")
+
+
+@pytest.mark.parametrize("name", ACCEPTED)
+def test_claim_decrypts_a_guide_with_each_accepted_name_in_its_folder(gateway, monkeypatch, capsys, tmp_path, name):
+    folder = tmp_path / "unzipped"
+    guide(gateway, folder / name, KEYRING, filename=name)
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", K_SHARD, cwd=folder)
+    assert code == 0 and "Decrypted 1 file(s) in " in out and f"\n  {name}\n" in out, out + err
+    assert (folder / name).read_bytes() == TEXT[KEYRING]
+
+
+@pytest.mark.parametrize("name", ACCEPTED)
+def test_decode_decrypts_a_guide_with_each_accepted_name_in_a_folder_and_in_a_zip(
+        gateway, monkeypatch, capsys, tmp_path, name):
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD)
+    folder = tmp_path / "unzipped"
+    guide(gateway, folder / name, KEYRING, filename=name)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
+    assert (code, out) == (0, summary((name, "decoded"))), err
+    assert (folder / name).read_bytes() == TEXT[KEYRING]
+    archive = tmp_path / "product.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(name, whole_file(gateway.decode, TEXT[KEYRING], shard=K_SHARD, product=KEYRING, filename=name))
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(archive))
+    assert (code, out) == (0, summary((name, "decoded"))), err
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read(name) == TEXT[KEYRING]
+
+
+@pytest.mark.parametrize("name", ACCEPTED)
+def test_the_decoder_by_itself_decrypts_a_guide_with_each_accepted_name(gateway, monkeypatch, capsys, tmp_path, name):
+    """The decoder takes the file it is given, whatever its name."""
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD)
+    path = guide(gateway, tmp_path / "files" / name, KEYRING, filename=name)
+    code, out, err = decoder(gateway, monkeypatch, capsys, str(path), "--auto")
+    assert (code, out) == (0, TEXT[KEYRING].decode()), err
+
+
+@pytest.mark.parametrize("name", IGNORED)
+def test_a_guide_under_any_other_name_is_left_alone_by_claim_and_decode(gateway, monkeypatch, capsys, tmp_path, name):
+    folder = tmp_path / "unzipped"
+    before = guide(gateway, folder / name, KEYRING, filename=name).read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", K_SHARD, cwd=folder)
+    assert code == 0 and "Decrypted" not in out and (folder / name).read_bytes() == before, out + err
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
+    assert out == f"No encrypted guide files found under {folder}\n" and (folder / name).read_bytes() == before, err
+    archive = tmp_path / "product.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(name, before)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(archive))
+    assert out == f"No encrypted guide files found under {archive}\n", err
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read(name) == before
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_stage_shard_named_alone_opens_its_stage_file_in_a_folder(gateway, monkeypatch, capsys, tmp_path, order):
+    """The folder holds DAM's guide and a stage of it, RefinedWisdom1.md, locked with the stage's own shard."""
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = tmp_path / "unzipped"
+    before = guide(gateway, folder / "GUIDE.md", DAM).read_bytes()
+    stage_file(gateway, folder / STAGE_FILE)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", STAGE)
+    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (STAGE_FILE, "decoded"))), err
+    assert (folder / "GUIDE.md").read_bytes() == before and (folder / STAGE_FILE).read_bytes() == STAGE_TEXT
