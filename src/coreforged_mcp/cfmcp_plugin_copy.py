@@ -20,6 +20,9 @@ The two rules differ in one case: the gateway's copy has the higher version. Set
 runs the installed one. The KeyRing is the exception to both: only the KeyRing that ships with the gateway ever runs,
 so whatever sits in the buyer's folder under that name is never chosen, whatever its version says.
 
+A status (coreforged_status and `coreforged-mcp status`) asks bundled_note whether the installed copy in use is older than
+the gateway's own, and says so. It reports and changes nothing.
+
 This module imports nothing of the gateway's: importing cfmcp_gateway.py docks every plugin, which `setup` must not do.
 """
 import re
@@ -105,3 +108,20 @@ def setup_note(name: str, bundled: dict | None, installed: dict | None) -> str |
     return (f"Setup runs the copy of {name} that ships with the gateway (version {bundled['version']}), not the one "
             f"installed at {where} ({shown}), because the gateway's copy has the higher version. The gateway still "
             "docks the installed copy.")
+
+
+# What a status says (coreforged_status and `coreforged-mcp status`, through cfmcp_gateway._out_of_date) of the copy the
+# buyer installed when it is the one in use and the gateway carries a higher version of the plugin: "A user-installed
+# {product} {X} is in use; this gateway bundles {Y}." The sentence is new in this release and ships only on the product
+# owner's yes. Like dock_note and setup_note it is said here, so neither door reads a version itself.
+def bundled_note(name: str, bundled: dict | None, installed: dict | None, shown: str | None = None) -> str | None:
+    """The sentence a status gives when the installed copy of ``name`` is the one that docks (dock_copy) and the gateway's
+    own copy has the higher version, or None. ``shown`` is how the sentence names the plugin (the product's name where it has
+    one, else the plugin's). Both versions have to be ones that can be compared (version_key): a status says only what it can
+    check. The caller says whether the installed copy has docked, which is what makes it "in use"."""
+    if bundled is None or installed is None or dock_copy(name, bundled, installed) is not installed:
+        return None
+    ours, theirs = version_key(bundled), version_key(installed)
+    if ours is None or theirs is None or ours <= theirs:
+        return None
+    return f"A user-installed {shown or name} {installed['version']} is in use; this gateway bundles {bundled['version']}."

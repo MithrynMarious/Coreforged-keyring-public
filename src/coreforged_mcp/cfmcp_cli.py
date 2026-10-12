@@ -26,10 +26,11 @@ def cmd_run(args):
 
 def cmd_status(args):
     """Show gateway status without starting the server."""
-    from coreforged_mcp.cfmcp_gateway import _discover_plugins, _plugin_status, _loadouts, _load_loadouts
+    from coreforged_mcp.cfmcp_gateway import _discover_plugins, _loadouts, _load_loadouts, _out_of_date
     from coreforged_mcp.cfmcp_identity import format_all_identities_line
     _load_loadouts()
     registry = _discover_plugins()
+    notes = _out_of_date(registry)  # a copy that is out of date, docked or not, and what it blocks (coreforged_status says the same)
     print(f"CoreforgedMCP v{_get_version()}")
 
     print(f"Identity: {format_all_identities_line()}")
@@ -39,6 +40,9 @@ def cmd_status(args):
         source = manifest.get("_source", "?")
         default = "default" if manifest.get("default") else "opt-in"
         print(f"  {name} ({source}, {default}): {manifest.get('description', '')}")
+        for key in ("notice", "blocks", "install", "bundled"):
+            if key in notes.get(name, {}):
+                print(f"    {notes[name][key]}")
     if _loadouts:
         print(f"\nLoadouts: {len(_loadouts)}")
         for name, profile in _loadouts.items():

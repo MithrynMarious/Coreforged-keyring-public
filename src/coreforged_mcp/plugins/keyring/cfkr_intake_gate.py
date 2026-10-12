@@ -61,15 +61,31 @@ def outdated_dam() -> tuple[str, dict] | None:
     return None
 
 
+_KEEPS_WORKING = "The keys already on the KeyRing keep working."
+
+
+def _blocks_sentence(folder: str, manifest: dict) -> str:
+    """The refusal's first sentence: what is installed, where, and what that does to the KeyRing."""
+    version = manifest.get("version")
+    shown = f" ({version})" if isinstance(version, str) and _VERSION.fullmatch(version) else ""
+    return (f"The KeyRing takes no new keys while an out-of-date copy of {_PRODUCT}{shown} is "
+            f"installed at {folder}: that copy unlocks every key on the KeyRing itself.")
+
+
 def intake_refusal() -> str | None:
     """Why the KeyRing takes no new key now, naming the free DAM upgrade; None when it takes them."""
     found = outdated_dam()
     if found is None:
         return None
-    folder, manifest = found
-    version = manifest.get("version")
-    shown = f" ({version})" if isinstance(version, str) and _VERSION.fullmatch(version) else ""
-    return (f"The KeyRing takes no new keys while an out-of-date copy of {_PRODUCT}{shown} is "
-            f"installed at {folder}: that copy unlocks every key on the KeyRing itself. {_DOWNLOAD} "
+    return (f"{_blocks_sentence(*found)} {_DOWNLOAD} "
             "Install it with coreforged-mcp install-plugin <the .zip>, restart Claude Code, then "
-            "run this again. The keys already on the KeyRing keep working.")
+            f"run this again. {_KEEPS_WORKING}")
+
+
+def blocked_notice() -> str | None:
+    """What an installed out-of-date DAM costs, for a status to show: the refusal's first sentence and its last, in the
+    refusal's words, without the instruction to run the command again. None when the KeyRing takes new keys."""
+    found = outdated_dam()
+    if found is None:
+        return None
+    return f"{_blocks_sentence(*found)} {_KEEPS_WORKING}"

@@ -90,6 +90,31 @@ _loadouts: dict = {}
 _identity: dict | None = None
 
 
+def _scan_plugins(search_dir: str) -> dict[str, dict]:
+    """The plugins in one folder, by name: every folder in it that doesn't start with '_' and holds a plugin.json. Each
+    manifest carries its folder (_plugin_dir) and which folder this is (_source: "bundled" for the gateway's own, else
+    "user"). A manifest that can't be read is skipped with a warning."""
+    copies: dict[str, dict] = {}
+    if not os.path.isdir(search_dir):
+        return copies
+    for entry in os.listdir(search_dir):
+        if entry.startswith("_"):
+            continue
+        plugin_path = os.path.join(search_dir, entry)
+        manifest_path = os.path.join(plugin_path, "plugin.json")
+        if not os.path.isfile(manifest_path):
+            continue
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+            manifest["_plugin_dir"] = plugin_path
+            manifest["_source"] = "bundled" if search_dir == _plugin_dir else "user"
+            copies[manifest.get("name", entry)] = manifest
+        except (json.JSONDecodeError, OSError) as e:
+            log.warning("Bad plugin manifest at %s: %s", manifest_path, e)
+    return copies
+
+
 def _discover_plugins() -> dict[str, dict]:
     """Discover all available plugins from bundled and user directories.
 
@@ -105,29 +130,7 @@ def _discover_plugins() -> dict[str, dict]:
     """
     from coreforged_mcp.cfmcp_plugin_copy import dock_copy, dock_note
 
-    found: list[dict[str, dict]] = []  # each folder's plugins by name: the bundled ones, then the installed ones
-    for search_dir in [_plugin_dir, _user_plugin_dir]:
-        copies: dict[str, dict] = {}
-        found.append(copies)
-        if not os.path.isdir(search_dir):
-            continue
-        for entry in os.listdir(search_dir):
-            if entry.startswith("_"):
-                continue
-            plugin_path = os.path.join(search_dir, entry)
-            manifest_path = os.path.join(plugin_path, "plugin.json")
-            if not os.path.isfile(manifest_path):
-                continue
-            try:
-                with open(manifest_path, encoding="utf-8") as f:
-                    manifest = json.load(f)
-                manifest["_plugin_dir"] = plugin_path
-                manifest["_source"] = "bundled" if search_dir == _plugin_dir else "user"
-                copies[manifest.get("name", entry)] = manifest
-            except (json.JSONDecodeError, OSError) as e:
-                log.warning("Bad plugin manifest at %s: %s", manifest_path, e)
-
-    bundled_copies, installed_copies = found
+    bundled_copies, installed_copies = _scan_plugins(_plugin_dir), _scan_plugins(_user_plugin_dir)
     registry = dict(bundled_copies)
     for name, installed in installed_copies.items():
         bundled = bundled_copies.get(name)
@@ -323,6 +326,56 @@ def _stale_files() -> dict | None:
     if not found:
         return None
     return {"files": found, "folder": package, "notice": f"{notice}: {', '.join(found)}.", "fix": fix}
+
+
+def _blocked_notice(name: str) -> str | None:
+    """What the KeyRing refuses while an out-of-date copy of ``name`` is installed, in the words its own refusal uses
+    (cfkr_intake_gate.blocked_notice), or None: for a product that blocks nothing, and when the KeyRing's check can't
+    answer, because a status only reports."""
+    if name != _DAM:
+        return None
+    try:
+        from coreforged_mcp.plugins.keyring import cfkr_intake_gate
+        return cfkr_intake_gate.blocked_notice()
+    except Exception as e:
+        log.debug("could not ask the KeyRing what an out-of-date %s blocks: %s", name, e)
+        return None
+
+
+def _out_of_date(registry: dict) -> dict[str, dict]:
+    """What a status says about the copies the buyer holds that are out of date, by plugin name, whether or not they
+    dock. An entry holds, in this order and only what applies:
+
+    - "notice", "blocks", "install": a copy of a KeyRing product whose plugin.json doesn't require the KeyRing
+      (_outdated). The notice and the install line are its upgrade notice's words (_upgrade_notice) and "blocks" is
+      what the KeyRing refuses while Digital Analytics Manager's copy is installed, in the refusal's words
+      (_blocked_notice). A loaded copy's coreforged_status entry carries the same notice under "upgrade".
+    - "bundled": a copy the buyer installed that is in use (docked) while the gateway carries a higher version of it,
+      said by cfmcp_plugin_copy.bundled_note, which is where the rules about two copies of a plugin are.
+
+    It only reports; nothing here changes what docks."""
+    from coreforged_mcp.cfmcp_plugin_copy import bundled_note
+
+    found: dict[str, dict] = {}
+    bundled_copies: dict[str, dict] | None = None  # the gateway's own folder, read once and only if a copy is in use
+    for name, manifest in registry.items():
+        entry: dict[str, str] = {}
+        notice = _upgrade_notice(name, manifest)
+        if notice:
+            entry["notice"] = notice["notice"]
+            blocks = _blocked_notice(name)
+            if blocks:
+                entry["blocks"] = blocks
+            entry["install"] = notice["install"]
+        if manifest.get("_source") == "user" and _plugin_status.get(name, {}).get("status") == "docked":
+            if bundled_copies is None:
+                bundled_copies = _scan_plugins(_plugin_dir)
+            note = bundled_note(name, bundled_copies.get(name), manifest, _KEYRING_PRODUCTS.get(name))
+            if note:
+                entry["bundled"] = note
+        if entry:
+            found[name] = entry
+    return found
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -710,11 +763,12 @@ def coreforged_status() -> dict:
     total_tools = sum(
         p.get("tools", 0) for p in _plugin_status.values() if p["status"] == "docked"
     )
+    registry = _discover_plugins()
     result = {
         "version": GATEWAY_VERSION,
         "plugins": _plugin_status,
         "total_tools": total_tools,
-        "available_plugins": list(_discover_plugins().keys()),
+        "available_plugins": list(registry.keys()),
     }
     if _identity:
         result["identity"] = {
@@ -728,6 +782,9 @@ def coreforged_status() -> dict:
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale
+    out_of_date = _out_of_date(registry)
+    if out_of_date:
+        result["out_of_date"] = out_of_date
     if not _plugin_status:
         result["discovery"] = {
             "message": "No plugins loaded. Try KeyRing — free secret management for AI agents.",
