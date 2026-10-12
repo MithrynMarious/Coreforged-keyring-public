@@ -632,7 +632,9 @@ def _atomic_write_text(path: str, text: str) -> None:
     A crash or interruption mid-write can truncate a direct open(path, "w");
     writing to a sibling temp file and os.replace()-ing it over the original
     makes the swap atomic on both POSIX and Windows. A symlink is written
-    through to the file it names, so the link itself survives.
+    through to the file it names, so the link itself survives. The text's own
+    line endings are written as they are (newline=""): on Windows a translating
+    write turned each CRLF of a decrypted guide into CR CR LF.
     """
     import tempfile
 
@@ -640,7 +642,7 @@ def _atomic_write_text(path: str, text: str) -> None:
     directory = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp_path = tempfile.mkstemp(prefix=".guide-decode-", dir=directory)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
         os.replace(tmp_path, path)
     finally:
