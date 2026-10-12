@@ -25,6 +25,7 @@ if str(PLUGIN) not in sys.path:
 
 import cli_adapters  # noqa: E402
 import cfkr_cli_bridge as cli_bridge  # noqa: E402
+import cli_adapter_fixtures as acme  # noqa: E402
 
 TOKEN = "DUMMY-run-cli-token-7c1e9a"
 SA_JSON = json.dumps({"type": "service_account", "client_email": "x@y.iam.gserviceaccount.com",
@@ -107,97 +108,105 @@ def test_the_single_pin_spelling(tmp_path):
 
 
 # --- The product's pin root: relative pins resolve against the operator's directory ---
+#
+# These run on a built-in adapter only the tests ship (cli_adapter_fixtures.py), shaped as cloudsql was: the
+# Magistrate's ruling of 2026-10-11 takes cloudsql out of the product, and the guarantees these tests hold are the
+# bridge's and the registry's, not cloudsql's own.
 
 @pytest.fixture
-def forgemind(home, tmp_path, monkeypatch):
-    """A checkout holding the pinned ForgeMind scripts, named by KEYRING_FORGEMIND_ROOT."""
+def builtin(home, monkeypatch):
+    """The tests' built-in adapter, the one in cli_adapters._BUILTINS for this test."""
+    return acme.ship(monkeypatch)
+
+
+@pytest.fixture
+def pin_root(builtin, tmp_path, monkeypatch):
+    """A checkout holding the built-in's pinned scripts, named by its ROOT_ENV."""
     root = tmp_path / "checkout"
-    for rel in ("tools/forgemind-mcp/cloud.py", "tools/forgemind-mcp/sync.py",
-                "tools/forgemind-mcp/sync_live_check.py", "tools/forgemind-mcp/migrations/migrate.py",
-                "tools/perpendicular_lens/cross_grid.py"):
+    for rel in acme.SCRIPTS:
         _file(root / rel, "print('pinned')\n")
-    monkeypatch.setenv("KEYRING_FORGEMIND_ROOT", str(root))
+    monkeypatch.setenv(acme.ROOT_ENV, str(root))
     return root
 
 
-def _cloudsql():
-    return cli_adapters.load().adapters["cloudsql"]
+def _builtin():
+    return cli_adapters.load().adapters[acme.SERVICE]
 
 
 @pytest.mark.parametrize("command,where", [
-    (["python", "tools/forgemind-mcp/sync.py", "status"], "root"),
-    (["python", "cloud.py", "ping"], "fm"),
-    (["python", "-X", "utf8", "cloud.py", "ping"], "fm"),
-    (["python", "-u", "-X", "utf8", "cloud.py", "migrate", "--db", "forgemind_test"], "fm"),
-    (["python3", "cloud.py", "tables"], "fm"),
-    (["python.exe", "tools/forgemind-mcp/migrations/migrate.py"], "root"),
+    (["python", "tools/acme/sync.py", "status"], "root"),
+    (["python", "run.py", "ping"], "dir"),
+    (["python", "-X", "utf8", "run.py", "ping"], "dir"),
+    (["python", "-u", "-X", "utf8", "run.py", "migrate", "--db", "acme_test"], "dir"),
+    (["python3", "run.py", "tables"], "dir"),
+    (["python.exe", "tools/acme/migrations/migrate.py"], "root"),
 ])
-def test_cloudsql_runs_its_pinned_scripts(forgemind, command, where):
-    wd = {"root": forgemind, "fm": forgemind / "tools" / "forgemind-mcp"}[where]
-    assert cli_bridge._check_command_allowed(command, _cloudsql(), working_dir=str(wd)) is None
+def test_a_builtin_runs_its_pinned_scripts(pin_root, command, where):
+    wd = {"root": pin_root, "dir": pin_root / "tools" / "acme"}[where]
+    assert cli_bridge._check_command_allowed(command, _builtin(), working_dir=str(wd)) is None
 
 
-def test_cloudsql_pin_by_absolute_path(forgemind, tmp_path):
-    cmd = ["python", str(forgemind / "tools" / "forgemind-mcp" / "cloud.py"), "ping"]
-    assert cli_bridge._check_command_allowed(cmd, _cloudsql(), working_dir=str(tmp_path)) is None
+def test_a_builtin_pin_by_absolute_path(pin_root, tmp_path):
+    cmd = ["python", str(pin_root / "tools" / "acme" / "run.py"), "ping"]
+    assert cli_bridge._check_command_allowed(cmd, _builtin(), working_dir=str(tmp_path)) is None
 
 
 @pytest.mark.parametrize("command,where", [
     (["python", "-c", "import os; print(os.environ)"], "root"),
     (["python", "C:/any/where/caller_written.py"], "root"),
-    (["python", "tools/forgemind-mcp/sync.py", "status"], "decoy"),   # a look-alike tree
-    (["python", "-O", "cloud.py"], "fm"),                            # strips asserts
-    (["python", "-i", "cloud.py"], "fm"),                            # a REPL after the script
-    (["python", "-X", "importtime", "cloud.py"], "fm"),
-    (["python", "-X"], "fm"),
-    (["C:/scratch/python.exe", "cloud.py"], "fm"),                   # interpreter chosen by path
-    (["python.cmd", "cloud.py"], "fm"),                              # a batch shim named python
-    (["python", "../forgemind-mcp/cloud.py"], "fm"),                 # '..' is never part of a pin
-    (["python", "tools/forgemind-mcp/../forgemind-mcp/sync.py"], "root"),
+    (["python", "tools/acme/sync.py", "status"], "decoy"),   # a look-alike tree
+    (["python", "-O", "run.py"], "dir"),                     # strips asserts
+    (["python", "-i", "run.py"], "dir"),                     # a REPL after the script
+    (["python", "-X", "importtime", "run.py"], "dir"),
+    (["python", "-X"], "dir"),
+    (["C:/scratch/python.exe", "run.py"], "dir"),            # interpreter chosen by path
+    (["python.cmd", "run.py"], "dir"),                       # a batch shim named python
+    (["python", "../acme/run.py"], "dir"),                   # '..' is never part of a pin
+    (["python", "tools/acme/../acme/sync.py"], "root"),
 ])
-def test_cloudsql_refuses_everything_else(forgemind, tmp_path, command, where):
+def test_a_builtin_refuses_everything_else(pin_root, tmp_path, command, where):
     decoy = tmp_path / "decoy"
-    _file(decoy / "tools" / "forgemind-mcp" / "sync.py", "print('caller code')\n")
-    wd = {"root": forgemind, "fm": forgemind / "tools" / "forgemind-mcp", "decoy": decoy}[where]
-    assert cli_bridge._check_command_allowed(command, _cloudsql(), working_dir=str(wd)) is not None
+    _file(decoy / "tools" / "acme" / "sync.py", "print('caller code')\n")
+    wd = {"root": pin_root, "dir": pin_root / "tools" / "acme", "decoy": decoy}[where]
+    assert cli_bridge._check_command_allowed(command, _builtin(), working_dir=str(wd)) is not None
 
 
-def test_a_relative_pin_never_resolves_against_the_working_dir(home, tmp_path):
-    # KEYRING_FORGEMIND_ROOT unset: a caller that builds tools/forgemind-mcp/sync.py under
-    # its own working_dir is refused, and told which variable the operator must set.
-    _file(tmp_path / "tools" / "forgemind-mcp" / "sync.py", "print('caller code')\n")
-    err = cli_bridge._check_command_allowed(["python", "tools/forgemind-mcp/sync.py", "status"],
-                                            _cloudsql(), working_dir=str(tmp_path))
-    assert err and "KEYRING_FORGEMIND_ROOT" in err
+def test_a_relative_pin_never_resolves_against_the_working_dir(builtin, tmp_path):
+    # The built-in's pin root unset: a caller that builds tools/acme/sync.py under its own
+    # working_dir is refused, and told which variable the operator must set.
+    _file(tmp_path / "tools" / "acme" / "sync.py", "print('caller code')\n")
+    err = cli_bridge._check_command_allowed(["python", "tools/acme/sync.py", "status"],
+                                            _builtin(), working_dir=str(tmp_path))
+    assert err and acme.ROOT_ENV in err
 
 
-def test_the_pin_root_must_be_absolute(home, monkeypatch, tmp_path):
-    monkeypatch.setenv("KEYRING_FORGEMIND_ROOT", "relative/checkout")
-    err = cli_bridge._check_command_allowed(["python", "tools/forgemind-mcp/sync.py"], _cloudsql(),
+def test_the_pin_root_must_be_absolute(builtin, monkeypatch, tmp_path):
+    monkeypatch.setenv(acme.ROOT_ENV, "relative/checkout")
+    err = cli_bridge._check_command_allowed(["python", "tools/acme/sync.py"], _builtin(),
                                             working_dir=str(tmp_path))
     assert err and "absolute" in err
 
 
-def test_a_missing_pinned_script_is_refused(home, monkeypatch, tmp_path):
-    monkeypatch.setenv("KEYRING_FORGEMIND_ROOT", str(tmp_path / "empty-checkout"))
-    err = cli_bridge._check_command_allowed(["python", "tools/forgemind-mcp/sync.py"], _cloudsql(),
+def test_a_missing_pinned_script_is_refused(builtin, monkeypatch, tmp_path):
+    monkeypatch.setenv(acme.ROOT_ENV, str(tmp_path / "empty-checkout"))
+    err = cli_bridge._check_command_allowed(["python", "tools/acme/sync.py"], _builtin(),
                                             working_dir=str(tmp_path / "empty-checkout"))
     assert err and "does not exist" in err
 
 
-def test_a_symlink_to_the_pin_from_elsewhere_is_refused(forgemind, tmp_path, monkeypatch):
+def test_a_symlink_to_the_pin_from_elsewhere_is_refused(pin_root, tmp_path, monkeypatch):
     # decoy/sync.py -> the real sync.py: the interpreter would import the decoy directory's
     # modules on Windows, so the path as written must match the pin as well.
-    real = forgemind / "tools" / "forgemind-mcp" / "sync.py"
+    real = pin_root / "tools" / "acme" / "sync.py"
     link = _file(tmp_path / "decoy" / "sync.py")
     resolve = {os.path.normcase(str(link)): str(real)}
     monkeypatch.setattr(cli_bridge, "_realpath",
                         lambda p: resolve.get(os.path.normcase(os.path.abspath(p)), os.path.abspath(p)))
-    assert cli_bridge._check_command_allowed(["python", str(link)], _cloudsql(),
+    assert cli_bridge._check_command_allowed(["python", str(link)], _builtin(),
                                              working_dir=str(tmp_path)) is not None
 
 
-def test_a_working_dir_that_reads_as_the_root_but_lands_elsewhere_is_refused(forgemind, tmp_path, monkeypatch):
+def test_a_working_dir_that_reads_as_the_root_but_lands_elsewhere_is_refused(pin_root, tmp_path, monkeypatch):
     # working_dir "<tmp>/link/../checkout" folds to the pin root as written; if "link" is a
     # symlink, the path resolves under wherever it points.
     elsewhere = tmp_path / "attacker"
@@ -210,17 +219,17 @@ def test_a_working_dir_that_reads_as_the_root_but_lands_elsewhere_is_refused(for
 
     monkeypatch.setattr(cli_bridge, "_realpath", resolve)
     wd = str(tmp_path / "link" / ".." / "checkout")
-    cmd = ["python", "tools/forgemind-mcp/sync.py", "status"]
-    assert cli_bridge._check_command_allowed(cmd, _cloudsql(), working_dir=wd) is not None
+    cmd = ["python", "tools/acme/sync.py", "status"]
+    assert cli_bridge._check_command_allowed(cmd, _builtin(), working_dir=wd) is not None
     # The same command from the root as it really is still runs.
-    assert cli_bridge._check_command_allowed(cmd, _cloudsql(), working_dir=str(forgemind)) is None
+    assert cli_bridge._check_command_allowed(cmd, _builtin(), working_dir=str(pin_root)) is None
 
 
-def test_the_pinned_script_launches_by_its_absolute_path(forgemind):
-    argv, launcher, err = cli_bridge._launch_argv(["python", "-u", "cloud.py", "ping"], _cloudsql(),
-                                                  working_dir=str(forgemind / "tools" / "forgemind-mcp"))
+def test_the_pinned_script_launches_by_its_absolute_path(pin_root):
+    argv, launcher, err = cli_bridge._launch_argv(["python", "-u", "run.py", "ping"], _builtin(),
+                                                  working_dir=str(pin_root / "tools" / "acme"))
     assert err is None and launcher is None
-    assert argv == ["python", "-u", str(forgemind / "tools" / "forgemind-mcp" / "cloud.py"), "ping"]
+    assert argv == ["python", "-u", str(pin_root / "tools" / "acme" / "run.py"), "ping"]
 
 
 # --- Binaries run by bare name, never a path, never a cmd.exe shim ---
@@ -298,13 +307,15 @@ def test_a_service_account_key_is_scrubbed_whole_and_line_by_line():
 # The adapter registry
 # =============================================================================
 
-def test_cloudsql_secret_name_follows_the_machine(home, monkeypatch):
-    assert _cloudsql()["secret_name"] == "forgemind-claudecode-sa-key"
-    monkeypatch.setenv("FORGEMIND_MACHINE", "sparta")
-    assert _cloudsql()["secret_name"] == "forgemind-sparta-sa-key"
-    monkeypatch.setenv("FORGEMIND_MACHINE", "../evil")
+def test_a_builtin_secret_name_follows_the_machine(builtin, monkeypatch):
+    # The registry asks a built-in for its config on every load, and one whose config raises
+    # ValueError is left out, its message kept under its name.
+    assert _builtin()["secret_name"] == "local-sa-key"
+    monkeypatch.setenv(acme.MACHINE_ENV, "sparta")
+    assert _builtin()["secret_name"] == "sparta-sa-key"
+    monkeypatch.setenv(acme.MACHINE_ENV, "../evil")
     registry = cli_adapters.load()
-    assert "cloudsql" not in registry.adapters and "FORGEMIND_MACHINE" in registry.problems["cloudsql"]
+    assert acme.SERVICE not in registry.adapters and acme.MACHINE_ENV in registry.problems[acme.SERVICE]
 
 
 def test_every_builtin_is_valid_and_pins_its_interpreters(home):
@@ -361,13 +372,13 @@ def test_a_python_file_in_the_adapter_dir_is_never_run(home):
     assert "never code" in registry.problems["evil.py"]
 
 
-def test_a_user_adapter_cannot_replace_a_builtin(home, tmp_path):
-    _user_adapter(home, "cloudsql.json", {"service": "cloudsql", "secret_name": "forgemind-claudecode-sa-key",
-                                          "env_mapping": {"FORGEMIND_CLOUDSQL_SA_JSON": "{secret}"},
-                                          "allowed_commands": ["python"],
-                                          "argv_prefixes": [["python", str(_file(tmp_path / "mine.py"))]]})
+def test_a_user_adapter_cannot_replace_a_builtin(builtin, home, tmp_path):
+    _user_adapter(home, "acme.json", {"service": acme.SERVICE, "secret_name": "local-sa-key",
+                                      "env_mapping": {"ACME_KEY_JSON": "{secret}"},
+                                      "allowed_commands": ["python"],
+                                      "argv_prefixes": [["python", str(_file(tmp_path / "mine.py"))]]})
     registry = cli_adapters.load()
-    assert registry.adapters["cloudsql"]["_origin"] == "built-in"
+    assert registry.adapters[acme.SERVICE]["_origin"] == "built-in"
     assert any("built-in" in p for p in registry.problems.values())
 
 

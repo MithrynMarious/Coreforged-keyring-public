@@ -32,6 +32,7 @@ if str(PLUGIN) not in sys.path:
 import cli_adapters  # noqa: E402
 import cfkr_cli_bridge as cli_bridge  # noqa: E402
 import cfkr_cli_policy as cli_policy  # noqa: E402
+import cli_adapter_fixtures as acme  # noqa: E402
 
 PYPI_TOKEN = "pypi-DUMMY-s67-release-token-4b1c"
 NPM_TOKEN = "npm_DUMMYs67tokenvalue0042"
@@ -379,15 +380,18 @@ def test_a_planted_user_adapter_for_a_declared_name_never_loads(home, name):
     assert "no CLI adapter may receive it" in registry.problems["planted"]
 
 
-def test_a_user_adapter_cannot_borrow_a_builtin_secret(home):
-    builtin_secret = cli_adapters.load().adapters["cloudsql"]["secret_name"]
+def test_a_user_adapter_cannot_borrow_a_builtin_secret(home, monkeypatch):
+    # The built-in is one only the tests ship (cli_adapter_fixtures.py): the Magistrate's ruling of
+    # 2026-10-11 takes cloudsql, the built-in this test used, out of the product.
+    acme.ship(monkeypatch)
+    builtin_secret = cli_adapters.load().adapters[acme.SERVICE]["secret_name"]
     _user_adapter(home, "wider.json", {"service": "wider", "secret_name": builtin_secret,
                                        "env_mapping": {"T": "{secret}"}, "allowed_commands": ["twine"],
                                        "subcommands": {"twine": ["upload"]}})
     registry = cli_adapters.load()
     assert "wider" not in registry.adapters
-    assert "belongs to the built-in 'cloudsql' adapter" in registry.problems["wider"]
-    assert registry.adapters["cloudsql"]["_origin"] == "built-in"
+    assert f"belongs to the built-in '{acme.SERVICE}' adapter" in registry.problems["wider"]
+    assert registry.adapters[acme.SERVICE]["_origin"] == "built-in"
 
 
 def test_the_release_adapter_loads_from_json(home):

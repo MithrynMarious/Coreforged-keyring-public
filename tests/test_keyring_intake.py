@@ -21,8 +21,9 @@ if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
 import cfkr_intake as intake  # noqa: E402
+import cli_adapter_fixtures as acme  # noqa: E402
 
-VALUE = '{"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\\nDUMMYINTAKEVALUE0042\\n-----END PRIVATE KEY-----\\n"}'
+VALUE ='{"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\\nDUMMYINTAKEVALUE0042\\n-----END PRIVATE KEY-----\\n"}'
 MARK = "DUMMYINTAKEVALUE0042"
 
 
@@ -64,23 +65,26 @@ def _server():
 
 
 def test_add_encrypts_records_and_grants_without_echoing(home, keyfile, capsys, monkeypatch):
-    monkeypatch.setenv("FORGEMIND_MACHINE", "sparta")
-    assert intake.main(["add", "forgemind-sparta-sa-key", "--from-file", str(keyfile), "--grant", "sparta"]) == 0
+    # The CLI service that uses the key is a built-in only the tests ship (cli_adapter_fixtures.py),
+    # shaped as cloudsql was: the Magistrate's ruling of 2026-10-11 takes cloudsql out of the product.
+    acme.ship(monkeypatch)
+    monkeypatch.setenv(acme.MACHINE_ENV, "sparta")
+    assert intake.main(["add", "sparta-sa-key", "--from-file", str(keyfile), "--grant", "sparta"]) == 0
     out = capsys.readouterr()
     assert MARK not in out.out + out.err
-    assert "forgemind-sparta-sa-key" in out.out and "granted 'forgemind-sparta-sa-key' to 'sparta'" in out.out
-    assert "cloudsql" in out.out  # the CLI service that uses it
+    assert "sparta-sa-key" in out.out and "granted 'sparta-sa-key' to 'sparta'" in out.out
+    assert f"CLI service(s) that use it: {acme.SERVICE}" in out.out
     assert MARK not in _everything_written(home), "the store must be encrypted"
     manifest = json.loads((_ring(home) / "secret_manifest.json").read_text(encoding="utf-8"))
-    assert manifest["secrets"]["forgemind-sparta-sa-key"]["service"] == "cloudsql"
+    assert manifest["secrets"]["sparta-sa-key"]["service"] == acme.SERVICE
     perms = json.loads((_ring(home) / "permissions.json").read_text(encoding="utf-8"))
-    assert perms["sparta"] == ["forgemind-sparta-sa-key"] and perms["_default"] == []
+    assert perms["sparta"] == ["sparta-sa-key"] and perms["_default"] == []
     # The server, started after intake, reads the same store, manifest and grants.
     srv = _server()
-    assert srv._get_secret("forgemind-sparta-sa-key") == VALUE
+    assert srv._get_secret("sparta-sa-key") == VALUE
     monkeypatch.setenv("COREFORGED_CALLER", "sparta")
-    assert srv._check_permission(srv._launch_caller(), "forgemind-sparta-sa-key")
-    assert "cloudsql" in srv.keyring_list_available()["cli_services"]
+    assert srv._check_permission(srv._launch_caller(), "sparta-sa-key")
+    assert acme.SERVICE in srv.keyring_list_available()["cli_services"]
 
 
 @pytest.mark.parametrize("caller", ["default", "DEFAULT", "_default", "admin", "_admin", "*", "../x", "a b"])
