@@ -21,9 +21,10 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | `coreforged-mcp health` | Secret health dashboard |
 | `coreforged-mcp rotate-key [--dry-run]` | Rotate master encryption key |
 | `coreforged-mcp claim <shard>` | Claim identity shard |
-| `coreforged-mcp allow-domain <domain>` | Add domain to allowlist |
-| `coreforged-mcp remove-domain <domain>` | Remove user-added domain |
-| `coreforged-mcp list-domains` | Show all allowed domains |
+| `coreforged-mcp keyring bind [--custom] SECRET HOST [HOST ...]` | Bind a secret to the hosts you name; add `--custom` for a service KeyRing does not know |
+| `coreforged-mcp allow-domain <domain>` | Add a domain to `allowed_domains.json`. No request reads that file |
+| `coreforged-mcp remove-domain <domain>` | Remove a domain from `allowed_domains.json`. No request reads that file |
+| `coreforged-mcp list-domains` | Show the built-in domains and the ones in `allowed_domains.json`. No request reads either |
 | `python -m coreforged_mcp.plugins.keyring.intake add NAME --from-file PATH --grant CALLER` | Put a key on the ring from a file and grant it to a caller (value never printed) |
 
 ## Key Paths
@@ -33,7 +34,8 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | Config directory | `~/.coreforged/` |
 | Encrypted secrets | `~/.coreforged/keyring/.secrets.json` |
 | Master key (BACK THIS UP) | `~/.coreforged/keyring/.master_key` |
-| Domain allowlist | `~/.coreforged/keyring/allowed_domains.json` |
+| Domain list (no request reads it) | `~/.coreforged/keyring/allowed_domains.json` |
+| Host bindings | `~/.coreforged/keyring/secret_manifest.json` |
 | Checkout ledger | `~/.coreforged/keyring/checkout_ledger.jsonl` |
 | Your CLI adapters | `~/.coreforged/keyring/cli_adapters/*.json` |
 | Identity | `~/.coreforged/identity.json` |

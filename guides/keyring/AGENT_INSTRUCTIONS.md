@@ -247,11 +247,11 @@ Why are you rotating?
 2. The `_default` key lists what all agents can access.
 3. Add the agent's ID to the permissions file, or add the secret to `_default`.
 
-### "Domain not allowed"
+### "is not marked custom", "has no host binding" or "is not in ... host binding"
 
-1. The request URL's domain isn't in the allowlist.
-2. Run `coreforged-mcp list-domains` to see what's allowed.
-3. Add the domain: `coreforged-mcp allow-domain api.example.com`.
+1. A service KeyRing doesn't know needs a custom secret bound to the host in `base_url`. This one isn't.
+2. Tell the user which secret and which host, and ask whether to bind it.
+3. If they agree, run `coreforged-mcp keyring bind SECRET api.example.com --custom`.
 
 ### "Invalid signature — store may be corrupted"
 
