@@ -4,7 +4,7 @@ import os as _os
 # debt: the gateway's old names use the KeyRing's loader, so importing this package imports the KeyRing's package | revisit: when the KeyRing becomes its own package, which moves the loader somewhere both can import
 from .plugins.keyring import cfkr_old_names as _old_names
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 # Each top-level module's name before it took the cfmcp_ prefix, and the name that
 # replaced it. Code written against the old names keeps working (Invariant 2): `import coreforged_mcp.gateway`,
