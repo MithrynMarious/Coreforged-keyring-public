@@ -261,16 +261,20 @@ def cmd_claim(args):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
     from coreforged_mcp.cfmcp_guidebook_decode import (
-        deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, records_of, ScanRefused)
+        GUIDES_DIR, deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, records_of, ScanRefused)
     # Both scans below decode each guide they find with the claimed record whose key opens it: the product just
     # claimed, read after claim() so it is there, and every product claimed before, so a guide of theirs still locked
     # unlocks too. A guide no record opens is skipped with no attempt to decrypt it.
     records = [(identity["shard"], identity["product"])] + [
         record for record in records_of(all_products) if record[1] != identity["product"]]
     deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
-    if deployed:
-        print(f"\nFound {deployed} guidebook(s) ready for decoding.")
     decoded = auto_decode_guides(identity["shard"], identity["product"], choices=records)
+    # deploy_guides counts the guidebook files in the folder, and one that no claimed product opens is among them. "Ready
+    # for decoding" counts the ones that open, which are the ones listed under "Decoded" below, so it is never followed
+    # by a "Skipped" line for the same file.
+    ready = sum(1 for r in decoded if r["status"] == "decoded")
+    if ready:
+        print(f"\nFound {ready} guidebook(s) ready for decoding.")
     # Both decode_path() below and auto_decode_guides() here are SCANS -- they
     # walk a directory looking for anything that matches, rather than
     # targeting one file the buyer named. A scan routinely turns up old,
@@ -324,6 +328,15 @@ def cmd_claim(args):
                 print(f"  {r['file']}")
         skipped_files.extend(r["file"] for r in skip)
 
+    # A guidebook in the guides folder that no claimed product opens usually sits outside the folder the buyer is in, so
+    # the summary below can't say where it is. It gets a line of its own with the folder, the reason and how to remove it.
+    # Nothing is deleted here.
+    leftovers = [r["file"] for r in decoded if r.get("no_claimed_record")]
+    if leftovers:
+        print()
+        for name in leftovers:
+            print(f"{os.path.join(GUIDES_DIR, name)} doesn't open for any product you have claimed. "
+                  "It looks like a leftover from an older download; delete the file if you don't need it.")
     if skipped_files:
         print(
             f"\nSkipped {len(skipped_files)} file(s) that didn't match this "

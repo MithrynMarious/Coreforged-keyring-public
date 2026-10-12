@@ -669,9 +669,10 @@ def encode_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str
 def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
     """Ensure .gbk/.guidebook files are in ~/.coreforged/guides/ for decoding.
 
-    Returns the number of guidebooks found and ready for decoding, and prints nothing:
-    with none found, claim prints no_guidebooks_message() once it knows it decrypted
-    nothing in place either.
+    Returns the number of guidebook files in the folder, whether or not a claimed product's
+    key opens them (claim counts the ones that open from auto_decode_guides' results), and
+    prints nothing: with none in the folder, claim prints no_guidebooks_message() once it
+    knows it decrypted nothing in place either.
     The .gbk file must be downloaded from coreforged.com/download —
     it is encrypted server-side with the customer's shard. The bundled
     GUIDE.md in the package is redacted (encrypted sections stripped).
@@ -700,7 +701,9 @@ def no_guidebooks_message() -> str:
 def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, str]] | None = None) -> list[dict]:
     """Decode all .guidebook/.gbk/.seidrbook files in ~/.coreforged/guides/.
 
-    Returns a list of result dicts with keys: file, status, output.
+    Returns a list of result dicts with keys: file, status, output. A "wrong_shard" one also has
+    "no_claimed_record": True when no claimed record's key opens the file at all (claim calls such a file
+    a leftover), as against a file whose first section opens and a later one fails.
     Decoded content is written alongside the encrypted file with a .md extension,
     and only for a file whose encrypted sections all parsed and decrypted. A file
     with nothing to decrypt is "not_encrypted"; a cut-off one is "damaged".
@@ -730,6 +733,9 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
                 if status == "wrong_shard":
                     result["hint"] = ("This .gbk was encrypted for a different identity. "
                                       "Re-download from coreforged.com/download with your current shard.")
+                    # Not a file whose first section opens and a later one fails: no record opens this one at all.
+                    if _opener(source, choices if choices is not None else [(shard, product_slug)]) is None:
+                        result["no_claimed_record"] = True
                 elif status == "damaged":
                     result["hint"] = _DAMAGED_HINT
                 results.append(result)
