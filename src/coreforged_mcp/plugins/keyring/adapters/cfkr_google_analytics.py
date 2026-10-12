@@ -116,7 +116,7 @@ def _service_account(value: str) -> str:
     expected = ("expected a Google Cloud service account's JSON key as Cloud Console downloads it: one "
                 "object with \"type\": \"service_account\", a client_email and a private_key.")
     try:
-        doc = json.loads(value.strip().lstrip("﻿"))
+        doc = json.loads(value.strip().lstrip("\ufeff"))
     except ValueError:
         raise ValueRejected(expected) from None
     if not isinstance(doc, dict):

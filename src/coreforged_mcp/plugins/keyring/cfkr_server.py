@@ -324,7 +324,7 @@ def _is_private_key_material(secret: str | None) -> bool:
     a JWK private 'd' (S-64/S-65 r2/r3)."""
     if not isinstance(secret, str):
         return False
-    text = secret.lstrip("﻿")
+    text = secret.lstrip("\ufeff")
     if _PEM_PRIVATE_KEY.search(text):
         return True
     stripped = text.strip()

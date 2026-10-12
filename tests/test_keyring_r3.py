@@ -39,7 +39,7 @@ def _load():
     "-----BEGIN\tPRIVATE KEY-----\nMII",
     "-----BEGIN PRIVATE  KEY-----\nMII",
     "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQ",
-    "﻿" + json.dumps({"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\nx"}),
+    "\ufeff" + json.dumps({"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\nx"}),
     '{"credentials":{"private_key":"\\u002d\\u002d\\u002d\\u002d\\u002dBEGIN PRIVATE KEY"}}',
     '{"Private_Key":"\\u002d\\u002d\\u002d\\u002d\\u002dBEGIN PRIVATE KEY"}',
     '{"kty":"RSA","n":"AQAB","e":"AQAB","d":"DUMMYd"}',
