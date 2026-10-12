@@ -3,6 +3,94 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.4.0] — unreleased
+
+Digital Analytics Manager 0.2.0 and Paid Media Manager 0.2.0 work with this
+version as they are. Run `pipx upgrade coreforged-mcp` (or `pip install -U
+coreforged-mcp`). Your keys, your claimed products and the products you have
+installed keep working, and the files in `~/.coreforged/` keep their names.
+
+### Added
+
+- **`coreforged-mcp keyring remove <name>` takes one key off the KeyRing.** It
+  removes the key's value, its entry in the manifest and its grants, and leaves
+  every other key where it is. Give the key's exact name: a name with a space or a
+  wildcard is refused and removes nothing, and so is a license record (the names
+  that start `identity-shard` or `identity-product`), which points you to
+  `coreforged-mcp unclaim` instead. If a master key rotation left copies of the
+  store in `~/.coreforged/keyring/backups/`, it tells you, because those copies
+  can still hold the key. Restart the gateway afterwards.
+- **The KeyRing has a seventh tool, `keyring_remove_secret`, that does the same
+  for an AI agent.** The agent needs a grant that names the key: a wildcard grant
+  lets an agent use a key, not remove it. Every removal is written to the checkout
+  ledger, and the owner at a terminal keeps `keyring remove`.
+- **The store records its format version.** A KeyRing that meets a store a newer
+  KeyRing wrote says so and tells you to update the gateway. It leaves the store as
+  it is and never calls it a lost key. `keyring add`, `keyring remove`, `claim`,
+  `unclaim`, `consolidate`, the setup wizard, `decode` and the KeyRing's tools all
+  do this; `decode` goes on with the shard saved in `identity.json` and says so.
+- **Two programs can no longer overwrite each other's keys.** Every write to the
+  store (`keyring add`, `keyring oauth`, `keyring remove`, `claim`, `unclaim`,
+  `consolidate`, the setup wizard and `rotate-key`) takes a lock, reads the store
+  again and changes only the keys it was asked to change, so a key stored during a
+  rotation is kept. A write that would drop a key nobody named is refused. If
+  another KeyRing process holds the lock, the command says so, writes nothing and
+  can be run again.
+- **Every file carries its product's prefix:** `cfmcp_` in the gateway and
+  `cfkr_` in the KeyRing, so none is mistaken for another product's or a client's.
+  Nothing you type changes. The old import names (`coreforged_mcp.gateway`,
+  `coreforged_mcp.cli`, `coreforged_mcp.plugins.keyring.intake` and the rest)
+  still work and reach the renamed module itself. So do `python -m
+  coreforged_mcp.gateway` and a plugin that imports the gateway by its old name
+  while it docks.
+- **A notice when an update leaves old files behind.** If files from an earlier
+  release sit beside the current ones, `coreforged_status` gains a `stale_files`
+  entry and the gateway logs a warning that names the files, the folder and how to
+  clear them. It deletes nothing.
+
+### Changed
+
+- **`setup --plugin` runs the copy with the higher version.** When you have
+  installed a product and the gateway ships its own copy of it,
+  `coreforged-mcp setup --plugin <name>` runs the setup of the copy whose
+  `plugin.json` version is higher (the installed one when they are equal) and says
+  so when that is not the one you installed. Docking does not change: the copy you
+  installed keeps docking, with its upgrade notice, so nothing you own stops
+  working. The KeyRing always runs the one that ships with the gateway.
+- **`decode` uses the product the guide was made for.** It used to try the
+  product you claimed first. With `--product` it uses that product's shard, and
+  without it tries each product you claimed, the latest first, and uses the one
+  whose key opens the guide.
+- **`consolidate` adds to the manifest and never drops an entry.** A run adds or
+  updates the entries it found and keeps every other entry, so keys you added with
+  `keyring add` stay listed. It exits 1 whenever it refuses, so a script can tell.
+- **Refusals now name a next step.** A manifest `consolidate` can't use is
+  refused with "Fix <file>, or move it aside, then run consolidate again", and a
+  dry run says a real run would be refused instead of "would write". A store the
+  system won't let the KeyRing replace says another program may have it open, and
+  that nothing was changed. `unclaim` takes the shard off the KeyRing before it
+  clears `identity.json`, so a refused write leaves both as they were. An
+  out-of-date Digital Analytics Manager that can't read its keys because of a name
+  clash says so in `coreforged_status` and sends you to the download.
+- **`decode` exits 1 when a guide fails to decrypt.** That holds for one file, a
+  folder or a zip, and for the decoder run by itself (`python -m
+  coreforged_mcp.cfmcp_guidebook_decode`). They exited 0 on a wrong shard, which
+  let a script or an AI assistant take a failed decode for a good one. What they
+  print has not changed, and a folder run that leaves any file encrypted exits 1
+  after its summary.
+- **The KeyRing guide in the wheel** adds that copies of the store in `backups/`
+  after a master key rotation can still hold a key you removed, and its PyPI
+  install lines now ask for 1.4.0 or later.
+
+### Fixed
+
+- **`claim` no longer sends you for a `.gbk` file after it has unlocked your
+  guide in place.** The "No guidebook files found" advice still appears when
+  `claim` found nothing to unlock.
+- **A guide that `claim` or `decode` unlocks in place keeps its line endings.**
+  On Windows, a guide with Windows line endings came out with a blank line
+  between every line.
+
 ## [1.3.0] — 2026-10-07
 
 Released with Digital Analytics Manager 0.2.0, Paid Media Manager 0.2.0 and the
