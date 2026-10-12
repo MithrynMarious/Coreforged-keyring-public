@@ -1139,7 +1139,7 @@ def main():
     )
     parser.add_argument("guidebook", help="Path to .guidebook file")
     parser.add_argument("shard", nargs="?", help="Identity shard (64-char hex)")
-    parser.add_argument("product_slug", nargs="?", help="Product slug (e.g. 'keyring')")
+    parser.add_argument("product_slug", nargs="?", help="Product slug (e.g. 'coreforgedmcp-keyring')")
     parser.add_argument(
         "--auto",
         action="store_true",
