@@ -472,7 +472,9 @@ def encode_guide(source: str, shard: str, product_slug: str) -> str:
 def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
     """Ensure .gbk/.guidebook files are in ~/.coreforged/guides/ for decoding.
 
-    Returns the number of guidebooks found and ready for decoding.
+    Returns the number of guidebooks found and ready for decoding, and prints nothing:
+    with none found, claim prints no_guidebooks_message() once it knows it decrypted
+    nothing in place either.
     The .gbk file must be downloaded from coreforged.com/download —
     it is encrypted server-side with the customer's shard. The bundled
     GUIDE.md in the package is redacted (encrypted sections stripped).
@@ -484,16 +486,18 @@ def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
         if fname.endswith((".guidebook", ".gbk", ".seidrbook")):
             ready += 1
 
-    if ready == 0:
-        print(
-            "\n  No guidebook files found in ~/.coreforged/guides/."
-            "\n  Download your encoded guidebook from https://coreforged.com/download"
-            "\n  using your identity shard, then place the .gbk file in:"
-            f"\n    {GUIDES_DIR}"
-            "\n  Then run: coreforged-mcp claim YOUR_SHARD\n"
-        )
-
     return ready
+
+
+def no_guidebooks_message() -> str:
+    """What claim prints when ~/.coreforged/guides/ holds no guidebook and nothing was decrypted in place."""
+    return (
+        "\n  No guidebook files found in ~/.coreforged/guides/."
+        "\n  Download your encoded guidebook from https://coreforged.com/download"
+        "\n  using your identity shard, then place the .gbk file in:"
+        f"\n    {GUIDES_DIR}"
+        "\n  Then run: coreforged-mcp claim YOUR_SHARD\n"
+    )
 
 
 def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:

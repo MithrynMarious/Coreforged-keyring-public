@@ -259,7 +259,8 @@ def cmd_claim(args):
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
-    from coreforged_mcp.cfmcp_guidebook_decode import deploy_guides, auto_decode_guides, decode_path, ScanRefused
+    from coreforged_mcp.cfmcp_guidebook_decode import (
+        deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, ScanRefused)
     deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
     if deployed:
         print(f"\nFound {deployed} guidebook(s) ready for decoding.")
@@ -296,11 +297,17 @@ def cmd_claim(args):
     # unzipped product folder, then run claim" then just works with zero extra flags.
     # Safe to always run: decode_path() returns nothing when there's nothing encrypted.
     tree_path = args.path or os.getcwd()
+    refused = None
     try:
         tree_results = decode_path(tree_path, identity["shard"], identity["product"])
     except ScanRefused as e:
-        print(f"\n{e}")
-        tree_results = None
+        refused, tree_results = e, None
+    # The advice to download a .gbk waits for the folder scan: a buyer whose guide was just decrypted in place doesn't
+    # need it. It comes before the refusal, as it did when deploy_guides printed it.
+    if not deployed and not any(r["status"] == "decoded" for r in tree_results or ()):
+        print(no_guidebooks_message())
+    if refused is not None:
+        print(f"\n{refused}")
     if tree_results:
         ok = [r for r in tree_results if r["status"] == "decoded"]
         skip = [r for r in tree_results if r["status"] not in ("decoded", "not_encrypted", "damaged")]
