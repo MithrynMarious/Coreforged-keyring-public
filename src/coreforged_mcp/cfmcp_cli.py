@@ -1,6 +1,7 @@
 """CoreforgedMCP CLI — manage the gateway and plugins."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -477,7 +478,7 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     this prints says so.
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
-    loaded by path.
+    loaded by path. Either runs with a character the console can't encode printed as '?' (_replace_unencodable_output).
     """
     from coreforged_mcp.cfmcp_plugin_copy import choose_copy, setup_note
     bundled = _copy_in(_BUNDLED_PLUGINS, plugin_name, "bundled")
@@ -486,15 +487,48 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     loss = setup_note(plugin_name, bundled, installed)
     if loss:
         print(loss)
-    mod = None
-    if used is not None and used is bundled:
-        mod = _import_bundled_setup(used)
-    elif used is not None:
-        mod = _load_setup_at(used["_plugin_dir"], plugin_name)
-    if mod is None:
-        print(f"Plugin '{plugin_name}' does not have a setup module.")
-        return
-    mod.run_setup(auto=auto)
+    with _replace_unencodable_output():
+        mod = None
+        if used is not None and used is bundled:
+            mod = _import_bundled_setup(used)
+        elif used is not None:
+            mod = _load_setup_at(used["_plugin_dir"], plugin_name)
+        if mod is None:
+            print(f"Plugin '{plugin_name}' does not have a setup module.")
+            return
+        mod.run_setup(auto=auto)
+
+
+@contextlib.contextmanager
+def _replace_unencodable_output():
+    """While a plugin's setup runs, sys.stdout and sys.stderr print a character their encoding can't encode as '?'
+    instead of raising UnicodeEncodeError.
+
+    A wizard's words are its plugin's own, and this door runs every product's, now and later. On Windows, output piped
+    to another program (an AI tool's shell captures it that way) is encoded with the legacy code page when neither
+    PYTHONIOENCODING nor UTF-8 mode says otherwise, and that code page can lack a character a wizard prints, such as an
+    arrow or a check mark: the first print of one stopped the wizard with a traceback. The encoding stays as it is, so
+    every character it has prints as itself. Each stream gets its own setting back when the setup returns, and a stream
+    that can't be reconfigured is left as it is.
+    """
+    changed = []
+    for stream in (sys.stdout, sys.stderr):
+        old = getattr(stream, "errors", None)
+        if not old or old == "replace" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (OSError, ValueError):
+            continue
+        changed.append((stream, old))
+    try:
+        yield
+    finally:
+        for stream, old in changed:
+            try:
+                stream.reconfigure(errors=old)
+            except (OSError, ValueError):
+                pass
 
 
 def _copy_in(root: str, plugin_name: str, source: str) -> dict | None:
