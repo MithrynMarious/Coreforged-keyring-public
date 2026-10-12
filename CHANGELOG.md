@@ -3,7 +3,7 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.4.1] — Unreleased
+## [1.4.1] — 2026-10-12
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Nothing
 in `~/.coreforged/` changes name, and your keys and claimed products keep
