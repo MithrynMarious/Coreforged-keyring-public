@@ -1682,6 +1682,8 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         return refuse("remove_refused", str(e))
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
+    if done["callers_removed"]:
+        result["callers_removed"] = done["callers_removed"]
     warnings = []
     if not done["ledgered"]:
         warnings.append("The checkout ledger could not be written; the secret is removed.")

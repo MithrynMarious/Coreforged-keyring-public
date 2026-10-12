@@ -610,6 +610,9 @@ def cmd_remove(args) -> int:
         print(f"removed its manifest entry: {manifest}")
     if done["grants"]:
         print(f"removed its grants to: {', '.join(done['grants'])}")
+    if done["callers_removed"]:
+        noun = "caller" if len(done["callers_removed"]) == 1 else "callers"
+        print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)

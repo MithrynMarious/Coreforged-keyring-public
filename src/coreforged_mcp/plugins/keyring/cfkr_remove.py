@@ -14,6 +14,9 @@ run again. Nothing here prints, logs or returns a value.
 The names a claim writes (identity-shard-<product> and its companions) are the buyer's license
 record, not ordinary secrets: `coreforged-mcp unclaim` removes them together, so both doors refuse
 them and name it.
+
+A caller whose last key this was is dropped from the grants in the same write, because no command
+removes a caller and an empty entry would stay for good (_drop_emptied_callers).
 """
 from __future__ import annotations
 
@@ -28,6 +31,11 @@ from cfkr_keyring_paths import user_keyring_dir
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
 _EXACT = re.compile(r"[^\s*?\[\]\x00-\x1f\x7f]{1,256}")
+
+# The entries of the grants that are not a caller: 'default' is what a launch with no COREFORGED_CALLER runs as,
+# '_default' is where an unlisted caller falls back to, and the two admin names are never served by the tools. A grant
+# can't go to any of them (cfkr_intake._NOT_A_CALLER, the same four), so a removal leaves none behind as an empty caller.
+_RESERVED = frozenset({"default", "_default", "admin", "_admin"})
 
 
 class RemoveRefused(Exception):
@@ -188,6 +196,22 @@ def _drop_grants(doc: dict, name: str) -> list[str]:
     return sorted(held)
 
 
+def _drop_emptied_callers(doc: dict, held: list[str]) -> list[str]:
+    """Drop from ``doc`` each caller in ``held`` (the principals that held the removed name) that the removal left with
+    no key, and return them, sorted. A caller that was already empty, or still has a key, is not touched.
+
+    A caller listed with no keys has none, and so has an unlisted one, but only while ``_default`` grants nothing: an
+    unlisted caller reads _default (cfkr_server._check_permission) and a listed one reads its own entry. With anything
+    else in _default, or a _default that is not a list, dropping the entry would give the caller keys it does not have,
+    so nothing is dropped. A reserved principal is not a caller and stays."""
+    if doc.get("_default", []) != []:
+        return []
+    dropped = sorted(p for p in held if p not in _RESERVED and doc.get(p) == [])
+    for principal in dropped:
+        del doc[principal]
+    return dropped
+
+
 def _service_of(entry) -> str:
     service = entry.get("service") if isinstance(entry, dict) else None
     return service if isinstance(service, str) else ""
@@ -203,13 +227,16 @@ def _remove_entry(path: str, name: str) -> tuple[bool, str]:
     return True, _service_of(entry)
 
 
-def _remove_grants(path: str, name: str) -> list[str]:
-    """Take ``name`` out of the grants at ``path``. Returns the principals that held it."""
+def _remove_grants(path: str, name: str) -> tuple[list[str], list[str]]:
+    """Take ``name`` out of the grants at ``path``, and drop each caller that leaves with no key, in the one write.
+    Returns (the principals that held it, the callers dropped)."""
     doc = _read_json(path)
     held = _drop_grants(doc, name)
-    if held:
-        _write_json(path, doc)
-    return held
+    if not held:
+        return held, []
+    dropped = _drop_emptied_callers(doc, held)
+    _write_json(path, doc)
+    return held, dropped
 
 
 def _open_ledger(path: str):
@@ -252,8 +279,9 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     so no copy of them keeps the key. ``ledger`` is the checkout ledger; ``agent`` and ``via`` are
     what its line says: who asked, and how (the command or the tool).
 
-    Returns {"secret", "store", "manifest_entry", "grants", "ledgered", "backups"}: what was removed,
-    as a name and flags, never a value; "backups" is the folder of rotation copies that may still hold
+    Returns {"secret", "store", "manifest_entry", "grants", "callers_removed", "ledgered", "backups"}: what
+    was removed, as a name and flags, never a value; "callers_removed" are the callers the removal left with
+    no key, which went from the grants too; "backups" is the folder of rotation copies that may still hold
     the key, or None. Raises RemoveRefused for a name that isn't exact, belongs to a license record or
     isn't on the ring, a store that can't be used, or a ledger that can't be opened, and changes
     nothing in any of those. For a removal that stopped part-way it raises RemoveIncomplete: the
@@ -275,13 +303,14 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     handle = _open_ledger(ledger)
     removed_store = had_entry = False  # what is actually off the ring so far
     principals: list[str] = []
+    callers: list[str] = []
     try:
         if in_store:
             _remove_from_store(store, name)
             removed_store = True
         try:
             had_entry, service = _remove_entry(manifest, name)
-            principals = _remove_grants(permissions, name)
+            principals, callers = _remove_grants(permissions, name)
         except (OSError, RemoveRefused) as e:
             first = "its value is out of the store, but " if in_store else ""
             why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
@@ -307,4 +336,4 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
         "status": "removed", "agent": agent, "secret": name, "service": service, "via": via,
         "store": in_store, "manifest": had_entry, "grants": principals})
     return {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
-            "ledgered": ledgered, "backups": _rotation_copies()}
+            "callers_removed": callers, "ledgered": ledgered, "backups": _rotation_copies()}
