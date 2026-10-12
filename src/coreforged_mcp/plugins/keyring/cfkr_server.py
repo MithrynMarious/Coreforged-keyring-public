@@ -1165,6 +1165,13 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     return result
 
 
+# The generic route scrubs an error body, then cuts it to _ERROR_CHARS characters. It reads at most
+# _ERROR_READ bytes: a character is at most 4 bytes, so a key the read splits (up to 16 KiB of it)
+# starts past the cut, never inside it.
+_ERROR_CHARS = 500
+_ERROR_READ = 4 * _ERROR_CHARS + 16384
+
+
 @mcp.tool()
 def keyring_authenticated_request(
     service: str,
@@ -1354,14 +1361,19 @@ def keyring_authenticated_request(
 
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
 
+    # A host can send back what it was sent, so the reply is scrubbed of the key as it goes out:
+    # the stored value, and for Basic the encoded value the header carries.
+    sent = [secret]
     if auth_type == "bearer":
         headers["Authorization"] = f"Bearer {secret}"
     elif auth_type == "basic":
         import base64
         encoded = base64.b64encode(f"{secret}:".encode()).decode()
         headers["Authorization"] = f"Basic {encoded}"
+        sent.append(encoded)
     elif auth_type == "header":
         headers[auth_header] = secret
+    needles = _ads_needles(*sent)
 
     data = json.dumps(body).encode("utf-8") if body else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -1371,13 +1383,15 @@ def keyring_authenticated_request(
             # A redirect is not followed (safe_http): the credential stays on the
             # approved host. Surface the 3xx instead of chasing it.
             if 300 <= resp.status < 400:
-                return {"status": resp.status, "redirect": redirect_location(resp),
-                        "note": "redirect not followed; credential not forwarded"}
+                return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
+                                  "note": "redirect not followed; credential not forwarded"}, needles)
             response_data = json.loads(resp.read().decode("utf-8"))
-            return {"status": resp.status, "data": response_data}
+            return {"status": resp.status, "data": _scrubbed(response_data, needles)}
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode("utf-8", errors="replace")[:500]
-        return {"status": e.code, "error": body_text}
+        # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
+        # characters behind.
+        body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
+        return {"status": e.code, "error": _scrubbed(body_text, needles)[:_ERROR_CHARS]}
     except (urllib.error.URLError, TimeoutError) as e:
         # str(e) on a URLError can echo the request URL, which may carry a secret in
         # a query string; return only the exception class (S-65 r2 P6a).
