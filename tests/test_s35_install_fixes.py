@@ -183,12 +183,18 @@ def _write_multi_product_identity(home: Path):
     }), encoding="utf-8")
 
 
-def test_decode_defaulted_product_reports_wrong_product_not_wrong_shard(monkeypatch, tmp_path, capsys):
-    """Reproduces walkie 107 F-36: a machine with KeyRing already claimed,
-    `decode <folder> --shard <the DA shard>` (no --product), must name the
-    defaulted product and point at --product/claim -- not print a bare
-    wrong_shard dump that blames a shard which was actually correct.
+def test_decode_with_a_shard_named_alone_decodes_as_the_product_it_is_recorded_under(monkeypatch, tmp_path, capsys):
+    """Walkie 107 F-36: a machine with KeyRing already claimed runs
+    `decode <folder> --shard <the DA shard>` (no --product). The shard used to
+    be paired with the defaulted product, so every file failed and decode named
+    that product and pointed at --product/claim. A shard named alone now goes
+    with the product it is recorded under, so the DA guide opens and there is
+    no wrong product to report.
     """
+    # INTENT: code does decode with a shard named alone as the product it is recorded under (DA, in identity.json);
+    # check expected (this test, from S-35 F-36) the shard paired with the defaulted product, the decode failing with
+    # exit 1 and that product named; spec says the product owner's "Full" (2026-10-11): each guide's shard is chosen
+    # by the guide's own product, and a --shard named alone goes with the product it is recorded under.
     cli, home = _scratch_cli(monkeypatch, tmp_path)
     _write_multi_product_identity(home)
 
@@ -203,15 +209,13 @@ def test_decode_defaulted_product_reports_wrong_product_not_wrong_shard(monkeypa
 
     monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "decode", str(folder), "--shard", DA_SHARD])
 
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main()
-    assert exc_info.value.code == 1
+    cli.main()  # returns: no SystemExit, so the exit status is 0
 
-    err = capsys.readouterr().err
-    assert "stored identity is for 'coreforgedmcp-keyring'" in err
-    assert "--product" in err
-    assert "claim" in err
-    assert "digital-analytics-manager" in err, "the OTHER registered product should be offered as the fix"
+    captured = capsys.readouterr()
+    assert "Decrypted 1 of 1 file(s):" in captured.out and "GUIDE.md: decoded" in captured.out, captured.err
+    decoded = (folder / "GUIDE.md").read_text(encoding="utf-8")
+    assert "some DA setup text" in decoded and "CIPHERTEXT" not in decoded
+    assert "stored identity is for" not in captured.err
 
 
 def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp_path, capsys):

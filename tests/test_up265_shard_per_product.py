@@ -217,3 +217,83 @@ def test_choosing_a_guides_record_decrypts_nothing(gateway, monkeypatch):
     not_a_token = "<!-- CIPHERTEXT:1 -->\nnot a token\n<!-- /CIPHERTEXT:1 -->\n"
     assert gateway.decode.pick_identity_for(not_a_token, records) == (K_SHARD, KEYRING)
     assert calls == []
+
+
+# --- --shard named alone -----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_shard_named_alone_decodes_its_own_products_guide(gateway, monkeypatch, capsys, tmp_path, order):
+    """It used to go with the product claimed last, so the other product's shard named alone failed on its own guide."""
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    for product in (KEYRING, DAM):
+        path = guide(gateway, tmp_path / f"{product}.gbk", product)
+        code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--shard", SHARD_OF[product])
+        assert (code, out) == (0, TEXT[product].decode()), (product, err)
+        assert "WARNING" not in err
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_shard_named_alone_decodes_its_own_products_files_in_a_folder(gateway, monkeypatch, capsys, tmp_path, order):
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = two_products_folder(gateway, tmp_path / "unzipped")
+    before = (folder / "GUIDE.md").read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", D_SHARD)
+    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
+    assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
+    assert "WARNING" not in err and "stored identity is for" not in err
+
+
+def test_a_shard_recorded_for_no_product_fails_on_a_guide_as_any_wrong_shard_does(gateway, monkeypatch, capsys, tmp_path):
+    """Tried with each claimed product, it opens nothing, so the guide's ordinary failure follows, with exit 1."""
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD, D_SHARD)
+    path = guide(gateway, tmp_path / "never.gbk", NEVER)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--shard", N_SHARD)
+    assert code == 1 and "[DECRYPTION FAILED" in out and "whole-file decryption failed" in err
+
+
+@pytest.mark.parametrize("order,last", [("KeyRing then DAM", DAM), ("DAM then KeyRing", KEYRING)])
+def test_a_shard_recorded_for_no_product_that_opens_nothing_in_a_folder_keeps_the_hint(
+        gateway, monkeypatch, capsys, tmp_path, order, last):
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    folder = tmp_path / "unclaimed"
+    before = guide(gateway, folder / "GUIDE.md", NEVER).read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", N_SHARD)
+    assert code == 1 and (folder / "GUIDE.md").read_bytes() == before
+    assert f"This machine's stored identity is for '{last}'; pass --product <slug> or run claim" in err
+
+
+# --- stage shards: a stage of a guide, encrypted whole with its own shard and the product's slug ------------------------
+
+STAGE = "5a" * 32  # made up: the shard of a stage of DAM's guide
+STAGE_FILE = "RefinedWisdom1.md"
+STAGE_TEXT = b"# Made-up DAM guide, stage one\n\nThe stage's own step.\n"
+
+
+def stage_file(gateway, path):
+    """A stage of DAM's guide, encrypted whole with derive_key(the stage's shard, DAM's slug), as the encoder derives."""
+    put(path, whole_file(gateway.decode, STAGE_TEXT, shard=STAGE, product=DAM, filename=STAGE_FILE))
+    return path
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_a_stage_shard_named_alone_opens_its_stage_file_when_it_is_recorded_for_no_product(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """Recorded for no product, the stage's shard is tried with each claimed product, and DAM's slug opens the stage."""
+    claim(gateway, monkeypatch, capsys, tmp_path, *ORDERS[order])
+    path = stage_file(gateway, tmp_path / STAGE_FILE)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--shard", STAGE)
+    assert (code, out) == (0, STAGE_TEXT.decode()), err
+    assert "WARNING" not in err
+
+
+@pytest.mark.parametrize("claims", [(D_SHARD, STAGE, K_SHARD), (K_SHARD, D_SHARD, STAGE)],
+                         ids=["DAM, its stage, then KeyRing", "KeyRing, DAM, then its stage"])
+def test_a_stage_shard_named_alone_opens_its_stage_file_when_it_is_recorded(gateway, monkeypatch, capsys, tmp_path, claims):
+    """Claimed, the stage's shard is recorded as DAM's: one shard per product is the only record there is."""
+    monkeypatch.setitem(PRODUCT_OF, STAGE, DAM)  # the made-up check answers DAM for the stage's shard
+    claim(gateway, monkeypatch, capsys, tmp_path, *claims)
+    assert (STAGE, DAM) in gateway.decode.claimed_records()[0]
+    path = stage_file(gateway, tmp_path / STAGE_FILE)
+    code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--shard", STAGE)
+    assert (code, out) == (0, STAGE_TEXT.decode()), err
+    assert "WARNING" not in err

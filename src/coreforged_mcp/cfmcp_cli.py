@@ -673,13 +673,16 @@ def cmd_decode(args):
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
         # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide,
-        # file by file in a folder or zip. The product claimed last, which decode used to start from, picks no shard
-        # any more. It still names the stored identity in the folder hint, and an unclaimed --product still borrows its
-        # shard: what both say and do instead waits for the product owner's approval of their wording.
+        # file by file in a folder or zip. --shard named alone: the record it belongs to, or, when it is recorded for
+        # no product, the shard with each claimed product, and the guide picks. The product claimed last, which decode
+        # used to start from, picks no shard any more. It still names the stored identity in the folder hint, and an
+        # unclaimed --product still borrows its shard: what both say and do instead waits for the product owner's
+        # approval of their wording.
         default = load_auto_identity_past_a_newer_store()[0] or records[0]
         default_product = default[1]
         if args.shard:
-            choices = [(args.shard, default_product)]
+            choices = per_file = ([r for r in records if r[0] == args.shard]
+                                  or [(args.shard, product) for _, product in records])
         elif args.product:
             per_file = [r for r in records if r[1] == args.product] or None
             choices = per_file or [(default[0], args.product)]
@@ -702,14 +705,12 @@ def cmd_decode(args):
             _sys.exit(1)
         product_slug = default_product or product_slug  # what the hint below calls the stored identity
 
-        # A returning buyer who passes --shard but not --product silently inherits
-        # whatever product the stored identity defaults to -- which, with more than
-        # one product claimed on this machine, is often the WRONG one. The failure
-        # looks identical to a genuinely wrong shard (every file reports
-        # wrong_shard), so a defaulted product blames the shard instead of itself.
-        # Only fires when the product was defaulted, not
-        # when the caller explicitly named it -- an explicit --product that's still
-        # wrong is a plain wrong_shard/wrong_product call for the caller to re-check.
+        # No product was named and nothing in the folder opened: every file reports
+        # wrong_shard, which looks like a bad shard when the folder may be another
+        # product's. The hint names this machine's stored identity, the folder's
+        # plugin.json and the other products claimed. It doesn't fire when the caller
+        # named a product -- an explicit --product that's still wrong is a plain
+        # wrong_shard/wrong_product call for the caller to re-check.
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
                 f"\nThis machine's stored identity is for '{product_slug}'; "
