@@ -945,6 +945,9 @@ def main():
     shard, product_slug = pick_identity_for(source, choices)
     decoded = decode_guide(source, shard, product_slug)
     sys.stdout.buffer.write(decoded.encode("utf-8"))
+    # decode_guide marks each part it could not decrypt in the text it returns, and has said so on stderr.
+    if "[DECRYPTION FAILED" in decoded:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
