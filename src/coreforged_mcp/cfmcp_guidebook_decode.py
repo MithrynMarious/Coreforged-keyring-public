@@ -14,6 +14,9 @@ customer through setup, and the cleartext disappears when the conversation ends.
 With --auto and more than one product claimed, the guide is decoded as the product whose shard opens it.
 
 Key derivation matches the download service's encoder: SHA-256 of shard + ":" + product_slug.
+
+A v3 file (GUIDEBOOK-FORMAT: afm-journey v3) is AES-256-GCM instead, under keys HKDF-SHA256 derives from the shard and
+the product slug, and its KEY-CHECK line names the claimed product that opens it without decrypting anything.
 """
 
 import argparse
@@ -52,6 +55,32 @@ WHOLE_FILE_ENVELOPE = re.compile(
     r"<!-- /ENCRYPTED -->\s*\Z",
     re.DOTALL,
 )
+
+# The v3 whole-file envelope: v2's eight lines with a KEY-CHECK line added, and one AES-256-GCM blob (base64url with its
+# '=' padding, of nonce, ciphertext and tag) where v2 has its token. It is strict about its content and tolerates
+# exactly two things a save does to a file: CRLF line endings and a leading BOM. The class at the end is spelled out
+# because Python and JavaScript disagree on whether U+FEFF is whitespace. The KEY-CHECK line also keeps
+# WHOLE_FILE_ENVELOPE from matching a v3 file, whatever its first line says.
+WHOLE_FILE_ENVELOPE_V3 = re.compile(
+    r"\A\ufeff?<!-- GUIDEBOOK-FORMAT: afm-journey v3 -->\r?\n"
+    r"<!-- ENCRYPTED: shard-required -->\r?\n"
+    r"<!-- Source: (?P<source>[^\r\n]+?) — whole-file encrypted for per-buyer delivery -->\r?\n"
+    r"<!-- KEY-CHECK: (?P<key_check>[0-9a-f]{64}) -->\r?\n"
+    r"<!-- CIPHERTEXT:1 -->\r?\n"
+    r"(?P<blob>[A-Za-z0-9_-]+={0,2})\r?\n"
+    r"<!-- /CIPHERTEXT:1 -->\r?\n"
+    r"<!-- WATERMARK: (?P<watermark>[0-9a-f]{16}) -->\r?\n"
+    r"<!-- /ENCRYPTED -->[ \t\r\n]*\Z"
+)
+
+# How a v3 file is keyed: HKDF-SHA256 over the shard string as stored, under one salt and two info strings that differ
+# at their first byte, one for the AES-256-GCM key and one for the key check, each followed by the product slug.
+_V3_HKDF_SALT = b"coreforged-guide-v3"
+_V3_INFO_AEAD_KEY = b"coreforged-guide-v3:aead-key:"
+_V3_INFO_KEY_CHECK = b"coreforged-guide-v3:key-check:"
+_V3_NONCE_LEN, _V3_TAG_LEN = 12, 16
+# fernet_decrypt's text for a signature that doesn't verify, word for word: every way a v3 file fails to open says it.
+_V3_FAILED = "Decryption failed — wrong shard or corrupted file."
 
 # The guide files the per-buyer encoder targets: a guide name at the tree root, or
 # anything under journey/. A guide name, compared without regard to case, is GUIDE.md,
@@ -174,6 +203,76 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
 
     pad_len = padded[-1]
     return padded[:-pad_len]
+
+
+def derive_keys_v3(shard: str, product_slug: str) -> tuple[bytes, bytes]:
+    """(AES-256-GCM key, key check) for one shard and product: two 32-byte HKDF-SHA256 outputs over the shard string as
+    stored. The two come from info strings that differ at their first byte, so knowing the key check, which a v3 file
+    carries in its KEY-CHECK line, tells nothing of the key. Must match the download service's encoder exactly."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    ikm, product = shard.encode("utf-8"), product_slug.encode("utf-8")
+
+    def derive(info: bytes) -> bytes:
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=_V3_HKDF_SALT, info=info + product).derive(ikm)
+
+    return derive(_V3_INFO_AEAD_KEY), derive(_V3_INFO_KEY_CHECK)
+
+
+def _aad_v3(product_slug: str, source: str, key_check: str, watermark: str) -> bytes:
+    """What GCM authenticates besides the ciphertext: the product and the header values, a line each, every line ending
+    in LF. A changed Source, KEY-CHECK or WATERMARK line, or the file read as another product's, fails the tag. They are
+    the values parsed from the header, not its line bytes, which is why a CRLF save and a BOM change nothing."""
+    return (
+        "GUIDEBOOK-FORMAT: afm-journey v3\n"
+        f"Product: {product_slug}\n"
+        f"Source: {source}\n"
+        f"KEY-CHECK: {key_check}\n"
+        f"WATERMARK: {watermark}\n"
+    ).encode("utf-8")
+
+
+def _v3_key_check_matches(key_check: str, shard: str, product_slug: str) -> bool:
+    """Is ``key_check``, the 64 hex characters of a v3 file's KEY-CHECK line, the one this shard and product derive?
+    Nothing is decrypted: the key check is a separate HKDF output from the AES key, so this is how the file says whose
+    it is, and exactly one shard and product can match it."""
+    return hmac.compare_digest(derive_keys_v3(shard, product_slug)[1].hex(), key_check)
+
+
+def _v3_blob(blob: str) -> bytes | None:
+    """The bytes of a v3 blob, or None if it isn't padded base64url holding at least a nonce and a tag."""
+    if len(blob) % 4:
+        return None
+    try:
+        raw = base64.b64decode(blob, altchars=b"-_", validate=True)
+    except ValueError:
+        return None
+    return raw if len(raw) >= _V3_NONCE_LEN + _V3_TAG_LEN else None
+
+
+def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
+    """The cleartext of the v3 whole-file envelope ``source`` for this shard and product, as the bytes that were locked.
+
+    Raises ValueError("Decryption failed — wrong shard or corrupted file."), the text fernet_decrypt raises for a
+    signature that doesn't verify, whichever way the file fails to open: text that isn't a v3 envelope, a blob that
+    isn't base64url of a nonce, ciphertext and tag, a KEY-CHECK line that is another shard's or product's, or a tag
+    that fails. They are tried in that order, and the AES key is derived only once the key check has passed.
+    """
+    envelope = WHOLE_FILE_ENVELOPE_V3.match(source)
+    if not envelope:
+        raise ValueError(_V3_FAILED)
+    raw = _v3_blob(envelope.group("blob"))
+    if raw is None or not _v3_key_check_matches(envelope.group("key_check"), shard, product_slug):
+        raise ValueError(_V3_FAILED)
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    aad = _aad_v3(product_slug, envelope.group("source"), envelope.group("key_check"), envelope.group("watermark"))
+    try:
+        return AESGCM(derive_keys_v3(shard, product_slug)[0]).decrypt(raw[:_V3_NONCE_LEN], raw[_V3_NONCE_LEN:], aad)
+    except InvalidTag:
+        raise ValueError(_V3_FAILED) from None
 
 
 def _load_shard_from_keyring() -> tuple[str, str] | None:
@@ -344,7 +443,14 @@ def _key_opens(ciphertext: str, key: bytes) -> bool:
 def _opener(source: str, choices: list[tuple[str, str]]) -> tuple[str, str] | None:
     """The (shard, product) among ``choices`` whose key opens the first encrypted section of ``source``, or None when
     none does or the text has no encrypted section. Nothing is decrypted, printed or written, and the order of
-    ``choices`` can't change the answer."""
+    ``choices`` can't change the answer. A v3 file is one section, and the choice that opens it is the one whose key
+    check its KEY-CHECK line holds."""
+    whole_file_v3 = WHOLE_FILE_ENVELOPE_V3.match(source)
+    if whole_file_v3:
+        for shard, product_slug in choices:
+            if _v3_key_check_matches(whole_file_v3.group("key_check"), shard, product_slug):
+                return shard, product_slug
+        return None
     ciphertext = _first_ciphertext(source)
     if ciphertext:
         for shard, product_slug in choices:
@@ -364,11 +470,25 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
     """Decrypt all Layer 3 sections in a .guidebook string.
 
     Tries the whole-file envelope first (GUIDE.md/journey/*.md as the per-buyer
-    zip ships them — the entire file is one CIPHERTEXT block). On a match this
-    returns the pure original bytes with none of the wrapper comments left in.
-    Anything else falls through to the generic per-line pass below, which
+    zip ships them — the entire file is one CIPHERTEXT block), v3 before v2. On a
+    match this returns the pure original bytes with none of the wrapper comments
+    left in. Anything else falls through to the generic per-line pass below, which
     handles inline/partial ENCRYPTED sections mixed with plaintext.
     """
+    if WHOLE_FILE_ENVELOPE_V3.match(source):
+        # The cleartext is decoded as strict UTF-8 inside this try, as v2's is. A tag that verifies over bytes that are
+        # not UTF-8 text therefore fails like any other failure here, and the file is reported as wrong_shard. A new
+        # download can't fix that: the guide's own bytes are the problem.
+        try:
+            return decrypt_whole_file_v3(source, shard, product_slug).decode("utf-8")
+        except Exception as e:
+            print(
+                f"WARNING: whole-file decryption failed — {e}. "
+                f"Check that the shard and product slug are correct.",
+                file=sys.stderr,
+            )
+            return f"[DECRYPTION FAILED — whole-file: {e}]"
+
     whole_file = WHOLE_FILE_ENVELOPE.match(source)
     if whole_file:
         key = derive_key(shard, product_slug)
@@ -505,6 +625,42 @@ def encode_guide(source: str, shard: str, product_slug: str) -> str:
         else:
             output.append(line)
     return "\n".join(output)
+
+
+def encode_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str, nonce: bytes | None = None) -> str:
+    """``data`` as a v3 whole-file envelope for this shard and product: nine lines joined with LF, no trailing newline.
+    Mirrors the download service's encoder, for tests and tools.
+
+    ``source`` is the file's path inside the zip, as the download writes it. The envelope is written a line at a
+    time, so a ValueError refuses a source with a CR, an LF or "-->" in it, a product slug with a CR or an LF in it,
+    and either one empty. ``nonce`` is for test vectors and is 12 bytes; left out, it is 12 fresh bytes from
+    os.urandom for every file.
+    """
+    if not product_slug or "\r" in product_slug or "\n" in product_slug:
+        raise ValueError("the product slug can't go into a v3 envelope")
+    if not source or "\r" in source or "\n" in source or "-->" in source:
+        raise ValueError("the source path can't go into a v3 envelope")
+    if nonce is None:
+        nonce = os.urandom(_V3_NONCE_LEN)
+    elif len(nonce) != _V3_NONCE_LEN:
+        raise ValueError(f"the nonce must be {_V3_NONCE_LEN} bytes")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    aead_key, key_check = derive_keys_v3(shard, product_slug)
+    key_check = key_check.hex()
+    watermark = hashlib.sha256(f"wm:{shard}:{product_slug}".encode("utf-8")).hexdigest()[:16]
+    sealed = AESGCM(aead_key).encrypt(nonce, data, _aad_v3(product_slug, source, key_check, watermark))
+    return "\n".join([
+        "<!-- GUIDEBOOK-FORMAT: afm-journey v3 -->",
+        "<!-- ENCRYPTED: shard-required -->",
+        f"<!-- Source: {source} — whole-file encrypted for per-buyer delivery -->",
+        f"<!-- KEY-CHECK: {key_check} -->",
+        "<!-- CIPHERTEXT:1 -->",
+        base64.urlsafe_b64encode(nonce + sealed).decode("ascii"),
+        "<!-- /CIPHERTEXT:1 -->",
+        f"<!-- WATERMARK: {watermark} -->",
+        "<!-- /ENCRYPTED -->",
+    ])
 
 
 def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
@@ -658,7 +814,7 @@ def _decode_whole(source: str, shard: str, product_slug: str,
     product_slug. When none opens it, it is "wrong_shard" with no attempt to
     decrypt it, so another product's guide brings no warning.
     """
-    if WHOLE_FILE_ENVELOPE.match(source):
+    if WHOLE_FILE_ENVELOPE.match(source) or WHOLE_FILE_ENVELOPE_V3.match(source):
         sections, problem = 1, None
     else:
         sections, problem = _section_check(source)

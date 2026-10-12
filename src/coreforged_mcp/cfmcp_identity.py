@@ -1,8 +1,9 @@
 """Identity shard intake and verification.
 
 Bridges 'I activated on the website' to 'my CLI knows I'm a verified customer.'
-The shard is a SHA-256 hash of license_key + email + product_slug, generated
-during activation and verified against a Supabase Edge Function.
+The shard is an HMAC-SHA256 of email:license_key:product_slug, keyed with a secret
+that stays on the server. It is generated during activation and verified against a
+Supabase Edge Function.
 
 Supports multiple products per customer — each product has its own shard slot.
 """
