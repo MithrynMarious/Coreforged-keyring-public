@@ -3,6 +3,33 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.4.1] — Unreleased
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Nothing
+in `~/.coreforged/` changes name, and your keys and claimed products keep
+working.
+
+### Changed
+
+- **`status` names an out-of-date copy of a product.** `coreforged-mcp status`
+  and the `coreforged_status` tool name the copy, what it blocks and where the
+  update is, whether or not it is loaded. When a copy you installed is in use
+  and this gateway bundles a newer one, they say that too.
+- **`claim` counts only the guidebooks it can open.** A file in
+  `~/.coreforged/guides/` that opens for no product you have claimed is named
+  with its path, and claim leaves it alone.
+- **`keyring remove` drops a caller left with no keys.** It says so, and
+  `keyring_remove_secret` lists such callers in `callers_removed`. A caller
+  stays when a default grant would otherwise give it keys.
+
+### Fixed
+
+- **The gateway reports its own version.** `coreforged_status` and both MCP
+  handshakes report this package's version.
+- The standalone decoder's help names `coreforgedmcp-keyring` as its example
+  product slug, a decode warning has one full stop, and the startup log shows
+  the product's display name.
+
 ## [1.4.0] — 2026-10-12
 
 Digital Analytics Manager 0.2.0 and Paid Media Manager 0.2.0 work with this
