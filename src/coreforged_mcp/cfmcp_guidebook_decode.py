@@ -303,8 +303,13 @@ def claimed_records() -> tuple[list[tuple[str, str]], Exception | None]:
         if not getattr(e, "needs_gateway_update", False):
             raise
         return list(reversed(identity_file_choices())), e
+    return records_of(products), None
+
+
+def records_of(products: dict) -> list[tuple[str, str]]:
+    """(shard, product) for each of load_all_identities()'s products that has a shard, in its order."""
     return [(entry["shard"], slug) for slug, entry in products.items()
-            if isinstance(entry, dict) and isinstance(entry.get("shard"), str) and entry["shard"]], None
+            if isinstance(entry, dict) and isinstance(entry.get("shard"), str) and entry["shard"]]
 
 
 def _first_ciphertext(source: str) -> str | None:
@@ -533,7 +538,7 @@ def no_guidebooks_message() -> str:
     )
 
 
-def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
+def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, str]] | None = None) -> list[dict]:
     """Decode all .guidebook/.gbk/.seidrbook files in ~/.coreforged/guides/.
 
     Returns a list of result dicts with keys: file, status, output.
@@ -541,6 +546,8 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
     and only for a file whose encrypted sections all parsed and decrypted. A file
     with nothing to decrypt is "not_encrypted"; a cut-off one is "damaged".
     A differing .md already there is kept as <name>.md.bak (see "backup").
+    With `choices`, each file is decoded with the claimed record whose key opens it
+    (see _decode_whole).
     """
     if not os.path.isdir(GUIDES_DIR):
         return []
@@ -557,7 +564,7 @@ def auto_decode_guides(shard: str, product_slug: str) -> list[dict]:
             with open(src_path, encoding="utf-8") as f:
                 source = f.read()
 
-            decoded, status = _decode_whole(source, shard, product_slug)
+            decoded, status = _decode_whole(source, shard, product_slug, choices=choices)
 
             if decoded is None:
                 result = {"file": fname, "status": status}

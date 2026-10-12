@@ -391,3 +391,58 @@ def test_a_misshapen_identity_json_leaves_decode_the_stores_records(gateway, mon
         assert (code, out) == (0, TEXT[product].decode()), (product, err)
         code, out, err = decoder(gateway, monkeypatch, capsys, str(path), "--auto")
         assert (code, out) == (0, TEXT[product].decode()), (product, err)
+
+
+# --- claim's two scans: every claimed record, and no warning for a guide none opens -----------------------------------
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_claim_unlocks_a_still_locked_guide_of_a_product_claimed_before_in_its_folder(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    """claim used to try only the shard it was claiming, so the other product's guide stayed locked, with a WARNING."""
+    first, second = ORDERS[order]
+    claim(gateway, monkeypatch, capsys, tmp_path, first)
+    folder = guide(gateway, tmp_path / "kit" / "GUIDE.md", PRODUCT_OF[first]).parent
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", second, "--path", str(folder))
+    assert code == 0 and "Decrypted 1 file(s) in " in out and "\n  GUIDE.md\n" in out, out + err
+    assert (folder / "GUIDE.md").read_bytes() == TEXT[PRODUCT_OF[first]]
+    assert "WARNING" not in err and "Skipped" not in out
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_claim_unlocks_a_still_locked_guidebook_of_a_product_claimed_before_in_the_guides_folder(
+        gateway, monkeypatch, capsys, tmp_path, order):
+    first, second = ORDERS[order]
+    claim(gateway, monkeypatch, capsys, tmp_path, first)
+    guides = gateway.home / ".coreforged" / "guides"
+    product = PRODUCT_OF[first]
+    put(guides / "first.gbk", whole_file(gateway.decode, TEXT[product], shard=first, product=product))
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", second, cwd=tmp_path / "empty")
+    assert code == 0 and "Decoded 1 guide(s):\n  first.gbk -> first.md\n" in out, out + err
+    assert (guides / "first.md").read_bytes() == TEXT[product]
+    assert "WARNING" not in err and "Skipped" not in out
+
+
+def test_claim_skips_a_guide_no_claimed_product_opens_without_a_warning(gateway, monkeypatch, capsys, tmp_path):
+    """No record opens it, so claim tries no decryption: each file stays as it was, in the summary line as before."""
+    folder = tmp_path / "kit"
+    before = guide(gateway, folder / "GUIDE.md", NEVER).read_bytes()
+    put(gateway.home / ".coreforged" / "guides" / "never.gbk", before)
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", K_SHARD, "--path", str(folder))
+    assert code == 0 and "WARNING" not in err, out + err
+    assert out.strip().endswith("Skipped 2 file(s) that didn't match this shard/product: never.gbk, GUIDE.md")
+    assert (folder / "GUIDE.md").read_bytes() == before
+    assert (gateway.home / ".coreforged" / "guides" / "never.gbk").read_bytes() == before
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=list(ORDERS))
+def test_claim_decrypts_a_mixed_folder_file_by_file(gateway, monkeypatch, capsys, tmp_path, order):
+    first, second = ORDERS[order]
+    claim(gateway, monkeypatch, capsys, tmp_path, first)
+    folder = two_products_folder(gateway, tmp_path / "unzipped")
+    never = guide(gateway, folder / "journey" / "02-never.md", NEVER, filename="journey/02-never.md").read_bytes()
+    code, out, err = run(gateway, monkeypatch, capsys, "claim", second, "--path", str(folder))
+    assert code == 0 and "WARNING" not in err, out + err
+    assert (folder / "GUIDE.md").read_bytes() == TEXT[KEYRING] and (folder / JOURNEY).read_bytes() == TEXT[DAM]
+    assert (folder / "journey" / "02-never.md").read_bytes() == never
+    assert out.strip().endswith(
+        f"Skipped 1 file(s) that didn't match this shard/product: {os.path.normpath('journey/02-never.md')}")

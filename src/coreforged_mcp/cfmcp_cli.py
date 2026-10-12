@@ -261,11 +261,16 @@ def cmd_claim(args):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
     from coreforged_mcp.cfmcp_guidebook_decode import (
-        deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, ScanRefused)
+        deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, records_of, ScanRefused)
+    # Both scans below decode each guide they find with the claimed record whose key opens it: the product just
+    # claimed, read after claim() so it is there, and every product claimed before, so a guide of theirs still locked
+    # unlocks too. A guide no record opens is skipped with no attempt to decrypt it.
+    records = [(identity["shard"], identity["product"])] + [
+        record for record in records_of(all_products) if record[1] != identity["product"]]
     deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
     if deployed:
         print(f"\nFound {deployed} guidebook(s) ready for decoding.")
-    decoded = auto_decode_guides(identity["shard"], identity["product"])
+    decoded = auto_decode_guides(identity["shard"], identity["product"], choices=records)
     # Both decode_path() below and auto_decode_guides() here are SCANS -- they
     # walk a directory looking for anything that matches, rather than
     # targeting one file the buyer named. A scan routinely turns up old,
@@ -300,7 +305,7 @@ def cmd_claim(args):
     tree_path = args.path or os.getcwd()
     refused = None
     try:
-        tree_results = decode_path(tree_path, identity["shard"], identity["product"])
+        tree_results = decode_path(tree_path, identity["shard"], identity["product"], choices=records)
     except ScanRefused as e:
         refused, tree_results = e, None
     # The advice to download a .gbk waits for the folder scan: a buyer whose guide was just decrypted in place doesn't
