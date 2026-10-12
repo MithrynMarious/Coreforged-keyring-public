@@ -123,8 +123,12 @@ def _remove_from_store(path: str, name: str) -> None:
         crypto.update_store(path, remove=[name])
     except crypto.StoreWriteRefused as e:
         raise RemoveRefused(f"{e}.") from None
-    except (OSError, crypto.StoreDecryptError) as e:
+    except crypto.StoreDecryptError as e:
         raise _unusable(e) from None
+    except OSError as e:
+        # A replace still refused after update_store's retries (on Windows a program that has the store open holds
+        # it), or a folder that can't be written. `keyring add`, claim and consolidate say the same, in the same words.
+        raise RemoveRefused(crypto.not_written_message(path, e)) from None
 
 
 def _read_json(path: str) -> dict:

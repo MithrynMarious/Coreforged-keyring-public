@@ -202,7 +202,7 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     # The KeyRing's one guarded writer: it takes the store's lock and writes an encrypted store, and if one
     # turns up between the look above and the write it keeps every key that is in it.
     from coreforged_mcp.plugins.keyring.cfkr_crypto import (
-        StoreDecryptError, StoreWriteRefused, update_store,
+        StoreDecryptError, StoreWriteRefused, not_written_message, update_store,
     )
 
     record = {
@@ -212,7 +212,12 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     }
     try:
         update_store(secrets_path, {name: record})
-    except (StoreDecryptError, StoreWriteRefused, OSError) as e:
+    except OSError as e:
+        # A replace still refused after update_store's retries, or a folder that can't be written: what `keyring add`
+        # says, in its words.
+        print(f"  Not stored: {not_written_message(secrets_path, e)}")
+        return False
+    except (StoreDecryptError, StoreWriteRefused) as e:
         # The store's own words for a newer KeyRing and for a busy store; anything else names only its type.
         said = getattr(e, "needs_gateway_update", False) or isinstance(e, StoreWriteRefused)
         why = str(e) if said else f"the KeyRing store could not be written ({type(e).__name__}); nothing was changed"
