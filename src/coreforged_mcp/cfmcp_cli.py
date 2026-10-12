@@ -442,12 +442,15 @@ def _cmd_keyring_remove(args):
     _run_intake("cmd_remove", argparse.Namespace(name=args.name))
 
 
-def _cmd_keyring_bind(args):
-    """Bind a secret to the hosts named, as `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind` does.
+def _run_hostbind(func_name: str, **fields):
+    """Run one of plugins/keyring/cfkr_hostbind_cli.py's commands on the manifest the server reads, and exit
+    non-zero on its refusal.
 
-    Runs plugins/keyring/cfkr_hostbind_cli.py's own bind, so the checks and the messages are the module's. The
-    manifest is the one the server reads, resolved here when the command runs (cfkr_keyring_paths.resolve_path):
-    the module's own default is resolved once, when it is first imported, and that can be under another HOME.
+    The checks and the messages are the module's. The manifest is resolved here, when the command runs
+    (cfkr_keyring_paths.resolve_path): the module's own default is resolved once, when it is first imported, and
+    that can be under another HOME. A manifest that can't be read, isn't a JSON object or can't be written is
+    refused in one line; the first two say what cfkr_intake.py says of its own files. The module writes a .tmp and
+    replaces the manifest last, and removes the .tmp when the write fails, so a refused write changes nothing.
     """
     keyring_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
     sys.path.insert(0, keyring_dir)
@@ -455,10 +458,27 @@ def _cmd_keyring_bind(args):
     from cfkr_keyring_paths import resolve_path
 
     manifest = resolve_path("secret_manifest.json", keyring_dir)
-    custom = ["--custom"] if args.custom else []
-    rc = hostbind.main(["--manifest", manifest, "bind", *custom, "--", args.secret, *args.hosts])
+    try:
+        doc = hostbind._load(manifest)
+    except (OSError, ValueError) as e:
+        print(f"error: '{manifest}' could not be read ({type(e).__name__}); nothing was written.", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(doc, dict):
+        print(f"error: '{manifest}' is not a JSON object; nothing was written.", file=sys.stderr)
+        sys.exit(1)
+    try:
+        rc = getattr(hostbind, func_name)(doc, argparse.Namespace(manifest=manifest, **fields))
+    except OSError as e:
+        print(f"error: the manifest at '{manifest}' could not be written ({type(e).__name__}); nothing was "
+              "changed.", file=sys.stderr)
+        sys.exit(1)
     if rc:
         sys.exit(rc)
+
+
+def _cmd_keyring_bind(args):
+    """Bind a secret to the hosts named, as `python -m coreforged_mcp.plugins.keyring.hostbind_cli bind` does."""
+    _run_hostbind("cmd_bind", secret=args.secret, hosts=args.hosts, custom=args.custom)
 
 
 def _cmd_keyring_add(args):

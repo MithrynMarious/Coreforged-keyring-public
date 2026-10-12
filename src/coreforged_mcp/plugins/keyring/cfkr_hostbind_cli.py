@@ -44,10 +44,18 @@ def _load(path: str) -> dict:
 
 def _save(path: str, doc: dict) -> None:
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        # A write that didn't land leaves nothing beside the manifest, which is as it was.
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _entry(doc: dict, secret: str) -> dict | None:

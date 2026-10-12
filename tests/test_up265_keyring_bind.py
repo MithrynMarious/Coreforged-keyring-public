@@ -1,14 +1,16 @@
-"""`coreforged-mcp keyring bind SECRET HOST [HOST ...] [--custom]` (LAUNCHTRAIN-266 S-08, bullet S08w).
+"""`coreforged-mcp keyring bind SECRET HOST [HOST ...] [--custom]` (LAUNCHTRAIN-266 S-08, bullets S08w and S08x).
 
 The Magistrate ruled that the subcommand goes into 1.4.0 if it sized small, reusing cfkr_hostbind_cli: a pipx install
 can't run `python -m coreforged_mcp.plugins.keyring.hostbind_cli`, and `coreforged-mcp` always reaches its own package.
 It runs that module's own bind on the manifest the server reads, so its checks and its messages are the module's, and
-its --help reuses the sentence he approved for the command's README row. A manifest the module can't read or write still
-ends in the module's traceback: a clean refusal for it is an addendum choice that waits for his answer. Every test runs
-under a scratch HOME with fabricated names; no store is decrypted.
+its --help reuses the sentence he approved for the command's README row. He approved the addendum's clean refusal
+(item 12): a manifest the command can't read, that isn't a JSON object or that it can't write is refused in one line,
+the first two in cfkr_intake.py's existing sentences and the write in the one new sentence, and a failed write leaves no
+.tmp beside the manifest. Every test runs under a scratch HOME with fabricated names; no store is decrypted.
 """
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -173,3 +175,61 @@ def test_help_uses_the_approved_sentence(monkeypatch, capsys):
     assert ("also mark the secret custom, opening the generic caller-directed path (off by default; refused with "
             "a wildcard host)") in out
     assert "usage: coreforged-mcp keyring bind [-h] [--custom] SECRET HOST [HOST ...]" in out
+
+
+# --- a manifest the command can't read or write ---------------------------------------------------------------------
+
+def _refuse_replace(monkeypatch):
+    """The manifest's replace is refused, as a read-only manifest refuses it on Windows."""
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied", str(dst))
+    monkeypatch.setattr(os, "replace", refuse)
+
+
+@pytest.mark.parametrize("raw,error", [
+    (b"{not json", "JSONDecodeError"),
+    (json.dumps(PLAIN).encode("utf-16"), "UnicodeDecodeError"),
+], ids=["not JSON", "not UTF-8"])
+def test_a_manifest_bind_cannot_read_is_refused_in_one_line(home, monkeypatch, capsys, raw, error):
+    manifest = _manifest(home)
+    manifest.write_bytes(raw)
+    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    printed = capsys.readouterr()
+    assert printed.err == f"error: '{manifest}' could not be read ({error}); nothing was written.\n"
+    assert printed.out == ""
+    assert manifest.read_bytes() == raw
+
+
+def test_a_manifest_that_is_not_a_json_object_is_refused_in_one_line(home, monkeypatch, capsys):
+    manifest = _manifest(home, ["acme-tok"])
+    before = manifest.read_bytes()
+    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    printed = capsys.readouterr()
+    assert printed.err == f"error: '{manifest}' is not a JSON object; nothing was written.\n"
+    assert printed.out == ""
+    assert manifest.read_bytes() == before
+
+
+def test_a_manifest_bind_cannot_write_is_refused_in_one_line_and_nothing_is_left_beside_it(home, monkeypatch, capsys):
+    manifest = _manifest(home)
+    before = manifest.read_bytes()
+    _refuse_replace(monkeypatch)
+    assert _bind(monkeypatch, "acme-tok", "api.example.test") == 1
+    printed = capsys.readouterr()
+    assert printed.err == (f"error: the manifest at '{manifest}' could not be written (PermissionError); "
+                           "nothing was changed.\n")
+    assert printed.out == ""
+    assert manifest.read_bytes() == before
+    assert sorted(p.name for p in manifest.parent.iterdir()) == ["secret_manifest.json"]
+
+
+def test_the_module_run_by_itself_leaves_no_tmp_when_its_write_fails(home, monkeypatch, tmp_path):
+    hostbind = _load(PLUGIN / "cfkr_hostbind_cli.py", "_up265_bind_module")
+    folder = tmp_path / "ring"
+    folder.mkdir()
+    manifest = folder / "secret_manifest.json"
+    manifest.write_text(json.dumps(PLAIN), encoding="utf-8")
+    _refuse_replace(monkeypatch)
+    with pytest.raises(PermissionError):  # run by itself, the module still reports with a traceback
+        hostbind.main(["--manifest", str(manifest), "bind", "acme-tok", "api.example.test"])
+    assert sorted(p.name for p in folder.iterdir()) == ["secret_manifest.json"]
