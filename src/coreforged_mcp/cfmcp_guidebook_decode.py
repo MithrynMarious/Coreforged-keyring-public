@@ -73,8 +73,9 @@ WHOLE_FILE_ENVELOPE_V3 = re.compile(
     r"<!-- /ENCRYPTED -->[ \t\r\n]*\Z"
 )
 
-# How a v3 file is keyed: HKDF-SHA256 over the shard string as stored, under one salt and two info strings that differ
-# at their first byte, one for the AES-256-GCM key and one for the key check, each followed by the product slug.
+# How a v3 file is keyed: HKDF-SHA256 over the shard string as stored, under one salt and two info strings, one for the
+# AES-256-GCM key and one for the key check, each followed by the product slug. The two strings share their first 20
+# bytes, "coreforged-guide-v3:", and the labels after them, "aead-key" and "key-check", differ at their first byte.
 _V3_HKDF_SALT = b"coreforged-guide-v3"
 _V3_INFO_AEAD_KEY = b"coreforged-guide-v3:aead-key:"
 _V3_INFO_KEY_CHECK = b"coreforged-guide-v3:key-check:"
@@ -207,8 +208,9 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
 
 def derive_keys_v3(shard: str, product_slug: str) -> tuple[bytes, bytes]:
     """(AES-256-GCM key, key check) for one shard and product: two 32-byte HKDF-SHA256 outputs over the shard string as
-    stored. The two come from info strings that differ at their first byte, so knowing the key check, which a v3 file
-    carries in its KEY-CHECK line, tells nothing of the key. Must match the download service's encoder exactly."""
+    stored. The two come from info strings that share their first 20 bytes and differ at the first byte of the label
+    after them (aead-key, key-check), so knowing the key check, which a v3 file carries in its KEY-CHECK line, tells
+    nothing of the key. Must match the download service's encoder exactly."""
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -257,7 +259,8 @@ def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
     Raises ValueError("Decryption failed — wrong shard or corrupted file."), the text fernet_decrypt raises for a
     signature that doesn't verify, whichever way the file fails to open: text that isn't a v3 envelope, a blob that
     isn't base64url of a nonce, ciphertext and tag, a KEY-CHECK line that is another shard's or product's, or a tag
-    that fails. They are tried in that order, and the AES key is derived only once the key check has passed.
+    that fails. They are tried in that order, and AES-GCM runs only once the key check has passed. derive_keys_v3
+    derives both keys together, so the key check computes the AES key as well and drops it.
     """
     envelope = WHOLE_FILE_ENVELOPE_V3.match(source)
     if not envelope:
