@@ -134,16 +134,19 @@ def load_identity(product: str | None = None) -> dict | None:
 def load_all_identities(write_back: bool = True) -> dict[str, dict]:
     """Load all registered product identities. Returns {slug: identity_dict}.
 
-    write_back=False reads without migrating a legacy identity.json on disk, for a caller that must write nothing."""
+    write_back=False reads without migrating a legacy identity.json on disk, for a caller that must write nothing.
+    As an unreadable file reads as empty, products that aren't an object read as none, and an entry that isn't an object
+    gives way to the store's shard for that product, so a hand-edited file can't end decode in a traceback."""
     file_data = _read_identity_file(write_back=write_back)
-    products = dict(file_data.get("products", {}))
+    products = file_data.get("products")
+    products = dict(products) if isinstance(products, dict) else {}
 
     kr_products = _load_shards_from_keyring()
     for slug, (shard, _) in kr_products.items():
-        if slug not in products:
-            products[slug] = {"shard": shard}
-        else:
+        if isinstance(products.get(slug), dict):
             products[slug]["shard"] = shard
+        else:
+            products[slug] = {"shard": shard}
 
     return products
 

@@ -371,3 +371,23 @@ def test_a_stage_shard_named_alone_opens_its_stage_file_in_a_folder(gateway, mon
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", STAGE)
     assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (STAGE_FILE, "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / STAGE_FILE).read_bytes() == STAGE_TEXT
+
+
+# --- an identity.json of the wrong shape -------------------------------------------------------------------------------
+
+MISSHAPEN = {"products null": {"products": None}, "products a list": {"products": ["x"]},
+             "products a string": {"products": "abc"},
+             "an entry not an object": {"products": {KEYRING: "a hand edit", DAM: {"shard": D_SHARD}}}}
+
+
+@pytest.mark.parametrize("shape", MISSHAPEN)
+def test_a_misshapen_identity_json_leaves_decode_the_stores_records(gateway, monkeypatch, capsys, tmp_path, shape):
+    """Every door reads its records through load_all_identities, which raised on these shapes."""
+    claim(gateway, monkeypatch, capsys, tmp_path, K_SHARD, D_SHARD)
+    (gateway.home / ".coreforged" / "identity.json").write_text(json.dumps(MISSHAPEN[shape]), encoding="utf-8")
+    for product in (KEYRING, DAM):
+        path = guide(gateway, tmp_path / f"{product}.gbk", product)
+        code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path))
+        assert (code, out) == (0, TEXT[product].decode()), (product, err)
+        code, out, err = decoder(gateway, monkeypatch, capsys, str(path), "--auto")
+        assert (code, out) == (0, TEXT[product].decode()), (product, err)
