@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
@@ -43,9 +44,11 @@ def _load(path: str) -> dict:
 
 
 def _save(path: str, doc: dict) -> None:
-    tmp = path + ".tmp"
+    # A temp file of its own, beside the manifest: two writes at once can't share one half-written file.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp, path)

@@ -10,8 +10,9 @@ the first two in cfkr_intake.py's existing sentences and the write in the one ne
 .tmp beside the manifest. He approved unbind too (item 13), with its own help line, through the same helper, so the
 refusals hold for both commands; and the module fix that makes unbind's line true: naming every bound host leaves an
 empty list, which binds the secret to no host at all, and the line now shows `-> []`. Unbind never creates a binding:
-naming a host on a secret that has none leaves it with none (the lead's fix under the same answer). Every test runs
-under a scratch HOME with fabricated names; no store is decrypted.
+naming a host on a secret that has none leaves it with none (the lead's fix under the same answer). Each write goes
+through a temp file of its own beside the manifest, so two writes at once can't share one half-written file. Every test
+runs under a scratch HOME with fabricated names; no store is decrypted.
 """
 import importlib.util
 import json
@@ -257,6 +258,60 @@ def test_the_module_run_by_itself_leaves_no_tmp_when_its_write_fails(home, monke
     _refuse_replace(monkeypatch)
     with pytest.raises(PermissionError):  # run by itself, the module still reports with a traceback
         hostbind.main(["--manifest", str(manifest), command, *args])
+    assert sorted(p.name for p in folder.iterdir()) == ["secret_manifest.json"]
+
+
+# --- the module's write: a temp file of its own ---------------------------------------------------------------------
+
+def _ring_with(tmp_path, doc=PLAIN):
+    """The module's _save, a folder that holds only a manifest, and the manifest."""
+    hostbind = _load(PLUGIN / "cfkr_hostbind_cli.py", "_up265_bind_module_save")
+    folder = tmp_path / "ring"
+    folder.mkdir()
+    manifest = folder / "secret_manifest.json"
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
+    return hostbind, folder, manifest
+
+
+def test_each_manifest_write_gets_its_own_temp_file_in_the_manifests_folder(tmp_path, monkeypatch):
+    hostbind, folder, manifest = _ring_with(tmp_path)
+    replaced = os.replace
+    used = []
+
+    def watch(src, dst):
+        used.append(Path(src))
+        replaced(src, dst)
+
+    monkeypatch.setattr(os, "replace", watch)
+    hostbind._save(str(manifest), BOUND)
+    hostbind._save(str(manifest), PLAIN)
+    assert len(used) == 2 and used[0] != used[1], used
+    assert all(temp.parent.samefile(folder) for temp in used), used
+    assert all(temp.name.startswith("secret_manifest.json.") and temp.name.endswith(".tmp") for temp in used), used
+
+
+def test_a_save_leaves_nothing_but_the_manifest_and_writes_it_as_it_always_did(tmp_path):
+    hostbind, folder, manifest = _ring_with(tmp_path)
+    doc = {"secrets": {"acme-tok": {"service": "acme", "hosts": ["a.example.test"], "note": "café"}}}
+    hostbind._save(str(manifest), doc)
+    assert sorted(p.name for p in folder.iterdir()) == ["secret_manifest.json"]
+    # Indent 2, no ASCII escapes, one trailing newline, UTF-8, and the platform's own line ending.
+    expected = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+    assert manifest.read_bytes() == expected
+
+
+@pytest.mark.parametrize("fails", ["the replace is refused", "the write fails"])
+def test_a_write_that_fails_removes_its_temp_file_leaves_the_manifest_and_raises(tmp_path, monkeypatch, fails):
+    hostbind, folder, manifest = _ring_with(tmp_path, BOUND)
+    before = manifest.read_bytes()
+    if fails == "the replace is refused":
+        _refuse_replace(monkeypatch)
+        doc, error = PLAIN, PermissionError
+    else:
+        doc, error = {"secrets": {"acme-tok": object()}}, TypeError  # json.dump stops partway through the file
+    with pytest.raises(error):
+        hostbind._save(str(manifest), doc)
+    assert manifest.read_bytes() == before
     assert sorted(p.name for p in folder.iterdir()) == ["secret_manifest.json"]
 
 
