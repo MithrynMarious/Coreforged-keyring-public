@@ -9,6 +9,7 @@ here is made up. The tests hold what the output names more than its sentences, w
 """
 import json
 import os
+import stat
 import sys
 
 import pytest
@@ -200,6 +201,31 @@ def test_init_client_says_a_folder_in_the_files_place_couldnt_be_opened_and_prin
     assert path.is_dir() and not any(path.iterdir()) and not list(path.parent.glob("*.bak"))
     assert str(path) in ran.stdout and "couldn't be opened" in ran.stdout
     assert "plain JSON" not in ran.stdout and "as TOML" not in ran.stdout
+    if client == "codex":
+        assert "add this table to it:" in ran.stdout and "[mcp_servers.coreforged]" in ran.stdout
+    else:
+        assert 'add this inside its "mcpServers" object:' in ran.stdout and '"coreforged": {' in ran.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to replace a read-only file")
+@pytest.mark.parametrize("client", ["cursor", "codex"])
+def test_init_client_says_a_read_only_file_couldnt_be_written_to_and_leaves_nothing_beside_it(tmp_path, client):
+    """A file init can read but not replace is left as it is, with no temporary file or backup beside it, and init
+    says it couldn't be written to, then prints the entry."""
+    home, project, env = _machine(tmp_path)
+    path = _config_of(client, home, project)
+    path.parent.mkdir(parents=True)
+    original = 'model = "made-up"\n' if client == "codex" else '{\n  "mcpServers": {}\n}\n'
+    path.write_text(original, encoding="utf-8", newline="")
+    path.chmod(stat.S_IREAD)
+    try:
+        ran = run_cli(home, project, "init", "--client", client, **env)
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert ran.returncode == 1 and "Traceback" not in ran.stderr, ran.stderr
+    assert path.read_text(encoding="utf-8") == original
+    assert sorted(child.name for child in path.parent.iterdir()) == [path.name], "no temporary file or backup"
+    assert str(path) in ran.stdout and "couldn't be written to" in ran.stdout
     if client == "codex":
         assert "add this table to it:" in ran.stdout and "[mcp_servers.coreforged]" in ran.stdout
     else:

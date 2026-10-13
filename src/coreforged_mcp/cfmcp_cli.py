@@ -167,6 +167,10 @@ INIT_NOT_OPENED = ("{path} couldn't be opened, so init left it as it is. Once yo
                    "\"{key}\" object:")
 INIT_NOT_OPENED_TOML = ("{path} couldn't be opened, so init left it as it is. Once you can open it, add this table "
                         "to it:")
+INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
+                    "inside its \"{key}\" object:")
+INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
+                         "table to it:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
@@ -311,38 +315,65 @@ def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
 
 def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
     """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
-    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file."""
+    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file. A
+    write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
     import codecs
     import datetime
     import shutil
     import tempfile
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
-    backup = None
-    if os.path.exists(path):
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup, n = f"{path}.coreforged-{stamp}.bak", 1
-        while os.path.exists(backup):
-            backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
-        shutil.copy2(path, backup)
-    handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
+    backup = temporary = None
     try:
+        if os.path.exists(path):
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup, n = f"{path}.coreforged-{stamp}.bak", 1
+            while os.path.exists(backup):
+                backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
+            shutil.copy2(path, backup)
+        handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
         with os.fdopen(handle, "wb") as f:
             f.write((codecs.BOM_UTF8 if bom else b"") + text.encode("utf-8"))
         if backup:
             shutil.copymode(backup, temporary)
         os.replace(temporary, path)
+    except OSError:
+        _discard(temporary, backup)  # os.replace comes last and is atomic, so the file is still the one copied
+        raise
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(temporary)
+        _discard(temporary)
         raise
     return backup
+
+
+def _discard(*paths: str | None) -> None:
+    """Remove each of ``paths`` that is there, making it writable first: Windows won't remove a read-only file, and a
+    read-only original makes both its copy (copy2) and the temporary file (copymode) read-only."""
+    import stat
+    for path in paths:
+        if path:
+            with contextlib.suppress(OSError):
+                os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _left_as_it_is(client: str, path: str, entry: dict, why: str, why_toml: str) -> int:
+    """init's answer for a client's file it left as it is: why, then the entry for the buyer to add. Returns the exit
+    status."""
+    if client == "codex":
+        print(why_toml.format(path=path))
+        print(_toml_table(entry))
+    else:
+        print(why.format(path=path, key=_SERVERS_KEY.get(client, "mcpServers")))
+        print('"coreforged": ' + json.dumps(entry, indent=2))
+    return 1
 
 
 def _init_client(client: str, args) -> int:
     """`init --client <name>`: the entry in that client's own file and shape, merged into what's there, with a copy of
     the file it changes kept beside it. With --print, the entry and where it goes, and nothing written. A file that
-    can't be merged into safely is left as it is, and the entry is printed for the buyer to add."""
+    can't be opened, merged into safely or written is left as it is, and the entry is printed for the buyer to add."""
     loadout = getattr(args, "loadout", None)
     env = {}
     if loadout:
@@ -372,18 +403,16 @@ def _init_client(client: str, args) -> int:
     try:
         merged = _merged(client, text, entry)
     except _CannotMerge:
-        if client == "codex":
-            print((INIT_NOT_OPENED_TOML if unopened else INIT_NOT_TOML).format(path=path))
-            print(_toml_table(entry))
-        else:
-            key = _SERVERS_KEY.get(client, "mcpServers")
-            print((INIT_NOT_OPENED if unopened else INIT_NOT_PLAIN_JSON).format(path=path, key=key))
-            print('"coreforged": ' + json.dumps(entry, indent=2))
-        return 1
+        if unopened:
+            return _left_as_it_is(client, path, entry, INIT_NOT_OPENED, INIT_NOT_OPENED_TOML)
+        return _left_as_it_is(client, path, entry, INIT_NOT_PLAIN_JSON, INIT_NOT_TOML)
     if merged is None:
         print(f"CoreforgedMCP already configured in {path}")
         return 0
-    backup = _write_with_backup(path, merged, bom=bom)
+    try:
+        backup = _write_with_backup(path, merged, bom=bom)
+    except OSError:  # such as a read-only file, which Windows won't replace
+        return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
     print(f"Added CoreforgedMCP to {path}")
     if backup:
         print(INIT_BACKUP.format(path=backup))
