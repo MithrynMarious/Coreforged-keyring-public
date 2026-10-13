@@ -9,7 +9,7 @@ Each test runs `coreforged-mcp claim` through main() under the test's scratch HO
 """
 import pytest
 
-from guide_cli_fixtures import OTHER_SHARD, SHARD, load_gateway, per_section, put, run, whole_file
+from guide_cli_fixtures import SHARD, load_gateway, per_section, put, run, whole_file
 
 GUIDE = b"# Made-up KeyRing guide\n\nStep one.\nStep two.\n"
 
@@ -51,22 +51,18 @@ def test_a_buyer_whose_guide_claim_decrypts_in_place_is_not_sent_for_a_gbk(gatew
     assert "No guidebook files found" not in out and ".gbk" not in out and "coreforged.com/download" not in out
 
 
-@pytest.mark.parametrize("folder", ["empty", "plain docs only", "a guide locked for another shard"])
+@pytest.mark.parametrize("folder", ["empty", "plain docs only"])
 def test_claim_that_found_nothing_to_decrypt_still_gives_the_advice_word_for_word(
         gateway, monkeypatch, capsys, tmp_path, folder):
     where = tmp_path / "somewhere"
     where.mkdir()
     if folder == "plain docs only":
         put(where / "AGENTS.md", b"# Agents\n")
-    elif folder == "a guide locked for another shard":
-        put(where / "GUIDE.md", whole_file(gateway.decode, GUIDE, shard=OTHER_SHARD))
     code, out, err = run(gateway, monkeypatch, capsys, "claim", SHARD, "--path", str(where))
     assert code == 0, err
     claimed = out.index("Claimed!")
     assert out.count(_advice(gateway)) == 1
     assert out.index(_advice(gateway)) == out.index("\n", claimed) + 1, "right after the Claimed! line, as before"
-    if folder == "a guide locked for another shard":
-        assert out.endswith("Skipped 1 file(s) that didn't match this shard/product: GUIDE.md\n")
 
 
 def test_a_guidebook_waiting_in_the_guides_folder_gets_no_advice_as_before(gateway, monkeypatch, capsys, tmp_path):

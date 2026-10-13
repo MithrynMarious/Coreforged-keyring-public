@@ -379,8 +379,12 @@ def cmd_claim(args):
     except ScanRefused as e:
         refused, tree_results = e, None
     # The advice to download a .gbk waits for the folder scan: a buyer whose guide was just decrypted in place doesn't
-    # need it. It comes before the refusal, as it did when deploy_guides printed it.
-    if not deployed and not any(r["status"] == "decoded" for r in tree_results or ()):
+    # need it, and neither does one whose guide a scan skipped for not matching this shard or product, who has the
+    # file and needs the shard that came with it. The advice comes before the refusal, as it did when deploy_guides
+    # printed it.
+    tree_skipped = [r for r in tree_results or () if r["status"] not in ("decoded", "not_encrypted", "damaged")]
+    if not deployed and not skipped_files and not tree_skipped and not any(
+            r["status"] == "decoded" for r in tree_results or ()):
         print(no_guidebooks_message())
     if refused is not None:
         print(f"\n{refused}")
