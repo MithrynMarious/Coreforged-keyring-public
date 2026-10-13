@@ -163,6 +163,10 @@ INIT_PRINT = "Add this to {path}:"
 INIT_NOT_PLAIN_JSON = ("{path} isn't plain JSON (it may have comments), so init left it as it is. Add this inside "
                        "its \"{key}\" object, and add that object if the file has none:")
 INIT_NOT_TOML = "{path} can't be read as TOML here, so init left it as it is. Add this table to it:"
+INIT_NOT_OPENED = ("{path} couldn't be opened, so init left it as it is. Once you can open it, add this inside its "
+                   "\"{key}\" object:")
+INIT_NOT_OPENED_TOML = ("{path} couldn't be opened, so init left it as it is. Once you can open it, add this table "
+                        "to it:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
@@ -353,7 +357,7 @@ def _init_client(client: str, args) -> int:
         print(_shown(client, entry))
         return 0
     import codecs
-    bom = False
+    bom = unopened = False
     try:
         with open(path, "rb") as f:
             raw = f.read()
@@ -361,16 +365,19 @@ def _init_client(client: str, args) -> int:
         text = raw[len(codecs.BOM_UTF8) if bom else 0:].decode("utf-8")
     except FileNotFoundError:
         text = ""
-    except (OSError, UnicodeDecodeError):
+    except OSError:  # no permission, or a folder in the file's place
+        text, unopened = None, True
+    except UnicodeDecodeError:
         text = None
     try:
         merged = _merged(client, text, entry)
     except _CannotMerge:
         if client == "codex":
-            print(INIT_NOT_TOML.format(path=path))
+            print((INIT_NOT_OPENED_TOML if unopened else INIT_NOT_TOML).format(path=path))
             print(_toml_table(entry))
         else:
-            print(INIT_NOT_PLAIN_JSON.format(path=path, key=_SERVERS_KEY.get(client, "mcpServers")))
+            key = _SERVERS_KEY.get(client, "mcpServers")
+            print((INIT_NOT_OPENED if unopened else INIT_NOT_PLAIN_JSON).format(path=path, key=key))
             print('"coreforged": ' + json.dumps(entry, indent=2))
         return 1
     if merged is None:

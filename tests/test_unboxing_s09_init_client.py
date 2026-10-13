@@ -188,6 +188,24 @@ def test_init_client_codex_prints_its_table_for_a_config_it_cannot_read(tmp_path
     assert str(config) in ran.stdout and "[mcp_servers.coreforged]" in ran.stdout
 
 
+@pytest.mark.parametrize("client", ["cursor", "codex"])
+def test_init_client_says_a_folder_in_the_files_place_couldnt_be_opened_and_prints_the_entry(tmp_path, client):
+    """A file init can't open (no permission, or a folder in its place) is left as it is, and init says it couldn't
+    be opened rather than that it isn't JSON or TOML."""
+    home, project, env = _machine(tmp_path)
+    path = _config_of(client, home, project)
+    path.mkdir(parents=True)
+    ran = run_cli(home, project, "init", "--client", client, **env)
+    assert ran.returncode == 1
+    assert path.is_dir() and not any(path.iterdir()) and not list(path.parent.glob("*.bak"))
+    assert str(path) in ran.stdout and "couldn't be opened" in ran.stdout
+    assert "plain JSON" not in ran.stdout and "as TOML" not in ran.stdout
+    if client == "codex":
+        assert "add this table to it:" in ran.stdout and "[mcp_servers.coreforged]" in ran.stdout
+    else:
+        assert 'add this inside its "mcpServers" object:' in ran.stdout and '"coreforged": {' in ran.stdout
+
+
 # --- --print, and init with no --client ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("client", CLIENTS)
