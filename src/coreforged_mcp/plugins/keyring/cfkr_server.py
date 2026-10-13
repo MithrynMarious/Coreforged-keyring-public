@@ -1413,7 +1413,9 @@ def _is_text_list(value) -> bool:
     return isinstance(value, list) and all(isinstance(a, str) and "\x00" not in a for a in value)
 
 
-@mcp.tool()
+# It starts another program with a key, and the mark says so: the gateway's terminal route refuses any tool that carries
+# it, so this tool runs only through an MCP connection.
+@mcp.tool(meta={"coreforged.com/starts-a-program-with-a-key": True})
 def keyring_run_cli(
     service: str,
     command: list[str],

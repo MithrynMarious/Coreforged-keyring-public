@@ -275,10 +275,15 @@ def test_json_nested_past_the_parsers_limit_is_refused_not_a_traceback():
 
 # --- the lines `tools` prints ---------------------------------------------------------------------------------------
 
-def _tool(name, description, properties=None, required=()):
+# The mark a tool that starts another program with a key carries on its registration, in its _meta. The terminal route
+# refuses and tags a tool by it, never by the tool's name.
+MARKED = {"coreforged.com/starts-a-program-with-a-key": True}
+
+
+def _tool(name, description, properties=None, required=(), meta=None):
     return types.SimpleNamespace(
         name=name, description=description,
-        inputSchema={"type": "object", "properties": properties or {}, "required": list(required)})
+        inputSchema={"type": "object", "properties": properties or {}, "required": list(required)}, meta=meta)
 
 
 def test_a_tools_line_names_its_arguments_and_marks_the_optional_ones():
@@ -301,7 +306,8 @@ def test_a_tool_with_no_description_or_schema_still_gets_a_line():
 
 
 def test_the_tool_that_runs_only_on_the_mcp_connection_says_so():
-    line = terminal.tool_line(_tool("keyring_run_cli", "Run a CLI tool.", {"service": {}}, required=["service"]))
+    line = terminal.tool_line(_tool("keyring_run_cli", "Run a CLI tool.", {"service": {}}, required=["service"],
+                                    meta=MARKED))
     assert terminal.MCP_ONLY_MARK in line and line.startswith("keyring_run_cli(service)  ")
     assert terminal.MCP_ONLY_MARK not in terminal.tool_line(_tool("keyring_usage", "Usage."))
 
@@ -327,7 +333,7 @@ def _server(ran):
         """Always fails."""
         raise ValueError("boom")
 
-    @server.tool()
+    @server.tool(meta=MARKED)
     def keyring_run_cli(service: str) -> dict:
         """Stands in for the tool that starts a program with a key."""
         ran.append(("keyring_run_cli", service))
@@ -371,6 +377,41 @@ def test_the_tool_list_is_by_name_and_is_what_a_client_lists():
     assert [line.split("(")[0] for line in lines] == ["boom", "echo", "keyring_run_cli", "words"]
     assert any(line.startswith("keyring_run_cli(service)  " + terminal.MCP_ONLY_MARK) for line in lines)
     assert "echo(text?)  Say it back." in lines
+
+
+def test_a_tool_is_never_refused_or_tagged_for_its_name_alone():
+    """The mark decides, not the name: a keyring_run_cli that doesn't carry it runs and gets no tag, so no list of names
+    is left to refuse it."""
+    ran = []
+    server = FastMCP("s15-unmarked")
+
+    @server.tool()
+    def keyring_run_cli(service: str) -> dict:
+        """Carries no mark."""
+        ran.append(service)
+        return {"ran": service}
+
+    text, is_error = terminal.execute(server, "keyring_run_cli", {"service": "x"})
+    assert (json.loads(text), is_error) == ({"ran": "x"}, False) and ran == ["x"]
+    assert terminal.list_tool_lines(server) == ["keyring_run_cli(service)  Carries no mark."]
+    assert terminal.MCP_ONLY_MARK not in terminal.tool_line(_tool("keyring_run_cli", "Run a CLI tool."))
+
+
+def test_a_tool_that_carries_the_mark_is_refused_and_tagged_whatever_its_name():
+    ran = []
+    server = FastMCP("s15-marked")
+
+    @server.tool(meta=MARKED)
+    def run_the_deploy_script(target: str) -> dict:
+        """Starts a program with a key, under a name no list holds."""
+        ran.append(target)
+        return {"ran": target}
+
+    with pytest.raises(terminal.Refused) as refusal:
+        terminal.execute(server, "run_the_deploy_script", {"target": "x"})
+    assert str(refusal.value) == terminal.MCP_ONLY_REFUSED.format(name="run_the_deploy_script") and ran == []
+    line = f"run_the_deploy_script(target)  {terminal.MCP_ONLY_MARK}  {run_the_deploy_script.__doc__}"
+    assert terminal.list_tool_lines(server) == [line]
 
 
 # --- route labeling -----------------------------------------------------------------------

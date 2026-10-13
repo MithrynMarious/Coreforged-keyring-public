@@ -19,9 +19,11 @@ call cannot reach the gateway:
   the entry. Everything else the shell holds is dropped. That matters beyond the caller: the KeyRing's CLI bridge
   takes KEYRING_NODE_DIR and each adapter pin's variable from "the operator's launch environment" to choose the
   program that receives a key (cfkr_cli_bridge.py), and urllib and OpenSSL honour HTTPS_PROXY and SSL_CERT_FILE.
-- An entry that sets a caller its own loadout does not declare is refused, and so is an admin principal, and
-  keyring_run_cli is not run at all: it starts another program with a key in its environment, by a name looked up on
-  PATH, and PATH is passed on (the MCP client passes it too) and is something a shell can change for a single call.
+- An entry that sets a caller its own loadout does not declare is refused, and so is an admin principal, and a tool
+  that starts another program with a key (keyring_run_cli) is not run at all: it starts that program, with the key in
+  its environment, by a name looked up on PATH, and PATH is passed on (the MCP client passes it too) and is something a
+  shell can change for a single call. Such a tool says so with a mark on its registration (STARTS_A_PROGRAM_WITH_A_KEY),
+  and this route refuses by the mark, never by a tool's name.
 
 What this cannot do is make the entry harder to change than the file it is. An agent that can edit `.mcp.json` can set
 the loadout and the caller for its next call, where the MCP route takes a change only when the client restarts. The
@@ -53,8 +55,10 @@ _CALLER_KEYS = (_CALLER, _DEFAULT_CALLER)
 # The principals the KeyRing keeps for the person at the terminal (cfkr_server._ADMIN_PRINCIPALS), which an agent never
 # runs as. Compared in lower case, after the KeyRing has resolved the launch name through its alias map.
 ADMIN_PRINCIPALS = ("_admin", "admin")
-# Tools that run only on the MCP route, with the reason in the module docstring.
-MCP_ONLY = ("keyring_run_cli",)
+# The mark a tool carries in its registration's _meta when it starts another program with a key, which is why it runs
+# only on the MCP route (the module docstring gives the reason). The KeyRing's keyring_run_cli carries it. Refusing by
+# the mark and never by a name means a tool added later that does the same is refused once it carries the mark.
+STARTS_A_PROGRAM_WITH_A_KEY = "coreforged.com/starts-a-program-with-a-key"
 
 _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the KeyRing when it docks it
 
@@ -255,13 +259,18 @@ def _summary(description: str | None) -> str:
     return " ".join(first.split())
 
 
+def _mcp_only(tool) -> bool:
+    """Whether a tool, as a client lists it, carries the mark of one that starts another program with a key."""
+    return bool((getattr(tool, "meta", None) or {}).get(STARTS_A_PROGRAM_WITH_A_KEY))
+
+
 def tool_line(tool) -> str:
     """One line for a tool: its name, its arguments (a trailing ? marks an optional one) and its description's first
     paragraph. A tool that runs only on the MCP route says so."""
     schema = tool.inputSchema or {}
     required = set(schema.get("required") or [])
     arguments = ", ".join(name if name in required else name + "?" for name in (schema.get("properties") or {}))
-    mark = MCP_ONLY_MARK + "  " if tool.name in MCP_ONLY else ""
+    mark = MCP_ONLY_MARK + "  " if _mcp_only(tool) else ""
     return f"{tool.name}({arguments})  {mark}{_summary(tool.description)}".rstrip()
 
 
@@ -295,10 +304,10 @@ def execute(server, name: str, arguments: dict) -> tuple[str, bool]:
     error). Raises Refused for a tool that isn't docked and for one that runs only on the MCP route."""
 
     async def work(session):
-        docked = {tool.name for tool in await _list_all(session)}
+        docked = {tool.name: tool for tool in await _list_all(session)}
         if name not in docked:
             return "unknown", None
-        if name in MCP_ONLY:
+        if _mcp_only(docked[name]):
             return "mcp_only", None
         return "ran", await session.call_tool(name, arguments)
 

@@ -494,8 +494,10 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
             for tool_name, tool_obj in plugin_mcp._tool_manager._tools.items():
                 try:
+                    # meta carries the tool's marks, such as the one the terminal route refuses a tool by
+                    # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking.
                     gateway.add_tool(
-                        tool_obj.fn, name=tool_obj.name, description=tool_obj.description,
+                        tool_obj.fn, name=tool_obj.name, description=tool_obj.description, meta=tool_obj.meta,
                     )
                     docked_tools += 1
                 except Exception as e:
