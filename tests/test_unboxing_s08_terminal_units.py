@@ -370,3 +370,19 @@ def test_the_gateway_route_defaults_to_mcp():
         coreforged_mcp._route = saved
 
 
+def test_a_command_run_in_this_process_labels_the_route_cli_and_leaves_it(monkeypatch):
+    """cfmcp_cli.main() labels the route "cli" for every subcommand but `run`, and nothing in the process sets it back.
+    This test leaves the label as main() set it, for the next one to read."""
+    import coreforged_mcp
+    from coreforged_mcp import cfmcp_cli
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet"])
+    cfmcp_cli.main()
+    assert coreforged_mcp._route == "cli"
+
+
+def test_the_next_test_finds_the_route_label_put_back_to_mcp():
+    """conftest.py puts the label back after each test, so the test above can't label this one's ledger lines "cli"."""
+    import coreforged_mcp
+    assert coreforged_mcp._route == "mcp"
+
+

@@ -42,3 +42,16 @@ def _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one(tmp_path
         + "; ".join(f"{event} {path}" for event, path in wrote[:8]) + (" ..." if len(wrote) > 8 else "")
         + ". A test points the code at its own folder (monkeypatch.setenv of HOME and USERPROFILE, or the module's "
         "path constant), and a module that reads the home folder when it is imported must be imported after that.")
+
+
+@pytest.fixture(autouse=True)
+def _a_test_never_leaves_the_route_label_it_set():
+    """coreforged_mcp._route put back after each test to what it was before. cfmcp_cli.main() labels the route "cli" for
+    every subcommand but `run`, and nothing in a process sets it back, so a test that runs main() in this process would
+    have every later test's ledger lines say "cli". The package isn't imported here: a test that imports it first finds
+    the package's own default, "mcp"."""
+    before = getattr(sys.modules.get("coreforged_mcp"), "_route", "mcp")
+    yield
+    package = sys.modules.get("coreforged_mcp")
+    if package is not None:
+        package._route = before
