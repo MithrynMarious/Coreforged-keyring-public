@@ -269,6 +269,17 @@ def test_plain_init_writes_mcp_json_as_before_and_names_the_clients(tmp_path):
     assert "tools" in ran.stdout and "call" in ran.stdout
 
 
+def test_plain_init_on_a_first_run_whose_marker_cant_be_written_still_writes_mcp_json(tmp_path):
+    """An agent kept to its project can't write the home folder, where the welcome's marker goes. Plain init still
+    writes .mcp.json and exits 0, where it used to stop with a traceback, and the welcome shows again next time."""
+    home, project = tmp_path / "home", project_of(tmp_path)
+    home.mkdir()
+    (home / ".coreforged").write_text("", encoding="utf-8")  # a file where the marker's folder would be made
+    ran = run_cli(home, project, "init", "--loadout", "analytics")
+    assert ran.returncode == 0 and "Traceback" not in ran.stderr, ran.stderr
+    assert json.loads((project / ".mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {"coreforged": ENTRY}}
+
+
 # --- a merge changes no more of the file than the entry needs ---------------------------------------------------------
 
 def _merged_bytes(tmp_path, original):

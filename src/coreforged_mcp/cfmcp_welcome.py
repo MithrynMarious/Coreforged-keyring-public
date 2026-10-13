@@ -178,9 +178,14 @@ def is_first_run() -> bool:
 
 
 def mark_first_run_complete():
-    os.makedirs(MARKER_DIR, exist_ok=True)
-    with open(MARKER_FILE, "w", encoding="utf-8") as f:
-        f.write("1\n")
+    """Note that the welcome has been shown, where that can be written. Where it can't, as for an agent kept to its
+    project, the command goes on, and the welcome shows again next time."""
+    try:
+        os.makedirs(MARKER_DIR, exist_ok=True)
+        with open(MARKER_FILE, "w", encoding="utf-8") as f:
+            f.write("1\n")
+    except OSError:
+        pass
 
 
 def show_welcome(quiet: bool = False):
