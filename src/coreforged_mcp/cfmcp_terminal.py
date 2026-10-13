@@ -64,6 +64,9 @@ _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the
 
 # --- What a buyer or their agent reads. Each of these is a draft until approved. ---------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
+# When the entry's loadout isn't installed, the gateway runs its defaults, and the line says so. Approved on 2026-10-13.
+USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: the defaults, because '{name}' "
+                  "isn't installed).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
             "coreforged-mcp init --loadout <name>")
 UNREADABLE = "{path} can't be read as JSON, so this project's loadout and caller can't be known. Fix that file, then try again."
@@ -189,10 +192,14 @@ class Project:
         return self.gateway_module.gateway
 
     def summary(self) -> str:
-        loadout = self.values.get(_LOADOUT, "").strip() or "none"
+        caller = self.principal or "none"
         if self.values.get(_PLUGINS, "").strip():
-            loadout = "plugins " + self.values[_PLUGINS].strip()
-        return USING.format(path=self.path, caller=self.principal or "none", loadout=loadout)
+            return USING.format(path=self.path, caller=caller, loadout="plugins " + self.values[_PLUGINS].strip())
+        loadout = self.values.get(_LOADOUT, "").strip()
+        # The gateway's own test (cfmcp_gateway._resolve_plugins): a loadout it doesn't hold gets its defaults.
+        if loadout and loadout not in self.gateway_module._loadouts:
+            return USING_DEFAULTS.format(path=self.path, caller=caller, name=loadout)
+        return USING.format(path=self.path, caller=caller, loadout=loadout or "none")
 
 
 def open_project(start: str | os.PathLike | None = None) -> Project:
