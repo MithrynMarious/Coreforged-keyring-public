@@ -8,14 +8,17 @@ read. test_unboxing_s08_terminal_route.py starts the command line and the gatewa
 The words of every refusal are drafts until the Magistrate approves them, so these tests hold what a refusal names (the
 file, the caller, the command to run) and not its sentences. Every value here is made up.
 """
+import importlib.util
 import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 from mcp.server.fastmcp import FastMCP
 
+from checkout_fixtures import SRC
 from coreforged_mcp import cfmcp_terminal as terminal
 from terminal_fixtures import POISON, write_entry
 
@@ -358,6 +361,27 @@ def test_a_keyring_that_cannot_read_its_callers_names_the_file(monkeypatch):
         assert fake_path in str(refusal.value)
     finally:
         monkeypatch.delitem(sys.modules, "_coreforged_plugin_keyring", raising=False)
+
+
+def test_the_keyring_itself_carries_the_callers_file_the_refusal_names(monkeypatch):
+    """The test above proves the sentence with a stand-in KeyRing. This one docks the KeyRing's own server where the
+    gateway docks it, with a callers file under the scratch home that can't be read as JSON. If cfkr_server.py renamed
+    _CALLER_ALIASES_PATH, _launch_principal would name "the callers file" in its place, and this test would fail."""
+    plugin = SRC / "coreforged_mcp" / "plugins" / "keyring"
+    callers = Path(os.path.expanduser("~")) / ".coreforged" / "keyring" / "caller_aliases.json"
+    callers.parent.mkdir(parents=True, exist_ok=True)
+    callers.write_text("{not json", encoding="utf-8")  # before the import: the server fixes its paths as it loads
+    monkeypatch.syspath_prepend(str(plugin))
+    spec = importlib.util.spec_from_file_location(terminal._KEYRING_MODULE, plugin / "cfkr_server.py")
+    keyring = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, terminal._KEYRING_MODULE, keyring)
+    spec.loader.exec_module(keyring)
+
+    path = getattr(keyring, "_CALLER_ALIASES_PATH", None)
+    assert path is not None and Path(path) == callers, "_launch_principal reads the file's path from this attribute"
+    with pytest.raises(terminal.Refused) as refusal:
+        terminal._launch_principal()
+    assert str(refusal.value) == terminal.NO_PRINCIPAL.format(path=path)
 
 
 def test_the_gateway_route_defaults_to_mcp():
