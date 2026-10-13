@@ -16,35 +16,37 @@ from checkout_fixtures import child_env
 from terminal_fixtures import home_of, project_of, run_cli, write_entry, first_run_done
 
 
-# --- run --loadout sets the environment -----------------------------------------------
+# --- run --loadout sets the environment before the gateway import ----------------
 
-def test_run_loadout_sets_the_loadout_and_caller_env_before_docking(tmp_path):
-    """A subprocess runs main() with `run --loadout analytics`, but exits before the gateway
-    starts (no entry in .mcp.json, so the gateway's run() call is replaced). The test checks
-    that COREFORGED_LOADOUT and COREFORGED_CALLER are set when the gateway module is imported."""
+def test_run_loadout_sets_the_env_before_the_gateway_import_and_flag_beats_env(tmp_path):
+    """A subprocess runs `run --loadout analytics` with COREFORGED_LOADOUT=paid-media and
+    COREFORGED_CALLER=pmm already in the environment.  A meta-path finder intercepts the
+    gateway import to print what the env holds at that instant and then exit.  The flag's
+    values (analytics, dam) must appear, not the environment's (paid-media, pmm)."""
     home = home_of(tmp_path)
-    project = project_of(tmp_path)
     first_run_done(home)
     script = (
-        "import sys, os\n"
-        "import coreforged_mcp.cfmcp_cli as cli\n"
-        "class FakeArgs:\n"
-        "    loadout = 'analytics'\n"
-        "    quiet = True\n"
-        "    command = 'run'\n"
-        "rc = cli._apply_loadout_flag(FakeArgs())\n"
-        "print('LOADOUT=' + os.environ.get('COREFORGED_LOADOUT', ''))\n"
-        "print('CALLER=' + os.environ.get('COREFORGED_CALLER', ''))\n"
-        "print('RC=' + str(rc))\n"
+        "import importlib, importlib.abc, importlib.machinery, sys, os\n"
+        "class GatewayTrap(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'coreforged_mcp.cfmcp_gateway':\n"
+        "            print('LOADOUT=' + os.environ.get('COREFORGED_LOADOUT', ''), flush=True)\n"
+        "            print('CALLER=' + os.environ.get('COREFORGED_CALLER', ''), flush=True)\n"
+        "            sys.exit(0)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, GatewayTrap())\n"
+        "sys.argv = ['coreforged-mcp', '--quiet', 'run', '--loadout', 'analytics']\n"
+        "from coreforged_mcp.cfmcp_cli import main\n"
+        "main()\n"
     )
+    project = project_of(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=30, cwd=str(project),
-        env=child_env(home))
+        env=child_env(home, COREFORGED_LOADOUT="paid-media", COREFORGED_CALLER="pmm"))
     lines = result.stdout.strip().splitlines()
-    assert "LOADOUT=analytics" in lines
-    assert "CALLER=dam" in lines
-    assert "RC=None" in lines
+    assert "LOADOUT=analytics" in lines, f"stdout: {result.stdout!r}\nstderr: {result.stderr!r}"
+    assert "CALLER=dam" in lines, f"stdout: {result.stdout!r}\nstderr: {result.stderr!r}"
 
 
 def test_run_loadout_unknown_exits_nonzero_and_lists_loadouts(tmp_path):
@@ -57,12 +59,29 @@ def test_run_loadout_unknown_exits_nonzero_and_lists_loadouts(tmp_path):
     assert "analytics" in result.stderr
 
 
-def test_run_loadout_keeps_stdout_clean(tmp_path):
+def test_run_loadout_keeps_stdout_clean_on_a_fresh_home(tmp_path):
+    """A fresh HOME where the welcome hasn't been seen: `run --loadout analytics` must
+    produce nothing on stdout.  Before S-14 added `run` to _KEEPS_STDOUT_CLEAN, the
+    welcome leaked onto stdout during a gateway run (a pre-existing protocol bug)."""
     home = home_of(tmp_path)
+    script = (
+        "import importlib, importlib.abc, sys, os\n"
+        "class GatewayTrap(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'coreforged_mcp.cfmcp_gateway':\n"
+        "            sys.exit(0)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, GatewayTrap())\n"
+        "sys.argv = ['coreforged-mcp', 'run', '--loadout', 'analytics']\n"
+        "from coreforged_mcp.cfmcp_cli import main\n"
+        "main()\n"
+    )
     project = project_of(tmp_path)
-    first_run_done(home)
-    result = run_cli(home, project, "run", "--loadout", "no-such-loadout")
-    assert result.stdout.strip() == ""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30, cwd=str(project),
+        env=child_env(home))
+    assert result.stdout.strip() == "", f"stdout should be empty but was: {result.stdout!r}"
 
 
 # --- status --loadout shows the profile without docking --------------------------------
@@ -97,13 +116,14 @@ def test_status_loadout_does_not_import_the_gateway(tmp_path):
     assert "gateway_imported=False" in result.stdout
 
 
-def test_status_loadout_unknown_exits_nonzero(tmp_path):
+def test_status_loadout_unknown_exits_nonzero_and_lists_available(tmp_path):
     home = home_of(tmp_path)
     project = project_of(tmp_path)
     first_run_done(home)
     result = run_cli(home, project, "status", "--loadout", "no-such-loadout")
     assert result.returncode != 0
     assert "no-such-loadout" in result.stderr
+    assert "analytics" in result.stderr
 
 
 def test_status_loadout_with_no_declared_caller_says_none(tmp_path):
@@ -113,16 +133,3 @@ def test_status_loadout_with_no_declared_caller_says_none(tmp_path):
     result = run_cli(home, project, "status", "--loadout", "default")
     assert result.returncode == 0
     assert "(none declared)" in result.stdout
-
-
-# --- flag beats environment -----------------------------------------------------------
-
-def test_flag_overrides_the_environment_variable(tmp_path):
-    home = home_of(tmp_path)
-    project = project_of(tmp_path)
-    first_run_done(home)
-    result = run_cli(home, project, "status", "--loadout", "paid-media",
-                     COREFORGED_LOADOUT="analytics")
-    assert result.returncode == 0
-    assert "paid-media" in result.stdout
-    assert "pmm" in result.stdout
