@@ -175,8 +175,8 @@ def _resolve_caller_identity(
 
 def _ledger_line(entry: dict) -> str:
     import datetime
-    from coreforged_mcp import cfmcp_gateway
-    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "route": cfmcp_gateway._route, **entry}
+    import coreforged_mcp
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "route": coreforged_mcp._route, **entry}
     return json.dumps(line) + "\n"
 
 

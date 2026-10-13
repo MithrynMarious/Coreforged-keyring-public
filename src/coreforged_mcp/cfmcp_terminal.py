@@ -184,8 +184,9 @@ def open_project(start: str | os.PathLike | None = None) -> Project:
 
     # The gateway logs its docking at INFO; a command line has no use for that, and a warning still reaches stderr.
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="[coreforged] %(message)s")
+    import coreforged_mcp
     from coreforged_mcp import cfmcp_gateway
-    cfmcp_gateway._route = "cli"
+    coreforged_mcp._route = "cli"
 
     principal = _launch_principal()
     check_identity(path, values, cfmcp_gateway._loadouts, principal)

@@ -1064,6 +1064,10 @@ def main():
 
     args = parser.parse_args()
 
+    if args.command != "run":
+        import coreforged_mcp
+        coreforged_mcp._route = "cli"
+
     from coreforged_mcp.cfmcp_welcome import show_welcome
     if args.command not in _KEEPS_STDOUT_CLEAN:
         show_welcome(quiet=args.quiet)

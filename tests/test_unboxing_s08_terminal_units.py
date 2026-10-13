@@ -346,7 +346,12 @@ def test_the_tool_list_is_by_name_and_is_what_a_client_lists():
 # --- route labeling -----------------------------------------------------------------------
 
 def test_the_gateway_route_defaults_to_mcp():
-    from coreforged_mcp import cfmcp_gateway
-    assert cfmcp_gateway._route == "mcp"
+    import importlib, coreforged_mcp
+    saved = coreforged_mcp._route
+    importlib.reload(coreforged_mcp)
+    try:
+        assert coreforged_mcp._route == "mcp"
+    finally:
+        coreforged_mcp._route = saved
 
 
