@@ -208,3 +208,53 @@ def test_plain_init_writes_mcp_json_as_before_and_names_the_clients(tmp_path):
     assert json.loads((project / ".mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {"coreforged": ENTRY}}
     assert "--client" in ran.stdout and all(client in ran.stdout for client in CLIENTS)
     assert "tools" in ran.stdout and "call" in ran.stdout
+
+
+# --- a merge changes no more of the file than the entry needs ---------------------------------------------------------
+
+def _merged_bytes(tmp_path, original):
+    """Merge the entry into a Cursor file that holds ``original`` (bytes), and return the file's bytes after."""
+    home, project, env = _machine(tmp_path)
+    path = project / ".cursor" / "mcp.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(original)
+    ran = run_cli(home, project, "init", "--client", "cursor", **env)
+    assert ran.returncode == 0, ran.stderr
+    return path.read_bytes()
+
+
+def test_a_merge_keeps_a_bom(tmp_path):
+    after = _merged_bytes(tmp_path, b'\xef\xbb\xbf{\n  "mcpServers": {}\n}')
+    assert after.startswith(b"\xef\xbb\xbf{") and "coreforged" in json.loads(after.decode("utf-8-sig"))["mcpServers"]
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b""], ids=["LF", "CRLF", "none"])
+def test_a_merge_keeps_the_files_line_endings_and_its_final_newline(tmp_path, ending):
+    newline = ending or b"\n"
+    after = _merged_bytes(tmp_path, b"{" + newline + b'  "mcpServers": {}' + newline + b"}" + ending)
+    assert after.endswith(b"}" + ending)
+    if newline == b"\r\n":
+        assert b"\n" not in after.replace(b"\r\n", b""), "every line ends as the file's did"
+
+
+def test_a_merge_writes_non_ascii_as_itself(tmp_path):
+    after = _merged_bytes(tmp_path, '{\n  "title": "Café ☕",\n  "mcpServers": {}\n}'.encode("utf-8"))
+    assert "Café ☕".encode("utf-8") in after and b"\\u" not in after
+
+
+def test_a_merge_keeps_a_lone_surrogate_as_an_escape(tmp_path):
+    lone = json.dumps(chr(0xD800))  # its escape, quoted: JSON can hold it, but no UTF-8 can hold it as itself
+    after = _merged_bytes(tmp_path, ('{\n  "title": ' + lone + ',\n  "mcpServers": {}\n}').encode("ascii"))
+    assert lone.encode("ascii") in after and "coreforged" in json.loads(after)["mcpServers"]
+
+
+@pytest.mark.parametrize("unit", ["    ", "\t", " "], ids=["four spaces", "tab", "one space"])
+def test_a_merge_keeps_the_files_indent(tmp_path, unit):
+    original = json.dumps({"mcpServers": {"other": {"command": "other-server"}}}, indent=unit)
+    after = _merged_bytes(tmp_path, original.encode("utf-8")).decode("utf-8")
+    assert after == json.dumps(json.loads(after), indent=unit)
+
+
+def test_a_merge_into_a_file_with_no_indent_uses_two_spaces(tmp_path):
+    after = _merged_bytes(tmp_path, b'{"mcpServers": {"other": {"command": "other-server"}}}').decode("utf-8")
+    assert after == json.dumps(json.loads(after), indent=2)

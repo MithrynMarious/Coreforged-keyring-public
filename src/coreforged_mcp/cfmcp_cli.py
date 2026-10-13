@@ -260,7 +260,26 @@ def _merged(client: str, text: str | None, entry: dict) -> str | None:
     if "coreforged" in data[key]:
         return None
     data[key]["coreforged"] = entry
-    return json.dumps(data, indent=2).replace("\n", newline)
+    # The rest of the file reads as it did: its indent, its characters as themselves, and its final newline. A lone
+    # surrogate stays an escape, as UTF-8 can't hold one.
+    merged = json.dumps(data, indent=_indent_of(text), ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+    merged = "".join(json.dumps(c)[1:-1] if 0xD800 <= ord(c) <= 0xDFFF else c for c in merged)
+    return merged.replace("\n", newline)
+
+
+def _indent_of(text: str):
+    """The indent a JSON file uses, as json.dumps takes it: the leading whitespace of its first indented line, when that
+    is all spaces or all tabs, and 2 when the file shows none."""
+    for line in text.splitlines():
+        body = line.lstrip(" \t")
+        if body and body != line:
+            unit = line[:len(line) - len(body)]
+            if set(unit) == {" "}:
+                return len(unit)
+            if set(unit) == {"\t"}:
+                return unit
+            break
+    return 2
 
 
 def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
@@ -286,9 +305,10 @@ def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
     return merged
 
 
-def _write_with_backup(path: str, text: str) -> str | None:
+def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
     """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
-    it. Returns the copy's path, or None for a new file."""
+    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file."""
+    import codecs
     import datetime
     import shutil
     import tempfile
@@ -303,8 +323,8 @@ def _write_with_backup(path: str, text: str) -> str | None:
         shutil.copy2(path, backup)
     handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        with os.fdopen(handle, "wb") as f:
+            f.write((codecs.BOM_UTF8 if bom else b"") + text.encode("utf-8"))
         if backup:
             shutil.copymode(backup, temporary)
         os.replace(temporary, path)
@@ -332,9 +352,13 @@ def _init_client(client: str, args) -> int:
         print(INIT_PRINT.format(path=path))
         print(_shown(client, entry))
         return 0
+    import codecs
+    bom = False
     try:
-        with open(path, encoding="utf-8-sig", newline="") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            raw = f.read()
+        bom = raw.startswith(codecs.BOM_UTF8)
+        text = raw[len(codecs.BOM_UTF8) if bom else 0:].decode("utf-8")
     except FileNotFoundError:
         text = ""
     except (OSError, UnicodeDecodeError):
@@ -352,7 +376,7 @@ def _init_client(client: str, args) -> int:
     if merged is None:
         print(f"CoreforgedMCP already configured in {path}")
         return 0
-    backup = _write_with_backup(path, merged)
+    backup = _write_with_backup(path, merged, bom=bom)
     print(f"Added CoreforgedMCP to {path}")
     if backup:
         print(INIT_BACKUP.format(path=backup))
