@@ -135,9 +135,8 @@ def _init_mcp_json(args):
 
 
 # --- init --client: the entry where each client reads it -----------------------------------------------------------
-# Each client's file, and the shape it reads its MCP servers in. Zed's, Cursor's, VS Code's and Codex's come from their
-# own documentation, read on 2026-10-13. Claude Code's and Claude Desktop's are the formats init and setup already
-# write: their pages are linked here, and they haven't yet been read in full.
+# Each client's file, and the shape it reads its MCP servers in, from the documentation linked with it. All six were
+# read on 2026-10-13, Claude Desktop's in the 2026-07-28 version of MCP's page on connecting local servers.
 #   claude-code     <project>/.mcp.json, "mcpServers"                 https://code.claude.com/docs/en/mcp
 #   claude-desktop  claude_desktop_config.json in Claude's app data, "mcpServers"
 #                   https://modelcontextprotocol.io/docs/develop/connect-local-servers

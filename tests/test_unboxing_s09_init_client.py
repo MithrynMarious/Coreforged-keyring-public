@@ -1,8 +1,8 @@
 """`coreforged-mcp init --client <name>` writes the coreforged entry where each client reads it (EPIC-UNBOXING-228 S-09).
 
-Zed's, Cursor's, VS Code's and Codex's files and shapes come from their own documentation. Claude Code's and Claude
-Desktop's are the formats init and setup already write, until their pages are read in full. cfmcp_cli.py links each
-client's page beside the table it keeps. These tests run init as a child in a scratch project, under a scratch home
+Each client's file and shape come from its own documentation, all six read on 2026-10-13 (Claude Desktop's in the
+2026-07-28 version of MCP's page on connecting local servers). cfmcp_cli.py links each client's page beside the table
+it keeps. These tests run init as a child in a scratch project, under a scratch home
 with APPDATA, LOCALAPPDATA, CODEX_HOME and XDG_CONFIG_HOME pointed into it, and read back what it wrote. Every value
 here is made up. The tests hold what the output names more than its sentences, whose wording was approved on
 2026-10-13.
