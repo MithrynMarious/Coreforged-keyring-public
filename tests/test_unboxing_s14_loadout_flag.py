@@ -3,7 +3,7 @@
 A hand-written client entry needs no environment variable: the flag sets COREFORGED_LOADOUT
 and the loadout's declared caller before the gateway is imported.
 
-Every value here is made up. The words of every refusal are drafts.
+Every value here is made up. The wording of every refusal and notice was approved on 2026-10-13.
 """
 import json
 import os

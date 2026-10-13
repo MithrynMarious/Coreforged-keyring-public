@@ -155,7 +155,7 @@ _MACHINE_WIDE = ("claude-desktop", "codex")
 _CLIENT_NAMES = {"claude-code": "Claude Code", "cursor": "Cursor", "vscode": "VS Code", "codex": "Codex"}
 _STORE_PACKAGE = "Claude_pzs8sxrjxfjjc"  # the Microsoft Store build of Claude Desktop
 
-# --- What a buyer or their agent reads. Each of these is a draft until approved. --
+# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
 INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
                 "<name> is " + ", ".join(CLIENTS[:-1]) + " or " + CLIENTS[-1] + ". The terminal commands, tools and "
                 "call, read .mcp.json, which plain init writes.")
@@ -402,7 +402,7 @@ def _init_client(client: str, args) -> int:
     return 0
 
 
-# A draft until approved: the line that names a loadout profile skipped for not being an object.
+# The line that names a loadout profile skipped for not being an object. The wording was approved on 2026-10-13.
 LOADOUT_SKIPPED = "The loadout '{name}' in {path} isn't a JSON object, so it was skipped."
 
 # Each profile skipped for not being an object, by (file, name), so it's named once per process however many loaders
