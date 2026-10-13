@@ -192,9 +192,11 @@ class UnknownLoadout(Exception):
 def launch_values(flag: str | None, values) -> dict:
     """The variables a gateway starts with once `run --loadout` has had its say, from ``values``: the environment `run`
     was started with, or a client entry's env. The flag beats the environment, so a known loadout sets
-    COREFORGED_LOADOUT and the caller it declares. `run` puts the result in its own environment (_apply_loadout_flag),
-    and the terminal route builds the gateway's environment from it (cfmcp_terminal.launch_values_of), so an entry
-    resolves alike on both routes. Raises UnknownLoadout for a flag that no loadout answers to."""
+    COREFORGED_LOADOUT and the caller it declares, and decides the plugins: COREFORGED_PLUGINS, which the gateway ranks
+    above a loadout, is dropped, as `status --loadout` assumes. `run` puts the result in its own environment
+    (_apply_loadout_flag), and the terminal route builds the gateway's environment from it
+    (cfmcp_terminal.launch_values_of), so an entry resolves alike on both routes. Raises UnknownLoadout for a flag that
+    no loadout answers to."""
     resolved = dict(values)
     if not flag:
         return resolved
@@ -203,6 +205,7 @@ def launch_values(flag: str | None, values) -> dict:
         available = ", ".join(sorted(profiles)) if profiles else "(none)"
         raise UnknownLoadout(UNKNOWN_LOADOUT.format(name=flag, available=available))
     resolved["COREFORGED_LOADOUT"] = flag
+    resolved.pop("COREFORGED_PLUGINS", None)
     caller = _loadout_caller(flag)
     if caller:
         resolved["COREFORGED_CALLER"] = caller

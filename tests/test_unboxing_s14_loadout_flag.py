@@ -196,3 +196,32 @@ def test_an_entry_whose_flag_has_no_value_is_refused_in_argparses_words():
     with pytest.raises(cfmcp_terminal.Refused) as refusal:
         cfmcp_terminal.launch_values_of({"args": ["run", "--loadout"]})
     assert str(refusal.value) == "argument --loadout: expected one argument"
+
+
+# --- the flag decides the plugins too ----------------------------------------------
+
+def test_run_loadout_drops_coreforged_plugins_before_the_gateway_import(tmp_path):
+    """COREFORGED_PLUGINS=keyring is in the environment, which the gateway would rank above the loadout. The flag's
+    loadout decides the plugins, so the variable is gone when the gateway is imported, as `status --loadout` assumes."""
+    home = home_of(tmp_path)
+    first_run_done(home)
+    script = (
+        "import importlib.abc, sys, os\n"
+        "class GatewayTrap(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'coreforged_mcp.cfmcp_gateway':\n"
+        "            print('PLUGINS=' + os.environ.get('COREFORGED_PLUGINS', '(unset)'), flush=True)\n"
+        "            print('LOADOUT=' + os.environ.get('COREFORGED_LOADOUT', ''), flush=True)\n"
+        "            sys.exit(0)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, GatewayTrap())\n"
+        "sys.argv = ['coreforged-mcp', '--quiet', 'run', '--loadout', 'analytics']\n"
+        "from coreforged_mcp.cfmcp_cli import main\n"
+        "main()\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30, cwd=str(project_of(tmp_path)),
+        env=child_env(home, COREFORGED_PLUGINS="keyring"))
+    lines = result.stdout.strip().splitlines()
+    assert "PLUGINS=(unset)" in lines and "LOADOUT=analytics" in lines, (result.stdout, result.stderr)
