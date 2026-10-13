@@ -62,9 +62,9 @@ STARTS_A_PROGRAM_WITH_A_KEY = "coreforged.com/starts-a-program-with-a-key"
 
 _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the KeyRing when it docks it
 
-# --- What a buyer or their agent reads. Each of these is a draft until approved. ---------------------------------
+# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
-# When the entry's loadout isn't installed, the gateway runs its defaults, and the line says so. Approved on 2026-10-13.
+# When the entry's loadout isn't installed, the gateway runs its defaults, and the line says so.
 USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: the defaults, because '{name}' "
                   "isn't installed).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "

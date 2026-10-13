@@ -5,8 +5,8 @@ gateway's tools. This file holds what can be checked without starting a gateway:
 the environment from it, the refusals, the arguments, the lines `tools` prints, and the way a tool is run and its answer
 read. test_unboxing_s08_terminal_route.py starts the command line and the gateway as children and compares the two routes.
 
-The words of every refusal are drafts until the Magistrate approves them, so these tests hold what a refusal names (the
-file, the caller, the command to run) and not its sentences. Every value here is made up.
+These tests hold what a refusal names (the file, the caller, the command to run) and not its sentences, whose wording
+was approved on 2026-10-13. Every value here is made up.
 """
 import importlib.util
 import json
