@@ -133,6 +133,20 @@ def launch_env(values: Mapping[str, str], inherited: Mapping[str, str]) -> dict[
     return {**inherited, **values}
 
 
+def launch_values_of(entry: Mapping) -> dict[str, str]:
+    """The entry's values as the gateway it starts gets them: its env (entry_values), and then a --loadout in its args
+    over them, read and applied the way `run` does it (cfmcp_cli.loadout_flag_of and cfmcp_cli.launch_values). So an
+    entry that names its loadout in its args resolves alike on both routes. Raises Refused for a flag `run` would
+    refuse, in the words `run` uses."""
+    import argparse
+    from coreforged_mcp import cfmcp_cli
+    try:
+        flag = cfmcp_cli.loadout_flag_of(entry.get("args"))
+        return cfmcp_cli.launch_values(flag, entry_values(entry))
+    except (argparse.ArgumentError, cfmcp_cli.UnknownLoadout) as e:
+        raise Refused(str(e)) from None
+
+
 def _sdk_inherited() -> dict[str, str]:
     """What the MCP SDK's stdio client passes to a server it starts, before the server's own env block: the variables
     it deems safe to inherit (PATH, the home folder and a few more), from this process's environment."""
@@ -186,7 +200,7 @@ def open_project(start: str | os.PathLike | None = None) -> Project:
     plugins) and refuse an identity that is not an agent's to run as. Raises Refused. The gateway is imported only
     after the environment is in place, because docking reads it."""
     path, entry = find_entry(start)
-    values = entry_values(entry)
+    values = launch_values_of(entry)
     env = launch_env(values, _sdk_inherited())
     os.environ.clear()
     os.environ.update(env)

@@ -110,6 +110,12 @@ def entry_env_of(project: Path) -> dict:
     return dict(data["mcpServers"]["coreforged"].get("env") or {})
 
 
+def entry_args_of(project: Path) -> list:
+    """The args of the project's `coreforged` entry, which a client passes the command it starts."""
+    data = json.loads((project / ".mcp.json").read_text(encoding="utf-8"))
+    return list(data["mcpServers"]["coreforged"].get("args") or [])
+
+
 def _over_mcp(home: Path, project: Path, work):
     """Start the gateway as a client starts it for this project's entry (the entry's command, args and env block, over
     the SDK's default environment) and run ``work(session)`` against it over a real stdio connection."""
@@ -118,8 +124,9 @@ def _over_mcp(home: Path, project: Path, work):
 
     # The welcome prints to stdout on a machine's first command, which would not be the MCP route's doing.
     first_run_done(home)
+    # The entry's command is the coreforged-mcp console script, and this checkout's module stands in for it.
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "coreforged_mcp.cfmcp_cli", "run"], cwd=str(project),
+        command=sys.executable, args=["-m", "coreforged_mcp.cfmcp_cli", *entry_args_of(project)], cwd=str(project),
         env={**entry_env_of(project), "PYTHONPATH": str(SRC), "PYTHONHASHSEED": HASH_SEED, "HOME": str(home),
              "USERPROFILE": str(home)})
 

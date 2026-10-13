@@ -165,21 +165,64 @@ def _loadout_caller(loadout: str) -> str | None:
 UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
 
 
+def _add_run_arguments(parser) -> None:
+    """`run`'s arguments, defined once: main() gives them to the run command, and loadout_flag_of reads a client entry's
+    args with them."""
+    parser.add_argument("--loadout", help="Use this loadout (sets COREFORGED_LOADOUT and its declared caller)")
+
+
+def loadout_flag_of(args) -> str | None:
+    """The --loadout a client entry's args give `run`, or None. The words after the entry's last "run" are read with
+    run's own arguments, so `--loadout x`, `--loadout=x` and an abbreviation such as `--load x` read as run reads them,
+    and an entry with no "run" names none. Raises argparse.ArgumentError for a flag run would refuse, such as one with
+    no value."""
+    words = [word for word in args if isinstance(word, str)] if isinstance(args, list) else []
+    if "run" not in words:
+        return None
+    after = words[len(words) - words[::-1].index("run"):]
+    parser = argparse.ArgumentParser(prog="coreforged-mcp run", add_help=False, exit_on_error=False)
+    _add_run_arguments(parser)
+    return parser.parse_known_args(after)[0].loadout
+
+
+class UnknownLoadout(Exception):
+    """A --loadout that no installed loadout answers to. The message is UNKNOWN_LOADOUT's words, filled in."""
+
+
+def launch_values(flag: str | None, values) -> dict:
+    """The variables a gateway starts with once `run --loadout` has had its say, from ``values``: the environment `run`
+    was started with, or a client entry's env. The flag beats the environment, so a known loadout sets
+    COREFORGED_LOADOUT and the caller it declares. `run` puts the result in its own environment (_apply_loadout_flag),
+    and the terminal route builds the gateway's environment from it (cfmcp_terminal.launch_values_of), so an entry
+    resolves alike on both routes. Raises UnknownLoadout for a flag that no loadout answers to."""
+    resolved = dict(values)
+    if not flag:
+        return resolved
+    profiles = _load_all_loadouts()
+    if flag not in profiles:
+        available = ", ".join(sorted(profiles)) if profiles else "(none)"
+        raise UnknownLoadout(UNKNOWN_LOADOUT.format(name=flag, available=available))
+    resolved["COREFORGED_LOADOUT"] = flag
+    caller = _loadout_caller(flag)
+    if caller:
+        resolved["COREFORGED_CALLER"] = caller
+    return resolved
+
+
 def _apply_loadout_flag(args) -> int | None:
-    """Set the environment from ``--loadout`` before the gateway is imported. Returns a non-zero
+    """Set the environment from ``--loadout`` before the gateway is imported (launch_values). Returns a non-zero
     exit code when the loadout is unknown; None on success or when no flag was given."""
     loadout = getattr(args, "loadout", None)
     if not loadout:
         return None
-    profiles = _load_all_loadouts()
-    if loadout not in profiles:
-        available = ", ".join(sorted(profiles)) if profiles else "(none)"
-        print(UNKNOWN_LOADOUT.format(name=loadout, available=available), file=sys.stderr)
+    try:
+        resolved = launch_values(loadout, os.environ)
+    except UnknownLoadout as e:
+        print(e, file=sys.stderr)
         return 1
-    os.environ["COREFORGED_LOADOUT"] = loadout
-    caller = _loadout_caller(loadout)
-    if caller:
-        os.environ["COREFORGED_CALLER"] = caller
+    for key in os.environ.keys() - resolved.keys():
+        del os.environ[key]
+    os.environ.update({key: value for key, value in resolved.items() if os.environ.get(key) != value})
     return None
 
 
@@ -1001,7 +1044,7 @@ def main():
     sub = parser.add_subparsers(dest="command")
 
     run_parser = sub.add_parser("run", help="Start the gateway server")
-    run_parser.add_argument("--loadout", help="Use this loadout (sets COREFORGED_LOADOUT and its declared caller)")
+    _add_run_arguments(run_parser)
     status_parser = sub.add_parser("status", help="Show discovered plugins and loadouts")
     status_parser.add_argument("--loadout", help="Show what this loadout would dock and the caller it declares")
     sub.add_parser("tools", help="List the tools this project's loadout docks, one line each")

@@ -171,3 +171,28 @@ def test_the_gateway_skips_a_user_loadout_that_is_not_an_object(tmp_path):
     write_entry(project, {"COREFORGED_LOADOUT": "broken"})
     ran = run_cli(home, project, "call", "keyring_list_available")
     assert ran.returncode == 0 and "Traceback" not in ran.stderr, ran.stderr
+
+
+# --- an entry's args, read as run reads them -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("args,flag", [
+    (["run"], None),
+    (["run", "--loadout", "analytics"], "analytics"),
+    (["run", "--loadout=analytics"], "analytics"),
+    (["run", "--load", "analytics"], "analytics"),
+    (["--quiet", "run", "--loadout", "paid-media"], "paid-media"),
+    (["run", "coreforged-mcp", "run", "--loadout", "analytics"], "analytics"),
+    (["status", "--loadout", "analytics"], None),
+    ([], None),
+])
+def test_an_entrys_loadout_flag_is_read_as_run_reads_it(args, flag):
+    """The words after the entry's last "run", read with run's own arguments."""
+    from coreforged_mcp import cfmcp_cli
+    assert cfmcp_cli.loadout_flag_of(args) == flag
+
+
+def test_an_entry_whose_flag_has_no_value_is_refused_in_argparses_words():
+    from coreforged_mcp import cfmcp_terminal
+    with pytest.raises(cfmcp_terminal.Refused) as refusal:
+        cfmcp_terminal.launch_values_of({"args": ["run", "--loadout"]})
+    assert str(refusal.value) == "argument --loadout: expected one argument"
