@@ -664,4 +664,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # This command line is a person at a terminal, as every `coreforged-mcp` subcommand but `run` is (cfmcp_cli.main),
+    # so the ledger lines it writes say "cli". It's set here and not in main(), so code that calls main() in its own
+    # process keeps its own label.
+    import coreforged_mcp
+    coreforged_mcp._route = "cli"
     raise SystemExit(main())
