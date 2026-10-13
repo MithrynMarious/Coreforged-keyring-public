@@ -18,22 +18,40 @@ _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs.
-_KEEPS_STDOUT_CLEAN = ("tools", "call")
+_KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
 
 
 def cmd_run(args):
     """Start the gateway server."""
+    rc = _apply_loadout_flag(args)
+    if rc:
+        return rc
     from coreforged_mcp.cfmcp_gateway import gateway
     gateway.run()
 
 
 def cmd_status(args):
     """Show gateway status without starting the server."""
+    loadout_flag = getattr(args, "loadout", None)
+    if loadout_flag:
+        profiles = _load_all_loadouts()
+        if loadout_flag not in profiles:
+            available = ", ".join(sorted(profiles)) if profiles else "(none)"
+            print(UNKNOWN_LOADOUT.format(name=loadout_flag, available=available), file=sys.stderr)
+            return 1
+        profile = profiles[loadout_flag]
+        plugins = profile.get("plugins", []) if isinstance(profile, dict) else []
+        caller = _loadout_caller(loadout_flag)
+        print(f"CoreforgedMCP v{_get_version()}")
+        print(f"Loadout '{loadout_flag}': {profile.get('description', '')}")
+        print(f"Caller: {caller or '(none declared)'}")
+        print(f"Plugins: {', '.join(plugins) if plugins else '(defaults)'}")
+        return
     from coreforged_mcp.cfmcp_gateway import _discover_plugins, _loadouts, _load_loadouts, _out_of_date
     from coreforged_mcp.cfmcp_identity import format_all_identities_line
     _load_loadouts()
     registry = _discover_plugins()
-    notes = _out_of_date(registry)  # a copy that is out of date, docked or not, and what it blocks (coreforged_status says the same)
+    notes = _out_of_date(registry)
     print(f"CoreforgedMCP v{_get_version()}")
 
     print(f"Identity: {format_all_identities_line()}")
@@ -105,14 +123,8 @@ def cmd_init(args):
     print("Restart Claude Code to load the gateway.")
 
 
-def _loadout_caller(loadout: str) -> str | None:
-    """The `caller` the named loadout declares, or None.
-
-    Reads the loadouts the way the gateway merges them (the bundled cfmcp_loadouts.json, then the
-    buyer's ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
-    without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
-    a name a grant can go to is reported and skipped, never written.
-    """
+def _load_all_loadouts() -> dict:
+    """The merged loadout profiles (bundled, then buyer's), without importing cfmcp_gateway.py."""
     profiles = {}
     for path in (_BUNDLED_LOADOUTS, os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")):
         if not os.path.isfile(path):
@@ -125,7 +137,18 @@ def _loadout_caller(loadout: str) -> str | None:
         found = data.get("loadouts") if isinstance(data, dict) else None
         if isinstance(found, dict):
             profiles.update(found)
-    profile = profiles.get(loadout)
+    return profiles
+
+
+def _loadout_caller(loadout: str) -> str | None:
+    """The `caller` the named loadout declares, or None.
+
+    Reads the loadouts the way the gateway merges them (the bundled cfmcp_loadouts.json, then the
+    buyer's ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
+    without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
+    a name a grant can go to is reported and skipped, never written.
+    """
+    profile = _load_all_loadouts().get(loadout)
     caller = profile.get("caller") if isinstance(profile, dict) else None
     if caller is None:
         return None
@@ -135,6 +158,28 @@ def _loadout_caller(loadout: str) -> str | None:
               "COREFORGED_CALLER was not set.", file=sys.stderr)
         return None
     return caller
+
+
+# --- What a buyer or their agent reads. Each of these is a draft until approved. --
+UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
+
+
+def _apply_loadout_flag(args) -> int | None:
+    """Set the environment from ``--loadout`` before the gateway is imported. Returns a non-zero
+    exit code when the loadout is unknown; None on success or when no flag was given."""
+    loadout = getattr(args, "loadout", None)
+    if not loadout:
+        return None
+    profiles = _load_all_loadouts()
+    if loadout not in profiles:
+        available = ", ".join(sorted(profiles)) if profiles else "(none)"
+        print(UNKNOWN_LOADOUT.format(name=loadout, available=available), file=sys.stderr)
+        return 1
+    os.environ["COREFORGED_LOADOUT"] = loadout
+    caller = _loadout_caller(loadout)
+    if caller:
+        os.environ["COREFORGED_CALLER"] = caller
+    return None
 
 
 def cmd_install_plugin(args):
@@ -950,8 +995,10 @@ def main():
     parser.add_argument("--quiet", action="store_true", help="Suppress first-run welcome")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("run", help="Start the gateway server")
-    sub.add_parser("status", help="Show discovered plugins and loadouts")
+    run_parser = sub.add_parser("run", help="Start the gateway server")
+    run_parser.add_argument("--loadout", help="Use this loadout (sets COREFORGED_LOADOUT and its declared caller)")
+    status_parser = sub.add_parser("status", help="Show discovered plugins and loadouts")
+    status_parser.add_argument("--loadout", help="Show what this loadout would dock and the caller it declares")
     sub.add_parser("tools", help="List the tools this project's loadout docks, one line each")
     call_parser = sub.add_parser("call", help="Run one tool the way the MCP server would, and print its result")
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
