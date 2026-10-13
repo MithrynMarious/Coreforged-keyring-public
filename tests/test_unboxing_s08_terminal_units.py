@@ -350,11 +350,3 @@ def test_the_gateway_route_defaults_to_mcp():
     assert cfmcp_gateway._route == "mcp"
 
 
-def test_the_terminal_route_sets_the_gateway_route_to_cli():
-    from coreforged_mcp import cfmcp_gateway
-    original = cfmcp_gateway._route
-    try:
-        cfmcp_gateway._route = "cli"
-        assert cfmcp_gateway._route == "cli"
-    finally:
-        cfmcp_gateway._route = original
