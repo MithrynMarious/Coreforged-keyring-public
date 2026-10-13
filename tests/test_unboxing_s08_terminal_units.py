@@ -236,6 +236,32 @@ def test_json_that_does_not_parse_is_refused_without_repeating_any_of_it():
         assert secret not in said and "line 1" in said and "column" in said
 
 
+# The Magistrate approved these words (2026-10-13), so they are held here word for word.
+QUOTES_STRIPPED = (r"The arguments arrived without their double quotes. Windows PowerShell 5.1 removes them from a quoted "
+                   r"argument. Put a backslash before each double quote, such as '{\"name\": \"value\"}', or run the "
+                   r"command in PowerShell 7 (pwsh).")
+
+
+@pytest.mark.parametrize("text", [
+    "{name: value}", "{service: ga4, limit: 3}", "{token: sk_test_NEVER_ECHO_ME_0123456789}"])
+def test_an_object_that_lost_its_double_quotes_is_told_why_in_the_approved_words(text):
+    """Windows PowerShell 5.1 hands a program '{"name": "value"}' as {name: value}. Text that starts an object and holds
+    no quote of either kind gets the approved words, which repeat none of the arguments."""
+    with pytest.raises(terminal.Refused) as refusal:
+        terminal.parse_arguments(text)
+    assert str(refusal.value) == QUOTES_STRIPPED
+
+
+@pytest.mark.parametrize("text", ["{'token': 'x'}", '{"name": value}', "{name: it's}", "[name, value]", "name: value"])
+def test_json_that_kept_a_quote_or_starts_no_object_still_gets_line_14(text):
+    """Single quotes the caller typed, a double quote that got through, or no object at all: PowerShell didn't strip
+    these, so the refusal says where the JSON went wrong. A stripped value with an apostrophe in it lands here too."""
+    with pytest.raises(terminal.Refused) as refusal:
+        terminal.parse_arguments(text)
+    said = str(refusal.value)
+    assert said != QUOTES_STRIPPED and "line 1" in said and "column" in said
+
+
 @pytest.mark.parametrize("text", ["[1, 2]", '"text"', "7", "null", "true"])
 def test_json_that_is_not_one_object_is_refused(text):
     with pytest.raises(terminal.Refused):

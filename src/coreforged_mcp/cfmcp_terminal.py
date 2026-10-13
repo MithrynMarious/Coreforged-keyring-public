@@ -73,6 +73,11 @@ MCP_ONLY_REFUSED = ("{name} isn't available from the terminal. It starts another
 MCP_ONLY_MARK = "[MCP connection only]"
 UNKNOWN_TOOL = "No tool named '{name}' is docked for this project. List the tools with: coreforged-mcp tools"
 BAD_JSON = "The arguments aren't valid JSON (line {line}, column {column}). Pass one JSON object, such as '{{\"name\": \"value\"}}'."
+# Windows PowerShell 5.1 takes the double quotes out of an argument it hands a program, so '{"name": "value"}' arrives
+# as {name: value}. The example below keeps its backslashes, which are what 5.1 needs.
+QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows PowerShell 5.1 removes them from a quoted "
+                   r"argument. Put a backslash before each double quote, such as '{\"name\": \"value\"}', or run the "
+                   "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 
 
@@ -268,12 +273,17 @@ def list_tool_lines(server) -> list[str]:
 
 def parse_arguments(text: str | None) -> dict:
     """The tool's arguments from the command line's one JSON object (none given means no arguments). A refusal says where
-    the JSON went wrong and never repeats any of it, because an argument can be a value."""
+    the JSON went wrong, or that its double quotes were taken out, and never repeats any of it, because an argument can
+    be a value."""
     if text is None or not text.strip():
         return {}
     try:
         arguments = json.loads(text)
     except (ValueError, RecursionError) as e:
+        # An object with no quote of either kind left in it is one whose double quotes the shell took out. Single quotes
+        # were typed, so they get the line and column like any other mistake.
+        if text.startswith("{") and '"' not in text and "'" not in text:
+            raise Refused(QUOTES_STRIPPED) from None
         raise Refused(BAD_JSON.format(line=getattr(e, "lineno", 1), column=getattr(e, "colno", 1))) from None
     if not isinstance(arguments, dict):
         raise Refused(NOT_AN_OBJECT)
