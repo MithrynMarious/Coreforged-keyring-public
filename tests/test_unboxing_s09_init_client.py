@@ -1,0 +1,208 @@
+"""`coreforged-mcp init --client <name>` writes the coreforged entry where each client reads it (EPIC-UNBOXING-228 S-09).
+
+Each client's file and shape come from its own documentation, which cfmcp_cli.py links beside the table it keeps. These
+tests run init as a child in a scratch project, under a scratch home with APPDATA, LOCALAPPDATA, CODEX_HOME and
+XDG_CONFIG_HOME pointed into it, and read back what it wrote. Every value here is made up, and the words of each new
+sentence are drafts, so the tests hold what the output names, not its sentences.
+"""
+import json
+import os
+import sys
+
+import pytest
+
+from terminal_fixtures import first_run_done, home_of, project_of, run_cli
+
+CLIENTS = ("claude-code", "claude-desktop", "zed", "cursor", "vscode", "codex")
+ENTRY = {"command": "coreforged-mcp", "args": ["run"],
+         "env": {"COREFORGED_LOADOUT": "analytics", "COREFORGED_CALLER": "dam"}}
+# client: (its file under the project, the key its servers sit under)
+PROJECT_FILES = {
+    "claude-code": (".mcp.json", "mcpServers"),
+    "cursor": (".cursor/mcp.json", "mcpServers"),
+    "vscode": (".vscode/mcp.json", "servers"),
+    "zed": (".zed/settings.json", "context_servers"),
+}
+
+
+def _machine(tmp_path):
+    """A scratch home and project, and the variables that point each client's machine-wide folder into that home."""
+    home, project = home_of(tmp_path), project_of(tmp_path)
+    first_run_done(home)
+    env = {"APPDATA": str(home / "AppData" / "Roaming"), "LOCALAPPDATA": str(home / "AppData" / "Local"),
+           "CODEX_HOME": str(home / ".codex"), "XDG_CONFIG_HOME": str(home / ".config")}
+    return home, project, env
+
+
+def _desktop_config(home):
+    if sys.platform == "win32":
+        return home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    return home / ".config" / "Claude" / "claude_desktop_config.json"
+
+
+def _config_of(client, home, project):
+    if client in PROJECT_FILES:
+        return project / PROJECT_FILES[client][0]
+    if client == "codex":
+        return home / ".codex" / "config.toml"
+    return _desktop_config(home)
+
+
+def _fake_coreforged_mcp(tmp_path):
+    """A stand-in coreforged-mcp launcher in a folder of its own, to put first on PATH."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    launcher = folder / ("coreforged-mcp.exe" if sys.platform == "win32" else "coreforged-mcp")
+    launcher.write_text("", encoding="utf-8")
+    launcher.chmod(0o755)
+    return folder, launcher
+
+
+# --- each client's own file, in its own shape ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("client", sorted(PROJECT_FILES))
+def test_init_client_writes_the_entry_into_the_clients_own_project_file(tmp_path, client):
+    home, project, env = _machine(tmp_path)
+    ran = run_cli(home, project, "init", "--client", client, "--loadout", "analytics", **env)
+    assert ran.returncode == 0, ran.stderr
+    name, key = PROJECT_FILES[client]
+    expected = {"type": "stdio", **ENTRY} if client == "vscode" else ENTRY
+    assert json.loads((project / name).read_text(encoding="utf-8")) == {key: {"coreforged": expected}}
+    assert str(project / name) in ran.stdout
+
+
+def test_init_client_claude_desktop_writes_its_app_config_with_the_launchers_absolute_path(tmp_path):
+    """Claude Desktop is an app, and an app's PATH may not have the folder coreforged-mcp is in."""
+    home, project, env = _machine(tmp_path)
+    folder, launcher = _fake_coreforged_mcp(tmp_path)
+    ran = run_cli(home, project, "init", "--client", "claude-desktop", "--loadout", "analytics",
+                  PATH=str(folder) + os.pathsep + os.environ.get("PATH", ""), **env)
+    assert ran.returncode == 0, ran.stderr
+    entry = json.loads(_desktop_config(home).read_text(encoding="utf-8"))["mcpServers"]["coreforged"]
+    assert os.path.normcase(entry["command"]) == os.path.normcase(str(launcher))
+    assert {key: value for key, value in entry.items() if key != "command"} == {"args": ["run"], "env": ENTRY["env"]}
+    assert "whole machine" in ran.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Microsoft Store build of Claude Desktop is Windows only")
+def test_init_client_claude_desktop_uses_the_store_builds_folder_when_the_usual_file_is_missing(tmp_path):
+    home, project, env = _machine(tmp_path)
+    store = home / "AppData" / "Local" / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+    store.mkdir(parents=True)
+    ran = run_cli(home, project, "init", "--client", "claude-desktop", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert "coreforged" in json.loads((store / "claude_desktop_config.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert not _desktop_config(home).exists()
+
+
+def test_init_client_codex_appends_its_table_to_the_config_in_codex_home(tmp_path):
+    tomllib = pytest.importorskip("tomllib")
+    home, project, env = _machine(tmp_path)
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True)
+    before = 'model = "made-up"\n\n[mcp_servers.other]\ncommand = "other-server"\n'
+    config.write_text(before, encoding="utf-8", newline="")
+    ran = run_cli(home, project, "init", "--client", "codex", "--loadout", "analytics", **env)
+    assert ran.returncode == 0, ran.stderr
+    text = config.read_text(encoding="utf-8")
+    assert text.startswith(before), "what was there stays as it was"
+    data = tomllib.loads(text)
+    assert data["model"] == "made-up" and data["mcp_servers"]["other"] == {"command": "other-server"}
+    assert data["mcp_servers"]["coreforged"] == ENTRY
+    assert "whole machine" in ran.stdout and len(list(config.parent.glob("config.toml.coreforged-*.bak"))) == 1
+
+
+def test_init_client_zed_says_the_folder_must_be_trusted(tmp_path):
+    """Zed starts a project's servers only once the buyer trusts its folder (Restricted Mode)."""
+    home, project, env = _machine(tmp_path)
+    ran = run_cli(home, project, "init", "--client", "zed", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert "Restricted Mode" in ran.stdout
+
+
+# --- merging, backups, and the files it won't touch ----------------------------------------------------------------
+
+@pytest.mark.parametrize("client", ["cursor", "vscode"])
+def test_init_client_merges_and_keeps_a_backup_of_the_file_it_changed(tmp_path, client):
+    home, project, env = _machine(tmp_path)
+    name, key = PROJECT_FILES[client]
+    path = project / name
+    path.parent.mkdir(parents=True)
+    original = json.dumps({key: {"other": {"command": "other-server"}}, "inputs": []}, indent=4)
+    path.write_text(original, encoding="utf-8")
+    ran = run_cli(home, project, "init", "--client", client, **env)
+    assert ran.returncode == 0, ran.stderr
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data[key]["other"] == {"command": "other-server"} and data["inputs"] == []
+    assert data[key]["coreforged"]["args"] == ["run"]
+    backups = list(path.parent.glob(path.name + ".coreforged-*.bak"))
+    assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == original
+    assert str(backups[0]) in ran.stdout
+
+
+@pytest.mark.parametrize("client", ["cursor", "codex"])
+def test_init_client_leaves_a_file_that_already_has_the_entry_alone(tmp_path, client):
+    home, project, env = _machine(tmp_path)
+    path = _config_of(client, home, project)
+    path.parent.mkdir(parents=True)
+    if client == "codex":
+        original = '[mcp_servers.coreforged]\ncommand = "coreforged-mcp"\nargs = ["run"]\n'
+    else:
+        original = json.dumps({"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"]}}})
+    path.write_text(original, encoding="utf-8", newline="")
+    ran = run_cli(home, project, "init", "--client", client, "--loadout", "analytics", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert path.read_text(encoding="utf-8") == original and not list(path.parent.glob("*.bak"))
+    assert "already configured" in ran.stdout and str(path) in ran.stdout
+
+
+@pytest.mark.parametrize("client", ["zed", "vscode"])
+def test_init_client_prints_the_entry_for_a_file_with_comments_and_leaves_it_alone(tmp_path, client):
+    """Zed's settings.json and VS Code's mcp.json may hold comments, which plain JSON can't carry back."""
+    home, project, env = _machine(tmp_path)
+    name, key = PROJECT_FILES[client]
+    path = project / name
+    path.parent.mkdir(parents=True)
+    original = '{\n  // the buyer\'s own note\n  "theme": "One Dark",\n}\n'
+    path.write_text(original, encoding="utf-8", newline="")
+    ran = run_cli(home, project, "init", "--client", client, "--loadout", "analytics", **env)
+    assert ran.returncode == 1
+    assert path.read_text(encoding="utf-8") == original and not list(path.parent.glob("*.bak"))
+    assert str(path) in ran.stdout and f'"{key}"' in ran.stdout
+    assert '"coreforged": {' in ran.stdout and '"COREFORGED_CALLER": "dam"' in ran.stdout
+
+
+def test_init_client_codex_prints_its_table_for_a_config_it_cannot_read(tmp_path):
+    home, project, env = _machine(tmp_path)
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True)
+    original = "this isn't = = toml\n"
+    config.write_text(original, encoding="utf-8", newline="")
+    ran = run_cli(home, project, "init", "--client", "codex", **env)
+    assert ran.returncode == 1
+    assert config.read_text(encoding="utf-8") == original and not list(config.parent.glob("*.bak"))
+    assert str(config) in ran.stdout and "[mcp_servers.coreforged]" in ran.stdout
+
+
+# --- --print, and init with no --client ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("client", CLIENTS)
+def test_init_print_shows_the_entry_and_its_file_and_writes_nothing(tmp_path, client):
+    home, project, env = _machine(tmp_path)
+    before = sorted(str(path) for path in tmp_path.rglob("*"))
+    ran = run_cli(home, project, "init", "--client", client, "--print", "--loadout", "analytics", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert sorted(str(path) for path in tmp_path.rglob("*")) == before, "nothing was written"
+    assert str(_config_of(client, home, project)) in ran.stdout
+    assert "coreforged" in ran.stdout and '"dam"' in ran.stdout
+
+
+def test_plain_init_writes_mcp_json_as_before_and_names_the_clients(tmp_path):
+    home, project, env = _machine(tmp_path)
+    ran = run_cli(home, project, "init", "--loadout", "analytics", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads((project / ".mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {"coreforged": ENTRY}}
+    assert "--client" in ran.stdout and all(client in ran.stdout for client in CLIENTS)
+    assert "tools" in ran.stdout and "call" in ran.stdout

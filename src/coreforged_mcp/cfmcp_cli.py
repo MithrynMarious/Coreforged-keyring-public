@@ -85,7 +85,17 @@ def cmd_call(args):
 
 
 def cmd_init(args):
-    """Initialize CoreforgedMCP config for this project."""
+    """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
+    can write for. With --client or --print, the entry goes where that client reads it (_init_client)."""
+    client = getattr(args, "client", None)
+    if client or getattr(args, "print_only", False):
+        return _init_client(client or "claude-code", args)
+    _init_mcp_json(args)
+    print(INIT_CLIENTS)
+
+
+def _init_mcp_json(args):
+    """Add the coreforged entry to .mcp.json in the current folder, the way init always has."""
     mcp_json_path = os.path.join(os.getcwd(), ".mcp.json")
 
     if os.path.exists(mcp_json_path):
@@ -121,6 +131,242 @@ def cmd_init(args):
     if caller:
         print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
     print("Restart Claude Code to load the gateway.")
+
+
+# --- init --client: the entry where each client reads it -----------------------------------------------------------
+# Each client's file, and the shape it reads its MCP servers in, from that client's own documentation (2026-10-13):
+#   claude-code     <project>/.mcp.json, "mcpServers"                 https://code.claude.com/docs/en/mcp
+#   claude-desktop  claude_desktop_config.json in Claude's app data, "mcpServers"
+#                   https://modelcontextprotocol.io/docs/develop/connect-local-servers
+#   zed             <project>/.zed/settings.json, "context_servers"   https://zed.dev/docs/ai/mcp
+#                   (started once the folder is trusted: https://zed.dev/blog/secure-by-default)
+#   cursor          <project>/.cursor/mcp.json, "mcpServers"          https://cursor.com/docs/mcp
+#   vscode          <project>/.vscode/mcp.json, "servers", each with "type": "stdio"
+#                   https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+#   codex           config.toml in CODEX_HOME (~/.codex by default), a [mcp_servers.<name>] table
+#                   https://developers.openai.com/codex/mcp, https://developers.openai.com/codex/environment-variables
+CLIENTS = ("claude-code", "claude-desktop", "zed", "cursor", "vscode", "codex")
+_PROJECT_FILES = {"claude-code": (".mcp.json",), "zed": (".zed", "settings.json"), "cursor": (".cursor", "mcp.json"),
+                  "vscode": (".vscode", "mcp.json")}
+_SERVERS_KEY = {"vscode": "servers", "zed": "context_servers"}  # the others use "mcpServers"
+_MACHINE_WIDE = ("claude-desktop", "codex")
+_CLIENT_NAMES = {"claude-code": "Claude Code", "cursor": "Cursor", "vscode": "VS Code", "codex": "Codex"}
+_STORE_PACKAGE = "Claude_pzs8sxrjxfjjc"  # the Microsoft Store build of Claude Desktop
+
+# --- What a buyer or their agent reads. Each of these is a draft until approved. --
+INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
+                "<name> is " + ", ".join(CLIENTS[:-1]) + " or " + CLIENTS[-1] + ". The terminal commands, tools and "
+                "call, read .mcp.json, which plain init writes.")
+INIT_PRINT = "Add this to {path}:"
+INIT_NOT_PLAIN_JSON = ("{path} isn't plain JSON (it may have comments), so init left it as it is. Add this inside "
+                       "its \"{key}\" object, and add that object if the file has none:")
+INIT_NOT_TOML = "{path} can't be read as TOML here, so init left it as it is. Add this table to it:"
+INIT_BACKUP = "The file as it was is kept at {path}."
+INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
+INIT_RELOAD = "Restart {name} to load the gateway."
+INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
+INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
+                   "Mode, click it.")
+
+
+class _CannotMerge(Exception):
+    """The client's file can't be merged into safely, so it's left as it is."""
+
+
+def _client_config_path(client: str) -> str:
+    if client in _PROJECT_FILES:
+        return os.path.join(os.getcwd(), *_PROJECT_FILES[client])
+    if client == "codex":
+        home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+        return os.path.join(home, "config.toml")
+    return _claude_desktop_config()
+
+
+def _claude_desktop_config() -> str:
+    """Claude Desktop's config file. On Windows the Microsoft Store build keeps its app data in its package's folder,
+    which is used when the usual file is missing and that folder exists."""
+    if sys.platform == "win32":
+        roaming = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        usual = os.path.join(roaming, "Claude", "claude_desktop_config.json")
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        store = os.path.join(local, "Packages", _STORE_PACKAGE, "LocalCache", "Roaming", "Claude")
+        if not os.path.isfile(usual) and os.path.isdir(store):
+            return os.path.join(store, "claude_desktop_config.json")
+        return usual
+    if sys.platform == "darwin":
+        return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude",
+                            "claude_desktop_config.json")
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(config, "Claude", "claude_desktop_config.json")
+
+
+def _client_command(client: str) -> str:
+    """coreforged-mcp, by its absolute path for Claude Desktop: an app may not have the folder it's in on its PATH. The
+    path is the launcher that's running when it is one (such as the one pipx installs, which an upgrade keeps), else the
+    one PATH finds."""
+    if client != "claude-desktop":
+        return "coreforged-mcp"
+    import shutil
+    running = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if os.path.splitext(os.path.basename(running))[0].lower() == "coreforged-mcp" and os.path.isfile(running):
+        return running
+    found = shutil.which("coreforged-mcp")
+    return os.path.abspath(found) if found else "coreforged-mcp"
+
+
+def _client_entry(client: str, env: dict) -> dict:
+    entry = {"command": _client_command(client), "args": ["run"]}
+    if env:
+        entry["env"] = env
+    return {"type": "stdio", **entry} if client == "vscode" else entry
+
+
+def _toml_table(entry: dict) -> str:
+    """The [mcp_servers.coreforged] table, with its env as a sub-table, as Codex's documentation shows one. Each value
+    is written as a TOML basic string, which takes JSON's escapes for every character json.dumps escapes."""
+    lines = ["[mcp_servers.coreforged]", f"command = {json.dumps(entry['command'])}",
+             "args = [" + ", ".join(json.dumps(arg) for arg in entry["args"]) + "]"]
+    if entry.get("env"):
+        lines += ["", "[mcp_servers.coreforged.env]"]
+        lines += [f"{key} = {json.dumps(value)}" for key, value in entry["env"].items()]
+    return "\n".join(lines) + "\n"
+
+
+def _shown(client: str, entry: dict) -> str:
+    """The entry as the client's file would hold it: Codex's table, or a whole JSON file."""
+    if client == "codex":
+        return _toml_table(entry)
+    return json.dumps({_SERVERS_KEY.get(client, "mcpServers"): {"coreforged": entry}}, indent=2)
+
+
+def _merged(client: str, text: str | None, entry: dict) -> str | None:
+    """The file's new text with the entry in it, or None when it already has a coreforged entry. ``text`` is the file
+    as it is ("" when there's none, None when it can't be read). Raises _CannotMerge for a file that can't be merged
+    into safely: one that isn't plain JSON, comments included, or a Codex config that isn't TOML."""
+    if text is None:
+        raise _CannotMerge
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if client == "codex":
+        return _merged_toml(text, entry, newline)
+    key = _SERVERS_KEY.get(client, "mcpServers")
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise _CannotMerge from None
+    if not isinstance(data, dict) or not isinstance(data.setdefault(key, {}), dict):
+        raise _CannotMerge
+    if "coreforged" in data[key]:
+        return None
+    data[key]["coreforged"] = entry
+    return json.dumps(data, indent=2).replace("\n", newline)
+
+
+def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
+    """Codex's config with the table appended, so what was there stays as it was. The result must parse."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10 has no TOML reader, so a file that's there can't be checked
+        if text.strip():
+            raise _CannotMerge from None
+        return _toml_table(entry).replace("\n", newline)
+    try:
+        servers = tomllib.loads(text).get("mcp_servers")
+    except tomllib.TOMLDecodeError:
+        raise _CannotMerge from None
+    if isinstance(servers, dict) and "coreforged" in servers:
+        return None
+    ended = text if not text or text.endswith("\n") else text + newline
+    merged = ended + (newline if ended.strip() else "") + _toml_table(entry).replace("\n", newline)
+    try:
+        tomllib.loads(merged)
+    except tomllib.TOMLDecodeError:
+        raise _CannotMerge from None
+    return merged
+
+
+def _write_with_backup(path: str, text: str) -> str | None:
+    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
+    it. Returns the copy's path, or None for a new file."""
+    import datetime
+    import shutil
+    import tempfile
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    backup = None
+    if os.path.exists(path):
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup, n = f"{path}.coreforged-{stamp}.bak", 1
+        while os.path.exists(backup):
+            backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
+        shutil.copy2(path, backup)
+    handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        if backup:
+            shutil.copymode(backup, temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        raise
+    return backup
+
+
+def _init_client(client: str, args) -> int:
+    """`init --client <name>`: the entry in that client's own file and shape, merged into what's there, with a copy of
+    the file it changes kept beside it. With --print, the entry and where it goes, and nothing written. A file that
+    can't be merged into safely is left as it is, and the entry is printed for the buyer to add."""
+    loadout = getattr(args, "loadout", None)
+    env = {}
+    if loadout:
+        env["COREFORGED_LOADOUT"] = loadout
+        caller = _loadout_caller(loadout)
+        if caller:
+            env["COREFORGED_CALLER"] = caller
+    entry = _client_entry(client, env)
+    path = _client_config_path(client)
+    if getattr(args, "print_only", False):
+        print(INIT_PRINT.format(path=path))
+        print(_shown(client, entry))
+        return 0
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    except (OSError, UnicodeDecodeError):
+        text = None
+    try:
+        merged = _merged(client, text, entry)
+    except _CannotMerge:
+        if client == "codex":
+            print(INIT_NOT_TOML.format(path=path))
+            print(_toml_table(entry))
+        else:
+            print(INIT_NOT_PLAIN_JSON.format(path=path, key=_SERVERS_KEY.get(client, "mcpServers")))
+            print('"coreforged": ' + json.dumps(entry, indent=2))
+        return 1
+    if merged is None:
+        print(f"CoreforgedMCP already configured in {path}")
+        return 0
+    backup = _write_with_backup(path, merged)
+    print(f"Added CoreforgedMCP to {path}")
+    if backup:
+        print(INIT_BACKUP.format(path=backup))
+    if loadout:
+        print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
+    if env.get("COREFORGED_CALLER"):
+        print(f"Caller set to '{env['COREFORGED_CALLER']}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
+    if client in _MACHINE_WIDE:
+        print(INIT_MACHINE_WIDE)
+    if client == "claude-desktop":
+        print(INIT_RELOAD_DESKTOP)
+    elif client == "zed":
+        print(INIT_RELOAD_ZED)
+    else:
+        print(INIT_RELOAD.format(name=_CLIENT_NAMES[client]))
+    return 0
 
 
 # A draft until approved: the line that names a loadout profile skipped for not being an object.
@@ -1083,6 +1329,10 @@ def main():
                              help="the tool's arguments as one JSON object (none, if left out)")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
+    init_parser.add_argument("--client", choices=CLIENTS,
+                             help="write the entry into this client's own config file, in its own format")
+    init_parser.add_argument("--print", dest="print_only", action="store_true",
+                             help="print the entry and the file it belongs in, and write nothing")
 
     setup_parser = sub.add_parser("setup", help="Guided first-time setup wizard")
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
