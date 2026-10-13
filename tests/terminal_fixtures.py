@@ -158,6 +158,15 @@ def mcp_route(home: Path, project: Path, calls: list[tuple[str, dict]]) -> list[
     return _over_mcp(home, project, work)
 
 
+def mcp_tool_meta(home: Path, project: Path) -> dict:
+    """{tool name: its _meta} as a client lists them over a real stdio connection."""
+
+    async def work(session):
+        return {tool.name: tool.meta for tool in (await session.list_tools()).tools}
+
+    return _over_mcp(home, project, work)
+
+
 def mcp_tools(home: Path, project: Path) -> dict[str, str]:
     """{tool name: description} as a client lists them over a real stdio connection."""
 

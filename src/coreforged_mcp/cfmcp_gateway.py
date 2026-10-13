@@ -607,8 +607,15 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
             proxy_fn.__doc__ = tdesc
             return proxy_fn
 
+        # The tool's _meta may carry this gateway's marks, such as the one the terminal route refuses a tool by
+        # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so those survive docking here as on the native path. Only keys
+        # under coreforged.com/ are carried; the rest of what a proxied server declares stays with it.
+        declared = tool.get("_meta")
+        meta = {key: value for key, value in declared.items()
+                if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
-            gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc)
+            gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc,
+                             meta=meta or None)
             docked += 1
         except Exception as e:
             log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
