@@ -17,7 +17,8 @@ _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plu
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
-# as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs.
+# as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
+# init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
 _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
 
 
@@ -1506,7 +1507,7 @@ def main():
         coreforged_mcp._route = "cli"
 
     from coreforged_mcp.cfmcp_welcome import show_welcome
-    if args.command not in _KEEPS_STDOUT_CLEAN:
+    if args.command not in _KEEPS_STDOUT_CLEAN and not getattr(args, "print_only", False):
         show_welcome(quiet=args.quiet)
 
     commands = {

@@ -28,10 +28,12 @@ PROJECT_FILES = {
 }
 
 
-def _machine(tmp_path):
-    """A scratch home and project, and the variables that point each client's machine-wide folder into that home."""
+def _machine(tmp_path, welcomed=True):
+    """A scratch home and project, and the variables that point each client's machine-wide folder into that home. A
+    machine that isn't ``welcomed`` hasn't had its first run yet."""
     home, project = home_of(tmp_path), project_of(tmp_path)
-    first_run_done(home)
+    if welcomed:
+        first_run_done(home)
     env = {"APPDATA": str(home / "AppData" / "Roaming"), "LOCALAPPDATA": str(home / "AppData" / "Local"),
            "CODEX_HOME": str(home / ".codex"), "XDG_CONFIG_HOME": str(home / ".config")}
     return home, project, env
@@ -243,6 +245,19 @@ def test_init_print_shows_the_entry_and_its_file_and_writes_nothing(tmp_path, cl
     assert sorted(str(path) for path in tmp_path.rglob("*")) == before, "nothing was written"
     assert str(_config_of(client, home, project)) in ran.stdout
     assert "coreforged" in ran.stdout and '"dam"' in ran.stdout
+
+
+def test_init_print_on_a_first_ever_run_prints_only_the_entry_and_leaves_no_marker(tmp_path):
+    """An agent reads --print's stdout, so the first-run welcome stays out of it, and --print writes nothing, the
+    welcome's marker included. The welcome waits for the next command the buyer runs."""
+    home, project, env = _machine(tmp_path, welcomed=False)
+    before = sorted(str(path) for path in tmp_path.rglob("*"))
+    ran = run_cli(home, project, "init", "--client", "cursor", "--print", **env)
+    assert ran.returncode == 0, ran.stderr
+    assert sorted(str(path) for path in tmp_path.rglob("*")) == before, "nothing was written, the marker included"
+    first, *rest = ran.stdout.splitlines()
+    assert first.endswith(str(project / ".cursor" / "mcp.json") + ":")
+    assert json.loads("\n".join(rest)) == {"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"]}}}
 
 
 def test_plain_init_writes_mcp_json_as_before_and_names_the_clients(tmp_path):
