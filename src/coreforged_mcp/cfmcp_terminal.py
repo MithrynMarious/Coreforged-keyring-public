@@ -67,7 +67,7 @@ CALLER_NOT_DECLARED = ("The '{loadout}' loadout runs as the caller '{declared}',
                        "{key} to '{claimed}'. Remove that entry and run: coreforged-mcp init --loadout {loadout}")
 ADMIN_REFUSED = ("The terminal doesn't run tools as the admin caller ('{principal}'). Use a caller made for your product: "
                  "remove the coreforged entry from {path} and run: coreforged-mcp init --loadout <name>")
-NO_PRINCIPAL = "The KeyRing's list of callers can't be read, so the caller can't be checked."
+NO_PRINCIPAL = "The KeyRing's list of callers ({path}) can't be read, so the caller can't be checked. Fix that file, then try again."
 MCP_ONLY_REFUSED = ("{name} isn't available from the terminal. It starts another program with a key, so it runs only "
                     "through your agent's MCP connection.")
 MCP_ONLY_MARK = "[MCP connection only]"
@@ -202,7 +202,9 @@ def _launch_principal() -> str | None:
     try:
         return find()
     except Exception:
-        raise Refused(NO_PRINCIPAL) from None
+        mod = sys.modules.get(_KEYRING_MODULE)
+        path = getattr(mod, "_CALLER_ALIASES_PATH", "the callers file")
+        raise Refused(NO_PRINCIPAL.format(path=path)) from None
 
 
 # --- Talking to the gateway the way a client does ----------------------------------------------------------------

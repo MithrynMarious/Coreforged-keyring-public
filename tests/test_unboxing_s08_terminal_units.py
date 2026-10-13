@@ -10,6 +10,7 @@ file, the caller, the command to run) and not its sentences. Every value here is
 """
 import json
 import os
+import sys
 import types
 
 import pytest
@@ -344,6 +345,20 @@ def test_the_tool_list_is_by_name_and_is_what_a_client_lists():
 
 
 # --- route labeling -----------------------------------------------------------------------
+
+def test_a_keyring_that_cannot_read_its_callers_names_the_file(monkeypatch):
+    fake_path = "/pretend/caller_aliases.json"
+    fake_module = types.ModuleType("_coreforged_plugin_keyring")
+    fake_module._launch_caller = lambda: (_ for _ in ()).throw(OSError("nope"))
+    fake_module._CALLER_ALIASES_PATH = fake_path
+    monkeypatch.setitem(sys.modules, "_coreforged_plugin_keyring", fake_module)
+    try:
+        with pytest.raises(terminal.Refused) as refusal:
+            terminal._launch_principal()
+        assert fake_path in str(refusal.value)
+    finally:
+        monkeypatch.delitem(sys.modules, "_coreforged_plugin_keyring", raising=False)
+
 
 def test_the_gateway_route_defaults_to_mcp():
     import importlib, coreforged_mcp
