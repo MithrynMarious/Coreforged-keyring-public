@@ -160,9 +160,14 @@ def _load_loadouts() -> dict:
             try:
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
-                _loadouts.update(data.get("loadouts", {}))
             except (json.JSONDecodeError, OSError) as e:
                 log.warning("Failed to read %s: %s", path, e)
+                continue
+            # A profile that isn't an object is skipped, so its name reads as unknown here, as it does to `run
+            # --loadout` and `status --loadout` (cfmcp_cli._load_all_loadouts).
+            found = data.get("loadouts") if isinstance(data, dict) else None
+            if isinstance(found, dict):
+                _loadouts.update((name, profile) for name, profile in found.items() if isinstance(profile, dict))
 
     return _loadouts
 

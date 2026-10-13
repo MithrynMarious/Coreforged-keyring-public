@@ -133,3 +133,41 @@ def test_status_loadout_with_no_declared_caller_says_none(tmp_path):
     result = run_cli(home, project, "status", "--loadout", "default")
     assert result.returncode == 0
     assert "(none declared)" in result.stdout
+
+
+# --- a buyer's loadout that isn't an object ----------------------------------------
+
+def _broken_user_loadout(home):
+    """The buyer's own loadouts.json, with a profile whose value is text instead of an object."""
+    (home / ".coreforged" / "loadouts.json").write_text(
+        json.dumps({"loadouts": {"broken": "not an object"}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", ["status", "run"])
+def test_a_user_loadout_that_is_not_an_object_reads_as_unknown_with_no_traceback(tmp_path, command):
+    home = home_of(tmp_path)
+    project = project_of(tmp_path)
+    first_run_done(home)
+    _broken_user_loadout(home)
+    result = run_cli(home, project, command, "--loadout", "broken")
+    assert result.returncode == 1 and result.stdout == "" and "Traceback" not in result.stderr, result.stderr
+    assert "No loadout named 'broken'." in result.stderr
+    assert "analytics" in result.stderr.split("The loadouts installed are: ", 1)[1]
+    assert "broken" not in result.stderr.split("The loadouts installed are: ", 1)[1]
+
+
+def test_the_gateway_skips_a_user_loadout_that_is_not_an_object(tmp_path):
+    """The gateway's own loader skips it too. The loadout list still answers, and an entry that names it gets the
+    defaults, as for any unknown loadout, where the gateway used to stop with a traceback."""
+    home = home_of(tmp_path)
+    project = project_of(tmp_path)
+    first_run_done(home)
+    _broken_user_loadout(home)
+    write_entry(project, {"COREFORGED_LOADOUT": "analytics"})
+    listed = run_cli(home, project, "call", "coreforged_loadout_list")
+    assert listed.returncode == 0, listed.stderr
+    loadouts = json.loads(listed.stdout)
+    assert "analytics" in loadouts and "broken" not in loadouts
+    write_entry(project, {"COREFORGED_LOADOUT": "broken"})
+    ran = run_cli(home, project, "call", "keyring_list_available")
+    assert ran.returncode == 0 and "Traceback" not in ran.stderr, ran.stderr

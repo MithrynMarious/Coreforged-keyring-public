@@ -124,7 +124,8 @@ def cmd_init(args):
 
 
 def _load_all_loadouts() -> dict:
-    """The merged loadout profiles (bundled, then buyer's), without importing cfmcp_gateway.py."""
+    """The merged loadout profiles (bundled, then buyer's), without importing cfmcp_gateway.py. A profile that isn't an
+    object is skipped, as the gateway's loader skips it, so its name reads as unknown."""
     profiles = {}
     for path in (_BUNDLED_LOADOUTS, os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")):
         if not os.path.isfile(path):
@@ -136,7 +137,7 @@ def _load_all_loadouts() -> dict:
             continue
         found = data.get("loadouts") if isinstance(data, dict) else None
         if isinstance(found, dict):
-            profiles.update(found)
+            profiles.update((name, profile) for name, profile in found.items() if isinstance(profile, dict))
     return profiles
 
 
