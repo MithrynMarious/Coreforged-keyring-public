@@ -51,7 +51,7 @@ def cmd_status(args):
     from coreforged_mcp.cfmcp_identity import format_all_identities_line
     _load_loadouts()
     registry = _discover_plugins()
-    notes = _out_of_date(registry)
+    notes = _out_of_date(registry)  # a copy that is out of date, docked or not, and what it blocks (coreforged_status says the same)
     print(f"CoreforgedMCP v{_get_version()}")
 
     print(f"Identity: {format_all_identities_line()}")
@@ -161,7 +161,7 @@ def _loadout_caller(loadout: str) -> str | None:
     return caller
 
 
-# --- What a buyer or their agent reads. Each of these is a draft until approved. --
+# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
 UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
 
 
