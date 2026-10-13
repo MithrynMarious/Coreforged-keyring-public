@@ -123,9 +123,35 @@ def cmd_init(args):
     print("Restart Claude Code to load the gateway.")
 
 
+# A draft until approved: the line that names a loadout profile skipped for not being an object.
+LOADOUT_SKIPPED = "The loadout '{name}' in {path} isn't a JSON object, so it was skipped."
+
+# Each profile skipped for not being an object, by (file, name), so it's named once per process however many loaders
+# read the file: this module's and the gateway's (cfmcp_gateway._load_loadouts) can both run in one command.
+_SKIPPED_PROFILES: set = set()
+
+
+def _object_profiles(found: dict, path: str, report=None) -> dict:
+    """The profiles of one file's "loadouts" that are objects. A profile that isn't one is skipped and named once, with
+    its file, through ``report`` (stderr by default). The skip mustn't be silent: the name then reads as unknown, or,
+    when a bundled profile has the same name, as that bundled profile."""
+    kept = {}
+    for name, profile in found.items():
+        if isinstance(profile, dict):
+            kept[name] = profile
+        elif (path, name) not in _SKIPPED_PROFILES:
+            _SKIPPED_PROFILES.add((path, name))
+            line = LOADOUT_SKIPPED.format(name=name, path=path)
+            if report:
+                report(line)
+            else:
+                print(line, file=sys.stderr)
+    return kept
+
+
 def _load_all_loadouts() -> dict:
     """The merged loadout profiles (bundled, then buyer's), without importing cfmcp_gateway.py. A profile that isn't an
-    object is skipped, as the gateway's loader skips it, so its name reads as unknown."""
+    object is skipped and named, as the gateway's loader does (_object_profiles)."""
     profiles = {}
     for path in (_BUNDLED_LOADOUTS, os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")):
         if not os.path.isfile(path):
@@ -137,7 +163,7 @@ def _load_all_loadouts() -> dict:
             continue
         found = data.get("loadouts") if isinstance(data, dict) else None
         if isinstance(found, dict):
-            profiles.update((name, profile) for name, profile in found.items() if isinstance(profile, dict))
+            profiles.update(_object_profiles(found, path))
     return profiles
 
 

@@ -225,3 +225,45 @@ def test_run_loadout_drops_coreforged_plugins_before_the_gateway_import(tmp_path
         env=child_env(home, COREFORGED_PLUGINS="keyring"))
     lines = result.stdout.strip().splitlines()
     assert "PLUGINS=(unset)" in lines and "LOADOUT=analytics" in lines, (result.stdout, result.stderr)
+
+
+# --- a skipped profile is named, once -------------------------------------------------------------------------------
+
+def _skipped_lines(stderr, name, home):
+    path = str(home / ".coreforged" / "loadouts.json")
+    return [line for line in stderr.splitlines() if f"'{name}'" in line and path in line]
+
+
+def test_a_skipped_profile_is_named_on_stderr_with_its_file(tmp_path):
+    home = home_of(tmp_path)
+    project = project_of(tmp_path)
+    first_run_done(home)
+    _broken_user_loadout(home)
+    result = run_cli(home, project, "status", "--loadout", "broken")
+    assert len(_skipped_lines(result.stderr, "broken", home)) == 1, result.stderr
+
+
+def test_a_broken_profile_named_like_a_bundled_one_leaves_the_bundled_one_and_says_so(tmp_path):
+    """The buyer's "analytics" isn't an object, so the bundled "analytics" stays in force, and the skip is named, not
+    silent."""
+    home = home_of(tmp_path)
+    project = project_of(tmp_path)
+    first_run_done(home)
+    (home / ".coreforged" / "loadouts.json").write_text(
+        json.dumps({"loadouts": {"analytics": "not an object"}}), encoding="utf-8")
+    result = run_cli(home, project, "status", "--loadout", "analytics")
+    assert result.returncode == 0 and "Caller: dam" in result.stdout, result.stderr
+    assert len(_skipped_lines(result.stderr, "analytics", home)) == 1, result.stderr
+
+
+def test_a_skipped_profile_is_named_once_when_both_loaders_read_it(tmp_path):
+    """An entry that names its loadout in args reads the profiles twice in one process: the CLI's loader for the flag,
+    then the gateway's as it docks. The skip is still named once."""
+    home = home_of(tmp_path)
+    project = project_of(tmp_path)
+    first_run_done(home)
+    _broken_user_loadout(home)
+    write_entry(project, None, args=["run", "--loadout", "analytics"])
+    result = run_cli(home, project, "call", "keyring_list_available")
+    assert result.returncode == 0, result.stderr
+    assert len(_skipped_lines(result.stderr, "broken", home)) == 1, result.stderr

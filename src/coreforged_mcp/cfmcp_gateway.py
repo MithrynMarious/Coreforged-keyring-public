@@ -163,11 +163,13 @@ def _load_loadouts() -> dict:
             except (json.JSONDecodeError, OSError) as e:
                 log.warning("Failed to read %s: %s", path, e)
                 continue
-            # A profile that isn't an object is skipped, so its name reads as unknown here, as it does to `run
-            # --loadout` and `status --loadout` (cfmcp_cli._load_all_loadouts).
+            # A profile that isn't an object is skipped and named once, by the same helper `run --loadout` and `status
+            # --loadout` read through (cfmcp_cli._object_profiles). Its name then reads as unknown, or as the bundled
+            # profile of the same name.
             found = data.get("loadouts") if isinstance(data, dict) else None
             if isinstance(found, dict):
-                _loadouts.update((name, profile) for name, profile in found.items() if isinstance(profile, dict))
+                from coreforged_mcp.cfmcp_cli import _object_profiles
+                _loadouts.update(_object_profiles(found, path, report=log.warning))
 
     return _loadouts
 
