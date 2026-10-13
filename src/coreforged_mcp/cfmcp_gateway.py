@@ -88,6 +88,7 @@ _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
 _identity: dict | None = None
+_route: str = "mcp"
 
 
 def _scan_plugins(search_dir: str) -> dict[str, dict]:

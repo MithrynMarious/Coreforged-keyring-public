@@ -375,7 +375,8 @@ def _open_ledger():
 
 
 def _ledger_write(handle, entry: dict) -> None:
-    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
+    from coreforged_mcp import cfmcp_gateway
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "route": cfmcp_gateway._route, **entry}
     try:
         with handle:
             handle.write(json.dumps(line) + "\n")

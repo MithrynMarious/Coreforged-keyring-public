@@ -16,6 +16,9 @@ _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plu
 # (the keyring's intake refuses the same ones).
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
+# Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
+# as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs.
+_KEEPS_STDOUT_CLEAN = ("tools", "call")
 
 
 def cmd_run(args):
@@ -47,6 +50,20 @@ def cmd_status(args):
         print(f"\nLoadouts: {len(_loadouts)}")
         for name, profile in _loadouts.items():
             print(f"  {name}: {profile.get('description', '')}")
+
+
+def cmd_tools(args):
+    """List the tools the project's coreforged entry docks, one line each (cfmcp_terminal.py)."""
+    from coreforged_mcp.cfmcp_terminal import run_tools
+    with _replace_unencodable_output():
+        return run_tools()
+
+
+def cmd_call(args):
+    """Run one tool as the MCP route would and print its result (cfmcp_terminal.py)."""
+    from coreforged_mcp.cfmcp_terminal import run_call
+    with _replace_unencodable_output():
+        return run_call(args.tool, args.arguments)
 
 
 def cmd_init(args):
@@ -935,6 +952,11 @@ def main():
 
     sub.add_parser("run", help="Start the gateway server")
     sub.add_parser("status", help="Show discovered plugins and loadouts")
+    sub.add_parser("tools", help="List the tools this project's loadout docks, one line each")
+    call_parser = sub.add_parser("call", help="Run one tool the way the MCP server would, and print its result")
+    call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
+    call_parser.add_argument("arguments", nargs="?", default=None,
+                             help="the tool's arguments as one JSON object (none, if left out)")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
 
@@ -1043,11 +1065,14 @@ def main():
     args = parser.parse_args()
 
     from coreforged_mcp.cfmcp_welcome import show_welcome
-    show_welcome(quiet=args.quiet)
+    if args.command not in _KEEPS_STDOUT_CLEAN:
+        show_welcome(quiet=args.quiet)
 
     commands = {
         "run": cmd_run,
         "status": cmd_status,
+        "tools": cmd_tools,
+        "call": cmd_call,
         "init": cmd_init,
         "setup": cmd_setup,
         "install-plugin": cmd_install_plugin,

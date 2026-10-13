@@ -1,0 +1,327 @@
+"""The terminal route: `coreforged-mcp tools` and `coreforged-mcp call`.
+
+An agent with a shell and no MCP connection (Zed's agent, Codex) runs the gateway's tools from the command line:
+`coreforged-mcp tools` lists them and `coreforged-mcp call <tool> '<json>'` runs one. The call goes through the
+gateway's own code, in this process. The gateway is imported, which docks its plugins as it does at the start of
+`coreforged-mcp run`, and the tool is run by the MCP SDK's own request handling over an in-memory connection in
+place of a pipe. The function that runs is the one the MCP route runs, so what it scrubs, what it refuses and what it
+writes to its ledgers are the same, and so is the text that comes back.
+
+The caller is the thing this route must not let an agent choose. On the MCP route a client starts the gateway with the
+env block of the project's `coreforged` entry in `.mcp.json`, and the gateway and the KeyRing read the loadout, the
+plugins and the caller from that environment (cfmcp_gateway._resolve_plugins, cfkr_server._launch_caller). This route
+reads the same entry, builds the same environment, and then lets those same readers read it. It offers no flag for a
+caller, a loadout or a file, and it does not look at the shell's environment, so a variable the agent sets for one
+call cannot reach the gateway:
+
+- The environment is rebuilt, not filtered. It is what the MCP SDK's stdio client hands a server (its
+  get_default_environment(): PATH, HOME or USERPROFILE and the few more it names) and the five variables below, from
+  the entry. Everything else the shell holds is dropped. That matters beyond the caller: the KeyRing's CLI bridge
+  takes KEYRING_NODE_DIR and each adapter pin's variable from "the operator's launch environment" to choose the
+  program that receives a key (cfkr_cli_bridge.py), and urllib and OpenSSL honour HTTPS_PROXY and SSL_CERT_FILE.
+- An entry that sets a caller its own loadout does not declare is refused, and so is an admin principal, and
+  keyring_run_cli is not run at all: it starts another program with a key in its environment, by a name looked up on
+  PATH, and PATH is passed on (the MCP client passes it too) and is something a shell can change for a single call.
+
+What this cannot do is make the entry harder to change than the file it is. An agent that can edit `.mcp.json` can set
+the loadout and the caller for its next call, where the MCP route takes a change only when the client restarts. The
+route is as strong as that file; the refusals above narrow what an edit can claim, and the line printed to stderr on
+every run names the caller, the loadout and the file that were used, so the transcript shows them.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+ENTRY_NAME = "coreforged"  # the key `coreforged-mcp init` writes under mcpServers
+
+_LOADOUT = "COREFORGED_LOADOUT"
+_PLUGINS = "COREFORGED_PLUGINS"
+_CALLER = "COREFORGED_CALLER"
+_DEFAULT_CALLER = "KEYRING_DEFAULT_CALLER"
+_STORE = "KEYRING_SECRET_STORE"
+# The only variables of the entry's env that this route reads: the ones the gateway and the KeyRing read to decide what
+# docks, who it runs as and where the store is. Any other variable the entry sets is not passed on.
+ENTRY_KEYS = (_LOADOUT, _PLUGINS, _CALLER, _DEFAULT_CALLER, _STORE)
+_CALLER_KEYS = (_CALLER, _DEFAULT_CALLER)
+
+# The principals the KeyRing keeps for the person at the terminal (cfkr_server._ADMIN_PRINCIPALS), which an agent never
+# runs as. Compared in lower case, after the KeyRing has resolved the launch name through its alias map.
+ADMIN_PRINCIPALS = ("_admin", "admin")
+# Tools that run only on the MCP route, with the reason in the module docstring.
+MCP_ONLY = ("keyring_run_cli",)
+
+_KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the KeyRing when it docks it
+
+# --- What a buyer or their agent reads. Each of these is a draft until approved. ---------------------------------
+USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
+NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
+            "coreforged-mcp init --loadout <name>")
+UNREADABLE = "{path} can't be read as JSON, so this project's loadout and caller can't be known. Fix that file, then try again."
+CALLER_NOT_DECLARED = ("The '{loadout}' loadout runs as the caller '{declared}', but the coreforged entry in {path} sets "
+                       "{key} to '{claimed}'. Remove that entry and run: coreforged-mcp init --loadout {loadout}")
+ADMIN_REFUSED = ("The terminal doesn't run tools as the admin caller ('{principal}'). Use a caller made for your product: "
+                 "remove the coreforged entry from {path} and run: coreforged-mcp init --loadout <name>")
+NO_PRINCIPAL = "The KeyRing's list of callers can't be read, so the caller can't be checked."
+MCP_ONLY_REFUSED = ("{name} isn't available from the terminal. It starts another program with a key, so it runs only "
+                    "through your agent's MCP connection.")
+MCP_ONLY_MARK = "[MCP connection only]"
+UNKNOWN_TOOL = "No tool named '{name}' is docked for this project. List the tools with: coreforged-mcp tools"
+BAD_JSON = "The arguments aren't valid JSON (line {line}, column {column}). Pass one JSON object, such as '{{\"name\": \"value\"}}'."
+NOT_AN_OBJECT = "The arguments must be one JSON object."
+
+
+class Refused(Exception):
+    """The terminal route won't go on. The message is what the caller is told, and it never carries a value."""
+
+
+# --- The project's entry -----------------------------------------------------------------------------------------
+
+def find_entry(start: str | os.PathLike | None = None, ceiling: str | os.PathLike | None = None) -> tuple[Path, dict]:
+    """(the file, the entry) for the project: the `coreforged` entry of the nearest `.mcp.json`, looking in ``start``
+    (the current folder) and then each folder above it, up to ``ceiling`` when it is one of them (the command line
+    never sets it; it lets a test keep the search inside its scratch folder). A `.mcp.json` with no such entry is
+    passed over, because a subfolder can have a file of its own for other servers. One that can't be read stops the
+    search, because going on would take the identity of some other project's file."""
+    here = Path(os.path.abspath(start if start is not None else os.getcwd()))
+    folders = (here, *here.parents)
+    if ceiling is not None and Path(os.path.abspath(ceiling)) in folders:
+        folders = folders[:folders.index(Path(os.path.abspath(ceiling))) + 1]
+    for folder in folders:
+        path = folder / ".mcp.json"
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            raise Refused(UNREADABLE.format(path=path)) from None
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        entry = servers.get(ENTRY_NAME) if isinstance(servers, dict) else None
+        if isinstance(entry, dict):
+            return path, entry
+    raise Refused(NO_ENTRY)
+
+
+def entry_values(entry: Mapping) -> dict[str, str]:
+    """The entry's env, cut down to the five variables this route reads (ENTRY_KEYS) that are text. The names match
+    exactly: on Windows a client would also accept another spelling of one, and ignoring it here can only run with fewer
+    grants than the MCP route, never more."""
+    env = entry.get("env")
+    if not isinstance(env, dict):
+        return {}
+    return {key: env[key] for key in ENTRY_KEYS if isinstance(env.get(key), str)}
+
+
+def launch_env(values: Mapping[str, str], inherited: Mapping[str, str]) -> dict[str, str]:
+    """The whole environment the gateway runs in: what a client passes a stdio server (``inherited``) with the entry's
+    values over it. Nothing else of the shell's environment is in it."""
+    return {**inherited, **values}
+
+
+def _sdk_inherited() -> dict[str, str]:
+    """What the MCP SDK's stdio client passes to a server it starts, before the server's own env block: the variables
+    it deems safe to inherit (PATH, the home folder and a few more), from this process's environment."""
+    from mcp.client.stdio import get_default_environment
+    return get_default_environment()
+
+
+# --- Who this run is ---------------------------------------------------------------------------------------------
+
+def check_identity(path: Path, values: Mapping[str, str], loadouts: Mapping, principal: str | None) -> None:
+    """Refuse a run that is not an agent's to make. ``loadouts`` are the profiles the gateway holds once it has loaded
+    (its own merge of the bundled file and the buyer's), and ``principal`` is who the KeyRing will serve, after its
+    alias map (None when no KeyRing is docked).
+
+    A loadout that declares a caller (cfmcp_loadouts.json: analytics is dam, paid-media is pmm) is the only one an entry
+    may name for it: `init` writes it from the loadout, so an entry that says another has been edited since. A loadout
+    that declares none keeps whatever caller the entry sets, which is the KeyRing's own grant model. An admin
+    principal is refused whatever the entry or the loadout says."""
+    loadout = values.get(_LOADOUT, "").strip()
+    profile = loadouts.get(loadout) if loadout else None
+    declared = profile.get("caller") if isinstance(profile, dict) else None
+    if isinstance(declared, str) and declared.strip():
+        for key in _CALLER_KEYS:
+            claimed = values.get(key, "").strip()
+            if claimed and claimed != declared.strip():
+                raise Refused(CALLER_NOT_DECLARED.format(
+                    loadout=loadout, declared=declared.strip(), path=path, key=key, claimed=claimed))
+    if principal is not None and principal.strip().lower() in ADMIN_PRINCIPALS:
+        raise Refused(ADMIN_REFUSED.format(principal=principal, path=path))
+
+
+class Project:
+    """The gateway as this project's entry would start it, docked and checked, and what to say about it."""
+
+    def __init__(self, path: Path, values: Mapping[str, str], gateway_module, principal: str | None):
+        self.path, self.values, self.gateway_module, self.principal = path, dict(values), gateway_module, principal
+
+    @property
+    def server(self):
+        return self.gateway_module.gateway
+
+    def summary(self) -> str:
+        loadout = self.values.get(_LOADOUT, "").strip() or "none"
+        if self.values.get(_PLUGINS, "").strip():
+            loadout = "plugins " + self.values[_PLUGINS].strip()
+        return USING.format(path=self.path, caller=self.principal or "none", loadout=loadout)
+
+
+def open_project(start: str | os.PathLike | None = None) -> Project:
+    """Find the project's entry, put the gateway's environment together from it, import the gateway (which docks its
+    plugins) and refuse an identity that is not an agent's to run as. Raises Refused. The gateway is imported only
+    after the environment is in place, because docking reads it."""
+    path, entry = find_entry(start)
+    values = entry_values(entry)
+    env = launch_env(values, _sdk_inherited())
+    os.environ.clear()
+    os.environ.update(env)
+
+    # The gateway logs its docking at INFO; a command line has no use for that, and a warning still reaches stderr.
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="[coreforged] %(message)s")
+    from coreforged_mcp import cfmcp_gateway
+    cfmcp_gateway._route = "cli"
+
+    principal = _launch_principal()
+    check_identity(path, values, cfmcp_gateway._loadouts, principal)
+    return Project(path, values, cfmcp_gateway, principal)
+
+
+def _launch_principal() -> str | None:
+    """Who the docked KeyRing serves, from its own reader of the environment; None when no KeyRing is docked. A KeyRing
+    that can't say is not guessed at."""
+    find = getattr(sys.modules.get(_KEYRING_MODULE), "_launch_caller", None)
+    if not callable(find):
+        return None
+    try:
+        return find()
+    except Exception:
+        raise Refused(NO_PRINCIPAL) from None
+
+
+# --- Talking to the gateway the way a client does ----------------------------------------------------------------
+
+def _text(blocks) -> str:
+    """What a client shows of a result's content: a text block's text, and any other block as its JSON."""
+    parts = []
+    for block in blocks:
+        if getattr(block, "type", None) == "text":
+            parts.append(block.text)
+        else:
+            parts.append(block.model_dump_json(exclude_none=True))
+    return "\n".join(parts)
+
+
+def _run_in_session(server, work):
+    """Run ``work(session)``, a coroutine function, against ``server`` over an in-memory connection, and return what it
+    returns. The session is the SDK's client session, and the server end is the gateway's own request handling, so a
+    request goes through the same initialize, validation and result-building steps as it does over a pipe."""
+    import anyio
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def go():
+        async with create_connected_server_and_client_session(server) as session:
+            return await work(session)
+
+    return anyio.run(go)
+
+
+async def _list_all(session) -> list:
+    tools, cursor = [], None
+    while True:
+        page = await session.list_tools(cursor) if cursor else await session.list_tools()
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+        if not cursor:
+            return tools
+
+
+def _summary(description: str | None) -> str:
+    """A description's first paragraph on one line: a docstring wraps its first sentence over several lines."""
+    first = next((p for p in re.split(r"\n\s*\n", (description or "").strip()) if p.strip()), "")
+    return " ".join(first.split())
+
+
+def tool_line(tool) -> str:
+    """One line for a tool: its name, its arguments (a trailing ? marks an optional one) and its description's first
+    paragraph. A tool that runs only on the MCP route says so."""
+    schema = tool.inputSchema or {}
+    required = set(schema.get("required") or [])
+    arguments = ", ".join(name if name in required else name + "?" for name in (schema.get("properties") or {}))
+    mark = MCP_ONLY_MARK + "  " if tool.name in MCP_ONLY else ""
+    return f"{tool.name}({arguments})  {mark}{_summary(tool.description)}".rstrip()
+
+
+def list_tool_lines(server) -> list[str]:
+    """The lines `coreforged-mcp tools` prints, by tool name."""
+    tools = _run_in_session(server, _list_all)
+    return [tool_line(tool) for tool in sorted(tools, key=lambda tool: tool.name)]
+
+
+def parse_arguments(text: str | None) -> dict:
+    """The tool's arguments from the command line's one JSON object (none given means no arguments). A refusal says where
+    the JSON went wrong and never repeats any of it, because an argument can be a value."""
+    if text is None or not text.strip():
+        return {}
+    try:
+        arguments = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise Refused(BAD_JSON.format(line=getattr(e, "lineno", 1), column=getattr(e, "colno", 1))) from None
+    if not isinstance(arguments, dict):
+        raise Refused(NOT_AN_OBJECT)
+    return arguments
+
+
+def execute(server, name: str, arguments: dict) -> tuple[str, bool]:
+    """Run tool ``name`` on ``server`` as a client would, and return (the text it comes back with, whether it is an
+    error). Raises Refused for a tool that isn't docked and for one that runs only on the MCP route."""
+
+    async def work(session):
+        docked = {tool.name for tool in await _list_all(session)}
+        if name not in docked:
+            return "unknown", None
+        if name in MCP_ONLY:
+            return "mcp_only", None
+        return "ran", await session.call_tool(name, arguments)
+
+    outcome, result = _run_in_session(server, work)
+    if outcome == "unknown":
+        raise Refused(UNKNOWN_TOOL.format(name=name))
+    if outcome == "mcp_only":
+        raise Refused(MCP_ONLY_REFUSED.format(name=name))
+    return _text(result.content), bool(result.isError)
+
+
+# --- The two commands --------------------------------------------------------------------------------------------
+
+def run_tools() -> int:
+    """`coreforged-mcp tools`: the tools the project's entry docks, one line each. Returns the exit status."""
+    try:
+        project = open_project()
+        print(project.summary(), file=sys.stderr)
+        for line in list_tool_lines(project.server):
+            print(line)
+    except Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_call(tool: str, arguments_text: str | None) -> int:
+    """`coreforged-mcp call <tool> '<json>'`: run one tool as the MCP route would and print the result: to stdout when
+    the tool succeeded, to stderr (with exit status 1) when it came back as an error. Returns the exit status."""
+    try:
+        arguments = parse_arguments(arguments_text)
+        project = open_project()
+        print(project.summary(), file=sys.stderr)
+        text, is_error = execute(project.server, tool, arguments)
+    except Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(text, file=sys.stderr if is_error else sys.stdout)
+    return 1 if is_error else 0

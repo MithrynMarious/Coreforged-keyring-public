@@ -417,9 +417,10 @@ def test_one_ledger_line_per_call_with_the_shape_and_no_value(srv, google, ring)
     entries = ring.ledger()
     assert len(entries) == 3
     ga4, gsc, psi = entries
-    assert ga4 | {"ts": None} == {
-        "ts": None, "agent": "dam", "secret": GA4_NAME, "service": "ga4", "purpose": "s45 test",
-        "method": "POST", "endpoint": "v1beta/properties/{property}:runReport", "scope": GA4_SCOPE,
+    assert ga4 | {"ts": None, "route": None} == {
+        "ts": None, "route": None, "agent": "dam", "secret": GA4_NAME, "service": "ga4",
+        "purpose": "s45 test", "method": "POST",
+        "endpoint": "v1beta/properties/{property}:runReport", "scope": GA4_SCOPE,
         "minted": 1, "http_status": 200}
     assert gsc["secret"] == GA4_NAME and gsc["scope"] == GSC_SCOPE
     assert gsc["endpoint"] == "webmasters/v3/sites/{site}/searchAnalytics/query"
