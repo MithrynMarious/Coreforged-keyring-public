@@ -1353,7 +1353,8 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
-    init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
+    init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
+                                              "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
     init_parser.add_argument("--client", choices=CLIENTS,
                              help="write the entry into this client's own config file, in its own format")
