@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 
 # The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin. The buyer's own file,
 # ~/.coreforged/loadouts.json, keeps its name; the gateway's carries the cfmcp_ prefix.
@@ -688,7 +689,9 @@ def _skill_name_from_frontmatter(text: str) -> str | None:
 
 
 def cmd_claim(args):
-    """Claim an identity shard from the activation page."""
+    """Claim an identity shard from the activation page. With no shard, open the welcome page, where it is pasted."""
+    if args.shard is None:
+        return _run_welcome_page()
     from coreforged_mcp.cfmcp_identity import claim, load_all_identities, _friendly_product
 
     try:
@@ -818,6 +821,156 @@ def cmd_unclaim(args):
             print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
     else:
         print("No identity to remove.")
+
+
+# --- welcome, email, and claim with no shard: the CoreForged welcome page, opened from this command -----------------
+# The page is a small site on this computer (cfmcp_welcome_page.py) where the buyer pastes the shard from their email
+# and sees the email on file. It runs in threads of the process that opens it, so the command waits until it closes.
+# Neither a shard nor an email reaches this file: the browser posts them to the page, and the command prints only the
+# page's address and the email on file in its masked form. The gateway is not imported (that docks every plugin), so
+# the products the page lists are read from the plugin folders.
+# The command names and every sentence below are drafts until the wording pass. The proposed new name for `welcome` is
+# `menu`: a name added to its tuple, as ("welcome", "menu"), is added to the parser and to the command table in main().
+_WELCOME_NAMES = ("welcome",)
+_EMAIL_NAMES = ("email",)
+_PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
+PAGE_OPENED = ("Your CoreForged welcome page is open in your browser. If you don't see it, open the address above. "
+               "This command waits until the page closes; press Ctrl+C to close it now.")
+PAGE_READY = ("Your CoreForged welcome page is ready. Open the address above in your browser. This command waits until "
+              "the page closes; press Ctrl+C to close it now.")
+PAGE_NOT_STARTED = "CoreForged couldn't start its welcome page on this computer."
+WELCOME_HELP = "Open the CoreForged welcome page in your browser, where you add a product with the shard from your email"
+EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open the welcome page at its email form "
+              "to replace it")
+NO_BROWSER_HELP = "don't open a browser; open the address this command prints yourself"
+# How the page's last state reads once it has closed; a state not named here reads PAGE_CLOSED_OTHER.
+PAGE_CLOSED = {"done": "The welcome page has closed. You're all set.",
+               "too_many_tries": "The welcome page has closed after too many tries.",
+               "expired": "The welcome page has closed because its time was up."}
+PAGE_CLOSED_OTHER = "The welcome page has closed. Its last state was: {state}."
+# The names the page gives the products the gateway knows (cfmcp_gateway._DISPLAY_NAMES); any other plugin goes by its
+# plugin.json description, and then by its name.
+# debt: the gateway holds this table too, and a test keeps the two equal | revisit: when a module both can import holds the products' names
+_PRODUCT_NAMES = {"keyring": "KeyRing", "digital-analytics": "Digital Analytics Manager",
+                  "paid-media": "Paid Media Manager"}
+_KEYRING_PLUGIN = "keyring"
+
+
+def _welcome_hooks_for_cli() -> dict:
+    """What the page runs for a claim and for the email on file, by open_page's names: pipeline, email_status and
+    update_email. None yet, so the page uses its own: a claim ends in server_error, and no email is on file."""
+    return {}
+
+
+def _plugin_manifests(search_dir: str) -> dict[str, dict]:
+    """The plugin.json of each plugin in one folder, by the plugin's name, found as the gateway's scan finds them: every
+    folder that doesn't start with '_' and holds a plugin.json, known by the name the manifest gives or else the
+    folder's. A manifest that can't be read, or isn't a JSON object, is left out."""
+    found = {}
+    try:
+        entries = sorted(os.listdir(search_dir))
+    except OSError:
+        return found
+    for entry in entries:
+        manifest_path = os.path.join(search_dir, entry, "plugin.json")
+        if entry.startswith("_") or not os.path.isfile(manifest_path):
+            continue
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(manifest, dict):
+            name = manifest.get("name")
+            found[name if isinstance(name, str) and name else entry] = manifest
+    return found
+
+
+def _product_row(name: str, manifest: dict, source: str) -> dict:
+    """One product as the page lists it: the five fields of cfmcp_gateway.menu_products, and no path. Nothing is docked
+    in this process, so each product is installed."""
+    description, version = manifest.get("description"), manifest.get("version")
+    shown = description.strip() if isinstance(description, str) and description.strip() else name
+    return {"name": name, "display_name": _PRODUCT_NAMES.get(name, shown),
+            "version": version if isinstance(version, str) else None, "status": "installed", "source": source}
+
+
+def _installed_products() -> list[dict]:
+    """The products the page lists when this command opens it: the KeyRing that ships with the gateway, then each plugin
+    in ~/.coreforged/plugins. The KeyRing is always the bundled one, as it is at docking."""
+    products = []
+    bundled = _plugin_manifests(_BUNDLED_PLUGINS)
+    if _KEYRING_PLUGIN in bundled:
+        products.append(_product_row(_KEYRING_PLUGIN, bundled[_KEYRING_PLUGIN], "bundled"))
+    installed = _plugin_manifests(os.path.join(os.path.expanduser("~"), ".coreforged", "plugins"))
+    products += [_product_row(name, manifest, "user") for name, manifest in installed.items()
+                 if name != _KEYRING_PLUGIN]
+    return products
+
+
+def _past(expires_at) -> bool:
+    """True when the time the page said it would close, as current_page gives it (ISO, UTC, to the second), has come
+    or is less than a second away."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        closes = datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc) + timedelta(seconds=1) >= closes
+
+
+def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) -> int:
+    """Open the welcome page, print its address, and wait until it closes: when its time is up, when the tries have run
+    out or a claim has finished (the page stays up a short while after either, to show the outcome), or at Ctrl+C, which
+    closes it now. Then print the page's last state in one line. Returns 0 when that state is done, else 1."""
+    from coreforged_mcp import cfmcp_welcome_page as welcome_page
+    last, expires_at, interrupted = "ready", None, False
+    try:
+        try:
+            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_installed_products,
+                                            fragment=fragment, open_browser=open_browser)
+        except OSError:
+            print(PAGE_NOT_STARTED, file=sys.stderr)
+            return 1
+        last, expires_at = opened["state"], opened["expires_at"]
+        print(opened["url"], flush=True)
+        print(PAGE_OPENED if opened["browser_opened"] is True else PAGE_READY, flush=True)
+        while True:
+            current = welcome_page.current_page()
+            if current is None:
+                break
+            last, expires_at = current["state"], current["expires_at"]
+            time.sleep(_PAGE_POLL_S)
+    except KeyboardInterrupt:
+        interrupted = True
+        print()  # the ^C leaves the cursor in the middle of a line
+    finally:
+        welcome_page.stop_page("the command ended")
+    # A page whose time runs out goes from ready to stopped between two of our looks, so it is told by the clock.
+    if last not in PAGE_CLOSED and not interrupted and _past(expires_at):
+        last = "expired"
+    print(PAGE_CLOSED.get(last) or PAGE_CLOSED_OTHER.format(state=last))
+    return 0 if last == "done" else 1
+
+
+def cmd_welcome(args):
+    """Open the welcome page, where the buyer adds a product with the shard from their email, and wait for it."""
+    return _run_welcome_page(open_browser=not getattr(args, "no_browser", False))
+
+
+def cmd_email(args):
+    """Say what email is on file, in its masked form only, and open the welcome page at its email form, where the buyer
+    replaces it. The command takes no email and prints none: the buyer types it into the page."""
+    from coreforged_mcp import cfmcp_email_on_file as email_on_file
+    from coreforged_mcp.cfmcp_welcome_page import WORDS
+    status = email_on_file.status()
+    masked = status.get("masked")
+    with _replace_unencodable_output():  # the masked form starts with the email's own first character
+        if status.get("present") is True and isinstance(masked, str) and masked:
+            print(WORDS["email_on_file"].replace("{masked}", masked), flush=True)
+        else:
+            print(WORDS["no_email_on_file"], flush=True)
+    return _run_welcome_page(open_browser=not getattr(args, "no_browser", False), fragment="email")
 
 
 def cmd_allow_domain(args):
@@ -1409,8 +1562,11 @@ def main():
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
     )
 
-    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
-    claim_parser.add_argument("shard", help="Identity shard (64-char hex from your activation page)")
+    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
+                                                "open the welcome page")
+    claim_parser.add_argument("shard", nargs="?",
+                              help="Identity shard (64-char hex from your activation page). Optional: without one, "
+                                   "the welcome page opens, where you paste it")
     claim_parser.add_argument(
         "--force",
         action="store_true",
@@ -1424,6 +1580,12 @@ def main():
 
     unclaim_parser = sub.add_parser("unclaim", help="Remove identity (factory reset)")
     unclaim_parser.add_argument("--product", help="Remove only this product's identity (e.g. digital-analytics-manager)")
+
+    welcome_parser = sub.add_parser(_WELCOME_NAMES[0], aliases=_WELCOME_NAMES[1:], help=WELCOME_HELP,
+                                    description=WELCOME_HELP)
+    welcome_parser.add_argument("--no-browser", action="store_true", help=NO_BROWSER_HELP)
+    email_parser = sub.add_parser(_EMAIL_NAMES[0], aliases=_EMAIL_NAMES[1:], help=EMAIL_HELP, description=EMAIL_HELP)
+    email_parser.add_argument("--no-browser", action="store_true", help=NO_BROWSER_HELP)
 
     allow_domain = sub.add_parser("allow-domain", help="Add a domain to the KeyRing allowlist")
     allow_domain.add_argument("domain", help="Domain to allow (e.g. api.example.com)")
@@ -1519,6 +1681,8 @@ def main():
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
+        **dict.fromkeys(_WELCOME_NAMES, cmd_welcome),
+        **dict.fromkeys(_EMAIL_NAMES, cmd_email),
         "allow-domain": cmd_allow_domain,
         "remove-domain": cmd_remove_domain,
         "list-domains": cmd_list_domains,
