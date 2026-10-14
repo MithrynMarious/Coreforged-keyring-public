@@ -262,7 +262,6 @@ def test_the_page_is_served_at_its_address_with_or_without_a_trailing_slash():
 
 def test_every_answer_carries_the_security_headers_exactly_and_none_names_access_control(held):
     url = page.open_page(pipeline=held)["url"]
-    port = urllib.parse.urlsplit(url).port
     answers = {
         "page": request(url),
         "app.js": request(url, "GET", "/app.js"),
@@ -291,7 +290,6 @@ def test_every_answer_carries_the_security_headers_exactly_and_none_names_access
             assert [v for k, v in answer.headers if k.lower() == header.lower()] == [value], (name, header)
         assert not [k for k, _ in answer.headers if k.lower().startswith("access-control-")], name
         assert answer.header("Server") is not None and "Python" not in answer.header("Server")
-    assert port  # the answers above came from this page's own port
 
 
 def test_an_error_the_stdlibs_request_parsing_raises_carries_the_headers_and_never_quotes_the_request_line():
@@ -737,13 +735,11 @@ def test_the_last_try_taken_by_the_pipeline_also_ends_in_too_many_tries(held):
 def test_the_page_expires_after_its_lifetime_and_its_server_stops(caplog):
     caplog.set_level(logging.INFO, logger="coreforged.welcome_page")
     url = page.open_page(lifetime_s=0.5)["url"]
-    port = urllib.parse.urlsplit(url).port
     wait_for(lambda: page.current_page() is None)
     with pytest.raises(OSError):
         request(url)
     assert "stopped (its time was up)" in caplog.text
     assert page.open_page()["url"] != url, "the next page is a new one"
-    assert urllib.parse.urlsplit(page.current_page()["url"]).port != port or True
 
 
 def test_an_expired_page_says_so_and_answers_410_to_a_claim(monkeypatch):
@@ -921,9 +917,11 @@ def test_the_script_keeps_nothing_in_storage_cookies_or_the_address_and_writes_n
     url = page.open_page()["url"]
     script = request(url, "GET", "/app.js").body.decode("utf-8")
     for banned in ("localStorage", "sessionStorage", "document.cookie", "indexedDB", "innerHTML", "outerHTML",
-                   "insertAdjacentHTML", "document.write", "eval(", "new Function", "history.", "location.hash =",
-                   "location.href =", "location.search", "http://", "https://"):
+                   "insertAdjacentHTML", "document.write", "eval(", "new Function", "history.", "location.assign(",
+                   "location.replace(", "location.search", "http://", "https://"):
         assert banned not in script, banned
+    assignment = re.compile(r"\blocation(?:\.(?:hash|href|search|pathname))?\s*\+?=(?!=)")
+    assert not assignment.search(script), "nothing sets the address"
     assert 'location.hash === "#email"' in script, "the fragment is only read"
     for route in ("/status", "/products", "/claim", "/email"):
         assert f'"{route}"' in script, route

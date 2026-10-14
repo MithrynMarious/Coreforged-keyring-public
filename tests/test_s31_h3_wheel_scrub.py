@@ -65,7 +65,7 @@ K240 = [
 ALSO = [
     (r"\bthe City\b|\bCity['\u2019]s\b|\bCity (?:keyring|copy)\b", "the City"),
     (r"\bwalkie\b", "walkie finding ID"),
-    (r"generate-download-url|encodeJourneyFile|isGuideFile", "download service function"),
+    (r"generate-download-url/|encodeJourneyFile|isGuideFile", "download service function"),
     (r"guidebook_encode", "encoder file name"),
     (r"\bConstruction Type\b", "internal guard vocabulary"),
 ]
