@@ -110,6 +110,15 @@ WORDS: dict[str, str] = {
     "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged welcome page.",
     "your_products": "Your products",
     "no_products": "No products yet.",
+    # How the products list says each product stands, by the status the gateway gives it. The CLI's list says
+    # installed, since nothing docks there. A status not named here shows as it is.
+    "product_docked": "Ready",
+    "product_installed": "Installed",
+    "product_available": "Not in use",
+    "product_failed": "Couldn't start",
+    "product_license_failed": "Licence not confirmed",
+    "product_blocked": "Not ready yet",
+    # The email section's heading and its form's button.
     "your_email": "Your email",
     "save_email": "Save",
     # The steps, and how each one stands.

@@ -15,6 +15,7 @@
   const SHARD = /^[0-9a-f]{64}$/i;
 
   const byId = (id) => document.getElementById(id);
+  const addProduct = byId("add-product");
   const shardForm = byId("shard-form");
   const shardField = byId("shard");
   const emailRow = byId("email-row");
@@ -22,6 +23,7 @@
   const emailNote = byId("email-note");
   const sendButton = byId("send");
   const steps = byId("steps");
+  const stepNews = byId("step-news");
   const message = byId("message");
   const notices = byId("notices");
   const expires = byId("expires");
@@ -100,34 +102,65 @@
     pollTimer = null;
   }
 
+  // The stops that ask for the shard again. The email stops ask for the email, and SHOWS_THE_EMAIL_ROW names them.
+  const ASKS_FOR_THE_SHARD = ["wrong_shard", "not_found", "network_error", "server_error"];
+  let shownNotices = ""; // the notices on show, so a poll that brings the same ones leaves the list alone
+
+  // Text is written only when it changes, so a poll every second doesn't make a screen reader say it again.
+  function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
+  // A stop moves focus to the field it asks for only while focus rests on the shard form or nowhere, never away from
+  // where the buyer has gone.
+  function focusIsFree() {
+    const at = document.activeElement;
+    return !at || at === document.body || at === sendButton || at === shardField || at === emailField;
+  }
+
   function render(status) {
     const state = status.state;
     const running = RUNNING.includes(state);
     if (!KEEPS_THE_SHARD.includes(state)) keptShard = null;
     checkedEmail = state === "email_check" ? sentEmail : null;
+    addProduct.dataset.state = state; // for the stylesheet only
 
     let started = running || state === "done";
+    const news = []; // each step whose status changed, for the screen reader's live region
     for (const step of status.steps) {
       const item = byId("step-" + step.id);
       if (!item) continue;
+      const said = WORDS["status_" + step.status] || "";
+      if (said && step.status !== "pending" && step.status !== item.dataset.status) {
+        news.push(step.label + ": " + said + ".");
+      }
       item.dataset.status = step.status;
-      item.querySelector(".step-label").textContent = step.label;
-      item.querySelector(".step-status").textContent = WORDS["status_" + step.status] || "";
-      item.querySelector(".step-note").textContent = step.note || "";
+      setText(item.querySelector(".step-label"), step.label);
+      setText(item.querySelector(".step-status"), said);
+      setText(item.querySelector(".step-note"), step.note || "");
       if (step.status !== "pending") started = true;
     }
     steps.hidden = !started;
-    if (!expired) say(state === "ready" ? "" : status.message);
-    notices.replaceChildren(...status.notices.map(listItem));
+    if (news.length) setText(stepNews, news.join(" "));
+    if (!expired) setText(message, state === "ready" ? "" : status.message);
+    const noticesNow = status.notices.join("\n");
+    if (noticesNow !== shownNotices) {
+      shownNotices = noticesNow;
+      notices.replaceChildren(...status.notices.map(listItem));
+    }
 
     const email = status.email;
-    emailMasked.textContent = email.present
+    setText(emailMasked, email.present
       ? WORDS.email_on_file.replace("{masked}", email.masked || "")
-      : WORDS.no_email_on_file;
-    emailNote.textContent = email.can_store ? WORDS.email_hint : WORDS.email_not_saved;
+      : WORDS.no_email_on_file);
+    setText(emailNote, email.can_store ? WORDS.email_hint : WORDS.email_not_saved);
     emailRow.hidden = email.present && !SHOWS_THE_EMAIL_ROW.includes(state);
 
     shardField.disabled = sendButton.disabled = expired || running || ENDED.includes(state);
+    if (state !== lastState && !expired && focusIsFree()) {
+      if (SHOWS_THE_EMAIL_ROW.includes(state) && !emailRow.hidden) emailField.focus();
+      else if (ASKS_FOR_THE_SHARD.includes(state) && !shardField.disabled) shardField.focus();
+    }
     if (state === "done" && lastState !== "done") loadProducts();
     lastState = state;
     setExpiry(status.expires_at);
@@ -151,10 +184,13 @@
 
   function productItem(product) {
     const item = document.createElement("li");
+    item.className = "product";
+    if (product.status) item.dataset.status = product.status;
     const parts = [
       ["product-name", product.display_name || product.name],
       ["product-version", product.version],
-      ["product-status", product.status],
+      // The status in words where WORDS has some for it; any other shows as the gateway gave it.
+      ["product-status", WORDS["product_" + product.status] || product.status],
     ];
     for (const [name, text] of parts) {
       if (!text) continue;
@@ -204,6 +240,7 @@
     if (!shard || !SHARD.test(shard)) {
       keptShard = null;
       say(WORDS.wrong_shard);
+      shardField.focus();
       return;
     }
     const body = { shard };
@@ -223,6 +260,7 @@
 
   updateButton.addEventListener("click", () => {
     emailForm.hidden = false;
+    updateButton.setAttribute("aria-expanded", "true");
     newEmailField.focus();
   });
 
@@ -244,6 +282,7 @@
 
   if (location.hash === "#email") {
     emailForm.hidden = false;
+    updateButton.setAttribute("aria-expanded", "true");
     emailOnFile.scrollIntoView();
     newEmailField.focus();
   }
