@@ -1,0 +1,370 @@
+"""A product the buyer downloaded, installed: the package's checks, a staged install and swap, and its guides opened.
+
+A licence names its product by a slug, the one `claim` stores. product_for maps the slug to the product's plugin, the
+loadout that docks it and its name. The KeyRing comes with the gateway and is free, so it has nothing to download or
+install.
+
+A product's package is a zip holding its plugin's files under plugin/ and its guides, docs and skills beside them.
+check_package reads the zip's directory and its plugin.json, and refuses a package that isn't safe to unpack, or isn't
+the product the licence is for, by raising PackageRefused with a code naming the rule it broke. It extracts nothing.
+
+install_package checks the package, then unpacks it into ~/.coreforged/plugins/<plugin>/, where install-plugin puts a
+plugin: the plugin's files at the top, everything else under guide/. Skills stay in guide/skills/, so nothing is written
+outside the plugins folder. The new copy is unpacked in a staging folder beside the target and swapped in only once it
+is whole. The staging folder's name starts with "_", which the gateway's plugin scan skips, so a half-unpacked copy is
+never docked, and a failure leaves any earlier copy as it was. install-plugin isn't used: it deletes the old copy before
+it checks anything, takes the folder's name from plugin.json unchecked, and has no size limit.
+
+decode_guides then decrypts the installed guides in place with the gateway's own decoder, each file with the claimed
+record whose key opens it, so the licence must be claimed first. It reports counts and nothing of a guide, shard or key.
+
+Nothing here reaches the network: fetching the package is the caller's job.
+"""
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import stat
+import unicodedata
+import zipfile
+from dataclasses import dataclass
+
+log = logging.getLogger("coreforged.products")
+
+MAX_PACKAGE_BYTES = 50 * 1024 * 1024
+MAX_UNPACKED_BYTES = 200 * 1024 * 1024
+MAX_ENTRY_BYTES = 50 * 1024 * 1024
+MAX_ENTRIES = 2000
+# A plugin.json is a few hundred bytes. One past this is refused rather than read into memory and parsed.
+MAX_MANIFEST_BYTES = 64 * 1024
+
+PLUGIN_FOLDER = "plugin/"
+MANIFEST = "plugin/plugin.json"
+GUIDE_FOLDER = "guide"
+
+_CHUNK = 64 * 1024
+_PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+# Names Windows opens as a device instead of a file, with or without an extension.
+_DEVICES = frozenset({"con", "prn", "aux", "nul", "conin$", "conout$",
+                      *(f"{port}{n}" for port in ("com", "lpt") for n in "123456789¹²³")})
+# Characters a Windows file name can't hold, besides ":" and "\", which are refused on their own.
+_NOT_IN_A_WINDOWS_NAME = frozenset('<>"|?*')
+
+
+@dataclass(frozen=True)
+class Product:
+    """A product a licence can be for: its plugin's name, the loadout that docks it, its name for the buyer, and
+    whether it comes with the gateway (then there is nothing to download or install)."""
+    plugin: str
+    loadout: str
+    name: str
+    bundled: bool
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A package that passed check_package: its plugin.json's name and version, and every entry's name in the zip's
+    order. The version is "" when plugin.json gives none as a short line of printable text."""
+    plugin: str
+    version: str
+    entries: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Installed:
+    """An installed product: its plugin and version, the folder it is in, and its guides' folder inside that one."""
+    plugin: str
+    version: str
+    path: str
+    guide_path: str
+
+
+class PackageRefused(Exception):
+    """A package that isn't safe to unpack, or isn't the product the licence is for. ``code`` names the rule it broke
+    (see check_package), and the message is the code alone, so it never carries an entry's name or a path."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+_DIGITAL_ANALYTICS = Product("digital-analytics", "analytics", "Digital Analytics Manager", False)
+_PAID_MEDIA = Product("paid-media", "paid-media", "Paid Media Manager", False)
+_KEYRING = Product("keyring", "default", "CoreforgedMCP KeyRing", True)
+
+# A product sells under its own slug and under the gateway's, and the KeyRing under three.
+_PRODUCTS = {
+    "digital-analytics-manager": _DIGITAL_ANALYTICS,
+    "coreforgedmcp-digital-analytics": _DIGITAL_ANALYTICS,
+    "paid-media-manager": _PAID_MEDIA,
+    "coreforgedmcp-paid-media": _PAID_MEDIA,
+    "coreforgedmcp-keyring": _KEYRING,
+    "keyring": _KEYRING,
+    "coreforgedmcp": _KEYRING,
+}
+
+
+def product_for(slug: str) -> Product | None:
+    """The product a licence's slug names, in any case, or None for a slug this gateway doesn't know."""
+    return _PRODUCTS.get(slug.lower()) if isinstance(slug, str) else None
+
+
+def check_package(zip_path: str, product: Product) -> Plan:
+    """Refuse the package at ``zip_path`` unless it is safe to unpack and is ``product``'s, reading the zip's directory
+    and its plugin.json and extracting nothing. Raises PackageRefused with one of these codes:
+
+    - too_big: the file is over MAX_PACKAGE_BYTES, an entry declares more than MAX_ENTRY_BYTES, or the entries declare
+      more than MAX_UNPACKED_BYTES between them.
+    - too_many_entries: more than MAX_ENTRIES entries.
+    - unsafe_path: an entry's name is empty, starts with "/" or "\\", holds a ":" (a drive or a Windows stream), a
+      backslash, a control character or a character Windows refuses in a name, or has a part that is empty, "." or
+      "..", ends in "." or " ", or is a Windows device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
+      extension, in any case). One trailing "/" marks a folder. Also a plugin/ entry under plugin/guide, where the
+      install keeps the guides.
+    - duplicate_entry: two entries' names are the same compared without regard to case, as Windows compares them, two
+      entries land on one file or folder, or one lands as a file where another needs a folder.
+    - symlink: an entry whose Unix mode is a symbolic link.
+    - encrypted_entry: an entry the zip marks as encrypted.
+    - no_manifest: no plugin/plugin.json.
+    - bad_manifest: more than one plugin.json anywhere in the zip, or a plugin/plugin.json that isn't a JSON object in
+      UTF-8 of at most MAX_MANIFEST_BYTES with a "name" of 1 to 64 lowercase letters, digits and hyphens that starts
+      with a letter or digit.
+    - wrong_product: plugin.json's name isn't ``product``'s plugin.
+    - bad_zip: the file isn't a zip, or its data can't be read.
+
+    ``product`` must be one to download: the KeyRing comes with the gateway, and passing it raises ValueError.
+    """
+    _not_bundled(product)
+    with open(zip_path, "rb") as package, _open_package(package) as archive:
+        return _check(archive, product)
+
+
+def install_package(zip_path: str, product: Product, plugins_dir: str | None = None) -> Installed:
+    """Check the package at ``zip_path`` (check_package), then install it as ``product`` in ``plugins_dir``.
+
+    ``plugins_dir`` is ~/.coreforged/plugins unless given, worked out when this is called. Each plugin/<path> entry
+    goes to <plugins_dir>/<plugin>/<path> and every other entry to <plugins_dir>/<plugin>/guide/<path>. The copy is
+    unpacked in a folder named _staging-<plugin>-<8 hex> beside the target, counting the bytes written rather than
+    trusting the zip's sizes, and every file written must resolve inside that folder. Then an earlier copy, if there is
+    one, is moved aside to _previous-<plugin>-<8 hex>, the new copy takes its place, and the earlier copy is removed.
+    A refusal or a failure at any step leaves any earlier copy as it was and removes the staging folder.
+    """
+    _not_bundled(product)
+    if plugins_dir is None:
+        plugins_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
+    plugins_dir = os.path.abspath(plugins_dir)
+    try:
+        with open(zip_path, "rb") as package, _open_package(package) as archive:
+            plan = _check(archive, product)
+            os.makedirs(plugins_dir, exist_ok=True)
+            dest = os.path.join(plugins_dir, plan.plugin)
+            staging = os.path.join(plugins_dir, f"_staging-{plan.plugin}-{secrets.token_hex(4)}")
+            os.mkdir(staging)
+            try:
+                _unpack(archive, staging)
+                _swap(staging, dest, os.path.join(plugins_dir, f"_previous-{plan.plugin}-{secrets.token_hex(4)}"))
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+    except PackageRefused as refused:
+        log.warning("Refused the %s package: %s", product.name, refused.code)
+        raise
+    log.info("Installed %s %s", plan.plugin, plan.version)
+    return Installed(plan.plugin, plan.version, dest, os.path.join(dest, GUIDE_FOLDER))
+
+
+def decode_guides(guide_path: str) -> dict:
+    """Decrypt the installed guides in ``guide_path`` in place with the gateway's own decoder, and count them.
+
+    Each guide file is decrypted with the claimed record (identity.json's or the KeyRing's) whose key opens it, so the
+    licence must be claimed before this runs. Only ``guide_path`` is scanned, never the current folder or the home
+    folder, so it must be the absolute path of a folder; anything else raises ValueError. Returns
+    {"decoded": n, "locked": m}: the guide files now readable, and the ones left as they were because no claimed record
+    opens them or they are damaged.
+    """
+    if not os.path.isabs(guide_path) or not os.path.isdir(guide_path):
+        raise ValueError("decode_guides takes the absolute path of an installed product's guide folder")
+    # Imported when used, as the CLI imports it: checking and installing a package need none of the decoder.
+    from coreforged_mcp.cfmcp_guidebook_decode import claimed_records, decode_path
+
+    records, _ = claimed_records()
+    shard, slug = records[0] if records else ("", "")
+    results = decode_path(guide_path, shard, slug, choices=records)
+    decoded = sum(1 for result in results if result["status"] == "decoded")
+    counts = {"decoded": decoded, "locked": len(results) - decoded}
+    log.info("Guides for %s: %d decoded, %d locked", os.path.basename(os.path.dirname(guide_path)), decoded,
+             counts["locked"])
+    return counts
+
+
+def _not_bundled(product: Product) -> None:
+    if product.bundled:
+        raise ValueError(f"{product.name} comes with the gateway: it has no package to check or install")
+
+
+def _open_package(package) -> zipfile.ZipFile:
+    """The open file ``package`` as a zip, once its size is under the cap."""
+    if os.fstat(package.fileno()).st_size > MAX_PACKAGE_BYTES:
+        raise PackageRefused("too_big")
+    try:
+        return zipfile.ZipFile(package)
+    except Exception as e:  # zipfile raises several types for a file it can't read as a zip, and each means the same
+        raise PackageRefused("bad_zip") from e
+
+
+def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
+    entries = archive.infolist()
+    if len(entries) > MAX_ENTRIES:
+        raise PackageRefused("too_many_entries")
+    total = 0
+    for info in entries:
+        # orig_filename is the name as the zip spells it: zipfile's filename turns "\" into "/" on Windows only.
+        if _unsafe(info.orig_filename):
+            raise PackageRefused("unsafe_path")
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise PackageRefused("symlink")
+        if info.flag_bits & 0x1:
+            raise PackageRefused("encrypted_entry")
+        if info.file_size > MAX_ENTRY_BYTES:
+            raise PackageRefused("too_big")
+        total += info.file_size
+    if total > MAX_UNPACKED_BYTES:
+        raise PackageRefused("too_big")
+    if _clash([info.orig_filename for info in entries]):
+        raise PackageRefused("duplicate_entry")
+    manifests = [info for info in entries if info.orig_filename == MANIFEST]
+    if not manifests:
+        raise PackageRefused("no_manifest")
+    if sum(1 for info in entries if info.orig_filename.rsplit("/", 1)[-1].casefold() == "plugin.json") > 1:
+        raise PackageRefused("bad_manifest")
+    manifest = _manifest(archive, manifests[0])
+    if manifest["name"] != product.plugin:
+        raise PackageRefused("wrong_product")
+    version = manifest.get("version")
+    if not isinstance(version, str) or len(version) > 64 or not version.isprintable():
+        version = ""  # shown to the buyer and logged, so only a short line of printable text is kept
+    return Plan(manifest["name"], version, tuple(info.orig_filename for info in entries))
+
+
+def _unsafe(name: str) -> bool:
+    """Is ``name`` an entry's name that can't be unpacked as written on every system the gateway runs on?"""
+    if not name or name.startswith(("/", "\\")) or "\\" in name or ":" in name:
+        return True
+    parts = (name[:-1] if name.endswith("/") else name).split("/")
+    if any(_unsafe_part(part) for part in parts):
+        return True
+    return parts[0] == "plugin" and len(parts) > 1 and parts[1].casefold() == GUIDE_FOLDER
+
+
+def _unsafe_part(part: str) -> bool:
+    if part in ("", ".", "..") or part.endswith((".", " ")):
+        return True
+    if any(unicodedata.category(c) == "Cc" or c in _NOT_IN_A_WINDOWS_NAME for c in part):
+        return True
+    return part.split(".", 1)[0].rstrip(" ").casefold() in _DEVICES
+
+
+def _destination(name: str) -> str:
+    """Where entry ``name`` goes, relative to the product's folder. A folder's entry keeps its trailing "/", and
+    plugin/ itself is the product's folder, ""."""
+    return name[len(PLUGIN_FOLDER):] if name.startswith(PLUGIN_FOLDER) else f"{GUIDE_FOLDER}/{name}"
+
+
+def _clash(names: list[str]) -> bool:
+    """Are two of the entries' ``names`` the same compared without regard to case, as Windows compares them? Or do two
+    entries land on one file or folder, or one as a file where another needs a folder?
+
+    Names one case apart are refused even where this layout would put them in different places (Plugin/ goes under
+    guide/, plugin/ doesn't): unzipped anywhere else on Windows, one overwrites the other, so no sound package has them.
+    """
+    if len({name.casefold() for name in names}) < len(names):
+        return True
+    seen, files, folders = set(), set(), set()
+    for destination in map(_destination, names):
+        key = destination.casefold()
+        if key in seen:
+            return True
+        seen.add(key)
+        path = key.rstrip("/")
+        if not path:
+            continue
+        parts = path.split("/")
+        folders.update("/".join(parts[:i]) for i in range(1, len(parts)))
+        (folders if key.endswith("/") else files).add(path)
+    return not files.isdisjoint(folders)
+
+
+def _manifest(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> dict:
+    if info.file_size > MAX_MANIFEST_BYTES:
+        raise PackageRefused("bad_manifest")
+    with _open_entry(archive, info) as source:
+        data = _read(source, MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise PackageRefused("bad_manifest")
+    try:
+        manifest = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise PackageRefused("bad_manifest") from None
+    name = manifest.get("name") if isinstance(manifest, dict) else None
+    if not isinstance(name, str) or not _PLUGIN_NAME.fullmatch(name):
+        raise PackageRefused("bad_manifest")
+    return manifest
+
+
+def _open_entry(archive: zipfile.ZipFile, info: zipfile.ZipInfo):
+    try:
+        return archive.open(info)
+    except Exception as e:  # damaged data: zipfile and each compression method raise their own types for it
+        raise PackageRefused("bad_zip") from e
+
+
+def _read(source, size: int) -> bytes:
+    try:
+        return source.read(size)
+    except Exception as e:  # as in _open_entry
+        raise PackageRefused("bad_zip") from e
+
+
+def _unpack(archive: zipfile.ZipFile, staging: str) -> None:
+    os.mkdir(os.path.join(staging, GUIDE_FOLDER))
+    written, total = [], 0
+    for info in archive.infolist():
+        target = os.path.join(staging, *_destination(info.orig_filename).rstrip("/").split("/"))
+        if info.is_dir():
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        size = 0
+        with _open_entry(archive, info) as source, open(target, "xb") as out:
+            while chunk := _read(source, _CHUNK):
+                size += len(chunk)
+                total += len(chunk)
+                if size > MAX_ENTRY_BYTES or total > MAX_UNPACKED_BYTES:
+                    raise PackageRefused("too_big")
+                out.write(chunk)
+        written.append(target)
+    root = os.path.normcase(os.path.realpath(staging)) + os.sep
+    if not all(os.path.normcase(os.path.realpath(path)).startswith(root) for path in written):
+        raise PackageRefused("unsafe_path")
+
+
+def _swap(staging: str, dest: str, previous: str) -> None:
+    """Put ``staging`` at ``dest``. An earlier copy there is moved aside to ``previous`` first, put back if the new copy
+    can't take its place, and removed once it has."""
+    moved = os.path.lexists(dest)
+    if moved:
+        os.replace(dest, previous)
+    try:
+        os.replace(staging, dest)
+    except BaseException:
+        if moved:
+            try:
+                os.replace(previous, dest)
+            except OSError:
+                log.error("The earlier copy of %s could not be put back. It is at %s", os.path.basename(dest), previous)
+        raise
+    if moved:
+        shutil.rmtree(previous, ignore_errors=True)
+        if os.path.lexists(previous):
+            log.warning("The earlier copy of %s could not be removed. It is at %s", os.path.basename(dest), previous)
