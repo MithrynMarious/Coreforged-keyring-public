@@ -23,11 +23,16 @@ back to the page only in the masked form the hooks give. The page's HTML names i
 /<token> can't reach /<token>/app.js by a relative link; that HTML goes only to a request that already carried the
 token.
 
+The page opens in the buyer's browser through webbrowser, and no child process that launch starts (xdg-open, a browser,
+osascript) gets the gateway's stdin, stdout or stderr, which carry its MCP stream: each comes from DEVNULL unless the
+launch pipes it to the child itself, as osascript's script, and on POSIX the child has a session of its own.
+
 Every sentence the buyer reads is in WORDS, as drafts for the wording pass. LIFETIME_S, TRIES and GRACE_S are draft
 figures for the security review.
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import html
 import http.server
@@ -38,6 +43,7 @@ import re
 import secrets
 import socket
 import socketserver
+import subprocess
 import threading
 import time
 import unicodedata
@@ -115,6 +121,11 @@ WORDS: dict[str, str] = {
     "status_done": "done",
     "status_failed": "stopped here",
     "status_skipped": "not needed",
+    # What the gateway's tool gives the agent to tell the buyer when it opens the page; {url} is the page's address.
+    "agent_line": ("Your CoreForged menu is open in your browser. To add a product, paste the shard from your email "
+                   "there. If you don't see the page, open this address: {url}"),
+    "agent_line_email": ("Your CoreForged menu is open in your browser, at your email on file. If you don't see the "
+                         "page, open this address: {url}"),
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -703,13 +714,91 @@ _pages = threading.Lock()
 _page: _Page | None = None
 
 
+# --- The browser, kept off the gateway's pipes. The gateway speaks MCP on its stdin and stdout. A child that inherited
+# them, such as the xdg-open or the browser webbrowser starts on Linux, or on Windows a program BROWSER names, could
+# write into the stream, and on Windows such a child held the tool call up until the client let go of the pipes. So
+# every child the launch starts gets DEVNULL in their place, and on POSIX a session of its own.
+
+def _detached(options: dict, streams: tuple[str, ...] = ("stdin", "stdout", "stderr")) -> dict:
+    """Popen's ``options`` for a child of the browser launch: each of ``streams`` that isn't a pipe to the gateway
+    itself comes from DEVNULL, and on POSIX the child starts a session of its own, away from the gateway's terminal."""
+    options = dict(options)
+    for stream in streams:
+        if options.get(stream) is not subprocess.PIPE:
+            options[stream] = subprocess.DEVNULL
+    if os.name == "posix":
+        options["start_new_session"] = True
+    return options
+
+
+def _popen(args, **options):
+    return subprocess.Popen(args, **_detached(options))
+
+
+def _check_output(args, **options):
+    """check_output pipes stdout itself: webbrowser reads the default browser's name from xdg-settings on Linux."""
+    return subprocess.check_output(args, **_detached(options, ("stdin", "stderr")))
+
+
+class _ScriptPipe:
+    """What os.popen gives back, as webbrowser uses it: the child's piped stream, and close(), which waits for the child
+    and answers None when it exits 0, else its exit status."""
+
+    def __init__(self, process: subprocess.Popen, stream):
+        self._process, self._stream = process, stream
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def close(self):
+        self._stream.close()
+        return self._process.wait() or None
+
+
+def _os_popen(cmd, mode="r", buffering=-1):
+    """os.popen, which webbrowser uses on macOS to hand osascript its script on stdin, with that child detached too."""
+    piped = "stdin" if "w" in mode else "stdout"
+    process = subprocess.Popen(cmd, shell=True, text=True, bufsize=buffering, **_detached({piped: subprocess.PIPE}))
+    return _ScriptPipe(process, getattr(process, piped))
+
+
+class _AsWebbrowserSees:
+    """A module as webbrowser sees it during a launch: each name answers as the module's own, but those in ``own``."""
+
+    def __init__(self, module, **own):
+        self._module, self._own = module, own
+
+    def __getattr__(self, name):
+        return self._own[name] if name in self._own else getattr(self._module, name)
+
+
+_LAUNCH_SUBPROCESS = _AsWebbrowserSees(subprocess, Popen=_popen, check_output=_check_output)
+_LAUNCH_OS = _AsWebbrowserSees(os, popen=_os_popen)
+_launching = threading.Lock()  # one launch at a time, so webbrowser's two names are swapped and put back in pairs
+
+
+@contextlib.contextmanager
+def _children_detached():
+    """For one browser launch: webbrowser starts every child through its own names subprocess and os, so those two
+    point at stand-ins that start each child detached (_detached), and are put back when the launch returns. The
+    modules themselves never change, so nothing but webbrowser starts a child differently."""
+    with _launching:
+        saved = webbrowser.subprocess, webbrowser.os
+        webbrowser.subprocess, webbrowser.os = _LAUNCH_SUBPROCESS, _LAUNCH_OS
+        try:
+            yield
+        finally:
+            webbrowser.subprocess, webbrowser.os = saved
+
+
 def _open_browser(url: str, wanted: bool) -> bool | str:
     if not wanted:
         return "not tried: the caller asked for no browser"
     if os.environ.get("COREFORGED_NO_BROWSER") == "1":
         return "not tried: COREFORGED_NO_BROWSER is 1"
     try:
-        return bool(webbrowser.open(url, new=1, autoraise=True))
+        with _children_detached():
+            return bool(webbrowser.open(url, new=1, autoraise=True))
     except Exception as e:  # never str(e): it can quote the address
         return f"failed: {type(e).__name__}"
 

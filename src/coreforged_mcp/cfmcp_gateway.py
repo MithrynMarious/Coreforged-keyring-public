@@ -45,7 +45,9 @@ Usage:
   }
 """
 
+import asyncio
 import atexit
+import concurrent.futures
 import json
 import importlib.util
 import logging
@@ -55,10 +57,12 @@ import subprocess
 import sys
 import time
 import threading
+from typing import Literal
 
 import functools
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.lowlevel import NotificationOptions
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 
@@ -80,6 +84,13 @@ gateway = FastMCP(
 # version as the gateway's. Setting it makes the handshake say what coreforged_status says.
 if getattr(gateway, "_mcp_server", None) is not None:
     gateway._mcp_server.version = GATEWAY_VERSION
+    # FastMCP builds the handshake from the server's create_initialization_options() with no NotificationOptions, which
+    # tells a client the tool list never changes. A product installed while the gateway runs docks at once and the
+    # client is told (dock_installed_product), so the server's own default says it can change, for every path that
+    # builds the handshake.
+    gateway._mcp_server.create_initialization_options = functools.partial(
+        gateway._mcp_server.create_initialization_options,
+        notification_options=NotificationOptions(tools_changed=True))
 
 _plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 _user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
@@ -856,6 +867,244 @@ def coreforged_plugin_list() -> dict:
             "source": manifest.get("_source", "unknown"),
         }
     return result
+
+
+# --- The welcome page: the menu where the buyer adds a product, and a product docked while the gateway runs ----------
+
+# The event loop the gateway serves MCP on, and the client's session, as the last coreforged_welcome call found them. A
+# product the page installs docks on that loop, and the client is told on that session (dock_installed_product).
+_welcome_session: tuple[asyncio.AbstractEventLoop, object] | None = None
+_DOCK_TIMEOUT_S = 60  # how long a dock waits for the event loop, which a long tool call can hold
+_NOTIFY_TIMEOUT_S = 5  # how long telling the client may take before the dock reports all the same
+
+# The page's names for the plugins it knows; any other goes by its plugin.json's description.
+_DISPLAY_NAMES = {_KEYRING: "KeyRing", **_KEYRING_PRODUCTS}
+# What the page shows for each coreforged_status entry's status. A plugin with no entry is available.
+_MENU_STATUS = {"docked": "docked", "failed": "failed", "license_failed": "license_failed",
+                "missing_requirement": "blocked"}
+
+
+def _welcome_hooks() -> dict:
+    """What the welcome page runs for a claim and for the email on file, by open_page's names: pipeline, email_status
+    and update_email. None yet, so the page uses its own: a claim ends in server_error, and no email is on file."""
+    return {}
+
+
+def _display_name(name: str, manifest: dict) -> str:
+    description = manifest.get("description")
+    if name in _DISPLAY_NAMES:
+        return _DISPLAY_NAMES[name]
+    return description.strip() if isinstance(description, str) and description.strip() else name
+
+
+def menu_products() -> list[dict]:
+    """The products the welcome page lists, one per plugin the gateway knows, docked or not, each as {"name",
+    "display_name", "version", "status", "source"}. status is docked, available, failed, license_failed or blocked (a
+    requirement missing); source is bundled or user. No path, key or identity field. The page calls this from a thread
+    of its own, so it reads a copy of the status entries."""
+    statuses = dict(_plugin_status)
+    registry = _discover_plugins()
+    products = []
+    for name in [*registry, *(name for name in statuses if name not in registry)]:
+        manifest, entry = registry.get(name, {}), statuses.get(name)
+        version = manifest.get("version")
+        products.append({
+            "name": name,
+            "display_name": _display_name(name, manifest),
+            "version": version if isinstance(version, str) else None,
+            "status": _MENU_STATUS.get(entry.get("status"), "blocked") if entry else "available",
+            "source": manifest.get("_source") or (entry or {}).get("source", "unknown"),
+        })
+    return products
+
+
+# DRAFT: the tool's name, its description and the sentence it gives the agent wait for the wording pass.
+@gateway.tool()
+async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
+    """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
+    shard from their email, see their products, and update the email on file. Neither the shard nor the email ever
+    passes through this tool: the buyer types them into the page, so don't ask for them in the conversation.
+    show="email" opens the page at the email on file. Returns the page's address (url), whether the browser opened,
+    when the page closes and its state, and tell_the_buyer, a sentence to give the buyer as it is. While the page is
+    open, another call returns the same page and opens the browser on it again."""
+    global _welcome_session
+    _welcome_session = (asyncio.get_running_loop(), ctx.session)
+    from coreforged_mcp import cfmcp_welcome_page as page
+    fragment = "email" if show == "email" else None
+    # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile.
+    opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=menu_products, fragment=fragment)
+    line = page.WORDS["agent_line_email" if fragment else "agent_line"].replace("{url}", opened["url"])
+    return {"url": opened["url"], "browser_opened": opened["browser_opened"], "expires_at": opened["expires_at"],
+            "state": opened["state"], "tell_the_buyer": line}
+
+
+def _dock_result(reason: str | None, restart_needed: bool = False, tools: int = 0) -> dict:
+    return {"docked": reason is None, "reason": reason, "restart_needed": restart_needed, "tools": tools}
+
+
+def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
+    """The coreforged_status entry load_gateway would write for ``name`` in place of docking it, or None when it may
+    dock: a "requires" _dock_order blocks, a requirement that isn't docked, or, when plugin.json says license_required,
+    a license check_plugin_license refuses. A license check that fails to run lets it dock, as at start."""
+    blocked = _dock_order([name], registry)[1]
+    if name in blocked:
+        return blocked[name]
+    unmet = [r for r in _needs(name, manifest) or [] if _plugin_status.get(r, {}).get("status") != "docked"]
+    if unmet:
+        return _missing_requirement(name, manifest, unmet[0], installed=True)
+    if manifest.get("license_required", False):
+        try:
+            from coreforged_mcp.cfmcp_licensing import check_plugin_license
+            result = check_plugin_license(name, manifest)
+            if not result["allowed"]:
+                return {"status": "license_failed", "type": manifest.get("type", "native"),
+                        "error": result.get("message", result["reason"]),
+                        "description": manifest.get("description", "")}
+        except Exception as e:
+            log.warning("  %s: license check error — %s (allowing)", name, type(e).__name__)
+    return None
+
+
+def _with_upgrade(name: str, manifest: dict, entry: dict, keys_unreadable: bool = False) -> dict:
+    """``entry`` with the upgrade notice load_gateway gives an outdated copy's entry, whatever became of the copy."""
+    notice = _upgrade_notice(name, manifest)
+    if notice:
+        if keys_unreadable and entry["status"] == "docked":
+            notice["problem"] = _KEYS_UNREADABLE.format(copy=_copy_of(name, manifest))
+        entry["upgrade"] = notice
+    return entry
+
+
+def _take_the_loadout(name: str) -> bool:
+    """After ``name`` docks while the gateway runs the defaults with no caller named at launch, the gateway takes the
+    loadout the product docks in (cfmcp_product_install's table), and the process the caller that loadout names
+    (COREFORGED_CALLER), which the KeyRing reads on each call: the product's keys work at once. True when it did.
+    Otherwise nothing changes, because a loadout, a plugin list or a caller named at launch is the launch's own."""
+    global _active_loadout
+    if _active_loadout is not None or os.environ.get("COREFORGED_PLUGINS", "").strip():
+        return False
+    if os.environ.get("COREFORGED_CALLER", "").strip() or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip():
+        return False
+    from coreforged_mcp.cfmcp_cli import _loadout_caller
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    loadout = next((product.loadout for product in _PRODUCTS.values() if product.plugin == name), None)
+    if loadout not in _loadouts:
+        return False
+    caller = _loadout_caller(loadout)  # None when the loadout names no caller, or names admin or default
+    if caller:
+        os.environ["COREFORGED_CALLER"] = caller
+    _active_loadout = loadout
+    log.info("  %s: the gateway now runs the '%s' loadout, as %s", name, loadout, caller or "the default caller")
+    return True
+
+
+async def _tell_the_client(session) -> None:
+    """Send tools/list_changed on ``session``. A failure is logged, never raised: the product is docked either way, and
+    the client finds its tools the next time it lists them."""
+    try:
+        await asyncio.wait_for(session.send_tool_list_changed(), _NOTIFY_TIMEOUT_S)
+    except Exception as e:
+        log.warning("Couldn't tell the client its tool list changed (%s)", type(e).__name__)
+
+
+async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session) -> dict:
+    """dock_installed_product's part on the event loop's thread, the one place FastMCP's tool list and _plugin_status
+    change while the gateway runs."""
+    if _plugin_status.get(name, {}).get("status") == "docked":  # another call docked it meanwhile
+        return _dock_result("already_docked", restart_needed=True)
+    if refusal is not None:
+        _plugin_status[name] = _with_upgrade(name, manifest, refusal)
+        log.warning("  %s: not docked: %s", name, refusal["status"])
+        return _dock_result(refusal["status"])
+    plugin_type = manifest.get("type", "native")
+    keys_unreadable = False
+    t0 = time.time()
+    try:
+        if plugin_type == "proxy":
+            result = _dock_proxy_plugin(name, manifest)
+        else:
+            keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
+            result = _dock_native_plugin(name, manifest)
+    except Exception as e:
+        _plugin_status[name] = _with_upgrade(name, manifest, {
+            "status": "failed", "type": plugin_type, "error": str(e), "load_time_ms": round((time.time() - t0) * 1000),
+            "description": manifest.get("description", "")})
+        log.error("  %s: FAILED — %s", name, type(e).__name__)
+        return _dock_result("failed")
+    elapsed = time.time() - t0
+    _plugin_status[name] = _with_upgrade(name, manifest, {
+        "status": "docked", "type": plugin_type, "tools": result["tools"], "load_time_ms": round(elapsed * 1000),
+        "description": manifest.get("description", ""), "source": manifest.get("_source", "unknown")}, keys_unreadable)
+    log.info("  %s (%s): %d tools, docked while running (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
+    restart_needed = not _take_the_loadout(name)
+    await _tell_the_client(session)
+    return _dock_result(None, restart_needed=restart_needed, tools=result["tools"])
+
+
+def dock_installed_product(plugin_name: str) -> dict:
+    """Dock a product the buyer installed in ~/.coreforged/plugins while the gateway runs, so its tools work at once,
+    and tell the client its tool list changed. It is for the welcome page's claim, which runs in a thread of its own:
+    it waits for the event loop, so calling it on the loop's own thread raises RuntimeError.
+
+    It checks what load_gateway checks before docking (_refusal), then docks on the event loop the last
+    coreforged_welcome call ran on, never on the caller's thread, so FastMCP's tool list changes only there. The
+    plugin's coreforged_status entry is the one load_gateway writes. Returns {"docked", "reason", "restart_needed",
+    "tools"}, where tools is how many docked and reason is None once docked, else one of:
+
+    - already_docked: a copy docked earlier keeps running, and the installed one docks at the next start.
+    - not_installed: ~/.coreforged/plugins holds no copy by that name that the gateway would dock.
+    - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
+    - missing_requirement, failed or license_failed: the checks refused it, or the dock failed; its coreforged_status
+      entry says why.
+    - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing was docked.
+
+    restart_needed is True for already_docked, no_session and timeout, and for a product docked while a loadout, a
+    plugin list or a caller named at launch is in force. It is False for a refusal, and when the gateway, running the
+    defaults, took the product's loadout and its caller (_take_the_loadout). Nothing here logs or returns a shard, an
+    email or an address."""
+    registry = _discover_plugins()
+    if _plugin_status.get(plugin_name, {}).get("status") == "docked":
+        return _dock_result("already_docked", restart_needed=True)
+    manifest = registry.get(plugin_name)
+    if manifest is None or manifest.get("_source") != "user":
+        return _dock_result("not_installed")
+    recorded = _welcome_session
+    if recorded is None or recorded[0].is_closed() or not recorded[0].is_running():
+        return _dock_result("no_session", restart_needed=True)
+    loop, session = recorded
+    try:
+        on_the_loop = asyncio.get_running_loop() is loop
+    except RuntimeError:  # no event loop runs on this thread
+        on_the_loop = False
+    if on_the_loop:
+        raise RuntimeError("dock_installed_product waits for the event loop, so it can't run on the loop's thread")
+    refusal = _refusal(plugin_name, manifest, registry)  # here, not on the loop: a license check can take a while
+    claim = threading.Lock()
+    begun = {"started": False, "abandoned": False}
+
+    async def dock() -> dict:
+        with claim:
+            if begun["abandoned"]:
+                return _dock_result("timeout", restart_needed=True)
+            begun["started"] = True
+        return await _dock_on_the_loop(plugin_name, manifest, refusal, session)
+
+    work = dock()
+    try:
+        future = asyncio.run_coroutine_threadsafe(work, loop)
+    except RuntimeError:  # the loop closed since the check above
+        work.close()
+        return _dock_result("no_session", restart_needed=True)
+    try:
+        return future.result(timeout=_DOCK_TIMEOUT_S)
+    except concurrent.futures.TimeoutError:
+        with claim:
+            begun["abandoned"] = not begun["started"]
+        if begun["abandoned"]:
+            future.cancel()
+            log.warning("  %s: not docked: the event loop didn't get to it within %d s", plugin_name, _DOCK_TIMEOUT_S)
+            return _dock_result("timeout", restart_needed=True)
+        return future.result()  # begun in time; past the dock, it waits only on the notice, which has a limit
 
 
 # `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway
