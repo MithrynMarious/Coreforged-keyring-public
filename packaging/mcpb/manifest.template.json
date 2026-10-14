@@ -14,7 +14,7 @@
     "entry_point": "src/coreforged_launch.py",
     "mcp_config": {
       "command": "uv",
-      "args": ["run", "--frozen", "--directory", "${__dirname}", "${__dirname}${/}src${/}coreforged_launch.py"],
+      "args": ["run", "--frozen", "--no-build", "--directory", "${__dirname}", "${__dirname}${/}src${/}coreforged_launch.py"],
       "env": {
         "PYTHONIOENCODING": "utf-8"
       }

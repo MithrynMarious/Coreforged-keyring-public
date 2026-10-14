@@ -10,11 +10,12 @@
 
 The bundle is a launcher. It holds manifest.json, src/coreforged_launch.py, icon.png, a pyproject.toml whose one
 dependency is coreforged-mcp==<version>, and the uv.lock that pins it and every package under it by hash. Desktop starts
-it with `uv run --frozen`, so a buyer's machine installs exactly what the lock says and never resolves again (the
-ToolUniverse failure in the S-17 test results). The build:
+it with `uv run --frozen --no-build`, so a buyer's machine installs exactly what the lock says, from wheels, and never
+resolves or compiles anything (the ToolUniverse failure in the S-17 test results). The build:
 
 1. stages the files in a temporary folder and runs `uv lock` there;
-2. checks that the lock pins the gateway at this version, from PyPI or from the carried wheel, every package by hash;
+2. checks that the lock pins the gateway at this version, from PyPI or from the carried wheel, every package by hash,
+   and that its wheels serve a machine of each platform the manifest lists (check_wheels);
 3. starts the staged bundle the way Desktop does, in an empty home, and puts the tools it lists in the manifest;
 4. checks manifest.json against the schema and check_manifest's rules, packs the bundle and checks the packed file.
 """
@@ -23,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import string
 import subprocess
@@ -43,6 +45,18 @@ BUNDLE_FILES = ("icon.png", "manifest.json", "pyproject.toml", "src/coreforged_l
 PYPI = "https://pypi.org/simple"
 # Every zip entry carries this date and these attributes, so the same files pack to the same bytes on any machine.
 ZIP_DATE = (1980, 1, 1, 0, 0, 0)
+# The machines each platform in the manifest stands for, since MCPB's `platforms` names only the OS: for each, the
+# platform_machine its markers see, and the wheel platform tags that fit it under CPython 3.12.
+MACHINES = {
+    "win32 x64": ("win32", "AMD64", ("win_amd64",)),
+    "win32 arm64": ("win32", "ARM64", ("win_arm64",)),
+    "darwin arm64": ("darwin", "arm64", ("arm64", "universal2")),
+    "darwin x64": ("darwin", "x86_64", ("x86_64", "universal2", "intel")),
+}
+# The machines a release must serve, beyond one machine for each platform the manifest lists. Whether Intel Macs and
+# Windows on ARM are supported is the Magistrate's call (CipherWard's review of S-17, V-2). Until he makes it, the build
+# requires neither and reports both.
+REQUIRED_MACHINES: tuple[str, ...] = ()
 
 
 class BuildError(Exception):
@@ -98,6 +112,7 @@ def check_manifest(manifest: dict, version: str, schema: Path = SCHEMA) -> str:
         (server["type"] == "uv", "the server is a uv server"),
         (server["entry_point"] == LAUNCHER, f"the entry point is {LAUNCHER}"),
         (args[:1] == ["run"] and "--frozen" in args, "Desktop starts it with `uv run --frozen`, which never resolves"),
+        ("--no-build" in args, "it starts with --no-build, so a buyer's machine never compiles anything"),
         (not any(arg.startswith("--with") for arg in args), "it never starts with --with, which resolves again"),
         (manifest.get("tools_generated") is True, "tools_generated is true, because products add tools"),
         (any(tool.get("name") == "coreforged_status" for tool in manifest.get("tools", [])),
@@ -136,6 +151,84 @@ def check_lock(lock_text: str, version: str, wheel_name: str | None = None, whee
     if wheel_sha256 is not None and pinned != [f"sha256:{wheel_sha256}"]:
         raise BuildError(f"uv.lock pins the carried wheel as {pinned}, but the wheel's sha256 is {wheel_sha256}")
     return len(packages)
+
+
+def _wheel_fits(filename: str, machine: str) -> bool:
+    """Does the wheel with this file name (name-version[-build]-python-abi-platform.whl) install on this machine under
+    CPython 3.12?"""
+    os_name, _, arches = MACHINES[machine]
+    pythons, abis, platforms = (tags.split(".") for tags in filename.removesuffix(".whl").split("-")[-3:])
+    python_fits = any((tag in ("py3", "py312") and "none" in abis)
+                      or (tag == "cp312" and bool({"cp312", "abi3", "none"} & set(abis)))
+                      or (re.fullmatch(r"cp3\d+", tag) is not None and int(tag[3:]) <= 12 and "abi3" in abis)
+                      for tag in pythons)
+    if os_name == "win32":
+        platform_fits = any(tag == "any" or tag in arches for tag in platforms)
+    else:  # macosx_<major>_<minor>_<arch>
+        platform_fits = any(tag == "any" or (tag.startswith("macosx_") and tag.split("_", 3)[-1] in arches)
+                            for tag in platforms)
+    return python_fits and platform_fits
+
+
+def _needed(packages: dict, machine: str) -> set[str]:
+    """The locked packages this machine installs: the project's dependencies and theirs, with the extras each edge
+    asks for, wherever the edge's marker holds for the machine."""
+    from packaging.markers import Marker  # pytest and pip both depend on packaging
+    os_name, arch, _ = MACHINES[machine]
+    windows = os_name == "win32"
+    env = {"sys_platform": os_name, "platform_system": "Windows" if windows else "Darwin",
+           "os_name": "nt" if windows else "posix", "platform_machine": arch, "implementation_name": "cpython",
+           "platform_python_implementation": "CPython", "python_version": "3.12", "python_full_version": "3.12.11",
+           "implementation_version": "3.12.11", "platform_release": "", "platform_version": "", "extra": ""}
+    seen, queue = set(), [("coreforged-desktop", ())]
+    while queue:
+        name, extras = queue.pop()
+        if (name, extras) in seen:
+            continue
+        if name not in packages:
+            raise BuildError(f"uv.lock names {name} as a dependency but doesn't lock it")
+        seen.add((name, extras))
+        package = packages[name]
+        edges = [*package.get("dependencies", []),
+                 *(edge for extra in extras for edge in package.get("optional-dependencies", {}).get(extra, []))]
+        queue += [(edge["name"], tuple(edge.get("extra", ()))) for edge in edges
+                  if "marker" not in edge or Marker(edge["marker"]).evaluate(env)]
+    return {name for name, _ in seen}
+
+
+def wheel_gaps(lock_text: str, platforms: list[str]) -> dict[str, list[str]]:
+    """For each machine of each platform the manifest lists, the locked packages it installs that have no wheel for it.
+    `uv run --no-build` refuses to start there; an empty list means the machine is served."""
+    locked = tomllib.loads(lock_text).get("package", [])
+    packages = {package["name"]: package for package in locked}
+    if len(packages) != len(locked):
+        raise BuildError("uv.lock locks a package at more than one version, and the wheel check reads one per package")
+    unknown = [platform for platform in platforms if all(os_name != platform for os_name, _, _ in MACHINES.values())]
+    if unknown:
+        raise BuildError(f"the wheel check knows no machines for {', '.join(unknown)}")
+    gaps = {}
+    for machine, (os_name, _, _) in MACHINES.items():
+        if os_name in platforms:
+            gaps[machine] = sorted(
+                name for name in _needed(packages, machine) if "virtual" not in packages[name].get("source", {})
+                and not any(_wheel_fits(wheel.get("filename") or wheel["url"].rsplit("/", 1)[-1], machine)
+                            for wheel in packages[name].get("wheels", [])))
+    return gaps
+
+
+def check_wheels(lock_text: str, platforms: list[str]) -> dict[str, list[str]]:
+    """Raise BuildError unless each platform the manifest lists has a machine that installs every package it needs from
+    wheels, and every machine in REQUIRED_MACHINES does. Returns wheel_gaps for the build's report."""
+    gaps = wheel_gaps(lock_text, platforms)
+    unserved = [platform for platform in platforms
+                if not any(not missing for machine, missing in gaps.items() if MACHINES[machine][0] == platform)]
+    short = [machine for machine in REQUIRED_MACHINES if gaps.get(machine)]
+    if unserved or short:
+        problems = [f"{platform} has no machine they serve" for platform in unserved]
+        problems += [f"{machine} isn't served, though REQUIRED_MACHINES lists it" for machine in short]
+        missing = "; ".join(f"{machine} has none for {', '.join(names)}" for machine, names in gaps.items() if names)
+        raise BuildError(f"uv.lock's wheels leave a gap: {'; '.join(problems)}. Missing wheels: {missing}")
+    return gaps
 
 
 def stage(folder: Path, version: str, exclude_newer: str, wheel: Path | None = None) -> None:
@@ -219,7 +312,8 @@ def pack(folder: Path, out: Path) -> None:
 
 def check_bundle(mcpb: Path, schema: Path = SCHEMA) -> dict:
     """Check a packed .mcpb as Desktop will receive it: exactly the bundle's files, the manifest (check_manifest), the
-    lock (check_lock), and a pyproject that pins the same version under the same Python. Raises BuildError."""
+    lock (check_lock, check_wheels), and a pyproject that pins the same version under the same Python. Raises
+    BuildError."""
     with zipfile.ZipFile(mcpb) as archive:
         names = set(archive.namelist())
         wheels = sorted(name for name in names if name.startswith("wheels/"))
@@ -232,14 +326,16 @@ def check_bundle(mcpb: Path, schema: Path = SCHEMA) -> dict:
             raise BuildError(f"the carried wheel is {wheel_name}, but the manifest says {version}")
         wheel_sha256 = hashlib.sha256(archive.read(wheels[0])).hexdigest() if wheels else None
         checked = check_manifest(manifest, version, schema)
-        packages = check_lock(archive.read("uv.lock").decode("utf-8"), version, wheel_name, wheel_sha256)
+        lock_text = archive.read("uv.lock").decode("utf-8")
+        packages = check_lock(lock_text, version, wheel_name, wheel_sha256)
+        gaps = check_wheels(lock_text, manifest["compatibility"]["platforms"])
         project = tomllib.loads(archive.read("pyproject.toml").decode("utf-8"))["project"]
     if project.get("dependencies") != [f"coreforged-mcp=={version}"]:
         raise BuildError(f"pyproject.toml depends on {project.get('dependencies')}, not coreforged-mcp=={version}")
     if project.get("requires-python") != manifest["compatibility"]["runtimes"]["python"]:
         raise BuildError("pyproject.toml and manifest.json name different Pythons")
     return {"version": version, "wheel": wheel_name, "packages": packages, "tools": len(manifest["tools"]),
-            "checked": checked}
+            "checked": checked, "gaps": gaps}
 
 
 def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str, schema: Path, uv: str) -> Path:
@@ -251,7 +347,9 @@ def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str, s
         stage(folder, version, exclude_newer, wheel)
         lock(folder, uv)
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest() if wheel else None
-        check_lock((folder / "uv.lock").read_text(encoding="utf-8"), version, wheel.name if wheel else None, digest)
+        lock_text = (folder / "uv.lock").read_text(encoding="utf-8")
+        check_lock(lock_text, version, wheel.name if wheel else None, digest)
+        check_wheels(lock_text, render_manifest(version, [])["compatibility"]["platforms"])
         # The empty home keeps the developer's plugins out of the tool list. uv's cache and Pythons stay the
         # developer's, which an empty home would hide on a Mac (~/.cache/uv), so the test start downloads nothing.
         env = desktop_env(home, UV_CACHE_DIR=uv_dir(uv, "cache"), UV_PYTHON_INSTALL_DIR=uv_dir(uv, "python"))
@@ -294,6 +392,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  coreforged-mcp {report['version']}, {source}"
           + f"; {report['packages']} packages locked as of {exclude_newer}; {report['tools']} tools")
     print(f"  checked against {report['checked']}")
+    served = [machine for machine, missing in report["gaps"].items() if not missing]
+    print(f"  every package it installs has a wheel on: {', '.join(served)}")
+    for machine, missing in report["gaps"].items():
+        if missing:
+            print(f"  no wheel on {machine} for {', '.join(missing)}, so with --no-build it can't start there")
     print(f"  {out.stat().st_size:,} bytes, sha256 {digest}")
     return 0
 

@@ -14,9 +14,10 @@ The bundle is a launcher, not a copy of the gateway. It holds five files:
 | `src/coreforged_launch.py` | Starts `coreforged-mcp run`, with the loadout that `~/.coreforged/desktop.json` names, or with the defaults when that file is missing, unreadable or names a loadout that isn't installed |
 | `icon.png`                 | **A placeholder** (a gold diamond) until Glasswright's mark replaces it                                                                                                           |
 
-Desktop starts it with `uv run --frozen --directory <extension folder> <extension folder>/src/coreforged_launch.py`.
+Desktop starts it with `uv run --frozen --no-build --directory <extension folder> <extension folder>/src/coreforged_launch.py`.
 
 - `--frozen` installs exactly what the lock says and never resolves again. An extension started with `uv run --with .` breaks for good once a dependency leaves PyPI.
+- `--no-build` installs only wheels, so a buyer's machine never compiles anything. On a machine that a locked package has no wheel for, the start stops with uv's own message.
 - The buyer's identity, keys and products stay in `~/.coreforged`. Installing, updating or removing the extension never touches them.
 
 ## Building
@@ -34,7 +35,8 @@ The `.mcpb` goes to `packaging/mcpb/dist/`. Pass `--out` to put it somewhere els
 - **What it checks before it reports success.**
   - The lock pins the gateway at the manifest's version, from PyPI or from the carried wheel by its sha256.
   - Every package in the lock is pinned by hash.
-  - The manifest meets the MCPB v0.4 schema and the build's rules: `uv run --frozen`, never `--with`, and the name `coreforged`.
+  - The manifest meets the MCPB v0.4 schema and the build's rules: `uv run --frozen --no-build`, never `--with`, and the name `coreforged`.
+  - The lock's wheels serve at least one machine of each platform the manifest lists (`check_wheels`). The build prints which machines every package has a wheel for, and which packages each other machine lacks.
   - The zip holds the five files above, plus the wheel in a walk build, and nothing else.
 - **Reproducing a build.** The build prints the time it locked as of. `--exclude-newer <that time>` with the same inputs gives the same bytes.
 
@@ -55,6 +57,7 @@ The cold start downloads about 90 MB.
 - **The extension's words are DRAFT** until the Magistrate's wording pass. That's `display_name` ("CoreForged") and `description` ("Your CoreForged products and KeyRing, inside Claude.") in `manifest.template.json`.
 - **The icon** is a placeholder until Glasswright's mark replaces it.
 - **The privacy policy URL** (`privacy_policies`) is added when the Magistrate confirms it.
+- **Which machines a release must serve** is the Magistrate's call. MCPB's `platforms` can name only `win32` and `darwin`, and Intel Macs and Windows on ARM have no cryptography wheel today. His answer goes into `REQUIRED_MACHINES` in `build.py`, and the build then fails if any machine listed there lacks a wheel.
 
 ## The schema
 

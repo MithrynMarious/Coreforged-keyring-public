@@ -48,16 +48,26 @@ mcpb = _load("mcpb_build", MCPB / "build.py")
 launcher = _load("coreforged_launch", MCPB / "src" / "coreforged_launch.py")
 
 
+FILES = "https://files.pythonhosted.org/packages"
+
+
 def _lock(wheel: tuple[str, bytes] | None = None, *, gateway_version: str = VERSION,
-          gateway_source: str | None = None, hash_duckdb: bool = True) -> str:
-    """A uv.lock in uv's own shape: the extension's project, the gateway, and one package it takes from PyPI."""
+          gateway_source: str | None = None, hash_duckdb: bool = True,
+          duckdb_platforms: tuple[str, ...] = ("win_amd64", "macosx_11_0_arm64"), typer_wheel: bool = True) -> str:
+    """A uv.lock in uv's own shape. The extension's project needs the gateway, which needs duckdb (a wheel for each
+    platform tag given), mcp with its cli extra (which adds typer), and pywin32 on Windows only, with no Mac wheel, as
+    on PyPI."""
     if wheel is None:
         source = gateway_source or '{ registry = "https://pypi.org/simple" }'
-        files = f'{{ url = "https://files.pythonhosted.org/packages/{WHEEL}", hash = "sha256:{"a" * 64}" }}'
+        files = f'{{ url = "{FILES}/{WHEEL}", hash = "sha256:{"a" * 64}" }}'
     else:
         source = gateway_source or f'{{ path = "wheels/{wheel[0]}" }}'
         files = f'{{ filename = "{wheel[0]}", hash = "sha256:{hashlib.sha256(wheel[1]).hexdigest()}" }}'
     duckdb_hash = f', hash = "sha256:{"b" * 64}"' if hash_duckdb else ""
+    duckdb = ", ".join(f'{{ url = "{FILES}/duckdb-1.5.6-cp312-cp312-{tag}.whl"{duckdb_hash} }}'
+                       for tag in duckdb_platforms)
+    typer = (f'wheels = [{{ url = "{FILES}/typer-0.20.0-py3-none-any.whl", hash = "sha256:{"d" * 64}" }}]'
+             if typer_wheel else f'sdist = {{ url = "{FILES}/typer-0.20.0.tar.gz", hash = "sha256:{"d" * 64}" }}')
     return f"""version = 1
 revision = 3
 requires-python = "==3.12.*"
@@ -72,14 +82,39 @@ dependencies = [{{ name = "coreforged-mcp" }}]
 name = "coreforged-mcp"
 version = "{gateway_version}"
 source = {source}
-dependencies = [{{ name = "duckdb" }}]
+dependencies = [
+    {{ name = "duckdb" }},
+    {{ name = "mcp", extra = ["cli"] }},
+    {{ name = "pywin32", marker = "sys_platform == 'win32'" }},
+]
 wheels = [{files}]
 
 [[package]]
 name = "duckdb"
 version = "1.5.6"
 source = {{ registry = "https://pypi.org/simple" }}
-wheels = [{{ url = "https://files.pythonhosted.org/packages/duckdb-1.5.6-cp312-cp312-win_amd64.whl"{duckdb_hash} }}]
+wheels = [{duckdb}]
+
+[[package]]
+name = "mcp"
+version = "1.30.0"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ url = "{FILES}/mcp-1.30.0-py3-none-any.whl", hash = "sha256:{"c" * 64}" }}]
+
+[package.optional-dependencies]
+cli = [{{ name = "typer" }}]
+
+[[package]]
+name = "pywin32"
+version = "312"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ url = "{FILES}/pywin32-312-cp312-cp312-win_amd64.whl", hash = "sha256:{"e" * 64}" }}]
+
+[[package]]
+name = "typer"
+version = "0.20.0"
+source = {{ registry = "https://pypi.org/simple" }}
+{typer}
 """
 
 
@@ -143,6 +178,7 @@ def test_a_bundle_holding_anything_more_is_refused(tmp_path, extra):
 
 @pytest.mark.parametrize("edit, rule", [
     (lambda m: m["server"]["mcp_config"]["args"].remove("--frozen"), "`uv run --frozen`"),
+    (lambda m: m["server"]["mcp_config"]["args"].remove("--no-build"), "it starts with --no-build"),
     (lambda m: m["server"]["mcp_config"]["args"].insert(1, "--with"), "never starts with --with"),
     (lambda m: m["server"]["mcp_config"]["args"].insert(1, "--with-requirements=x.txt"), "never starts with --with"),
     (lambda m: m.update(name="coreforged-desktop"), "the extension's name is coreforged"),
@@ -180,6 +216,44 @@ def test_a_lock_that_pins_another_wheel_than_the_one_carried_is_refused(tmp_path
     lock = _lock((WHEEL, b"some other build of the gateway"))
     with pytest.raises(mcpb.BuildError, match="but the wheel's sha256 is"):
         mcpb.check_bundle(_bundle(tmp_path, wheel=True, lock=lock))
+
+
+# ── which machines the lock's wheels serve ──
+
+def test_the_report_names_the_packages_each_machine_lacks_a_wheel_for_without_failing(tmp_path):
+    gaps = mcpb.check_bundle(_bundle(tmp_path))["gaps"]
+    assert gaps == {"win32 x64": [], "win32 arm64": ["duckdb", "pywin32"], "darwin arm64": [], "darwin x64": ["duckdb"]}
+
+
+def test_a_platform_left_with_no_machine_the_wheels_serve_is_refused_and_named(tmp_path):
+    lock = _lock(duckdb_platforms=("win_amd64",))
+    with pytest.raises(mcpb.BuildError, match="darwin has no machine they serve.*darwin arm64 has none for duckdb"):
+        mcpb.check_bundle(_bundle(tmp_path, lock=lock))
+
+
+def test_an_extra_is_followed_so_the_packages_it_adds_need_wheels_too(tmp_path):
+    with pytest.raises(mcpb.BuildError, match="win32 has no machine they serve; darwin has no machine they serve.*typer"):
+        mcpb.check_bundle(_bundle(tmp_path, lock=_lock(typer_wheel=False)))
+
+
+def test_a_machine_listed_as_required_must_be_served(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcpb, "REQUIRED_MACHINES", ("darwin x64",))
+    with pytest.raises(mcpb.BuildError, match="darwin x64 isn't served, though REQUIRED_MACHINES lists it"):
+        mcpb.check_bundle(_bundle(tmp_path))
+
+
+@pytest.mark.parametrize("wheel, fits", [
+    ("cryptography-50.0.2-cp311-abi3-macosx_11_0_arm64.whl", {"darwin arm64"}),
+    ("cryptography-50.0.2-cp311-abi3-win_amd64.whl", {"win32 x64"}),
+    ("pywin32-312-cp312-cp312-win_arm64.whl", {"win32 arm64"}),
+    ("x-1.0-cp312-cp312-macosx_10_9_universal2.whl", {"darwin arm64", "darwin x64"}),
+    ("x-1.0-cp312-cp312-macosx_10_9_x86_64.whl", {"darwin x64"}),
+    ("colorama-0.4.6-py2.py3-none-any.whl", set(mcpb.MACHINES)),
+    ("x-1.0-cp313-cp313-win_amd64.whl", set()),
+    ("x-1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", set()),
+])
+def test_a_wheel_fits_the_machines_its_tags_name_under_cpython_312(wheel, fits):
+    assert {machine for machine in mcpb.MACHINES if mcpb._wheel_fits(wheel, machine)} == fits
 
 
 def test_the_pyproject_pins_the_gateway_exactly_under_the_manifests_python():
