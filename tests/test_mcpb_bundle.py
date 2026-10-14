@@ -23,6 +23,7 @@ import tomllib
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -299,6 +300,40 @@ def test_the_changes_between_two_locks_name_each_package_added_removed_or_change
     assert mcpb.lock_changes(old, old) == []
 
 
+@pytest.fixture
+def release_build(tmp_path, monkeypatch):
+    """build() for a release of VERSION, with LOCKS in a folder of this test's own and uv and the start stubbed.
+    The stub `uv lock` records its arguments. Without --check, it writes a stub lock as of the staged pyproject's
+    exclude-newer, or with none when `records_cutoff` is False. The stub start lists coreforged_status."""
+    staged = SimpleNamespace(locks=tmp_path / "locks", calls=[], records_cutoff=True)
+
+    def lock(folder, uv, *check):
+        staged.calls.append(check)
+        if not check:
+            cutoff = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["exclude-newer"]
+            (folder / "uv.lock").write_text(_lock(cutoff=cutoff if staged.records_cutoff else None), encoding="utf-8")
+
+    async def start(folder, uv, env, timeout=600):
+        return 0.0, [SimpleNamespace(name="coreforged_status", description="Gateway status.")], ""
+
+    monkeypatch.setattr(mcpb, "LOCKS", staged.locks)
+    monkeypatch.setattr(mcpb, "lock", lock)
+    monkeypatch.setattr(mcpb, "uv_dir", lambda uv, which: str(tmp_path / which))
+    monkeypatch.setattr(mcpb, "start_like_desktop", start)
+    staged.run = lambda exclude_newer=None: mcpb.build(VERSION, None, tmp_path / "dist", exclude_newer, mcpb.SCHEMA,
+                                                       "uv")
+    return staged
+
+
+def test_a_release_build_that_fails_the_packed_bundles_check_keeps_no_lock(release_build):
+    """Only check_bundle reads a lock's exclude-newer, so a lock that records none passes every check before packing."""
+    release_build.records_cutoff = False
+    with pytest.raises(mcpb.BuildError, match="records no exclude-newer"):
+        release_build.run(CUTOFF)
+    assert release_build.calls == [()]
+    assert not (release_build.locks / f"{VERSION}.uv.lock").exists()
+
+
 def test_the_pyproject_pins_the_gateway_exactly_under_the_manifests_python():
     walk_wheel = "coreforged_mcp-1.4.1+s08.c4da606-py3-none-any.whl"
     release = tomllib.loads(mcpb.render_pyproject(VERSION, CUTOFF))
@@ -428,9 +463,9 @@ def built(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("built")
     wheel = _checkout_wheel(tmp)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out, kept = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp / "dist", now, mcpb.SCHEMA, uv)
+    out, report, kept = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp / "dist", now, mcpb.SCHEMA, uv)
     assert kept is None, "a walk build keeps no lock"
-    return uv, out, mcpb.check_bundle(out)
+    return uv, out, report  # build() ran check_bundle on the packed file
 
 
 def _unpacked(bundle: Path, folder: Path) -> Path:

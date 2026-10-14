@@ -15,7 +15,8 @@ it with `uv run --frozen --no-build`, so a buyer's machine installs exactly what
 resolves or compiles anything (the ToolUniverse failure in the S-17 test results). The build:
 
 1. stages the files in a temporary folder and locks them there: a release with a kept lock (locks/<version>.uv.lock)
-   uses it, after `uv lock --check`; a release without one locks, and keeps the lock once the build succeeds;
+   uses it, after `uv lock --check`; a release without one locks, and keeps the lock once the packed bundle passes
+   check_bundle;
 2. checks that the lock pins the gateway at this version, from PyPI or from the carried wheel, every package by hash,
    and that its wheels serve a machine of each platform the manifest lists (check_wheels);
 3. starts the staged bundle the way Desktop does, in an empty home, and puts the tools it lists in the manifest;
@@ -395,9 +396,10 @@ def check_bundle(mcpb: Path, schema: Path = SCHEMA) -> dict:
 
 
 def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str | None, schema: Path,
-          uv: str) -> tuple[Path, Path | None]:
-    """Build the .mcpb. A release with a kept lock uses that lock and its exclude-newer; any other build locks as of
-    ``exclude_newer``, or now. Returns the .mcpb, and the lock it kept when it locked a release for the first time."""
+          uv: str) -> tuple[Path, dict, Path | None]:
+    """Build the .mcpb and check the packed file (check_bundle). A release with a kept lock uses that lock and its
+    exclude-newer; any other build locks as of ``exclude_newer``, or now. A release's first build keeps its lock only
+    once the packed bundle passes check_bundle. Returns the .mcpb, check_bundle's report, and the lock it kept, if any."""
     import anyio
 
     kept = release_lock(version) if wheel is None else None
@@ -432,11 +434,12 @@ def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str | 
         (folder / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
         out = out_dir / f"coreforged-{version}.mcpb"
         pack(folder, out)
+        report = check_bundle(out, schema)
         if kept is None or reuse:
-            return out, None
+            return out, report, None
         LOCKS.mkdir(exist_ok=True)
         kept.write_text(lock_text, encoding="utf-8", newline="\n")
-        return out, kept
+        return out, report, kept
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         shutil.rmtree(home, ignore_errors=True)
@@ -457,8 +460,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.wheel is not None and not args.wheel.is_file():
             raise BuildError(f"{args.wheel} isn't a file")
         version = wheel_version(args.wheel.name) if args.wheel is not None else args.version
-        out, kept = build(version, args.wheel, args.out, args.exclude_newer, args.schema, args.uv)
-        report = check_bundle(out, args.schema)
+        out, report, kept = build(version, args.wheel, args.out, args.exclude_newer, args.schema, args.uv)
     except BuildError as e:
         print(f"build.py: {e}", file=sys.stderr)
         return 1
