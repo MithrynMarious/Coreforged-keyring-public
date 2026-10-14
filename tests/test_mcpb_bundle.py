@@ -300,22 +300,36 @@ def test_the_changes_between_two_locks_name_each_package_added_removed_or_change
     assert mcpb.lock_changes(old, old) == []
 
 
+KEPT = "2026-10-01T00:00:00Z"  # when the release lock that `keep` puts in place was resolved, before CUTOFF
+
+
 @pytest.fixture
 def release_build(tmp_path, monkeypatch):
     """build() for a release of VERSION, with LOCKS in a folder of this test's own and uv and the start stubbed.
     The stub `uv lock` records its arguments. Without --check, it writes a stub lock as of the staged pyproject's
-    exclude-newer, or with none when `records_cutoff` is False. The stub start lists coreforged_status."""
+    exclude-newer, or with none when `records_cutoff` is False. The stub start lists coreforged_status.
+    `keep(cutoff)` puts a lock in LOCKS as an earlier build of VERSION would have kept it. That lock pins a third duckdb
+    wheel, which the stub `uv lock` never writes, so a bundle that holds it was built from the kept lock."""
     staged = SimpleNamespace(locks=tmp_path / "locks", calls=[], records_cutoff=True)
 
     def lock(folder, uv, *check):
         staged.calls.append(check)
         if not check:
             cutoff = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["exclude-newer"]
-            (folder / "uv.lock").write_text(_lock(cutoff=cutoff if staged.records_cutoff else None), encoding="utf-8")
+            (folder / "uv.lock").write_text(_lock(cutoff=cutoff if staged.records_cutoff else None), encoding="utf-8",
+                                            newline="\n")  # as uv writes it
 
     async def start(folder, uv, env, timeout=600):
         return 0.0, [SimpleNamespace(name="coreforged_status", description="Gateway status.")], ""
 
+    def keep(cutoff):
+        staged.locks.mkdir()
+        kept = staged.locks / f"{VERSION}.uv.lock"
+        text = _lock(duckdb_platforms=("win_amd64", "macosx_11_0_arm64", "win_arm64"), cutoff=cutoff)
+        kept.write_text(text, encoding="utf-8", newline="\n")
+        return kept
+
+    staged.keep = keep
     monkeypatch.setattr(mcpb, "LOCKS", staged.locks)
     monkeypatch.setattr(mcpb, "lock", lock)
     monkeypatch.setattr(mcpb, "uv_dir", lambda uv, which: str(tmp_path / which))
@@ -332,6 +346,35 @@ def test_a_release_build_that_fails_the_packed_bundles_check_keeps_no_lock(relea
         release_build.run(CUTOFF)
     assert release_build.calls == [()]
     assert not (release_build.locks / f"{VERSION}.uv.lock").exists()
+
+
+def test_a_releases_first_build_locks_and_keeps_the_lock_its_bundle_ships(release_build):
+    out, report, kept = release_build.run(CUTOFF)
+    assert release_build.calls == [()], "with no kept lock, the build locks"
+    assert kept == release_build.locks / f"{VERSION}.uv.lock"
+    assert kept.read_bytes() == zipfile.ZipFile(out).read("uv.lock")
+    assert mcpb.lock_cutoff(kept.read_text(encoding="utf-8")) == report["exclude_newer"] == CUTOFF
+
+
+@pytest.mark.parametrize("exclude_newer", [None, KEPT], ids=["no-exclude-newer", "the-kept-locks-own"])
+def test_a_later_build_of_the_release_ships_its_kept_lock_after_uv_lock_check(release_build, exclude_newer):
+    kept = release_build.keep(KEPT)
+    before = kept.read_bytes()
+    out, report, newly_kept = release_build.run(exclude_newer)
+    assert release_build.calls == [("--check",)], "it checks the kept lock, and never locks again"
+    assert newly_kept is None and kept.read_bytes() == before
+    with zipfile.ZipFile(out) as archive:
+        assert archive.read("uv.lock") == before
+        pyproject = tomllib.loads(archive.read("pyproject.toml").decode("utf-8"))
+    assert pyproject["tool"]["uv"]["exclude-newer"] == report["exclude_newer"] == KEPT
+
+
+def test_a_later_build_given_another_exclude_newer_is_refused_and_the_kept_lock_left_as_it_was(release_build):
+    kept = release_build.keep(KEPT)
+    before = kept.read_bytes()
+    with pytest.raises(mcpb.BuildError, match=f"was locked as of {re.escape(KEPT)}"):
+        release_build.run(CUTOFF)
+    assert release_build.calls == [] and kept.read_bytes() == before
 
 
 def test_the_pyproject_pins_the_gateway_exactly_under_the_manifests_python():
