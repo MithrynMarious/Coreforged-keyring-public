@@ -39,6 +39,10 @@ The `.mcpb` goes to `packaging/mcpb/dist/`. Pass `--out` to put it somewhere els
   - The lock's wheels serve at least one machine of each platform the manifest lists (`check_wheels`). The build prints which machines every package has a wheel for, and which packages each other machine lacks.
   - The zip holds the five files above, plus the wheel in a walk build, and nothing else.
 - **Reproducing a build.** The build prints the time it locked as of. `--exclude-newer <that time>` with the same inputs gives the same bytes.
+- **Each release keeps its lock** in `locks/<version>.uv.lock`.
+  - **The first build of a release** locks, keeps the lock there once the build succeeds, and prints what the lock changes from the previous release's: each package added, removed or changed. Commit the lock with the release, and review those changes before the release is signed.
+  - **A later build of the same release** uses the kept lock and its time, after `uv lock --check` confirms the lock still matches. A different `--exclude-newer` is refused. To lock a release again, delete its kept lock.
+  - **Walk builds** keep nothing.
 
 ## Tests
 

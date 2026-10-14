@@ -53,10 +53,11 @@ FILES = "https://files.pythonhosted.org/packages"
 
 def _lock(wheel: tuple[str, bytes] | None = None, *, gateway_version: str = VERSION,
           gateway_source: str | None = None, hash_duckdb: bool = True,
-          duckdb_platforms: tuple[str, ...] = ("win_amd64", "macosx_11_0_arm64"), typer_wheel: bool = True) -> str:
-    """A uv.lock in uv's own shape. The extension's project needs the gateway, which needs duckdb (a wheel for each
-    platform tag given), mcp with its cli extra (which adds typer), and pywin32 on Windows only, with no Mac wheel, as
-    on PyPI."""
+          duckdb_platforms: tuple[str, ...] = ("win_amd64", "macosx_11_0_arm64"), typer_wheel: bool = True,
+          cutoff: str | None = CUTOFF) -> str:
+    """A uv.lock in uv's own shape, with the exclude-newer it was resolved as of. The extension's project needs the
+    gateway, which needs duckdb (a wheel for each platform tag given), mcp with its cli extra (which adds typer), and
+    pywin32 on Windows only, with no Mac wheel, as on PyPI."""
     if wheel is None:
         source = gateway_source or '{ registry = "https://pypi.org/simple" }'
         files = f'{{ url = "{FILES}/{WHEEL}", hash = "sha256:{"a" * 64}" }}'
@@ -68,10 +69,11 @@ def _lock(wheel: tuple[str, bytes] | None = None, *, gateway_version: str = VERS
                        for tag in duckdb_platforms)
     typer = (f'wheels = [{{ url = "{FILES}/typer-0.20.0-py3-none-any.whl", hash = "sha256:{"d" * 64}" }}]'
              if typer_wheel else f'sdist = {{ url = "{FILES}/typer-0.20.0.tar.gz", hash = "sha256:{"d" * 64}" }}')
+    options = f'\n[options]\nexclude-newer = "{cutoff}"\n' if cutoff else ""
     return f"""version = 1
 revision = 3
 requires-python = "==3.12.*"
-
+{options}
 [[package]]
 name = "coreforged-desktop"
 version = "{VERSION}"
@@ -256,6 +258,47 @@ def test_a_wheel_fits_the_machines_its_tags_name_under_cpython_312(wheel, fits):
     assert {machine for machine in mcpb.MACHINES if mcpb._wheel_fits(wheel, machine)} == fits
 
 
+# ── each release's kept lock ──
+
+def test_each_kept_release_lock_pins_its_own_version_from_pypi_by_hash_and_serves_each_platform():
+    kept = sorted(mcpb.LOCKS.glob("*.uv.lock"))
+    assert kept, f"at least one release's lock is kept in {mcpb.LOCKS}"
+    platforms = mcpb.render_manifest(VERSION, TOOLS)["compatibility"]["platforms"]
+    for path in kept:
+        text = path.read_text(encoding="utf-8")
+        mcpb.check_lock(text, path.name.removesuffix(".uv.lock"))
+        mcpb.check_wheels(text, platforms)
+        assert mcpb.lock_cutoff(text), f"{path.name} records when it was resolved"
+
+
+def test_a_bundle_whose_lock_doesnt_record_when_it_was_resolved_is_refused(tmp_path):
+    with pytest.raises(mcpb.BuildError, match="records no exclude-newer"):
+        mcpb.check_bundle(_bundle(tmp_path, lock=_lock(cutoff=None)))
+
+
+def test_the_previous_release_is_the_latest_kept_lock_before_it_in_version_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcpb, "LOCKS", tmp_path)
+    for version in ("1.4.1", "1.5.0", "1.10.0"):
+        (tmp_path / f"{version}.uv.lock").write_text("", encoding="utf-8")
+    assert mcpb.previous_release_lock("1.4.1") is None
+    assert mcpb.previous_release_lock("1.10.0").name == "1.5.0.uv.lock"
+    assert mcpb.previous_release_lock("2.0.0").name == "1.10.0.uv.lock"
+
+
+def test_the_changes_between_two_locks_name_each_package_added_removed_or_changed():
+    old = _lock(duckdb_platforms=("win_amd64", "macosx_11_0_arm64"))
+    new = (_lock(duckdb_platforms=("win_amd64", "macosx_11_0_arm64", "win_arm64"), gateway_version="1.5.0")
+           .replace('name = "typer"', 'name = "click"').replace('"1.30.0"', '"1.31.0"'))
+    assert mcpb.lock_changes(old, new) == [
+        "+ click 0.20.0",
+        "~ coreforged-mcp 1.4.1 -> 1.5.0",
+        "~ duckdb 1.5.6: the files or hashes it pins changed",
+        "~ mcp 1.30.0 -> 1.31.0",
+        "- typer 0.20.0",
+    ]
+    assert mcpb.lock_changes(old, old) == []
+
+
 def test_the_pyproject_pins_the_gateway_exactly_under_the_manifests_python():
     walk_wheel = "coreforged_mcp-1.4.1+s08.c4da606-py3-none-any.whl"
     release = tomllib.loads(mcpb.render_pyproject(VERSION, CUTOFF))
@@ -382,7 +425,8 @@ def test_the_built_extension_starts_cold_then_warm_the_way_desktop_starts_it(tmp
     assert uv, "uv is on PATH"
     wheel = _checkout_wheel(tmp_path)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp_path / "dist", now, mcpb.SCHEMA, uv)
+    out, kept = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp_path / "dist", now, mcpb.SCHEMA, uv)
+    assert kept is None, "a walk build keeps no lock"
     report = mcpb.check_bundle(out)
     ext = tmp_path / "ext"  # Desktop unpacks an extension into a folder of its own and starts it there
     with zipfile.ZipFile(out) as archive:

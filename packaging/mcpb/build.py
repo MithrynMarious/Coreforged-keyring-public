@@ -5,6 +5,7 @@
 
     --out DIR              where the .mcpb goes (default: packaging/mcpb/dist)
     --exclude-newer TIME   lock as of this UTC time (default: now). The same inputs and TIME give the same bytes.
+                           A release with a kept lock uses that lock's own time.
     --schema PATH          the MCPB v0.4 schema to check manifest.json against (default: schema/ beside this file)
     --uv PATH              the uv to lock and test-start with (default: the one on PATH)
 
@@ -13,7 +14,8 @@ dependency is coreforged-mcp==<version>, and the uv.lock that pins it and every 
 it with `uv run --frozen --no-build`, so a buyer's machine installs exactly what the lock says, from wheels, and never
 resolves or compiles anything (the ToolUniverse failure in the S-17 test results). The build:
 
-1. stages the files in a temporary folder and runs `uv lock` there;
+1. stages the files in a temporary folder and locks them there: a release with a kept lock (locks/<version>.uv.lock)
+   uses it, after `uv lock --check`; a release without one locks, and keeps the lock once the build succeeds;
 2. checks that the lock pins the gateway at this version, from PyPI or from the carried wheel, every package by hash,
    and that its wheels serve a machine of each platform the manifest lists (check_wheels);
 3. starts the staged bundle the way Desktop does, in an empty home, and puts the tools it lists in the manifest;
@@ -53,6 +55,10 @@ MACHINES = {
     "darwin arm64": ("darwin", "arm64", ("arm64", "universal2")),
     "darwin x64": ("darwin", "x86_64", ("x86_64", "universal2", "intel")),
 }
+# Each release's uv.lock, kept as <version>.uv.lock. A release's build uses its kept lock when there is one; the first
+# build of a release keeps the lock it made here and prints what it changes from the previous release's, so a
+# dependency change is reviewed before the release is signed and shipped. Walk builds keep nothing.
+LOCKS = HERE / "locks"
 # The machines a release must serve, beyond one machine for each platform the manifest lists. Whether Intel Macs and
 # Windows on ARM are supported is the Magistrate's call (CipherWard's review of S-17, V-2). Until he makes it, the build
 # requires neither and reports both.
@@ -245,10 +251,60 @@ def stage(folder: Path, version: str, exclude_newer: str, wheel: Path | None = N
     (folder / "pyproject.toml").write_text(pyproject, encoding="utf-8", newline="\n")
 
 
-def lock(folder: Path, uv: str) -> None:
-    done = subprocess.run([uv, "lock"], cwd=folder, capture_output=True, text=True, encoding="utf-8")
+def lock(folder: Path, uv: str, *check: str) -> None:
+    """`uv lock` in the staged folder, or with "--check", confirm that the lock already there still answers its
+    pyproject.toml, changing nothing."""
+    done = subprocess.run([uv, "lock", *check], cwd=folder, capture_output=True, text=True, encoding="utf-8")
     if done.returncode:
-        raise BuildError(f"uv lock failed:\n{done.stderr.strip()}")
+        raise BuildError(f"uv lock {' '.join(check)} failed:\n{done.stderr.strip()}")
+
+
+def release_lock(version: str) -> Path:
+    return LOCKS / f"{version}.uv.lock"
+
+
+def previous_release_lock(version: str) -> Path | None:
+    """The kept lock of the latest release before this version, by version order, or None."""
+    from packaging.version import InvalidVersion, Version
+    earlier = []
+    for path in LOCKS.glob("*.uv.lock"):
+        try:
+            kept = Version(path.name.removesuffix(".uv.lock"))
+        except InvalidVersion:
+            raise BuildError(f"{path.name} in {LOCKS} isn't named <version>.uv.lock") from None
+        if kept < Version(version):
+            earlier.append((kept, path))
+    return max(earlier)[1] if earlier else None
+
+
+def lock_cutoff(lock_text: str) -> str:
+    """The time a lock was resolved as of (its exclude-newer)."""
+    cutoff = tomllib.loads(lock_text).get("options", {}).get("exclude-newer")
+    if not cutoff:
+        raise BuildError("the lock records no exclude-newer, so a rebuild couldn't resolve as it did")
+    return cutoff
+
+
+def lock_changes(old_text: str, new_text: str) -> list[str]:
+    """What a new lock changes from an old one, a line per package: added (+), removed (-), or changed (~), whether its
+    version changed or only the files it pins."""
+    def index(text: str) -> dict:
+        return {package["name"]: (package.get("version"), sorted(
+                    (str(entry.get("url") or entry.get("filename")), str(entry.get("hash")))
+                    for entry in [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]))
+                for package in tomllib.loads(text).get("package", [])}
+    old, new = index(old_text), index(new_text)
+    lines = []
+    for name in sorted(old.keys() | new.keys()):
+        if name not in old:
+            lines.append(f"+ {name} {new[name][0]}")
+        elif name not in new:
+            lines.append(f"- {name} {old[name][0]}")
+        elif old[name][0] != new[name][0]:
+            lines.append(f"~ {name} {old[name][0]} -> {new[name][0]}")
+        elif old[name][1] != new[name][1]:
+            lines.append(f"~ {name} {new[name][0]}: the files or hashes it pins changed")
+    return lines
 
 
 def uv_dir(uv: str, which: str) -> str:
@@ -335,17 +391,33 @@ def check_bundle(mcpb: Path, schema: Path = SCHEMA) -> dict:
     if project.get("requires-python") != manifest["compatibility"]["runtimes"]["python"]:
         raise BuildError("pyproject.toml and manifest.json name different Pythons")
     return {"version": version, "wheel": wheel_name, "packages": packages, "tools": len(manifest["tools"]),
-            "checked": checked, "gaps": gaps}
+            "checked": checked, "gaps": gaps, "exclude_newer": lock_cutoff(lock_text)}
 
 
-def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str, schema: Path, uv: str) -> Path:
+def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str | None, schema: Path,
+          uv: str) -> tuple[Path, Path | None]:
+    """Build the .mcpb. A release with a kept lock uses that lock and its exclude-newer; any other build locks as of
+    ``exclude_newer``, or now. Returns the .mcpb, and the lock it kept when it locked a release for the first time."""
     import anyio
 
+    kept = release_lock(version) if wheel is None else None
+    reuse = kept is not None and kept.is_file()
+    if reuse:
+        cutoff = lock_cutoff(kept.read_text(encoding="utf-8"))
+        if exclude_newer not in (None, cutoff):
+            raise BuildError(f"{kept.name} was locked as of {cutoff}: build without --exclude-newer, or delete the "
+                             "kept lock to lock this release again")
+        exclude_newer = cutoff
+    exclude_newer = exclude_newer or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     folder = Path(tempfile.mkdtemp(prefix="cf-mcpb-"))
     home = Path(tempfile.mkdtemp(prefix="cf-mcpb-home-"))
     try:
         stage(folder, version, exclude_newer, wheel)
-        lock(folder, uv)
+        if reuse:
+            (folder / "uv.lock").write_text(kept.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+            lock(folder, uv, "--check")
+        else:
+            lock(folder, uv)
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest() if wheel else None
         lock_text = (folder / "uv.lock").read_text(encoding="utf-8")
         check_lock(lock_text, version, wheel.name if wheel else None, digest)
@@ -360,7 +432,11 @@ def build(version: str, wheel: Path | None, out_dir: Path, exclude_newer: str, s
         (folder / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
         out = out_dir / f"coreforged-{version}.mcpb"
         pack(folder, out)
-        return out
+        if kept is None or reuse:
+            return out, None
+        LOCKS.mkdir(exist_ok=True)
+        kept.write_text(lock_text, encoding="utf-8", newline="\n")
+        return out, kept
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         shutil.rmtree(home, ignore_errors=True)
@@ -372,16 +448,16 @@ def main(argv: list[str] | None = None) -> int:
     what.add_argument("--version", help="a release: pin coreforged-mcp==VERSION from PyPI")
     what.add_argument("--wheel", type=Path, help="a walk build: carry this coreforged-mcp wheel in the bundle")
     parser.add_argument("--out", type=Path, default=HERE / "dist", help="where the .mcpb goes")
-    parser.add_argument("--exclude-newer", help="lock as of this UTC time, such as 2026-10-13T20:00:00Z (default: now)")
+    parser.add_argument("--exclude-newer", help="lock as of this UTC time, such as 2026-10-13T20:00:00Z (default: now;"
+                        " a release with a kept lock uses that lock's)")
     parser.add_argument("--schema", type=Path, default=SCHEMA, help="the MCPB v0.4 schema to check against")
     parser.add_argument("--uv", default=shutil.which("uv") or "uv", help="the uv to lock and test-start with")
     args = parser.parse_args(argv)
-    exclude_newer = args.exclude_newer or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         if args.wheel is not None and not args.wheel.is_file():
             raise BuildError(f"{args.wheel} isn't a file")
         version = wheel_version(args.wheel.name) if args.wheel is not None else args.version
-        out = build(version, args.wheel, args.out, exclude_newer, args.schema, args.uv)
+        out, kept = build(version, args.wheel, args.out, args.exclude_newer, args.schema, args.uv)
         report = check_bundle(out, args.schema)
     except BuildError as e:
         print(f"build.py: {e}", file=sys.stderr)
@@ -390,7 +466,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Built {out}")
     source = f"carried as {report['wheel']}" if report["wheel"] else "from PyPI"
     print(f"  coreforged-mcp {report['version']}, {source}"
-          + f"; {report['packages']} packages locked as of {exclude_newer}; {report['tools']} tools")
+          + f"; {report['packages']} packages locked as of {report['exclude_newer']}; {report['tools']} tools")
+    if args.wheel is None and kept is None:
+        print(f"  used the kept lock, {release_lock(version).name}, which `uv lock --check` found up to date")
+    if kept is not None:
+        previous = previous_release_lock(version)
+        print(f"  kept its lock as {kept}: commit it with the release, and review what it changes"
+              + (f" from {previous.name}:" if previous else " (there's no earlier release lock to compare with)"))
+        if previous is not None:
+            changes = lock_changes(previous.read_text(encoding="utf-8"), kept.read_text(encoding="utf-8"))
+            for line in changes or ["(no change)"]:
+                print(f"    {line}")
     print(f"  checked against {report['checked']}")
     served = [machine for machine, missing in report["gaps"].items() if not missing]
     print(f"  every package it installs has a wheel on: {', '.join(served)}")
