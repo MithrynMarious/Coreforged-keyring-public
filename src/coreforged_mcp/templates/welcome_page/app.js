@@ -5,7 +5,9 @@
 (() => {
   "use strict";
 
-  const base = location.pathname.replace(/\/+$/, "");
+  // Every request goes to "/" + token + its route. The token is the address bar's path with every leading and trailing
+  // slash dropped, so no address built here can start with "//", which a browser would read as another host.
+  const token = location.pathname.replace(/^\/+|\/+$/g, "");
   const RUNNING = ["sending", "verifying", "downloading", "installing", "decrypting", "docking"];
   const KEEPS_THE_SHARD = RUNNING.concat(["email_needed", "email_check", "email_mismatch"]);
   const SHOWS_THE_EMAIL_ROW = ["email_needed", "wrong_email", "email_check", "email_mismatch"];
@@ -42,20 +44,41 @@
   let pollTimer = null;
   let expired = false;
 
-  function post(route, body) {
-    return fetch(base + route, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      credentials: "same-origin",
-      cache: "no-store",
-    });
+  // A request to the page's own server. Only an answer the route gives is believed: one of its statuses, with a JSON
+  // object that fits. Anything else, a network error included, means the server has gone or another program answers on
+  // its port, so the page ends at once, asks nothing more, and the answer is null.
+  async function ask(route, statuses, fits, options) {
+    if (!expired && token !== "") {
+      try {
+        const answer = await fetch("/" + token + route, { ...options, credentials: "same-origin", cache: "no-store" });
+        const body = statuses.includes(answer.status) ? await answer.json() : null;
+        if (isObject(body) && fits(body, answer.status)) return body;
+      } catch (error) {
+        // no answer, or one that isn't JSON
+      }
+    }
+    expire();
+    return null;
   }
 
-  async function getJSON(route) {
-    const answer = await fetch(base + route, { credentials: "same-origin", cache: "no-store" });
-    if (!answer.ok) throw new Error("answered " + answer.status);
-    return answer.json();
+  function post(route, body, statuses) {
+    const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    return ask(route, statuses, () => true, options);
+  }
+
+  function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  // What render reads of a status, so an answer that only looks like one can't break the page.
+  function isStatus(status) {
+    return typeof status.state === "string" && typeof status.message === "string" &&
+      typeof status.expires_at === "string" && Array.isArray(status.steps) && status.steps.every(isObject) &&
+      Array.isArray(status.notices) && isObject(status.email);
+  }
+
+  function isProducts(found) {
+    return Array.isArray(found) && found.every(isObject);
   }
 
   function listItem(text) {
@@ -114,27 +137,15 @@
   }
 
   async function refresh() {
-    let status;
-    try {
-      status = await getJSON("/status");
-    } catch (error) {
-      if (!expired) {
-        keptShard = null;
-        say(WORDS.page_gone);
-      }
-      return;
-    }
-    render(status);
+    const status = await ask("/status", [200], isStatus);
+    if (status !== null) render(status);
   }
 
+  // A 500 is the server's own answer when it can't read the products, and leaves the list as it is.
   async function loadProducts() {
-    let found;
-    try {
-      found = (await getJSON("/products")).products;
-    } catch (error) {
-      return;
-    }
-    if (!Array.isArray(found)) return;
+    const answer = await ask("/products", [200, 500], (body, status) => status === 500 || isProducts(body.products));
+    const found = answer && answer.products;
+    if (!isProducts(found)) return;
     products.replaceChildren(...(found.length ? found.map(productItem) : [listItem(WORDS.no_products)]));
   }
 
@@ -156,9 +167,10 @@
     return item;
   }
 
+  // The closing time only ever moves earlier: the earliest expires_at seen stands, whatever a later answer says.
   function setExpiry(iso) {
     const when = Date.parse(iso);
-    if (!Number.isFinite(when) || when === expiresAt) return;
+    if (!Number.isFinite(when) || (expiresAt !== null && when >= expiresAt)) return;
     expiresAt = when;
     const time = new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     expires.textContent = WORDS.closes_at.replace("{time}", time);
@@ -204,14 +216,7 @@
     }
     keptShard = shard;
     sendButton.disabled = true;
-    try {
-      await post("/claim", body);
-    } catch (error) {
-      keptShard = null;
-      sendButton.disabled = expired;
-      say(WORDS.page_gone);
-      return;
-    }
+    if ((await post("/claim", body, [202, 400, 409, 410])) === null) return;
     startPolling();
     await refresh();
   });
@@ -228,16 +233,12 @@
     const body = { email };
     if (email === checkedNewEmail) body.confirm_email = true;
     saveButton.disabled = true;
-    let answer = null;
-    try {
-      answer = await (await post("/email", body)).json();
-    } catch (error) {
-      answer = null;
-    }
+    const answer = await post("/email", body, [200, 400, 409, 410]);
+    if (answer === null) return;
     saveButton.disabled = expired;
-    checkedNewEmail = answer && answer.state === "email_check" ? email : null;
-    emailMessage.textContent = answer ? answer.message || "" : WORDS.page_gone;
-    if (answer && answer.state === "saved") newEmailField.value = "";
+    checkedNewEmail = answer.state === "email_check" ? email : null;
+    emailMessage.textContent = answer.message || "";
+    if (answer.state === "saved") newEmailField.value = "";
     await refresh();
   });
 

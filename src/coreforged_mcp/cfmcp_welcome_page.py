@@ -4,11 +4,13 @@ The buyer pastes the shard (and, the first time, the email they bought with), wa
 products and the email on file. What a claim does (checking the shard, downloading, installing and decrypting the
 product) is a pipeline the caller passes in, and so are the products list and the email on file's status and update.
 This module serves the page, keeps its state, runs the pipeline in a thread and shows what the pipeline reports. It
-never decides whether an email is needed, and it makes no network call of its own.
+never decides whether an email is needed, and it makes no network call of its own. The pipeline reports through Steps,
+whose stopped property tells it when the page has given up on its try, so it can stop before it changes anything more.
 
 The server:
 - binds 127.0.0.1 only, on a port the OS picks, behind a random 32-byte token in the path. A new page gets a new token
-  and a new port.
+  and a new port. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an address on
+  another host, so the page is never served there.
 - answers 403 to any request whose Host isn't 127.0.0.1:<port>, which stops DNS rebinding, and to any POST whose
   Origin isn't the page's own, a POST with no Origin included, which stops forged forms. It sends no CORS header.
 - sends the same security headers on every answer, errors included: a Content-Security-Policy that lets the page load
@@ -175,7 +177,11 @@ class ClaimRequest:
 class Steps:
     """What a pipeline reports through, for one try. Thread-safe. Once the try has ended (fail or finish, the page's
     expiry, or the page stopping), every call is ignored, so a pipeline still running can't change a later try. A
-    wrong argument raises ValueError, which ends the try in server_error like any error the pipeline raises."""
+    wrong argument raises ValueError, which ends the try in server_error like any error the pipeline raises.
+
+    stopped says whether the try has ended. It adds to the page's contract and changes none of the calls above. A
+    pipeline reads it before each step that changes the machine (the download, the install, the guides, the dock) and
+    goes no further once it is True, because no page is left to show what it does."""
 
     def __init__(self, page: _Page, number: int):
         self._page = page
@@ -215,6 +221,13 @@ class Steps:
         if not (product_name is None or isinstance(product_name, str)):
             raise ValueError("finish takes a product name or None")
         self._page._finish(self._number, product_name)
+
+    @property
+    def stopped(self) -> bool:
+        """True once this try has ended, for any reason: the pipeline's own fail or finish, the last try taken, the
+        page's expiry, or the page stopping (stop_page, a new page replacing it, or its server's own stop at its time).
+        Never True while the try is live."""
+        return self._page._ended(self._number)
 
 
 Pipeline = Callable[[ClaimRequest, Steps], None]  # runs in a background thread
@@ -513,6 +526,10 @@ class _Page:
             self.state = "done"
             self._close_soon()
 
+    def _ended(self, number: int) -> bool:
+        with self._lock:
+            return not self._is_open(number)
+
     # --- The rest runs under the lock unless it says otherwise. ---
 
     def _run(self, request: ClaimRequest, steps: Steps) -> None:
@@ -650,6 +667,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         page: _Page = self.server.page
         if self.headers.get_all("Host") != [page.host]:
             return self._refuse(403, "forbidden")
+        # The path as sent, from the request line: self.path has a leading "//" folded to "/" (gh-87389), which would
+        # serve the page at //<token>, where its fetches would name the token as a host.
+        if self.requestline.split()[1].startswith("//"):
+            return self._refuse(404, "no_such_page")
         if self.command not in ("GET", "POST"):
             return self._refuse(405, "method_not_allowed")
         route = page.route(self.path)
