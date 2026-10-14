@@ -1,0 +1,32 @@
+{
+  "manifest_version": "0.4",
+  "name": "coreforged",
+  "display_name": "CoreForged",
+  "version": "",
+  "description": "Your CoreForged products and KeyRing, inside Claude.",
+  "author": {
+    "name": "CoreForged LLC",
+    "url": "https://coreforged.com"
+  },
+  "icon": "icon.png",
+  "server": {
+    "type": "uv",
+    "entry_point": "src/coreforged_launch.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--frozen", "--directory", "${__dirname}", "${__dirname}${/}src${/}coreforged_launch.py"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  },
+  "tools": [],
+  "tools_generated": true,
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["win32", "darwin"],
+    "runtimes": {
+      "python": ">=3.12,<3.13"
+    }
+  }
+}

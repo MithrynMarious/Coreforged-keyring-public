@@ -1,0 +1,314 @@
+"""UNBOXING-228 S-17: CoreForged as a one-click Claude Desktop extension, built by packaging/mcpb/build.py.
+
+The fast tests pack bundles here from stub locks, with no network, and check the build's rules on them:
+- the manifest meets the MCPB v0.4 schema;
+- the zip holds exactly the bundle's files;
+- Desktop starts it with `uv run --frozen` and never with --with;
+- the lock pins coreforged-mcp at the manifest's version, and every package by hash;
+- no file that ships carries the City's internal language;
+- the launcher falls back to the defaults whenever ~/.coreforged/desktop.json can't name a loadout it can run.
+
+The slow test builds a real bundle from this checkout and starts it the way Desktop does, first cold (an empty uv cache
+and no Python) and then warm, and prints both times. It downloads about 90 MB, so it runs only with CF_MCPB_SLOW=1.
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from checkout_fixtures import CHECKOUT, child_env
+from test_s31_h3_wheel_scrub import scan
+from test_up265_sdist_scrub import INTERNAL
+
+MCPB = CHECKOUT / "packaging" / "mcpb"
+VERSION = "1.4.1"
+WHEEL = f"coreforged_mcp-{VERSION}-py3-none-any.whl"
+TOOLS = [{"name": "coreforged_status", "description": "Gateway status."}]
+CUTOFF = "2026-10-13T20:00:00Z"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+mcpb = _load("mcpb_build", MCPB / "build.py")
+launcher = _load("coreforged_launch", MCPB / "src" / "coreforged_launch.py")
+
+
+def _lock(wheel: tuple[str, bytes] | None = None, *, gateway_version: str = VERSION,
+          gateway_source: str | None = None, hash_duckdb: bool = True) -> str:
+    """A uv.lock in uv's own shape: the extension's project, the gateway, and one package it takes from PyPI."""
+    if wheel is None:
+        source = gateway_source or '{ registry = "https://pypi.org/simple" }'
+        files = f'{{ url = "https://files.pythonhosted.org/packages/{WHEEL}", hash = "sha256:{"a" * 64}" }}'
+    else:
+        source = gateway_source or f'{{ path = "wheels/{wheel[0]}" }}'
+        files = f'{{ filename = "{wheel[0]}", hash = "sha256:{hashlib.sha256(wheel[1]).hexdigest()}" }}'
+    duckdb_hash = f', hash = "sha256:{"b" * 64}"' if hash_duckdb else ""
+    return f"""version = 1
+revision = 3
+requires-python = "==3.12.*"
+
+[[package]]
+name = "coreforged-desktop"
+version = "{VERSION}"
+source = {{ virtual = "." }}
+dependencies = [{{ name = "coreforged-mcp" }}]
+
+[[package]]
+name = "coreforged-mcp"
+version = "{gateway_version}"
+source = {source}
+dependencies = [{{ name = "duckdb" }}]
+wheels = [{files}]
+
+[[package]]
+name = "duckdb"
+version = "1.5.6"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ url = "https://files.pythonhosted.org/packages/duckdb-1.5.6-cp312-cp312-win_amd64.whl"{duckdb_hash} }}]
+"""
+
+
+def _bundle(tmp_path: Path, *, wheel: bool = False, lock: str | None = None, edit=None) -> Path:
+    """A bundle that build.py stages and packs, as a real build does, from a stub lock and stub tools."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    carried = None
+    if wheel:
+        carried = tmp_path / WHEEL
+        carried.write_bytes(b"a stand-in for the gateway's wheel")
+    folder = tmp_path / "staged"
+    mcpb.stage(folder, VERSION, CUTOFF, carried)
+    text = lock if lock is not None else _lock((carried.name, carried.read_bytes()) if carried else None)
+    (folder / "uv.lock").write_text(text, encoding="utf-8")
+    manifest = mcpb.render_manifest(VERSION, TOOLS)
+    if edit is not None:
+        edit(manifest)
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    out = tmp_path / "coreforged.mcpb"
+    mcpb.pack(folder, out)
+    return out
+
+
+# ── the bundle ──
+
+def test_a_release_bundle_holds_exactly_its_five_files_and_passes_every_check(tmp_path):
+    out = _bundle(tmp_path)
+    assert sorted(zipfile.ZipFile(out).namelist()) == sorted(mcpb.BUNDLE_FILES)
+    report = mcpb.check_bundle(out)
+    assert (report["version"], report["wheel"], report["tools"]) == (VERSION, None, 1)
+
+
+def test_a_walk_bundle_carries_its_wheel_and_its_lock_pins_that_wheel_by_hash(tmp_path):
+    out = _bundle(tmp_path, wheel=True)
+    assert f"wheels/{WHEEL}" in zipfile.ZipFile(out).namelist()
+    assert mcpb.check_bundle(out)["wheel"] == WHEEL
+
+
+def test_the_manifest_meets_the_vendored_mcpb_schema(tmp_path):
+    assert mcpb.SCHEMA.is_file(), f"the MCPB v0.4 schema is vendored at {mcpb.SCHEMA}"
+    assert "MCPB v0.4 schema" in mcpb.check_bundle(_bundle(tmp_path))["checked"]
+
+
+def test_packing_the_same_files_twice_gives_the_same_bytes(tmp_path):
+    first, second = _bundle(tmp_path / "one"), _bundle(tmp_path / "two")
+    assert first.read_bytes() == second.read_bytes()
+    assert {info.date_time for info in zipfile.ZipFile(first).infolist()} == {mcpb.ZIP_DATE}
+
+
+@pytest.mark.parametrize("extra", [".venv/pyvenv.cfg", "src/__pycache__/coreforged_launch.cpython-312.pyc",
+                                   "wheels/coreforged_mcp-1.4.0-py3-none-any.whl"])
+def test_a_bundle_holding_anything_more_is_refused(tmp_path, extra):
+    out = _bundle(tmp_path, wheel=extra.startswith("wheels/"))
+    with zipfile.ZipFile(out, "a") as archive:
+        archive.writestr(extra, b"left behind")
+    with pytest.raises(mcpb.BuildError, match="not the bundle's files"):
+        mcpb.check_bundle(out)
+
+
+# ── the manifest's rules ──
+
+@pytest.mark.parametrize("edit, rule", [
+    (lambda m: m["server"]["mcp_config"]["args"].remove("--frozen"), "`uv run --frozen`"),
+    (lambda m: m["server"]["mcp_config"]["args"].insert(1, "--with"), "never starts with --with"),
+    (lambda m: m["server"]["mcp_config"]["args"].insert(1, "--with-requirements=x.txt"), "never starts with --with"),
+    (lambda m: m.update(name="coreforged-desktop"), "the extension's name is coreforged"),
+    (lambda m: m["server"].update(entry_point="src/other.py"), "the entry point is src/coreforged_launch.py"),
+    (lambda m: m.update(tools_generated=False), "tools_generated is true"),
+    (lambda m: m.update(tools=[{"name": "keyring_usage"}]), "the tools come from a real start"),
+    (lambda m: m.update(version="1.4.0"), "pins coreforged-mcp 1.4.1, not 1.4.0"),
+])
+def test_a_manifest_that_breaks_a_rule_is_refused_and_the_rule_named(tmp_path, edit, rule):
+    with pytest.raises(mcpb.BuildError, match=re.escape(rule)):
+        mcpb.check_bundle(_bundle(tmp_path, edit=edit))
+
+
+# ── the lock's rules ──
+
+def test_a_lock_that_pins_another_gateway_version_is_refused(tmp_path):
+    with pytest.raises(mcpb.BuildError, match="pins coreforged-mcp 1.4.0, not 1.4.1"):
+        mcpb.check_bundle(_bundle(tmp_path, lock=_lock(gateway_version="1.4.0")))
+
+
+def test_a_release_takes_the_gateway_from_pypi_and_a_walk_build_from_the_wheel_it_carries(tmp_path):
+    mirror = '{ registry = "https://mirror.example/simple" }'
+    with pytest.raises(mcpb.BuildError, match="takes coreforged-mcp from .*mirror.example"):
+        mcpb.check_bundle(_bundle(tmp_path / "release", lock=_lock(gateway_source=mirror)))
+    with pytest.raises(mcpb.BuildError, match="takes coreforged-mcp from .*pypi.org"):
+        mcpb.check_bundle(_bundle(tmp_path / "walk", wheel=True, lock=_lock()))
+
+
+def test_a_lock_that_installs_a_package_without_its_hash_is_refused(tmp_path):
+    with pytest.raises(mcpb.BuildError, match="no sha256 for duckdb"):
+        mcpb.check_bundle(_bundle(tmp_path, lock=_lock(hash_duckdb=False)))
+
+
+def test_a_lock_that_pins_another_wheel_than_the_one_carried_is_refused(tmp_path):
+    lock = _lock((WHEEL, b"some other build of the gateway"))
+    with pytest.raises(mcpb.BuildError, match="but the wheel's sha256 is"):
+        mcpb.check_bundle(_bundle(tmp_path, wheel=True, lock=lock))
+
+
+def test_the_pyproject_pins_the_gateway_exactly_under_the_manifests_python():
+    walk_wheel = "coreforged_mcp-1.4.1+s08.c4da606-py3-none-any.whl"
+    release = tomllib.loads(mcpb.render_pyproject(VERSION, CUTOFF))
+    walk = tomllib.loads(mcpb.render_pyproject("1.4.1+s08.c4da606", CUTOFF, walk_wheel))
+    python = mcpb.render_manifest(VERSION, TOOLS)["compatibility"]["runtimes"]["python"]
+    assert release["project"]["dependencies"] == ["coreforged-mcp==1.4.1"]
+    assert release["project"]["requires-python"] == python == ">=3.12,<3.13"
+    assert release["tool"]["uv"] == {"package": False, "exclude-newer": CUTOFF} and "build-system" not in release
+    assert walk["project"]["dependencies"] == ["coreforged-mcp==1.4.1+s08.c4da606"]
+    assert walk["tool"]["uv"]["sources"] == {"coreforged-mcp": {"path": f"wheels/{walk_wheel}"}}
+
+
+def test_no_file_that_ships_in_the_bundle_carries_the_citys_internal_language(tmp_path):
+    with zipfile.ZipFile(_bundle(tmp_path)) as archive:
+        texts = {name: archive.read(name).decode("utf-8") for name in archive.namelist()
+                 if name not in ("icon.png", "uv.lock")}  # the lock here is this test's stub, not the build's
+    hits = [hit for name, text in texts.items() for hit in scan(name, text)]
+    hits += [f"{name}: {found.group(0)}" for name, text in texts.items() for found in INTERNAL.finditer(text)]
+    assert hits == []
+
+
+# ── the launcher ──
+
+def _desktop_file(content) -> None:
+    folder = Path.home() / ".coreforged"  # the test's own home folder (conftest.py)
+    folder.mkdir(parents=True, exist_ok=True)
+    text = content if isinstance(content, str) else json.dumps(content)
+    (folder / "desktop.json").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("content, said", [
+    (None, ""),
+    ("{not json", "Couldn't read"),
+    (["analytics"], "names no loadout"),
+    ({"loadout": ""}, "names no loadout"),
+    ({"loadout": 7}, "names no loadout"),
+    ({"product": "analytics"}, "names no loadout"),
+    ({"loadout": "nope"}, "No loadout named 'nope'."),
+])
+def test_the_launcher_starts_the_defaults_when_desktop_json_names_no_loadout_it_can_run(content, said, capsys):
+    if content is not None:
+        _desktop_file(content)
+    assert launcher.chosen_loadout() is None
+    out, err = capsys.readouterr()
+    assert out == "", "stdout is the MCP channel"
+    if said:
+        assert said in err and "the defaults start." in err
+    else:
+        assert err == "", "a missing file is the usual case before a claim, and needs no line in the log"
+
+
+@pytest.mark.parametrize("name", ["default", "analytics", "paid-media", "full"])
+def test_the_launcher_runs_the_bundled_loadout_desktop_json_names(name, capsys):
+    _desktop_file({"loadout": name})
+    assert launcher.chosen_loadout() == name
+    assert capsys.readouterr() == ("", "")
+
+
+def test_the_launcher_runs_a_loadout_of_the_buyers_own():
+    _desktop_file({"loadout": "mine"})
+    loadouts = {"loadouts": {"mine": {"description": "Mine", "plugins": ["keyring"]}}}
+    (Path.home() / ".coreforged" / "loadouts.json").write_text(json.dumps(loadouts), encoding="utf-8")
+    assert launcher.chosen_loadout() == "mine"
+
+
+@pytest.mark.parametrize("content, argv", [
+    (None, ["coreforged-mcp", "run"]),
+    ({"loadout": "analytics"}, ["coreforged-mcp", "run", "--loadout", "analytics"]),
+    ({"loadout": "nope"}, ["coreforged-mcp", "run"]),
+])
+def test_the_launcher_hands_the_cli_run_alone_or_run_with_the_loadout(content, argv, monkeypatch, capsys):
+    import coreforged_mcp.cfmcp_cli as cli
+    if content is not None:
+        _desktop_file(content)
+    seen = []
+    monkeypatch.setattr(cli, "main", lambda: seen.append(list(sys.argv)))
+    monkeypatch.setattr(sys, "argv", ["coreforged_launch.py"])
+    launcher.main()
+    assert seen == [argv]
+    out, err = capsys.readouterr()
+    assert out == "" and "[coreforged-launch] Python started at" in err
+
+
+# ── the real thing, started the way Desktop starts it ──
+
+def _checkout_wheel(tmp_path: Path) -> Path:
+    """A wheel of this checkout, built offline from a scratch copy, as test_s31_h3_wheel_scrub.py builds its own."""
+    if importlib.util.find_spec("setuptools") is None:
+        pytest.skip("setuptools is needed to build the wheel offline")
+    project, out = tmp_path / "project", tmp_path / "wheel"
+    project.mkdir()
+    out.mkdir()
+    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
+        shutil.copy2(CHECKOUT / name, project / name)
+    shutil.copytree(CHECKOUT / "src", project / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+    build = "import sys, setuptools.build_meta as backend; backend.build_wheel(sys.argv[1])"
+    result = subprocess.run([sys.executable, "-c", build, str(out)], cwd=str(project), env=child_env(checkout=False),
+                            capture_output=True, timeout=600)
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")[-2000:]
+    return next(out.glob("coreforged_mcp-*.whl"))
+
+
+@pytest.mark.mcpb_slow
+@pytest.mark.skipif(os.environ.get("CF_MCPB_SLOW") != "1",
+                    reason="set CF_MCPB_SLOW=1 to build the extension and start it cold and warm (about 90 MB)")
+def test_the_built_extension_starts_cold_then_warm_the_way_desktop_starts_it(tmp_path):
+    import anyio
+    uv = shutil.which("uv")
+    assert uv, "uv is on PATH"
+    wheel = _checkout_wheel(tmp_path)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp_path / "dist", now, mcpb.SCHEMA, uv)
+    report = mcpb.check_bundle(out)
+    ext = tmp_path / "ext"  # Desktop unpacks an extension into a folder of its own and starts it there
+    with zipfile.ZipFile(out) as archive:
+        archive.extractall(ext)
+    buyer = tmp_path / "buyer"
+    buyer.mkdir()
+    # A clean machine: an empty uv cache, and no Python but the one uv fetches.
+    env = mcpb.desktop_env(buyer, UV_CACHE_DIR=str(tmp_path / "uv-cache"),
+                           UV_PYTHON_INSTALL_DIR=str(tmp_path / "uv-python"), UV_PYTHON_PREFERENCE="only-managed")
+    cold, tools, log = anyio.run(mcpb.start_like_desktop, ext, uv, env)
+    warm, again, _ = anyio.run(mcpb.start_like_desktop, ext, uv, env)
+    names = {tool.name for tool in tools}
+    print(f"\nThe extension, launch to the end of initialize: cold {cold:.1f} s, warm {warm:.1f} s; {len(names)} tools")
+    assert names == {tool.name for tool in again} and {"coreforged_status", "keyring_list_available"} <= names
+    assert len(names) == report["tools"], "the manifest lists what a real start lists"
+    assert "[coreforged-launch] Python started at" in log
+    assert (ext / ".venv").is_dir(), "uv built the environment inside the extension's own folder"
+    assert cold < 300 and warm < 30

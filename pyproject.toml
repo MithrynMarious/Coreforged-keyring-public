@@ -71,4 +71,5 @@ exclude = ["coreforged_mcp.plugins.digital-analytics*", "coreforged_mcp.plugins.
 testpaths = ["tests"]
 markers = [
     "live_gads: makes a real Google Ads API call through a docked KeyRing; skipped unless PMM_LIVE_GADS=1 (needs a live Google Cloud project).",
+    "mcpb_slow: builds the Claude Desktop extension and starts it cold (an empty uv cache and no Python) and warm; skipped unless CF_MCPB_SLOW=1 (downloads about 90 MB).",
 ]
