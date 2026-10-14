@@ -1,0 +1,758 @@
+"""The CoreForged menu's page: a one-time site on 127.0.0.1 where a buyer adds a product with the shard from an email.
+
+The buyer pastes the shard (and, the first time, the email they bought with), watches the steps finish, and sees their
+products and the email on file. What a claim does (checking the shard, downloading, installing and decrypting the
+product) is a pipeline the caller passes in, and so are the products list and the email on file's status and update.
+This module serves the page, keeps its state, runs the pipeline in a thread and shows what the pipeline reports. It
+never decides whether an email is needed, and it makes no network call of its own.
+
+The server:
+- binds 127.0.0.1 only, on a port the OS picks, behind a random 32-byte token in the path. A new page gets a new token
+  and a new port.
+- answers 403 to any request whose Host isn't 127.0.0.1:<port>, which stops DNS rebinding, and to any POST whose
+  Origin isn't the page's own, a POST with no Origin included, which stops forged forms. It sends no CORS header.
+- sends the same security headers on every answer, errors included: a Content-Security-Policy that lets the page load
+  only its own files, no caching, no sniffing, no referrer and no framing.
+- stops when its time is up, a grace period after a claim finishes or the tries run out (so the page can show the
+  outcome), or when the gateway stops it.
+
+The shard and the email travel only in a POST body from the browser to this server. Nothing here logs, returns or
+echoes either of them, the token or the page's address: the request log is silenced, an error answers with a short
+code, and only open_page and current_page hand the address to the caller, who gives it to the buyer. The email comes
+back to the page only in the masked form the hooks give. The page's HTML names its own path, because a page served at
+/<token> can't reach /<token>/app.js by a relative link; that HTML goes only to a request that already carried the
+token.
+
+Every sentence the buyer reads is in WORDS, as drafts for the wording pass. LIFETIME_S, TRIES and GRACE_S are draft
+figures for the security review.
+"""
+from __future__ import annotations
+
+import hmac
+import html
+import http.server
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import socketserver
+import threading
+import time
+import unicodedata
+import webbrowser
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+log = logging.getLogger("coreforged.welcome_page")
+
+LOOPBACK = "127.0.0.1"
+LIFETIME_S = 900  # seconds a page lives
+TRIES = 5  # wrong shards, unknown shards and mismatched emails a page takes before it refuses more claims
+GRACE_S = 120  # seconds a page stays up after a claim finishes or the tries run out, so it can show the outcome
+MAX_BODY = 4096  # bytes in a POST body
+PAGE_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "welcome_page")
+
+_DRAIN_CAP = 65536  # a refused POST's body is read up to this, so closing the connection doesn't reset the answer
+_CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
+_SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
+_clock = time.monotonic  # the page's limits run on this clock; the tests move it
+
+# --- What the buyer reads. Every sentence is a DRAFT for the wording pass. -------------------------------------------
+WORDS: dict[str, str] = {
+    # One per state, carried in /status's "message". The sending and running states have none: the steps show.
+    "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
+    "wrong_shard": ("That doesn't look like your shard. It's 64 letters and numbers, in your CoreForged email. "
+                    "Please try again."),
+    "not_found": "Shard not found. Check your activation email for the correct shard.",
+    "revoked": "This shard has been revoked. Contact support@coreforged.com.",
+    "download_limit": ("This product has reached its download limit. Write to support@coreforged.com, and we'll "
+                       "sort it out."),
+    "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
+    "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
+    "email_needed": "Please add the email you bought with, then send again.",
+    "wrong_email": "That doesn't look like an email address. Please check it and try again.",
+    "email_check": ("That email doesn't look like the one on your licence ({masked}). Check it and send again. If "
+                    "it's right, send it as it is."),
+    "email_mismatch": "Your shard and that email don't match. Enter the email you bought with, then send again.",
+    "expired": ("This page has expired, to keep your shard safe. Go back to Claude and say: Open my CoreForged "
+                "welcome page."),
+    "too_many_tries": "That's too many tries for one page. Go back to Claude and ask for a new welcome page.",
+    "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
+    "done_no_product": "You're all set. Go back to Claude to carry on.",
+    # Shown under the message, as notices, without ending the try.
+    "restart": ("Almost done: restart CoreForged. In Claude Desktop, open Settings, then Extensions, and switch "
+                "CoreForged off and on again."),
+    "email_not_saved": "This computer couldn't keep your email safely, so CoreForged will ask for it each time.",
+    # The email row and the email on file.
+    "email_label": "The email you bought with",
+    "email_hint": "CoreForged keeps it on this computer, encrypted, so you only enter it once.",
+    "email_on_file": "Email on file: {masked}",
+    "no_email_on_file": "No email on file yet. You'll add it with your first shard.",
+    "update_email": "Update email on file",
+    "email_saved": "Saved. Email on file: {masked}",
+    # The page's title, headings, labels and buttons, and what it says when its own server stops answering.
+    "title": "CoreForged",
+    "add_product": "Add a product",
+    "shard_label": "The shard from your email",
+    "send": "Send",
+    "closes_at": "This page closes at {time}.",
+    "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged welcome page.",
+    "your_products": "Your products",
+    "no_products": "No products yet.",
+    "your_email": "Your email",
+    "save_email": "Save",
+    # The steps, and how each one stands.
+    "step_identity": "Identity verified",
+    "step_download": "Product downloaded and installed",
+    "step_guides": "Guides decrypted",
+    "step_tools": "Tools ready",
+    "step_next": "What to do next",
+    "status_pending": "waiting",
+    "status_running": "working on it",
+    "status_done": "done",
+    "status_failed": "stopped here",
+    "status_skipped": "not needed",
+}
+
+STEP_IDS = ("identity", "download", "guides", "tools", "next")
+STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
+RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
+PIPELINE_STOPS = ("wrong_shard", "not_found", "revoked", "download_limit", "network_error", "server_error",
+                  "email_needed", "email_check", "email_mismatch")
+STATES = ("ready", *RUNNING, "done", *PIPELINE_STOPS, "wrong_email", "expired", "too_many_tries")
+EMAIL_ANSWERS = ("saved", "email_check", "not_saved", "server_error")
+
+_ENDED = ("done", "expired", "too_many_tries")  # a claim answers 410
+_TAKES_A_TRY = ("wrong_shard", "not_found", "email_mismatch")
+# The pipeline may also end a try in wrong_email: an address the page's shape check passed but a stricter check refused.
+_FAILS = (*PIPELINE_STOPS, "wrong_email")
+_STEP_STATE = {"identity": "verifying", "download": "downloading", "guides": "decrypting", "tools": "docking"}
+_EMAIL_WORDS = {"saved": "email_saved", "email_check": "email_check", "not_saved": "email_not_saved",
+                "server_error": "server_error", "wrong_email": "wrong_email"}
+_NO_EMAIL = {"present": False, "masked": None, "can_store": False}
+_PRODUCT_FIELDS = ("name", "display_name", "version", "status", "source")
+_SHARD = re.compile(r"[0-9a-fA-F]{64}")
+_LENGTH = re.compile(r"[0-9]{1,9}")
+_PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
+
+CONTENT_SECURITY_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                           "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
+)
+
+
+@dataclass(frozen=True)
+class ClaimRequest:
+    """One claim as the page sent it: the shard with every whitespace character removed, the email stripped (None
+    when the page sent none), and whether the buyer confirmed an email the typo check questioned. The repr shows
+    neither the shard nor the email."""
+    shard: str = field(repr=False)
+    email: str | None = field(repr=False)
+    confirm_email: bool = False
+
+
+class Steps:
+    """What a pipeline reports through, for one try. Thread-safe. Once the try has ended (fail or finish, the page's
+    expiry, or the page stopping), every call is ignored, so a pipeline still running can't change a later try. A
+    wrong argument raises ValueError, which ends the try in server_error like any error the pipeline raises."""
+
+    def __init__(self, page: _Page, number: int):
+        self._page = page
+        self._number = number
+
+    def step(self, step_id: str, status: str, note: str | None = None) -> None:
+        """Set a step's status, with ``note``, a key of WORDS, whose sentence shows beside it. A step set running
+        names the page's state: identity verifying, download downloading, guides decrypting, tools docking."""
+        if step_id not in STEP_IDS or status not in STEP_STATUSES or (note is not None and note not in WORDS):
+            raise ValueError("step takes a step id, a step status, and a key of WORDS or None as the note")
+        self._page._step(self._number, step_id, status, note)
+
+    def phase(self, state: str) -> None:
+        """Name the running state where one step covers two: the download step covers downloading and installing."""
+        if state not in RUNNING[1:]:
+            raise ValueError("phase takes a running state")
+        self._page._phase(self._number, state)
+
+    def notice(self, key: str) -> None:
+        """Add the WORDS sentence ``key`` under the message, without ending the try. Each shows once."""
+        if key not in WORDS:
+            raise ValueError("notice takes a key of WORDS")
+        self._page._notice(self._number, key)
+
+    def fail(self, state: str, masked_email: str | None = None) -> None:
+        """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
+        refused the address. wrong_shard, not_found and email_mismatch each take a try. ``masked_email``, an
+        already-masked form and never the email itself, fills {masked}; email_check needs it."""
+        if state not in _FAILS or not (masked_email is None or isinstance(masked_email, str)):
+            raise ValueError("fail takes a stop state and a masked email or None")
+        if masked_email is None and "{masked}" in WORDS[state]:
+            raise ValueError(f"{state} needs the masked email")
+        self._page._fail(self._number, state, masked_email)
+
+    def finish(self, product_name: str | None = None) -> None:
+        """End the try in done. ``product_name`` fills the done sentence's {product}."""
+        if not (product_name is None or isinstance(product_name, str)):
+            raise ValueError("finish takes a product name or None")
+        self._page._finish(self._number, product_name)
+
+
+Pipeline = Callable[[ClaimRequest, Steps], None]  # runs in a background thread
+ListProducts = Callable[[], list]  # -> [{"name", "display_name", "version", "status", "source"}, ...]
+EmailStatus = Callable[[], dict]  # -> {"present": bool, "masked": str | None, "can_store": bool}
+UpdateEmail = Callable[[str, bool], dict]  # (email, confirm_email) -> {"state": one of EMAIL_ANSWERS, "masked"}
+
+
+def _no_pipeline(request: ClaimRequest, steps: Steps) -> None:
+    steps.fail("server_error")  # a page nothing is wired to can't pretend to claim
+
+
+def _no_products() -> list:
+    return []
+
+
+def _no_email_status() -> dict:
+    return dict(_NO_EMAIL)
+
+
+def _no_email_update(email: str, confirm_email: bool) -> dict:
+    return {"state": "server_error", "masked": None}
+
+
+def _iso(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _fill(text: str, **values: str | None) -> str:
+    for name, value in values.items():
+        if value is not None:
+            text = text.replace("{" + name + "}", value)
+    return text
+
+
+def _shard(raw: str) -> str | None:
+    """The shard with every whitespace character removed, or None unless that is 64 hex characters."""
+    shard = "".join(raw.split())
+    return shard if _SHARD.fullmatch(shard) else None
+
+
+def _email(raw: str) -> str | None:
+    """The email stripped of surrounding whitespace, or None unless it then has at most 254 characters, exactly one
+    "@" and no whitespace or control character. The email store checks it more strictly."""
+    email = raw.strip()
+    if len(email) > 254 or email.count("@") != 1:
+        return None
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in email):
+        return None
+    return email
+
+
+def _json_object(raw: bytes) -> dict | None:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past Python's limit
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _claim_fields(payload: dict | None) -> tuple[str, str | None, bool] | None:
+    if payload is None:
+        return None
+    shard, email, confirm = payload.get("shard"), payload.get("email"), payload.get("confirm_email", False)
+    if not isinstance(shard, str) or not isinstance(confirm, bool):
+        return None
+    if "email" in payload and not isinstance(email, str):
+        return None
+    return shard, email, confirm
+
+
+def _email_fields(payload: dict | None) -> tuple[str, bool] | None:
+    if payload is None:
+        return None
+    email, confirm = payload.get("email"), payload.get("confirm_email", False)
+    if not isinstance(email, str) or not isinstance(confirm, bool):
+        return None
+    return email, confirm
+
+
+def _email_outcome(answer: object, email: str) -> tuple[str, str | None]:
+    """The update hook's answer as (state, masked), or server_error for anything it shouldn't have said: an unknown
+    state, a masked form that isn't a string or is the email itself, or no masked form where the sentence needs one."""
+    if not isinstance(answer, dict):
+        return "server_error", None
+    state, masked = answer.get("state"), answer.get("masked")
+    if not isinstance(state, str) or state not in _EMAIL_WORDS or not (masked is None or isinstance(masked, str)):
+        return "server_error", None
+    if masked is not None and masked.strip().lower() == email.lower():
+        return "server_error", None
+    if masked is None and "{masked}" in WORDS[_EMAIL_WORDS[state]]:
+        return "server_error", None
+    return state, masked
+
+
+def _email_answer(state: str, masked: str | None) -> dict:
+    return {"state": state, "masked": masked, "message": _fill(WORDS[_EMAIL_WORDS[state]], masked=masked)}
+
+
+def _page_files(base: str) -> dict[str, tuple[bytes, str]]:
+    """The page's files as this page serves them, by route: the HTML with WORDS and its own path filled in, and the
+    script with WORDS put before it. A placeholder that WORDS doesn't name raises KeyError here, before anything is
+    served."""
+    def read(name: str) -> str:
+        with open(os.path.join(PAGE_FOLDER, name), encoding="utf-8") as f:
+            return f.read()
+
+    values = {**WORDS, "base": base}
+    page = _PLACEHOLDER.sub(lambda m: html.escape(values[m.group(1)]), read("index.html")).encode("utf-8")
+    script = f"const WORDS = {json.dumps(WORDS)};\n{read('app.js')}".encode("utf-8")
+    return {"": (page, "text/html; charset=utf-8"), "/": (page, "text/html; charset=utf-8"),
+            "/app.js": (script, "text/javascript; charset=utf-8"),
+            "/app.css": (read("app.css").encode("utf-8"), "text/css; charset=utf-8")}
+
+
+class _Page:
+    """One page: its server, its state and its limits. The state changes only under the lock."""
+
+    def __init__(self, pipeline: Pipeline | None, list_products: ListProducts | None,
+                 email_status: EmailStatus | None, update_email: UpdateEmail | None,
+                 lifetime_s: float, tries: int, grace_s: float):
+        self._pipeline = pipeline or _no_pipeline
+        self._list_products = list_products or _no_products
+        self._email_status = email_status or _no_email_status
+        self._update_email = update_email or _no_email_update
+        self._grace_s = grace_s
+        self.token = secrets.token_urlsafe(32)
+        self._token = self.token.encode("ascii")
+        self.files = _page_files("/" + self.token)
+        self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
+        self.state = "ready"
+        self.tries_left = tries
+        self.product: str | None = None
+        self._steps = dict.fromkeys(STEP_IDS, "pending")
+        self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
+        self._notices: list[str] = []
+        self._masked: str | None = None
+        self._try = 0
+        self._try_open = False
+        self._claim_email: str | None = None
+        self._email_busy = False
+        self._stopped = False
+        self._deadline = _clock() + lifetime_s
+        self._expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_s)
+        self._server = _Server(self)
+        self.port = self._server.server_address[1]
+        self.host = f"{LOOPBACK}:{self.port}"
+        self.origin = f"http://{self.host}"
+        self.url = f"{self.origin}/{self.token}"
+        threading.Thread(target=self._server.serve_forever, args=(_SERVE_POLL_S,), name="coreforged-welcome-page",
+                         daemon=True).start()
+        threading.Thread(target=self._watch, name="coreforged-welcome-page-timer", daemon=True).start()
+        log.info("The welcome page started on %s:%d. It stops by %s at the latest.", LOOPBACK, self.port,
+                 _iso(self._expires))
+
+    def route(self, path: str) -> str | None:
+        """The route under this page's token ("" for the page itself, "/status" and so on), or None for a path that
+        doesn't start with the token."""
+        if not path.startswith("/"):
+            return None
+        segment, slash, rest = path[1:].partition("/")
+        if not hmac.compare_digest(segment.encode("latin-1", "replace"), self._token):
+            return None
+        return slash + rest
+
+    def summary(self) -> dict | None:
+        with self._lock:
+            self._expire_if_due()
+            if self._stopped:
+                return None
+            return {"url": self.url, "expires_at": _iso(self._expires), "state": self.state,
+                    "tries_left": self.tries_left}
+
+    def status(self) -> dict:
+        email = self._email_block()
+        with self._lock:
+            self._expire_if_due()
+            return {
+                "state": self.state,
+                "steps": [{"id": step, "label": WORDS["step_" + step], "status": self._steps[step],
+                           "note": WORDS[self._notes[step]] if self._notes[step] else None} for step in STEP_IDS],
+                "message": self._message(),
+                "notices": [WORDS[key] for key in self._notices],
+                "tries_left": self.tries_left,
+                "expires_at": _iso(self._expires),
+                "product": self.product,
+                "email": email,
+            }
+
+    def products(self) -> tuple[int, dict]:
+        try:
+            found = self._list_products()
+        except Exception:
+            return 500, {"error": "server_error"}
+        if not isinstance(found, list):
+            return 500, {"error": "server_error"}
+        return 200, {"products": [{key: item.get(key) if isinstance(item.get(key), str) else None
+                                   for key in _PRODUCT_FIELDS} for item in found if isinstance(item, dict)]}
+
+    def claim(self, raw_shard: str, raw_email: str | None, confirm_email: bool) -> tuple[int, dict]:
+        with self._lock:
+            refusal = self._refusal(_ENDED)
+            if refusal:
+                return refusal
+            self._steps = dict.fromkeys(STEP_IDS, "pending")
+            self._notes = dict.fromkeys(STEP_IDS)
+            self._notices, self._masked, self.product = [], None, None
+            shard = _shard(raw_shard)
+            if shard is None:
+                self._stop_in("wrong_shard")
+                return 400, {"error": "wrong_shard", "state": self.state}
+            email = None if raw_email is None else _email(raw_email)
+            if raw_email is not None and email is None:
+                self.state = "wrong_email"
+                return 400, {"error": "wrong_email", "state": self.state}
+            self._try += 1
+            self._try_open, self._claim_email, self.state = True, email, "sending"
+            steps = Steps(self, self._try)
+        request = ClaimRequest(shard=shard, email=email, confirm_email=confirm_email)
+        threading.Thread(target=self._run, args=(request, steps), name="coreforged-welcome-claim",
+                         daemon=True).start()
+        return 202, {"state": "sending"}
+
+    def update_email(self, raw_email: str, confirm_email: bool) -> tuple[int, dict]:
+        """Replace the email on file through the hook, in the request's thread. It never takes a try and never changes
+        the claim's state."""
+        with self._lock:
+            refusal = self._refusal(("expired", "too_many_tries"))
+            if refusal:
+                return refusal
+            email = _email(raw_email)
+            if email is None:
+                return 400, _email_answer("wrong_email", None)
+            self._email_busy = True
+        try:
+            answer = self._update_email(email, confirm_email)
+        except Exception:  # its text can quote the email, so it goes nowhere
+            answer = None
+        finally:
+            with self._lock:
+                self._email_busy = False
+        state, masked = _email_outcome(answer, email)
+        return (400 if state == "wrong_email" else 200), _email_answer(state, masked)
+
+    def stop(self, reason: str) -> None:
+        with self._lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            self._end_try()
+            self._changed.notify_all()
+            # Logged under the lock, so no caller can find the page gone before the line that says so is written.
+            log.info("The welcome page stopped (%s).", reason)
+        self._server.shutdown()
+        self._server.server_close()
+
+    # --- What a pipeline's Steps call, each for its own try. ---
+
+    def _step(self, number: int, step_id: str, status: str, note: str | None) -> None:
+        with self._lock:
+            if not self._is_open(number):
+                return
+            self._steps[step_id], self._notes[step_id] = status, note
+            if status == "running" and step_id in _STEP_STATE:
+                self.state = _STEP_STATE[step_id]
+
+    def _phase(self, number: int, state: str) -> None:
+        with self._lock:
+            if self._is_open(number):
+                self.state = state
+
+    def _notice(self, number: int, key: str) -> None:
+        with self._lock:
+            if self._is_open(number) and key not in self._notices:
+                self._notices.append(key)
+
+    def _fail(self, number: int, state: str, masked: str | None) -> None:
+        with self._lock:
+            if not self._is_open(number):
+                return
+            if masked is not None and self._claim_email and masked.strip().lower() == self._claim_email.lower():
+                raise ValueError("the masked email is the email itself")
+            self._end_try()
+            self._masked = masked
+            self._stop_in(state)
+
+    def _finish(self, number: int, product: str | None) -> None:
+        with self._lock:
+            if not self._is_open(number):
+                return
+            self._end_try()
+            self.product = product or None
+            if self._steps["next"] in ("pending", "running"):
+                self._steps["next"] = "done"
+            self.state = "done"
+            self._close_soon()
+
+    # --- The rest runs under the lock unless it says otherwise. ---
+
+    def _run(self, request: ClaimRequest, steps: Steps) -> None:
+        """The pipeline, in its own thread. A try it leaves open, because it raised or returned without finishing,
+        ends in server_error."""
+        try:
+            self._pipeline(request, steps)
+        except Exception:  # its text can quote the shard or the email, so it is neither logged nor shown
+            pass
+        finally:
+            self._fail(steps._number, "server_error", None)  # ignored once the try has ended
+
+    def _watch(self) -> None:
+        """Stop the server at the deadline, which a finished claim or the last try moves closer. Runs unlocked."""
+        with self._lock:
+            while not self._stopped and _clock() < self._deadline:
+                self._changed.wait(self._deadline - _clock())
+            if self._stopped:
+                return
+            self._expire_if_due()
+            reason = {"done": "a claim finished", "too_many_tries": "too many tries"}.get(self.state,
+                                                                                         "its time was up")
+        self.stop(reason)
+
+    def _email_block(self) -> dict:
+        """The email on file's status, from the hook, as the page shows it. Runs unlocked."""
+        try:
+            answer = self._email_status()
+        except Exception:
+            return dict(_NO_EMAIL)
+        if not isinstance(answer, dict):
+            return dict(_NO_EMAIL)
+        masked = answer.get("masked")
+        return {"present": answer.get("present") is True, "masked": masked if isinstance(masked, str) else None,
+                "can_store": answer.get("can_store") is True}
+
+    def _refusal(self, ended: tuple[str, ...]) -> tuple[int, dict] | None:
+        """410 once the page has ended, 409 while a claim or an email update runs, otherwise None."""
+        self._expire_if_due()
+        if self._stopped or self.state in ended:
+            return 410, {"error": "ended", "state": self.state}
+        if self.state in RUNNING or self._email_busy:
+            return 409, {"error": "busy", "state": self.state}
+        return None
+
+    def _is_open(self, number: int) -> bool:
+        self._expire_if_due()
+        return self._try_open and number == self._try and not self._stopped
+
+    def _end_try(self) -> None:
+        self._try_open, self._claim_email = False, None
+
+    def _stop_in(self, state: str) -> None:
+        if state in _TAKES_A_TRY:
+            self.tries_left -= 1
+        if self.tries_left <= 0:
+            self.state = "too_many_tries"
+            self._close_soon()
+        else:
+            self.state = state
+
+    def _close_soon(self) -> None:
+        self._deadline = min(self._deadline, _clock() + self._grace_s)
+        self._expires = min(self._expires, datetime.now(timezone.utc) + timedelta(seconds=self._grace_s))
+        self._changed.notify_all()
+
+    def _expire_if_due(self) -> None:
+        if self._stopped or self.state in _ENDED or _clock() < self._deadline:
+            return
+        self.state = "expired"
+        self._end_try()
+        self._changed.notify_all()
+
+    def _message(self) -> str:
+        if self.state in RUNNING:
+            return ""
+        if self.state == "done":
+            return _fill(WORDS["done"], product=self.product) if self.product else WORDS["done_no_product"]
+        return _fill(WORDS[self.state], masked=self._masked)
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    # HTTPServer's SO_REUSEADDR would let another socket share the port on Windows; the port is claimed exclusively.
+    allow_reuse_address = False
+
+    def __init__(self, page: _Page):
+        self.page = page
+        super().__init__((LOOPBACK, 0), _Handler)
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        socketserver.TCPServer.server_bind(self)  # HTTPServer's own looks the host's name up, which can be slow
+        self.server_name, self.server_port = LOOPBACK, self.server_address[1]
+
+    def handle_error(self, request, client_address) -> None:
+        """Silenced. The default prints a traceback to stderr, and a traceback can quote a request."""
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "CoreForged"
+    sys_version = ""
+    timeout = _CONNECTION_TIMEOUT
+
+    def log_message(self, format, *args):  # noqa: A002 - the stdlib's signature
+        """Silenced: a request line carries the token."""
+
+    def handle_one_request(self) -> None:
+        """The stdlib's, except that every method reaches _answer, so each one but GET and POST gets a 405 with this
+        server's headers, not the stdlib's 501."""
+        self._body_read = False
+        try:
+            self.raw_requestline = self.rfile.readline(65537)
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if len(self.raw_requestline) > 65536:
+                self.requestline, self.request_version, self.command = "", "", ""
+                self.send_error(414)
+                return
+            if self.parse_request():
+                self._answer()
+            self.wfile.flush()
+        except OSError:  # a timeout or a dropped connection
+            self.close_connection = True
+
+    def send_error(self, code, message=None, explain=None) -> None:
+        """Every error the stdlib's request parsing raises leaves with this server's headers and a short code, never
+        with the stdlib's page, which quotes the request line and so the token."""
+        self.close_connection = True
+        self._json(code, {"error": "bad_request"})
+
+    def _answer(self) -> None:
+        page: _Page = self.server.page
+        if self.headers.get_all("Host") != [page.host]:
+            return self._refuse(403, "forbidden")
+        if self.command not in ("GET", "POST"):
+            return self._refuse(405, "method_not_allowed")
+        route = page.route(self.path)
+        if self.command == "GET":
+            if route in page.files:
+                return self._send(200, *page.files[route])
+            if route == "/status":
+                return self._json(200, page.status())
+            if route == "/products":
+                return self._json(*page.products())
+        elif route in ("/claim", "/email"):
+            return self._post(page, route)
+        self._refuse(404, "no_such_page")
+
+    def _post(self, page: _Page, route: str) -> None:
+        if self.headers.get_all("Origin") != [page.origin]:
+            return self._refuse(403, "forbidden")
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return self._refuse(415, "not_json")
+        length = self._length()
+        if not length or length > MAX_BODY:
+            return self._refuse(413, "too_large")
+        payload = _json_object(self.rfile.read(length))
+        self._body_read = True
+        if route == "/claim":
+            fields = _claim_fields(payload)
+            return self._json(*page.claim(*fields)) if fields else self._refuse(400, "bad_request")
+        fields = _email_fields(payload)
+        return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
+
+    def _length(self) -> int | None:
+        value = (self.headers.get("Content-Length") or "").strip()
+        return int(value) if _LENGTH.fullmatch(value) else None
+
+    def _refuse(self, code: int, error: str) -> None:
+        if self.command == "POST" and not self._body_read:
+            length = self._length()
+            if length and length <= _DRAIN_CAP:
+                self.rfile.read(length)  # a body left unread would make closing the connection reset the answer
+            self._body_read = True
+        self._json(code, {"error": error})
+
+    def _json(self, code: int, body: dict) -> None:
+        self._send(code, json.dumps(body).encode("utf-8"), "application/json")
+
+    def _send(self, code: int, body: bytes, content_type: str) -> None:
+        if self.request_version == "HTTP/0.9":  # the stdlib would send a bare body: no status line, no headers
+            self.request_version = "HTTP/1.0"
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in SECURITY_HEADERS:
+            self.send_header(name, value)
+        if code == 405:
+            self.send_header("Allow", "GET, POST")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+_pages = threading.Lock()
+_page: _Page | None = None
+
+
+def _open_browser(url: str, wanted: bool) -> bool | str:
+    if not wanted:
+        return "not tried: the caller asked for no browser"
+    if os.environ.get("COREFORGED_NO_BROWSER") == "1":
+        return "not tried: COREFORGED_NO_BROWSER is 1"
+    try:
+        return bool(webbrowser.open(url, new=1, autoraise=True))
+    except Exception as e:  # never str(e): it can quote the address
+        return f"failed: {type(e).__name__}"
+
+
+def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts | None = None,
+              email_status: EmailStatus | None = None, update_email: UpdateEmail | None = None,
+              fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
+              tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
+    """Start the page, or find the live one, and open it in the buyer's browser.
+
+    Returns {"url", "browser_opened", "expires_at" (ISO, UTC), "state"}. A live page that can still take a claim is
+    returned as it is, with nothing new started, and the browser is opened on it again, since the buyer may have
+    closed the tab. A page that has ended (done, expired or out of tries) is stopped, and a new one starts with a new
+    token and port. ``fragment`` "email" opens the page at its email form. browser_opened is what the browser answered
+    (True or False), or a short reason when it wasn't tried. Without a pipeline, every claim ends in server_error;
+    without the email hooks, no email is on file and an update answers server_error."""
+    global _page
+    if fragment not in (None, "email"):
+        raise ValueError("fragment is None or 'email'")
+    with _pages:
+        page = _page
+        summary = page.summary() if page is not None else None
+        if summary is None or summary["state"] in _ENDED:
+            if page is not None:
+                page.stop("a new page replaced it")
+            page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s)
+            summary = page.summary()
+    url = page.url + (f"#{fragment}" if fragment else "")
+    return {"url": url, "browser_opened": _open_browser(url, open_browser), "expires_at": summary["expires_at"],
+            "state": summary["state"]}
+
+
+def current_page() -> dict | None:
+    """The live page as {"url", "expires_at", "state", "tries_left"}, or None when no page is live."""
+    with _pages:
+        page = _page
+    return page.summary() if page is not None else None
+
+
+def stop_page(reason: str = "stopped") -> None:
+    """Stop the live page, if there is one: for the gateway as it stops, the CLI, and tests. The reason is logged."""
+    global _page
+    with _pages:
+        page, _page = _page, None
+    if page is not None:
+        page.stop(reason)

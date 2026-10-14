@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="{{base}}/app.css">
+<script src="{{base}}/app.js" defer></script>
+</head>
+<body>
+<main>
+<h1>{{title}}</h1>
+
+<section id="add-product">
+<h2>{{add_product}}</h2>
+<p>{{ready}}</p>
+<form id="shard-form" novalidate>
+<p>
+<label for="shard">{{shard_label}}</label>
+<input id="shard" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+</p>
+<div id="email-row" hidden>
+<label for="email">{{email_label}}</label>
+<input id="email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off">
+<p id="email-note"></p>
+</div>
+<p><button id="send" type="submit">{{send}}</button></p>
+</form>
+<ol id="steps" hidden>
+<li id="step-identity" data-status="pending">
+<span class="step-label">{{step_identity}}</span> <span class="step-status"></span> <span class="step-note"></span>
+</li>
+<li id="step-download" data-status="pending">
+<span class="step-label">{{step_download}}</span> <span class="step-status"></span> <span class="step-note"></span>
+</li>
+<li id="step-guides" data-status="pending">
+<span class="step-label">{{step_guides}}</span> <span class="step-status"></span> <span class="step-note"></span>
+</li>
+<li id="step-tools" data-status="pending">
+<span class="step-label">{{step_tools}}</span> <span class="step-status"></span> <span class="step-note"></span>
+</li>
+<li id="step-next" data-status="pending">
+<span class="step-label">{{step_next}}</span> <span class="step-status"></span> <span class="step-note"></span>
+</li>
+</ol>
+<p id="message" role="status"></p>
+<ul id="notices"></ul>
+<p id="expires"></p>
+</section>
+
+<section id="your-products">
+<h2>{{your_products}}</h2>
+<ul id="products"></ul>
+</section>
+
+<section id="email-on-file">
+<h2>{{your_email}}</h2>
+<p id="email-masked"></p>
+<p><button id="update-email" type="button">{{update_email}}</button></p>
+<form id="email-form" novalidate hidden>
+<p>
+<label for="new-email">{{email_label}}</label>
+<input id="new-email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off">
+</p>
+<p><button id="save-email" type="submit">{{save_email}}</button></p>
+</form>
+<p id="email-message" role="status"></p>
+</section>
+</main>
+</body>
+</html>

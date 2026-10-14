@@ -1,0 +1,7 @@
+/* Unstyled on purpose: the page's look comes later, inside the same Content-Security-Policy (no inline style, no web
+   font, nothing loaded from anywhere else). These few rules only keep it readable, and keep `hidden` hiding. */
+[hidden] { display: none !important; }
+body { margin: 0 auto; max-width: 42rem; padding: 1rem; font-family: system-ui, sans-serif; line-height: 1.5; }
+label { display: block; }
+input { box-sizing: border-box; width: 100%; max-width: 30rem; font: inherit; }
+button { font: inherit; }
