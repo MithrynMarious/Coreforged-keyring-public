@@ -48,13 +48,18 @@ The `.mcpb` goes to `packaging/mcpb/dist/`. Pass `--out` to put it somewhere els
 
 `tests/test_mcpb_bundle.py`. The fast tests need no network.
 
-The slow test builds a bundle from the checkout, then starts it the way Desktop does: cold, with an empty uv cache and no Python, then warm. It prints both times. To run it:
+The two slow tests share one bundle built from the checkout:
+
+- **The starts.** The first starts the bundle the way Desktop does: cold, with an empty uv cache and no Python, then warm. It prints both times.
+- **A tampered hash.** The second changes one hash in an unpacked copy's `uv.lock` and starts it with an empty cache. It expects uv to refuse with a hash mismatch, with no package installed.
+
+To run them:
 
 ```
-CF_MCPB_SLOW=1 python -m pytest tests/test_mcpb_bundle.py -k starts_cold -s
+CF_MCPB_SLOW=1 python -m pytest tests/test_mcpb_bundle.py -m mcpb_slow -s
 ```
 
-The cold start downloads about 90 MB.
+Each start with an empty cache downloads about 90 MB.
 
 ## Waiting on others
 

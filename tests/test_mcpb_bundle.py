@@ -416,21 +416,36 @@ def _checkout_wheel(tmp_path: Path) -> Path:
     return next(out.glob("coreforged_mcp-*.whl"))
 
 
-@pytest.mark.mcpb_slow
-@pytest.mark.skipif(os.environ.get("CF_MCPB_SLOW") != "1",
-                    reason="set CF_MCPB_SLOW=1 to build the extension and start it cold and warm (about 90 MB)")
-def test_the_built_extension_starts_cold_then_warm_the_way_desktop_starts_it(tmp_path):
-    import anyio
+SLOW = pytest.mark.skipif(os.environ.get("CF_MCPB_SLOW") != "1",
+                          reason="set CF_MCPB_SLOW=1 to build the extension and start it (each start downloads about 90 MB)")
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """The uv on PATH, and a bundle built from this checkout's wheel as a walk build is, with its report."""
     uv = shutil.which("uv")
     assert uv, "uv is on PATH"
-    wheel = _checkout_wheel(tmp_path)
+    tmp = tmp_path_factory.mktemp("built")
+    wheel = _checkout_wheel(tmp)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out, kept = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp_path / "dist", now, mcpb.SCHEMA, uv)
+    out, kept = mcpb.build(mcpb.wheel_version(wheel.name), wheel, tmp / "dist", now, mcpb.SCHEMA, uv)
     assert kept is None, "a walk build keeps no lock"
-    report = mcpb.check_bundle(out)
-    ext = tmp_path / "ext"  # Desktop unpacks an extension into a folder of its own and starts it there
-    with zipfile.ZipFile(out) as archive:
-        archive.extractall(ext)
+    return uv, out, mcpb.check_bundle(out)
+
+
+def _unpacked(bundle: Path, folder: Path) -> Path:
+    """The bundle unpacked into a folder of its own, as Desktop unpacks an extension before it starts it there."""
+    with zipfile.ZipFile(bundle) as archive:
+        archive.extractall(folder)
+    return folder
+
+
+@pytest.mark.mcpb_slow
+@SLOW
+def test_the_built_extension_starts_cold_then_warm_the_way_desktop_starts_it(built, tmp_path):
+    import anyio
+    uv, out, report = built
+    ext = _unpacked(out, tmp_path / "ext")
     buyer = tmp_path / "buyer"
     buyer.mkdir()
     # A clean machine: an empty uv cache, and no Python but the one uv fetches.
@@ -445,3 +460,29 @@ def test_the_built_extension_starts_cold_then_warm_the_way_desktop_starts_it(tmp
     assert "[coreforged-launch] Python started at" in log
     assert (ext / ".venv").is_dir(), "uv built the environment inside the extension's own folder"
     assert cold < 300 and warm < 30
+
+
+@pytest.mark.mcpb_slow
+@SLOW
+def test_a_lock_with_one_hash_changed_stops_the_start_before_anything_is_installed(built, tmp_path):
+    """uv checks each file it installs against the lock's sha256, under --frozen too, so a bundle whose lock was
+    altered doesn't start. One hash is changed here: mcp's, whose only wheel every machine installs."""
+    uv, out, _ = built
+    ext = _unpacked(out, tmp_path / "ext")
+    lock = (ext / "uv.lock").read_text(encoding="utf-8")
+    mcp = next(package for package in tomllib.loads(lock)["package"] if package["name"] == "mcp")
+    pinned = mcp["wheels"][0]["hash"]
+    assert len(mcp["wheels"]) == 1 and mcp["wheels"][0]["url"].endswith("-py3-none-any.whl") and lock.count(pinned) == 1
+    (ext / "uv.lock").write_text(lock.replace(pinned, pinned[:-1] + ("1" if pinned[-1] == "0" else "0")),
+                                 encoding="utf-8", newline="\n")
+    args = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))["server"]["mcp_config"]["args"]
+    args = [arg.replace("${__dirname}", str(ext)).replace("${/}", os.sep) for arg in args]
+    # An empty uv cache, so every file is downloaded and checked; the developer's Pythons, so none is.
+    env = child_env(tmp_path / "buyer", checkout=False, UV_CACHE_DIR=str(tmp_path / "uv-cache"),
+                    UV_PYTHON_INSTALL_DIR=mcpb.uv_dir(uv, "python"), PYTHONIOENCODING="utf-8")
+    started = subprocess.run([uv, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=600)
+    assert started.returncode != 0, "uv started the gateway from a lock with a hash no download could match"
+    assert "hash mismatch" in started.stderr.lower() and "mcp" in started.stderr, started.stderr[-2000:]
+    installed = list(ext.glob(".venv/**/site-packages/*.dist-info"))
+    assert installed == [], f"uv refused, but only after installing {[path.name for path in installed]}"
