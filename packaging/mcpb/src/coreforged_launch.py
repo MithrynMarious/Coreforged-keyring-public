@@ -35,7 +35,7 @@ def chosen_loadout(path: str = DESKTOP_FILE) -> str | None:
             data = json.load(f)
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as e:
+    except Exception as e:  # unreadable, not JSON, or nested past Python's recursion limit (RecursionError)
         _say(f"Couldn't read {path} ({type(e).__name__}), so the defaults start.")
         return None
     name = data.get("loadout") if isinstance(data, dict) else None
@@ -55,7 +55,8 @@ def main() -> None:
     loadout = chosen_loadout()
     _say(f"Python started at {STARTED.isoformat(timespec='milliseconds')}; the gateway starts with "
          + (f"the '{loadout}' loadout." if loadout else "the defaults."))
-    sys.argv = ["coreforged-mcp", "run", *(["--loadout", loadout] if loadout else [])]
+    # One word, so argparse takes the name as the flag's value even when it starts with a dash.
+    sys.argv = ["coreforged-mcp", "run", *([f"--loadout={loadout}"] if loadout else [])]
     from coreforged_mcp.cfmcp_cli import main as cli_main
     cli_main()
 

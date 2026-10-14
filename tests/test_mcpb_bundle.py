@@ -220,6 +220,7 @@ def _desktop_file(content) -> None:
     ({"loadout": 7}, "names no loadout"),
     ({"product": "analytics"}, "names no loadout"),
     ({"loadout": "nope"}, "No loadout named 'nope'."),
+    pytest.param("[" * 100_000, "(RecursionError)", id="nested-past-pythons-recursion-limit"),
 ])
 def test_the_launcher_starts_the_defaults_when_desktop_json_names_no_loadout_it_can_run(content, said, capsys):
     if content is not None:
@@ -249,7 +250,7 @@ def test_the_launcher_runs_a_loadout_of_the_buyers_own():
 
 @pytest.mark.parametrize("content, argv", [
     (None, ["coreforged-mcp", "run"]),
-    ({"loadout": "analytics"}, ["coreforged-mcp", "run", "--loadout", "analytics"]),
+    ({"loadout": "analytics"}, ["coreforged-mcp", "run", "--loadout=analytics"]),
     ({"loadout": "nope"}, ["coreforged-mcp", "run"]),
 ])
 def test_the_launcher_hands_the_cli_run_alone_or_run_with_the_loadout(content, argv, monkeypatch, capsys):
@@ -263,6 +264,20 @@ def test_the_launcher_hands_the_cli_run_alone_or_run_with_the_loadout(content, a
     assert seen == [argv]
     out, err = capsys.readouterr()
     assert out == "" and "[coreforged-launch] Python started at" in err
+
+
+def test_a_loadout_whose_name_starts_with_a_dash_reaches_run_as_its_value(monkeypatch):
+    """A buyer's loadouts.json may name a loadout "-x". As two words, `--loadout -x`, argparse would read "-x" as a flag
+    and `run` would exit 2, so the extension wouldn't start."""
+    import coreforged_mcp.cfmcp_cli as cli
+    _desktop_file({"loadout": "-x"})
+    loadouts = {"loadouts": {"-x": {"description": "Dashed", "plugins": ["keyring"]}}}
+    (Path.home() / ".coreforged" / "loadouts.json").write_text(json.dumps(loadouts), encoding="utf-8")
+    ran = []
+    monkeypatch.setattr(cli, "cmd_run", lambda args: ran.append(args.loadout))
+    monkeypatch.setattr(sys, "argv", ["coreforged_launch.py"])
+    launcher.main()
+    assert ran == ["-x"]
 
 
 # ── the real thing, started the way Desktop starts it ──
