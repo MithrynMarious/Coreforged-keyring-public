@@ -911,10 +911,11 @@ def _installed_products() -> list[dict]:
     return products
 
 
-def _owned_installed_products() -> list[dict]:
-    """What the page lists: _installed_products, cut to what the buyer has (cfmcp_product_pipeline.owned_products)."""
-    from coreforged_mcp.cfmcp_product_pipeline import owned_products
-    return owned_products(_installed_products())
+def _installed_products_for_page() -> list[dict]:
+    """What the page lists: every product _installed_products finds, each marked as the buyer's or not
+    (cfmcp_product_pipeline.mark_owned)."""
+    from coreforged_mcp.cfmcp_product_pipeline import mark_owned
+    return mark_owned(_installed_products())
 
 
 def _past(expires_at) -> bool:
@@ -936,7 +937,7 @@ def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) ->
     last, expires_at, interrupted = "ready", None, False
     try:
         try:
-            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_owned_installed_products,
+            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_installed_products_for_page,
                                             fragment=fragment, open_browser=open_browser)
         except OSError:
             print(PAGE_NOT_STARTED, file=sys.stderr)

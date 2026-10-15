@@ -19,8 +19,8 @@ A refusal ends the claim in the page's stop for it, and any other failure in ser
 (Steps.stopped) stops before the next step that would change this computer or use one of the licence's downloads, and
 says nothing more to the page. Two claims of one product never run at once.
 
-email_status and update_email are the page's hooks for the email on file, and owned_products cuts the page's products
-list to what the buyer has.
+email_status and update_email are the page's hooks for the email on file. The page lists every product it is given,
+and mark_owned marks each one as the buyer's or not (owned_products), so the page can grey out the rest.
 
 The shard, the email, its masked form and the download link never reach the log, the console or an exception's
 message; the masked form goes to the page alone. The log holds codes and counts. Nothing here imports the gateway,
@@ -354,10 +354,18 @@ def _licence_masks() -> list:
 def owned_products(found: list) -> list:
     """``found``, a products list as the page gets it, cut to what the buyer has: the KeyRing, anything installed on
     this computer (source "user"), and each product a licence claimed here is for. The gateway carries copies of the
-    paid products, and a copy the buyer hasn't bought isn't theirs to list."""
+    paid products, and a copy the buyer hasn't bought isn't theirs."""
     claimed = _claimed_plugins()
     return [item for item in found if isinstance(item, dict)
             and (item.get("name") == _KEYRING or item.get("source") == "user" or item.get("name") in claimed)]
+
+
+def mark_owned(found: list) -> list:
+    """``found``, a products list as the page gets it, with each product marked: every entry that is a dict, in its
+    order, as a new dict with "owned" True when owned_products keeps it and False when it doesn't. An entry that
+    isn't a dict is left out, as owned_products leaves it out. The page lists them all and greys out the unowned."""
+    kept = {id(item) for item in owned_products(found)}  # owned_products keeps the entries themselves, not copies
+    return [{**item, "owned": id(item) in kept} for item in found if isinstance(item, dict)]
 
 
 def _claimed_plugins() -> set[str]:

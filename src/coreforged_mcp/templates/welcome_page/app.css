@@ -390,6 +390,8 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   background: var(--attention-wash);
   border-color: var(--attention-line);
 }
+/* A product the buyer doesn't own stays in the list, greyed out. */
+.product[data-owned="false"] { color: var(--muted); }
 
 /* --- Your email ---------------------------------------------------------------------------------------------------- */
 

@@ -187,11 +187,15 @@
     const item = document.createElement("li");
     item.className = "product";
     if (product.status) item.dataset.status = product.status;
+    // Every product is listed, and one the buyer doesn't own is marked so. Owned, or not said, it shows as before.
+    const notOwned = product.owned === false;
+    if (notOwned) item.dataset.owned = "false";
     const parts = [
       ["product-name", product.display_name || product.name],
       ["product-version", product.version],
       // The status in words where WORDS has some for it; any other shows as the gateway gave it.
       ["product-status", WORDS["product_" + product.status] || product.status],
+      ["product-owned", notOwned ? WORDS.product_not_owned : ""],
     ];
     for (const [name, text] of parts) {
       if (!text) continue;

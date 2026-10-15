@@ -142,6 +142,8 @@ WORDS: dict[str, str] = {
     "guides_locked": "Some of your guides are still locked. Your product is installed all the same.",
     "tools_failed": ("Your product is installed, but its tools didn't start. Restart CoreForged, and if they still "
                      "don't start, write to support@coreforged.com."),
+    # Beside a product in the list that the buyer doesn't own: the list shows every product, greying those out.
+    "product_not_owned": "Not owned",
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -160,7 +162,8 @@ _STEP_STATE = {"identity": "verifying", "download": "downloading", "guides": "de
 _EMAIL_WORDS = {"saved": "email_saved", "email_check": "email_check", "not_saved": "email_not_saved",
                 "server_error": "server_error", "wrong_email": "wrong_email"}
 _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
-_PRODUCT_FIELDS = ("name", "display_name", "version", "status", "source")
+# Each product field the page passes on, with the type it must have: a field missing or of another type answers None.
+_PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
@@ -245,7 +248,7 @@ class Steps:
 
 
 Pipeline = Callable[[ClaimRequest, Steps], None]  # runs in a background thread
-ListProducts = Callable[[], list]  # -> [{"name", "display_name", "version", "status", "source"}, ...]
+ListProducts = Callable[[], list]  # -> [{"name", "display_name", "version", "status", "source", "owned"}, ...]
 EmailStatus = Callable[[], dict]  # -> {"present": bool, "masked": str | None, "can_store": bool}
 UpdateEmail = Callable[[str, bool], dict]  # (email, confirm_email) -> {"state": one of EMAIL_ANSWERS, "masked"}
 
@@ -439,8 +442,9 @@ class _Page:
             return 500, {"error": "server_error"}
         if not isinstance(found, list):
             return 500, {"error": "server_error"}
-        return 200, {"products": [{key: item.get(key) if isinstance(item.get(key), str) else None
-                                   for key in _PRODUCT_FIELDS} for item in found if isinstance(item, dict)]}
+        return 200, {"products": [{key: item.get(key) if isinstance(item.get(key), kind) else None
+                                   for key, kind in _PRODUCT_FIELDS.items()}
+                                  for item in found if isinstance(item, dict)]}
 
     def claim(self, raw_shard: str, raw_email: str | None, confirm_email: bool) -> tuple[int, dict]:
         with self._lock:

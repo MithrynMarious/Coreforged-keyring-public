@@ -920,10 +920,11 @@ def menu_products() -> list[dict]:
     return products
 
 
-def _owned_menu_products() -> list[dict]:
-    """What the page lists: menu_products, cut to what the buyer has (cfmcp_product_pipeline.owned_products)."""
-    from coreforged_mcp.cfmcp_product_pipeline import owned_products
-    return owned_products(menu_products())
+def _menu_products_for_page() -> list[dict]:
+    """What the page lists: every product menu_products gives, each marked as the buyer's or not
+    (cfmcp_product_pipeline.mark_owned)."""
+    from coreforged_mcp.cfmcp_product_pipeline import mark_owned
+    return mark_owned(menu_products())
 
 
 # DRAFT: the tool's name, its description and the sentence it gives the agent wait for the wording pass.
@@ -940,7 +941,7 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     from coreforged_mcp import cfmcp_welcome_page as page
     fragment = "email" if show == "email" else None
     # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile.
-    opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_owned_menu_products,
+    opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
                                      fragment=fragment)
     line = page.WORDS["agent_line_email" if fragment else "agent_line"].replace("{url}", opened["url"])
     return {"url": opened["url"], "browser_opened": opened["browser_opened"], "expires_at": opened["expires_at"],

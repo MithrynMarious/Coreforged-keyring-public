@@ -1023,8 +1023,8 @@ def test_products_come_from_the_hook_with_only_the_contracts_fields():
     url = page.open_page(list_products=lambda: found)["url"]
     assert request(url, "GET", "/products").json == {"products": [
         {"name": "digital-analytics", "display_name": "Digital Analytics", "version": "0.1.4", "status": "docked",
-         "source": "installed"},
-        {"name": "keyring", "display_name": None, "version": None, "status": None, "source": None}]}
+         "source": "installed", "owned": None},
+        {"name": "keyring", "display_name": None, "version": None, "status": None, "source": None, "owned": None}]}
     page.stop_page()
     url = page.open_page()["url"]
     assert request(url, "GET", "/products").json == {"products": []}
