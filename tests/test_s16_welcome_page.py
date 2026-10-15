@@ -904,10 +904,11 @@ def test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style(
     for heading in ("Add a product", "Your products", "Your email"):
         assert f"<h2>{heading}</h2>" in text
     assert WORDS["ready"] in text and WORDS["update_email"] in text and WORDS["email_label"] in text
+    ignore = {"data-1p-ignore": None, "data-lpignore": "true", "data-bwignore": None, "data-form-type": "other"}
     assert elements["shard"] == ("input", {"id": "shard", "type": "password", "autocomplete": "off",
-                                           "spellcheck": "false", "autocapitalize": "off"})
+                                           "spellcheck": "false", "autocapitalize": "off", **ignore})
     assert elements["email"] == ("input", {"id": "email", "type": "email", "autocomplete": "email",
-                                           "spellcheck": "false", "autocapitalize": "off"})
+                                           "spellcheck": "false", "autocapitalize": "off", **ignore})
     assert {dict(a).get("for") for t, a in parsed.tags if t == "label"} >= {"shard", "email", "new-email"}
     for hidden in ("email-row", "email-form", "steps"):
         assert "hidden" in elements[hidden][1], hidden
