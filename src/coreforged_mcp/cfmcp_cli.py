@@ -858,8 +858,11 @@ _KEYRING_PLUGIN = "keyring"
 
 def _welcome_hooks_for_cli() -> dict:
     """What the page runs for a claim and for the email on file, by open_page's names: pipeline, email_status and
-    update_email. None yet, so the page uses its own: a claim ends in server_error, and no email is on file."""
-    return {}
+    update_email (cfmcp_product_pipeline). The pipeline gets no dock, since nothing docks in this process: a product it
+    installs docks when the gateway next starts."""
+    from coreforged_mcp import cfmcp_product_pipeline as pipeline
+    return {"pipeline": pipeline.run_claim, "email_status": pipeline.email_status,
+            "update_email": pipeline.update_email}
 
 
 def _plugin_manifests(search_dir: str) -> dict[str, dict]:
@@ -908,6 +911,12 @@ def _installed_products() -> list[dict]:
     return products
 
 
+def _owned_installed_products() -> list[dict]:
+    """What the page lists: _installed_products, cut to what the buyer has (cfmcp_product_pipeline.owned_products)."""
+    from coreforged_mcp.cfmcp_product_pipeline import owned_products
+    return owned_products(_installed_products())
+
+
 def _past(expires_at) -> bool:
     """True when the time the page said it would close, as current_page gives it (ISO, UTC, to the second), has come
     or is less than a second away."""
@@ -927,7 +936,7 @@ def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) ->
     last, expires_at, interrupted = "ready", None, False
     try:
         try:
-            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_installed_products,
+            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_owned_installed_products,
                                             fragment=fragment, open_browser=open_browser)
         except OSError:
             print(PAGE_NOT_STARTED, file=sys.stderr)

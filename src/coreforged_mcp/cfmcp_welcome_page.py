@@ -137,6 +137,11 @@ WORDS: dict[str, str] = {
                    "there. If you don't see the page, open this address: {url}"),
     "agent_line_email": ("Your CoreForged menu is open in your browser, at your email on file. If you don't see the "
                          "page, open this address: {url}"),
+    # Notes the pipeline puts beside a step that didn't go to plan, when the claim goes on all the same.
+    "guides_failed": "Your guides couldn't be unlocked on this computer. Your product is installed all the same.",
+    "guides_locked": "Some of your guides are still locked. Your product is installed all the same.",
+    "tools_failed": ("Your product is installed, but its tools didn't start. Restart CoreForged, and if they still "
+                     "don't start, write to support@coreforged.com."),
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")

@@ -9,7 +9,7 @@
   // slash dropped, so no address built here can start with "//", which a browser would read as another host.
   const token = location.pathname.replace(/^\/+|\/+$/g, "");
   const RUNNING = ["sending", "verifying", "downloading", "installing", "decrypting", "docking"];
-  const KEEPS_THE_SHARD = RUNNING.concat(["email_needed", "email_check", "email_mismatch"]);
+  const KEEPS_THE_SHARD = RUNNING.concat(["email_needed", "wrong_email", "email_check", "email_mismatch"]);
   const SHOWS_THE_EMAIL_ROW = ["email_needed", "wrong_email", "email_check", "email_mismatch"];
   const ENDED = ["done", "expired", "too_many_tries"];
   const SHARD = /^[0-9a-f]{64}$/i;
@@ -161,6 +161,7 @@
       if (SHOWS_THE_EMAIL_ROW.includes(state) && !emailRow.hidden) emailField.focus();
       else if (ASKS_FOR_THE_SHARD.includes(state) && !shardField.disabled) shardField.focus();
     }
+    if (state === "done") emailField.value = ""; // the claim no longer needs the address, so it leaves the screen
     if (state === "done" && lastState !== "done") loadProducts();
     lastState = state;
     setExpiry(status.expires_at);
