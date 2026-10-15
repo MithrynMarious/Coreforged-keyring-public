@@ -345,9 +345,11 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 .products { display: grid; gap: 0.5rem; margin: 0.85rem 0 0; padding: 0; list-style: none; }
 .products > li:not(.product) { color: var(--muted); }
 
+/* A row: the mark, the name across the middle, the version under it with "Not owned" beside it when it applies, and
+   the status pill on the right. */
 .product {
   display: grid;
-  grid-template-columns: 0.75rem minmax(0, 1fr) auto;
+  grid-template-columns: 0.75rem auto minmax(0, 1fr) auto;
   column-gap: 0.8rem;
   align-items: center;
   padding: 0.75rem 0.9rem;
@@ -366,10 +368,10 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   border-radius: 1px;
   transform: rotate(45deg);
 }
-.product-name { grid-column: 2; grid-row: 1; font-weight: 600; overflow-wrap: anywhere; }
+.product-name { grid-column: 2 / 4; grid-row: 1; font-weight: 600; overflow-wrap: anywhere; }
 .product-version { grid-column: 2; grid-row: 2; font-size: 0.8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .product-status {
-  grid-column: 3;
+  grid-column: 4;
   grid-row: 1 / 3;
   padding: 0.2rem 0.65rem;
   font-size: 0.8125rem;
@@ -390,8 +392,25 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   background: var(--attention-wash);
   border-color: var(--attention-line);
 }
-/* A product the buyer doesn't own stays in the list, greyed out. */
-.product[data-owned="false"] { color: var(--muted); }
+/* A product the buyer doesn't own stays in the list, greyed out: an open, dashed row with a hollow mark, its status
+   quiet whatever it is, and a dashed "Not owned" tag beside the version (or under the name when there's no version).
+   Muted text keeps 5.7:1 on the card in light and 6.1:1 in dark. */
+.product[data-owned="false"] { color: var(--muted); background: transparent; border-style: dashed; }
+.product[data-owned="false"]::before { background: none; border-color: var(--line-strong); }
+.product[data-owned="false"] .product-status { color: var(--muted); background: none; border-color: var(--line); }
+.product-owned {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  justify-self: start;
+  padding: 0 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+}
+.product-version ~ .product-owned { grid-column: 3; }
 
 /* --- Your email ---------------------------------------------------------------------------------------------------- */
 
@@ -403,9 +422,9 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 
 @media (max-width: 30rem) {
   .actions .button { width: 100%; }
-  .product { grid-template-columns: 0.75rem minmax(0, 1fr); }
+  .product { grid-template-columns: 0.75rem auto minmax(0, 1fr); }
   .product::before { grid-row: 1 / 4; align-self: start; margin-top: 0.45rem; }
-  .product-status { grid-column: 2; grid-row: 3; justify-self: start; margin-top: 0.4rem; }
+  .product-status { grid-column: 2 / 4; grid-row: 3; justify-self: start; margin-top: 0.4rem; }
 }
 
 /* --- Motion, only for those who haven't asked for less --------------------------------------------------------------- */
@@ -446,9 +465,11 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   }
 }
 
+/* Movement only, never opacity: the page is readable from its first frame, even where animations are paused or a
+   capture is taken at load. */
 @keyframes cf-rise {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
+  from { transform: translateY(6px); }
+  to { transform: none; }
 }
 @keyframes cf-breathe {
   0%, 100% { opacity: 0.5; transform: scale(0.55); }
