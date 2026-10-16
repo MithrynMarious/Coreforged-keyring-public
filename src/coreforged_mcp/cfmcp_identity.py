@@ -190,6 +190,22 @@ def load_all_identities(write_back: bool = True) -> dict[str, dict]:
     return products
 
 
+def claimed_plugins(report=None) -> set[str] | None:
+    """The plugin of each product a licence claimed here is for, or None when the claims can't be read (a KeyRing store
+    a newer KeyRing wrote, say), which is not the same as none claimed. A slug no product has is left out. The gateway
+    and the menu page's pipeline both ask it. Nothing is written back to identity.json. ``report`` is called with the
+    error that made the claims unreadable, so each caller can say so in its own words; the error's text is never logged
+    here, as it can quote what it was handed."""
+    try:
+        claimed = load_all_identities(write_back=False)
+    except Exception as e:
+        if report is not None:
+            report(e)
+        return None
+    from coreforged_mcp.cfmcp_product_install import product_for
+    return {product.plugin for product in map(product_for, claimed) if product is not None}
+
+
 def verify_shard(shard: str, timeout: float = 15.0) -> dict:
     """Verify a shard against the remote endpoint.
 

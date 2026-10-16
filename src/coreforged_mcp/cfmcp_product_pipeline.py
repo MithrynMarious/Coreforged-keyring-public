@@ -337,8 +337,9 @@ def _licence_masks() -> list:
 def owned_products(found: list) -> list:
     """``found``, a products list as the page gets it, cut to what the buyer has: the KeyRing, anything installed on
     this computer (source "user"), and each product a licence claimed here is for. The gateway carries copies of the
-    paid products, and a copy the buyer hasn't bought isn't theirs."""
-    claimed = _claimed_plugins()
+    paid products, and a copy the buyer hasn't bought isn't theirs. Claims that can't be read count as none: the list
+    then holds the KeyRing and what is installed."""
+    claimed = identity.claimed_plugins(report=_claims_unreadable) or set()
     return [item for item in found if isinstance(item, dict)
             and (item.get("name") == _KEYRING or item.get("source") == "user" or item.get("name") in claimed)]
 
@@ -351,12 +352,5 @@ def mark_owned(found: list) -> list:
     return [{**item, "owned": id(item) in kept} for item in found if isinstance(item, dict)]
 
 
-def _claimed_plugins() -> set[str]:
-    """The plugin of each product a licence claimed here is for. None when the claims can't be read: the list then
-    holds the KeyRing and what is installed."""
-    try:
-        claimed = identity.load_all_identities(write_back=False)
-    except Exception as error:
-        log.warning("The claimed licences couldn't be read: %s", _kind(error))
-        return set()
-    return {product.plugin for product in map(products.product_for, claimed) if product is not None}
+def _claims_unreadable(error: BaseException) -> None:
+    log.warning("The claimed licences couldn't be read: %s", _kind(error))

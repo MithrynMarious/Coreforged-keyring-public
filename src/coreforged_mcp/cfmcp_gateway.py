@@ -115,7 +115,6 @@ _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
-_identity: dict | None = None
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor COREFORGED_LOADOUT names what to dock, so the
 # docked list decides (_from_the_docked_list). Then _list_skipped holds each product the list names that didn't dock,
 # with why (_not_from_the_list), and _list_ignored what read_docked skipped of the file, each with its reason.
@@ -269,17 +268,17 @@ def _from_the_docked_list(registry: dict) -> list[str]:
     return docking
 
 
+def _claims_unreadable(error: BaseException) -> None:
+    """Say in the log that the licences claimed here couldn't be read: the error's type, never its text."""
+    log.warning("The licences claimed here couldn't be read (%s)", type(error).__name__)
+
+
 def _claimed_plugins() -> set[str] | None:
     """The plugin of each product a licence claimed here is for, or None when the claims can't be read (a KeyRing store
-    a newer KeyRing wrote, say), which is not the same as none claimed."""
-    try:
-        from coreforged_mcp.cfmcp_identity import load_all_identities
-        claimed = load_all_identities(write_back=False)
-    except Exception as e:
-        log.warning("The licences claimed here couldn't be read (%s)", type(e).__name__)
-        return None
-    from coreforged_mcp.cfmcp_product_install import product_for
-    return {product.plugin for product in map(product_for, claimed) if product is not None}
+    a newer KeyRing wrote, say), which is not the same as none claimed. The menu page's pipeline asks the same function
+    (cfmcp_identity.claimed_plugins) and words the log line for unreadable claims its own way."""
+    from coreforged_mcp.cfmcp_identity import claimed_plugins
+    return claimed_plugins(report=_claims_unreadable)
 
 
 def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> str | None:
@@ -930,18 +929,17 @@ def _wrap_with_menu(fn, tool_name: str):
 
 
 def _load_identity():
-    """Load identity shard on startup if claimed."""
-    global _identity
+    """Log the first licence claimed here at startup. coreforged_status reads the claims afresh at each call
+    (_identities), so this keeps nothing."""
     try:
         from coreforged_mcp.cfmcp_identity import load_identity, _friendly_product
-        _identity = load_identity()
-        if _identity:
+        identity = load_identity()
+        if identity:
             log.info("Identity: %s — %s",
-                     _identity.get("email_masked", "?"),
-                     _friendly_product(_identity.get("product", "?")))
+                     identity.get("email_masked", "?"),
+                     _friendly_product(identity.get("product", "?")))
     except Exception as e:
         log.warning("Failed to load identity: %s", e)
-        _identity = None
 
 
 def load_gateway():
@@ -1054,6 +1052,30 @@ def _keyring_tools() -> dict:
     return {"runs_as": "no_principal", "ignored": [name for name in named if os.environ.get(name, "").strip()]}
 
 
+def _identities() -> list[dict]:
+    """What coreforged_status says of each product a licence claimed here, in the order the claims are kept: the
+    product's slug as "product", the email masked and the capabilities, and never the shard. The claims are read at each
+    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read show none."""
+    try:
+        from coreforged_mcp.cfmcp_identity import load_all_identities
+        claimed = load_all_identities(write_back=False)
+    except Exception as e:
+        _claims_unreadable(e)
+        return []
+    return [{"product": slug, "email_masked": entry.get("email_masked", ""),
+             "capabilities": entry.get("capabilities", [])}
+            for slug, entry in claimed.items() if isinstance(entry, dict)]
+
+
+def _docked_list() -> dict:
+    """What coreforged_status and coreforged_loadout_info say of the docked list in list mode: each listed product that
+    didn't dock, with why, and what read_docked skipped of the file. A listed product docked since the start
+    (dock_installed_product) is no longer skipped."""
+    return {"skipped": {name: why for name, why in _list_skipped.items()
+                        if _plugin_status.get(name, {}).get("status") != "docked"},
+            "ignored": list(_list_ignored)}
+
+
 @gateway.tool()
 def coreforged_status() -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
@@ -1067,23 +1089,12 @@ def coreforged_status() -> dict:
         "total_tools": total_tools,
         "available_plugins": list(registry.keys()),
     }
-    if _identity:
-        result["identity"] = {
-            "registered": True,
-            "product": _identity.get("product", "unknown"),
-            "email_masked": _identity.get("email_masked", ""),
-            "capabilities": _identity.get("capabilities", []),
-        }
-    else:
-        result["identity"] = {"registered": False}
+    claimed = _identities()
+    result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     if _list_mode:
-        # A listed product docked since the start (dock_installed_product) is no longer skipped.
-        result["docked_list"] = {
-            "skipped": {name: why for name, why in _list_skipped.items()
-                        if _plugin_status.get(name, {}).get("status") != "docked"},
-            "ignored": list(_list_ignored)}
+        result["docked_list"] = _docked_list()
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale
@@ -1109,12 +1120,19 @@ def coreforged_loadout_info() -> dict:
             "description": profile.get("description", ""),
             "plugins_loaded": list(_plugin_status.keys()),
         }
+    available = {name: prof.get("description", "") for name, prof in _loadouts.items()}
+    if _list_mode:
+        # DRAFT: what loadout info says in list mode waits for the wording pass.
+        return {
+            "loadout": None,
+            "message": "No loadout active. The gateway docks the KeyRing and the products on the buyer's docked list.",
+            "docked_list": _docked_list(),
+            "available_loadouts": available,
+        }
     return {
         "loadout": None,
         "message": "No loadout active. Using default plugins.",
-        "available_loadouts": {
-            name: prof.get("description", "") for name, prof in _loadouts.items()
-        },
+        "available_loadouts": available,
     }
 
 
