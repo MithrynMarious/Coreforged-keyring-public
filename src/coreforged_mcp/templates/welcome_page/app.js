@@ -243,7 +243,6 @@
     result.className = "product-result";
     result.setAttribute("role", "status");
     const row = { product, item, button, label, status, result, busy: false };
-    if (pageEnded()) button.setAttribute("aria-disabled", "true");
     button.addEventListener("click", () => dockOrUndock(row));
     item.append(" ", button, " ", result);
     actions.push(row);
@@ -253,32 +252,33 @@
     return expired || ENDED.includes(lastState);
   }
 
-  // Once the page has ended its server takes no more docks, so each button stays where it is, focus included, and does
-  // nothing. A button is never disabled: a browser drops focus from a focused button that becomes disabled.
+  // Once the page has ended its server takes no more docks, so the list is marked and the stylesheet hides every Dock
+  // and Undock button in it, rows the list is rebuilt with later included. The lines under the names stay.
   function quietActions() {
-    for (const row of actions) row.button.setAttribute("aria-disabled", "true");
+    products.dataset.ended = "true";
   }
 
   // A click updates its own row in place: the button's word, the row's status and the line under the name. While it
-  // runs, the button says it is busy and further clicks are ignored.
+  // runs, and only then, the button is aria-disabled and further clicks are ignored. A button is never disabled: a
+  // browser drops focus from a focused button that becomes disabled.
   async function dockOrUndock(row) {
     if (row.busy || pageEnded()) return;
     const undocking = row.item.dataset.status === "docked";
     row.busy = true;
     row.button.setAttribute("aria-disabled", "true");
-    tell(row, WORDS[undocking ? "product_undocking" : "product_docking"], false);
+    tell(row, WORDS[undocking ? "product_undocking" : "product_docking"], null);
     const answer = await post(undocking ? "/undock" : "/dock", { name: row.product.name }, [200, 409, 410]);
     row.busy = false;
+    row.button.removeAttribute("aria-disabled");
     if (answer === null) {
-      tell(row, "", false); // the page has ended, and every button with it, as the message above says
+      tell(row, "", null); // the page has ended, and its buttons are hidden, as the message above says
       return;
     }
-    if (!pageEnded()) row.button.removeAttribute("aria-disabled");
     if (answer.error === "ended") {
-      tell(row, "", false);
+      tell(row, "", null);
       await refresh();
     } else if (answer.error === "busy") {
-      tell(row, WORDS.product_busy, true);
+      tell(row, WORDS.product_busy, "failed");
     } else {
       if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
       tell(row, ...outcome(answer, undocking));
@@ -293,23 +293,26 @@
     setText(row.label, WORDS[docked ? "undock" : "dock"]);
   }
 
-  // What the line under the name says after a click, and whether that is a failure. A restart the change needs is said
-  // in the restart notice's words.
+  // What the line under the name says after a click, and what kind of line that is: a failure, a restart the change
+  // needs (said in the restart notice's words, an instruction rather than news), or neither.
   function outcome(answer, undocking) {
-    if (answer.restart_needed === true) return [WORDS.restart, false];
-    if (answer.code === null) return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], false];
+    if (answer.restart_needed === true) return [WORDS.restart, "restart"];
+    if (answer.code === null) return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];
     if (answer.code === "docked_list_not_written") {
-      return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], true];
+      return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
-    if (answer.code === "not_docked") return [WORDS.product_not_docked, false];
-    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
-    return [WORDS[undocking ? "product_undock_failed" : "product_dock_failed"], true];
+    if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
+    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
+    return [WORDS[undocking ? "product_undock_failed" : "product_dock_failed"], "failed"];
   }
 
-  function tell(row, text, failed) {
+  // The line's kind is a mark the stylesheet colours it by: data-failed or data-restart, never both.
+  function tell(row, text, kind) {
     setText(row.result, text);
-    if (failed) row.result.dataset.failed = "true";
-    else delete row.result.dataset.failed;
+    for (const mark of ["failed", "restart"]) {
+      if (mark === kind) row.result.dataset[mark] = "true";
+      else delete row.result.dataset[mark];
+    }
   }
 
   // The closing time only ever moves earlier: the earliest expires_at seen stands, whatever a later answer says.

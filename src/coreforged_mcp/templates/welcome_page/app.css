@@ -418,15 +418,21 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 /* Dock and Undock: the page's quiet button, never the gold one, which stays the page's one main action. Undocking can
    be undone, so it looks the same as docking and asks nothing more; the line under the name says what happened. */
 .product-action { grid-column: 5; grid-row: 1 / 3; min-width: 6.5rem; padding: 0.6rem 1rem; }
+/* aria-disabled means only that a click is still being answered. */
 .product-action[aria-disabled="true"], .product-action[aria-disabled="true"]:hover {
-  cursor: not-allowed;
+  cursor: progress;
   opacity: 0.5;
   color: var(--text);
   border-color: var(--line-strong);
 }
+/* Once the page has ended, its buttons go. visibility, not display, so each row keeps its height and its column, and a
+   hidden button still leaves the tab order and what a screen reader reads. The lines under the names stay. */
+.products[data-ended] .product-action { visibility: hidden; }
 .product-result { grid-column: 2 / 6; grid-row: 3; font-size: 0.8125rem; color: var(--muted); }
 .product-result:not(:empty) { margin-top: 0.35rem; }
 .product-result[data-failed] { color: var(--attention); }
+/* A restart to do is an instruction, so it reads in the text's own colour. */
+.product-result[data-restart] { color: var(--text); }
 
 /* --- Your email ---------------------------------------------------------------------------------------------------- */
 
