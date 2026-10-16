@@ -16,8 +16,18 @@
       "command": "uv",
       "args": ["run", "--frozen", "--no-build", "--directory", "${__dirname}", "${__dirname}${/}src${/}coreforged_launch.py"],
       "env": {
-        "PYTHONIOENCODING": "utf-8"
+        "PYTHONIOENCODING": "utf-8",
+        "COREFORGED_DESKTOP_CALLER": "${user_config.agent_name}"
       }
+    }
+  },
+  "user_config": {
+    "agent_name": {
+      "type": "string",
+      "title": "Agent name",
+      "description": "Optional. The name your keys are granted to, as you gave it to coreforged-mcp keyring add --grant. Claude uses the KeyRing's keys granted to that name. Leave it empty if you haven't granted keys to a name.",
+      "required": false,
+      "default": ""
     }
   },
   "tools": [],

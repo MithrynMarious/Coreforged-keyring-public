@@ -88,7 +88,29 @@ def cmd_call(args):
 
 def cmd_init(args):
     """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
-    can write for. With --client or --print, the entry goes where that client reads it (_init_client)."""
+    can write for. With --client or --print, the entry goes where that client reads it (_init_client).
+
+    --caller is checked first. It must be a name a grant can go to, by the rule the KeyRing's intake grants under; not a
+    product's principal, which only that product's tools run as; and not beside a loadout that declares its own caller,
+    the only one an entry naming that loadout may have (cfmcp_terminal.check_identity). A refused one stops init before
+    anything is written."""
+    caller = getattr(args, "caller", None)
+    if caller is not None:
+        caller = args.caller = caller.strip()
+        if not _CALLER_NAME.match(caller) or caller.lower() in _NOT_A_CALLER:
+            print(INIT_CALLER_NOT_A_NAME, file=sys.stderr)
+            return 1
+        # The product table, which imports nothing of the gateway's: importing cfmcp_gateway.py docks every plugin.
+        from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+        if caller.lower() in {product.principal for product in _PRODUCTS.values() if product.principal}:
+            print(INIT_CALLER_A_PRODUCTS, file=sys.stderr)
+            return 1
+        loadout = getattr(args, "loadout", None)
+        profile = _load_all_loadouts().get(loadout) if loadout else None
+        declared = profile.get("caller") if isinstance(profile, dict) else None
+        if isinstance(declared, str) and declared.strip():
+            print(INIT_CALLER_LOADOUT_HAS_ONE.format(loadout=loadout), file=sys.stderr)
+            return 1
     client = getattr(args, "client", None)
     if client or getattr(args, "print_only", False):
         return _init_client(client or "claude-code", args)
@@ -116,12 +138,15 @@ def _init_mcp_json(args):
         "args": ["run"],
     }
     loadout = getattr(args, "loadout", None)
+    named = getattr(args, "caller", None)
     caller = None
     if loadout:
         entry["env"] = {"COREFORGED_LOADOUT": loadout}
-        caller = _loadout_caller(loadout)
+        caller = None if named else _loadout_caller(loadout)
         if caller:
             entry["env"]["COREFORGED_CALLER"] = caller
+    if named:
+        entry.setdefault("env", {})["COREFORGED_CALLER"] = named
     servers["coreforged"] = entry
 
     with open(mcp_json_path, "w", encoding="utf-8") as f:
@@ -132,6 +157,8 @@ def _init_mcp_json(args):
         print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
     if caller:
         print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
+    if named:
+        print(INIT_CALLER_SET.format(caller=named))
     print("Restart Claude Code to load the gateway.")
 
 
@@ -178,6 +205,18 @@ INIT_RELOAD = "Restart {name} to load the gateway."
 INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
+
+# --- init --caller's words, DRAFT until the wording pass. A refusal never repeats the name it refused. --
+INIT_CALLER_HELP = ("Set COREFORGED_CALLER in the generated entry: the name your keys are granted to (keyring add "
+                    "--grant)")
+INIT_CALLER_SET = "Caller set to '{caller}' (COREFORGED_CALLER)."
+INIT_CALLER_NOT_A_NAME = ("--caller takes a name keys can be granted to: letters, digits and . _ @ + -, starting "
+                          "with a letter or digit, up to 128 characters, and not default or admin. Nothing was "
+                          "written.")
+INIT_CALLER_A_PRODUCTS = ("--caller can't name a product: a product's own tools run under its name, and the KeyRing's "
+                          "tools never do. Give the name your own keys are granted to. Nothing was written.")
+INIT_CALLER_LOADOUT_HAS_ONE = ("The '{loadout}' loadout names its own caller, so --caller can't be used with it. "
+                               "Nothing was written.")
 
 
 class _CannotMerge(Exception):
@@ -376,12 +415,15 @@ def _init_client(client: str, args) -> int:
     the file it changes kept beside it. With --print, the entry and where it goes, and nothing written. A file that
     can't be opened, merged into safely or written is left as it is, and the entry is printed for the buyer to add."""
     loadout = getattr(args, "loadout", None)
+    named = getattr(args, "caller", None)
     env = {}
     if loadout:
         env["COREFORGED_LOADOUT"] = loadout
-        caller = _loadout_caller(loadout)
+        caller = None if named else _loadout_caller(loadout)
         if caller:
             env["COREFORGED_CALLER"] = caller
+    if named:
+        env["COREFORGED_CALLER"] = named
     entry = _client_entry(client, env)
     path = _client_config_path(client)
     if getattr(args, "print_only", False):
@@ -419,7 +461,9 @@ def _init_client(client: str, args) -> int:
         print(INIT_BACKUP.format(path=backup))
     if loadout:
         print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
-    if env.get("COREFORGED_CALLER"):
+    if named:
+        print(INIT_CALLER_SET.format(caller=named))
+    elif env.get("COREFORGED_CALLER"):
         print(f"Caller set to '{env['COREFORGED_CALLER']}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
     if client in _MACHINE_WIDE:
         print(INIT_MACHINE_WIDE)
@@ -1555,6 +1599,7 @@ def main():
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
+    init_parser.add_argument("--caller", help=INIT_CALLER_HELP)
     init_parser.add_argument("--client", choices=CLIENTS,
                              help="write the entry into this client's own config file, in its own format")
     init_parser.add_argument("--print", dest="print_only", action="store_true",
