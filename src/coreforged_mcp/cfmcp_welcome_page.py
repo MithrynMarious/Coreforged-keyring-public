@@ -18,6 +18,13 @@ The server:
 - stops when its time is up, a grace period after a claim finishes or the tries run out (so the page can show the
   outcome), or when the gateway stops it.
 
+A page given the dock_product and undock_product hooks (the gateway's) also docks and undocks products: the list gives
+each product the buyer owns and has installed a Dock or an Undock button, and POST /<token>/dock and /<token>/undock
+run the hook with {"name": <the product's plugin name>} and nothing else. Each takes the gates a claim takes, runs
+alone, never beside a claim or an email update (409), never takes a try, and answers {"name", "docked", "code",
+"restart_needed"}: codes, never a path or an exception's text. Which product may dock is the hook's to say. A page
+without the hooks (the command line's) shows no button, and both routes answer the code no_session.
+
 The shard and the email travel only in a POST body from the browser to this server. Nothing here logs, returns or
 echoes either of them, the token or the page's address: the request log is silenced, an error answers with a short
 code, and only open_page and current_page hand the address to the caller, who gives it to the buyer. The email comes
@@ -144,6 +151,23 @@ WORDS: dict[str, str] = {
                      "don't start, write to support@coreforged.com."),
     # Beside a product in the list that the buyer doesn't own: the list shows every product, greying those out.
     "product_not_owned": "Not owned",
+    # A product's Dock and Undock buttons, each followed by the product's name for a screen reader, and the line under
+    # the product that says how a click went. A restart the change needs is said in the restart notice's words.
+    "dock": "Dock",
+    "undock": "Undock",
+    "product_docking": "Docking…",
+    "product_undocking": "Undocking…",
+    "product_docked_now": "Docked. Its tools are ready in Claude.",
+    "product_undocked_now": ("Undocked. Its tools are out of Claude's list, and it stays installed with everything you "
+                             "made. Dock brings them back."),
+    "product_docked_for_now": "Docked, but CoreForged couldn't save that, so it won't dock again on its own next time.",
+    "product_undocked_for_now": "Undocked, but CoreForged couldn't save that, so it docks again next time it starts.",
+    "product_not_docked": "It isn't docked.",
+    "product_not_claimed": ("Its licence isn't claimed on this computer yet. Add it above with the shard from your "
+                            "email."),
+    "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
+    "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
+    "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -164,6 +188,9 @@ _EMAIL_WORDS = {"saved": "email_saved", "email_check": "email_check", "not_saved
 _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
 # Each product field the page passes on, with the type it must have: a field missing or of another type answers None.
 _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
+_DOCK_ROUTES = ("/dock", "/undock")
+_PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
+_CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
@@ -251,6 +278,7 @@ Pipeline = Callable[[ClaimRequest, Steps], None]  # runs in a background thread
 ListProducts = Callable[[], list]  # -> [{"name", "display_name", "version", "status", "source", "owned"}, ...]
 EmailStatus = Callable[[], dict]  # -> {"present": bool, "masked": str | None, "can_store": bool}
 UpdateEmail = Callable[[str, bool], dict]  # (email, confirm_email) -> {"state": one of EMAIL_ANSWERS, "masked"}
+DockProduct = Callable[[str], dict]  # a plugin's name -> {"docked": bool, "code": str | None, "restart_needed": bool}
 
 
 def _no_pipeline(request: ClaimRequest, steps: Steps) -> None:
@@ -344,6 +372,28 @@ def _email_answer(state: str, masked: str | None) -> dict:
     return {"state": state, "masked": masked, "message": _fill(WORDS[_EMAIL_WORDS[state]], masked=masked)}
 
 
+def _dock_fields(payload: dict | None) -> str | None:
+    """The name a dock or an undock asks for, from a body that is exactly {"name": <str>}, else None."""
+    if payload is None or set(payload) != {"name"} or not isinstance(payload["name"], str):
+        return None
+    return payload["name"]
+
+
+def _dock_answer(name: str | None, docked: bool | None, code: str | None, restart_needed: bool) -> dict:
+    return {"name": name, "docked": docked, "code": code, "restart_needed": restart_needed}
+
+
+def _dock_outcome(name: str, answer: object) -> dict:
+    """The hook's answer as the route gives it, or server_error with the state after unknown (docked None) for anything
+    it shouldn't have said: docked or restart_needed not True or False, or a code that isn't None or a short code."""
+    if isinstance(answer, dict):
+        docked, code, restart_needed = answer.get("docked"), answer.get("code"), answer.get("restart_needed")
+        if (isinstance(docked, bool) and isinstance(restart_needed, bool)
+                and (code is None or isinstance(code, str) and _CODE.fullmatch(code))):
+            return _dock_answer(name, docked, code, restart_needed)
+    return _dock_answer(name, None, "server_error", False)
+
+
 def _page_files(base: str) -> dict[str, tuple[bytes, str]]:
     """The page's files as this page serves them, by route: the HTML with WORDS and its own path filled in, and the
     script with WORDS put before it. A placeholder that WORDS doesn't name raises KeyError here, before anything is
@@ -365,11 +415,13 @@ class _Page:
 
     def __init__(self, pipeline: Pipeline | None, list_products: ListProducts | None,
                  email_status: EmailStatus | None, update_email: UpdateEmail | None,
-                 lifetime_s: float, tries: int, grace_s: float):
+                 lifetime_s: float, tries: int, grace_s: float,
+                 dock_product: DockProduct | None = None, undock_product: DockProduct | None = None):
         self._pipeline = pipeline or _no_pipeline
         self._list_products = list_products or _no_products
         self._email_status = email_status or _no_email_status
         self._update_email = update_email or _no_email_update
+        self._dock_hooks = {"/dock": dock_product, "/undock": undock_product}
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)
         self._token = self.token.encode("ascii")
@@ -387,6 +439,7 @@ class _Page:
         self._try_open = False
         self._claim_email: str | None = None
         self._email_busy = False
+        self._docking = False
         self._stopped = False
         self._deadline = _clock() + lifetime_s
         self._expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_s)
@@ -442,13 +495,16 @@ class _Page:
             return 500, {"error": "server_error"}
         if not isinstance(found, list):
             return 500, {"error": "server_error"}
-        return 200, {"products": [{key: item.get(key) if isinstance(item.get(key), kind) else None
-                                   for key, kind in _PRODUCT_FIELDS.items()}
-                                  for item in found if isinstance(item, dict)]}
+        answer = {"products": [{key: item.get(key) if isinstance(item.get(key), kind) else None
+                                for key, kind in _PRODUCT_FIELDS.items()}
+                               for item in found if isinstance(item, dict)]}
+        if all(self._dock_hooks.values()):  # only then does the page offer Dock and Undock
+            answer["can_dock"] = True
+        return 200, answer
 
     def claim(self, raw_shard: str, raw_email: str | None, confirm_email: bool) -> tuple[int, dict]:
         with self._lock:
-            refusal = self._refusal(_ENDED)
+            refusal = self._refusal(_ENDED, docking_too=True)
             if refusal:
                 return refusal
             self._steps = dict.fromkeys(STEP_IDS, "pending")
@@ -490,6 +546,29 @@ class _Page:
                 self._email_busy = False
         state, masked = _email_outcome(answer, email)
         return (400 if state == "wrong_email" else 200), _email_answer(state, masked)
+
+    def change_docking(self, route: str, name: str) -> tuple[int, dict]:
+        """Dock or undock (``route`` /dock or /undock) the product ``name`` through its hook, in the request's thread.
+        410 once the page has ended, as for a claim, and 409 while a claim, an email update or another dock or undock
+        runs. It never takes a try and never changes the claim's state. Without the hook the code is no_session, and a
+        name not shaped like a plugin's is unknown_product, unechoed; neither reaches a hook."""
+        with self._lock:
+            refusal = self._refusal(_ENDED, docking_too=True)
+            if refusal:
+                return refusal
+            hook, shaped = self._dock_hooks[route], bool(_PLUGIN_NAME.fullmatch(name))
+            if hook is None or not shaped:
+                code = "no_session" if hook is None else "unknown_product"
+                return 200, _dock_answer(name if shaped else None, None, code, False)
+            self._docking = True
+        try:
+            answer = hook(name)
+        except Exception:  # its text can name a path, so it goes nowhere
+            answer = None
+        finally:
+            with self._lock:
+                self._docking = False
+        return 200, _dock_outcome(name, answer)
 
     def stop(self, reason: str) -> None:
         with self._lock:
@@ -584,12 +663,13 @@ class _Page:
         return {"present": answer.get("present") is True, "masked": masked if isinstance(masked, str) else None,
                 "can_store": answer.get("can_store") is True}
 
-    def _refusal(self, ended: tuple[str, ...]) -> tuple[int, dict] | None:
-        """410 once the page has ended, 409 while a claim or an email update runs, otherwise None."""
+    def _refusal(self, ended: tuple[str, ...], docking_too: bool = False) -> tuple[int, dict] | None:
+        """410 once the page has ended, 409 while a claim or an email update runs, and with ``docking_too`` while a dock
+        or an undock runs, otherwise None."""
         self._expire_if_due()
         if self._stopped or self.state in ended:
             return 410, {"error": "ended", "state": self.state}
-        if self.state in RUNNING or self._email_busy:
+        if self.state in RUNNING or self._email_busy or (docking_too and self._docking):
             return 409, {"error": "busy", "state": self.state}
         return None
 
@@ -699,7 +779,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status())
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email"):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -716,6 +796,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if route == "/claim":
             fields = _claim_fields(payload)
             return self._json(*page.claim(*fields)) if fields else self._refuse(400, "bad_request")
+        if route in _DOCK_ROUTES:
+            name = _dock_fields(payload)
+            if name is None:
+                return self._refuse(400, "bad_request")
+            return self._json(*page.change_docking(route, name))
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 
@@ -844,6 +929,7 @@ def _open_browser(url: str, wanted: bool) -> bool | str:
 
 def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts | None = None,
               email_status: EmailStatus | None = None, update_email: UpdateEmail | None = None,
+              dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
               fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
               tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
     """Start the page, or find the live one, and open it in the buyer's browser.
@@ -853,7 +939,8 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     closed the tab. A page that has ended (done, expired or out of tries) is stopped, and a new one starts with a new
     token and port. ``fragment`` "email" opens the page at its email form. browser_opened is what the browser answered
     (True or False), or a short reason when it wasn't tried. Without a pipeline, every claim ends in server_error;
-    without the email hooks, no email is on file and an update answers server_error."""
+    without the email hooks, no email is on file and an update answers server_error. With both dock_product and
+    undock_product the list offers Dock and Undock; without a hook, its route answers the code no_session."""
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
@@ -863,7 +950,8 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
         if summary is None or summary["state"] in _ENDED:
             if page is not None:
                 page.stop("a new page replaced it")
-            page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s)
+            page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
+                                 dock_product, undock_product)
             summary = page.summary()
     url = page.url + (f"#{fragment}" if fragment else "")
     return {"url": url, "browser_opened": _open_browser(url, open_browser), "expires_at": summary["expires_at"],

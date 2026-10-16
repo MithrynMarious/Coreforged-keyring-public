@@ -34,7 +34,8 @@ Each product's tools run as the product's own KeyRing principal, from the produc
 gateway wraps every tool it docks (_as_principal), and the KeyRing it docks reads the principal of the call that is
 running (cfmcp_principal). Code running outside a wrapped call has no principal and no grants, and so do the tools of a
 plugin that isn't a product. The KeyRing's own tools run as the launch caller only under a loadout named at launch, and
-as no principal otherwise (_principal_of). A product's principal is served only while the product is docked.
+as no principal otherwise (_principal_of). A product's principal is served only while the product is docked, so
+undocking it from the welcome page revokes it at once (undock_installed_product).
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -1146,12 +1147,13 @@ def coreforged_plugin_list() -> dict:
     return result
 
 
-# --- The welcome page: the menu where the buyer adds a product, and a product docked while the gateway runs ----------
+# --- The welcome page: the menu where the buyer adds a product, docks it and undocks it while the gateway runs -------
 
 # The event loop the gateway serves MCP on, and the client's session, as the last coreforged_welcome call found them. A
-# product the page installs docks on that loop, and the client is told on that session (dock_installed_product).
+# product the page installs or docks docks on that loop, one it undocks undocks there, and the client is told on that
+# session (dock_installed_product, undock_installed_product).
 _welcome_session: tuple[asyncio.AbstractEventLoop, object] | None = None
-_DOCK_TIMEOUT_S = 60  # how long a dock waits for the event loop, which a long tool call can hold
+_DOCK_TIMEOUT_S = 60  # how long a dock or an undock waits for the event loop, which a long tool call can hold
 _NOTIFY_TIMEOUT_S = 5  # how long telling the client may take before the dock reports all the same
 
 # The page's names for the plugins it knows; any other goes by its plugin.json's description.
@@ -1162,11 +1164,13 @@ _MENU_STATUS = {"docked": "docked", "failed": "failed", "license_failed": "licen
 
 
 def _welcome_hooks() -> dict:
-    """What the welcome page runs for a claim and for the email on file, by open_page's names: pipeline, email_status
-    and update_email (cfmcp_product_pipeline). The pipeline docks the product it installs here, at once."""
+    """What the welcome page runs for a claim, for the email on file and for its Dock and Undock buttons, by open_page's
+    names: pipeline, email_status and update_email (cfmcp_product_pipeline), and dock_product and undock_product. The
+    pipeline docks the product it installs here, at once."""
     from coreforged_mcp import cfmcp_product_pipeline as pipeline
     return {"pipeline": functools.partial(pipeline.run_claim, dock=dock_installed_product),
-            "email_status": pipeline.email_status, "update_email": pipeline.update_email}
+            "email_status": pipeline.email_status, "update_email": pipeline.update_email,
+            "dock_product": _dock_from_the_menu, "undock_product": _undock_from_the_menu}
 
 
 def _display_name(name: str, manifest: dict) -> str:
@@ -1373,6 +1377,171 @@ def dock_installed_product(plugin_name: str) -> dict:
             log.warning("  %s: not docked: the event loop didn't get to it within %d s", plugin_name, _DOCK_TIMEOUT_S)
             return _dock_result("timeout", restart_needed=True)
         return future.result()  # begun in time; past the dock, it waits only on the notice, which has a limit
+
+
+def _product_refusal(plugin_name: str) -> str | None:
+    """Why ``plugin_name`` can't be docked or undocked by name while the gateway runs, or None: keyring for the KeyRing,
+    which always docks, and unknown_product for a name that isn't exactly a product's plugin in the product table."""
+    if plugin_name == _KEYRING:
+        return "keyring"
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    if not any(product.plugin == plugin_name for product in _PRODUCTS.values()):
+        return "unknown_product"
+    return None
+
+
+def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -> dict:
+    return {"undocked": undocked, "reason": reason, "tools": tools}
+
+
+def _stop_proxy(name: str, process: subprocess.Popen) -> None:
+    """Stop one proxied plugin's process, as _cleanup_proxies stops each at exit."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        log.info("Proxy %s terminated", name)
+
+
+async def _undock_on_the_loop(name: str, session) -> dict:
+    """undock_installed_product's part on the event loop's thread, in its order. Stopping a proxied process and writing
+    docked.json can wait, so each runs in a thread of its own while the loop goes on."""
+    from coreforged_mcp.cfmcp_docked import DockedListRefused, remove_docked
+
+    if _plugin_status.get(name, {}).get("status") != "docked":  # another call undocked it meanwhile
+        return _undock_result("not_docked")
+    _undock_principal(name)  # first, so whatever the product left running is refused its keys from here on
+    removed = 0
+    for tool in _docked_tools.pop(name, []):
+        try:
+            gateway.remove_tool(tool)
+            removed += 1
+        except Exception as e:  # gone already: there is nothing of it to take away
+            log.warning("  %s: its tool %s wasn't there to undock (%s)", name, tool, type(e).__name__)
+    _plugin_status.pop(name, None)
+    process = _proxy_processes.pop(name, None)
+    if process is not None:
+        try:
+            await asyncio.to_thread(_stop_proxy, name, process)
+        except OSError as e:  # its tools are gone and its principal revoked all the same
+            log.warning("  %s: its process didn't stop (%s)", name, type(e).__name__)
+    reason = None
+    try:
+        await asyncio.to_thread(remove_docked, name)
+    except (ValueError, DockedListRefused, OSError) as e:
+        log.warning("  %s: undocked, but docked.json wasn't written (%s), so it docks again at the next start", name,
+                    type(e).__name__)
+        reason = "docked_list_not_written"
+    log.info("  %s: %d tools undocked while running", name, removed)
+    await _tell_the_client(session)
+    return _undock_result(reason, undocked=True, tools=removed)
+
+
+def undock_installed_product(plugin_name: str) -> dict:
+    """Undock a product while the gateway runs, so its tools leave the agent's list at once, and tell the client its
+    tool list changed: dock_installed_product's twin, for the welcome page's Undock. It runs on the event loop the last
+    coreforged_welcome call ran on, never on the caller's thread, so calling it on the loop's own thread raises
+    RuntimeError.
+
+    On the loop, in this order: the KeyRing stops serving the product's principal (_undock_principal), so a task or
+    anything else the product left running is refused its keys from that moment; each tool it added leaves the gateway
+    (_docked_tools); its process stops if it is proxied; it leaves ~/.coreforged/docked.json; and the client is told.
+    Nothing else changes: its install in ~/.coreforged/plugins, its guides, its claim and anything the buyer made with
+    it stay, so docking it again brings its tools back. Its modules stay loaded, since Python can't unload one, and a
+    dock imports the product afresh.
+
+    Returns {"undocked", "reason", "tools"}, where tools is how many tools left the gateway and reason is None once
+    undocked, else one of:
+
+    - keyring: the KeyRing never undocks.
+    - unknown_product: no product in the product table has that plugin name.
+    - not_docked: it isn't docked in this gateway.
+    - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
+    - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing changed.
+    - docked_list_not_written: undocked is True, but docked.json couldn't be written, so the undock holds for this
+      session only and the product docks again at the next start.
+
+    Nothing here logs or returns a path or an exception's text."""
+    reason = _product_refusal(plugin_name)
+    if reason is None and _plugin_status.get(plugin_name, {}).get("status") != "docked":
+        reason = "not_docked"
+    if reason is not None:
+        return _undock_result(reason)
+    recorded = _welcome_session
+    if recorded is None or recorded[0].is_closed() or not recorded[0].is_running():
+        return _undock_result("no_session")
+    loop, session = recorded
+    try:
+        on_the_loop = asyncio.get_running_loop() is loop
+    except RuntimeError:  # no event loop runs on this thread
+        on_the_loop = False
+    if on_the_loop:
+        raise RuntimeError("undock_installed_product waits for the event loop, so it can't run on the loop's thread")
+    claim = threading.Lock()
+    begun = {"started": False, "abandoned": False}
+
+    async def undock() -> dict:
+        with claim:
+            if begun["abandoned"]:
+                return _undock_result("timeout")
+            begun["started"] = True
+        return await _undock_on_the_loop(plugin_name, session)
+
+    work = undock()
+    try:
+        future = asyncio.run_coroutine_threadsafe(work, loop)
+    except RuntimeError:  # the loop closed since the check above
+        work.close()
+        return _undock_result("no_session")
+    try:
+        return future.result(timeout=_DOCK_TIMEOUT_S)
+    except concurrent.futures.TimeoutError:
+        with claim:
+            begun["abandoned"] = not begun["started"]
+        if begun["abandoned"]:
+            future.cancel()
+            log.warning("  %s: not undocked: the event loop didn't get to it within %d s", plugin_name,
+                        _DOCK_TIMEOUT_S)
+            return _undock_result("timeout")
+        return future.result()  # begun in time; it waits only on the process, the list and the notice, each limited
+
+
+def _docked_now(plugin_name: str) -> bool:
+    return _plugin_status.get(plugin_name, {}).get("status") == "docked"
+
+
+def _dock_from_the_menu(plugin_name: str) -> dict:
+    """The welcome page's Dock: dock an owned product while the gateway runs (dock_installed_product), then add it to
+    ~/.coreforged/docked.json, so it docks at every start. Only a product claimed here and installed as the buyer's own
+    copy docks, the test the docked list applies (_not_from_the_list), and never the KeyRing.
+
+    Answers the page's {"docked", "code", "restart_needed"}: docked is whether it is docked now, and code is None once
+    it docked, else keyring, unknown_product, _not_from_the_list's code, dock_installed_product's reason, or
+    docked_list_not_written when it docked but docked.json couldn't be written, so for this session only.
+    restart_needed is True only for already_docked, where the listed copy docks at the next start: a dock that didn't
+    happen isn't listed, so a restart wouldn't dock it either."""
+    code = _product_refusal(plugin_name) or _not_from_the_list(plugin_name, _discover_plugins(), _claimed_plugins())
+    if code is None:
+        result = dock_installed_product(plugin_name)
+        code = result["reason"]
+        if result["docked"] or code == "already_docked":
+            from coreforged_mcp.cfmcp_docked import DockedListRefused, add_docked
+            try:
+                add_docked(plugin_name)
+            except (ValueError, DockedListRefused, OSError) as e:
+                log.warning("  %s: docked, but docked.json wasn't written (%s), so it won't dock at the next start",
+                            plugin_name, type(e).__name__)
+                code = "docked_list_not_written"
+    return {"docked": _docked_now(plugin_name), "code": code, "restart_needed": code == "already_docked"}
+
+
+def _undock_from_the_menu(plugin_name: str) -> dict:
+    """The welcome page's Undock (undock_installed_product), answering as _dock_from_the_menu does. A restart never
+    finishes an undock, so restart_needed is False."""
+    result = undock_installed_product(plugin_name)
+    return {"docked": _docked_now(plugin_name), "code": result["reason"], "restart_needed": False}
 
 
 # `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway

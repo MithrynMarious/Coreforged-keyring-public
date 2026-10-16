@@ -45,6 +45,8 @@
   let expiryTimer = null;
   let pollTimer = null;
   let expired = false;
+  let canDock = false; // the products list said its owned products can dock and undock here
+  let actions = []; // each row with a Dock or Undock button: {product, item, button, label, status, result, busy}
 
   // A request to the page's own server. Only an answer the route gives is believed: one of its statuses, with a JSON
   // object that fits. Anything else, a network error included, means the server has gone or another program answers on
@@ -164,6 +166,7 @@
     if (state === "done") emailField.value = ""; // the claim no longer needs the address, so it leaves the screen
     if (state === "done" && lastState !== "done") loadProducts();
     lastState = state;
+    if (ENDED.includes(state)) quietActions();
     setExpiry(status.expires_at);
     if (state === "expired" || (expiresAt !== null && Date.now() >= expiresAt)) expire();
     if (running && !expired) startPolling();
@@ -175,21 +178,30 @@
     if (status !== null) render(status);
   }
 
-  // A 500 is the server's own answer when it can't read the products, and leaves the list as it is.
+  // A 500 is the server's own answer when it can't read the products, and leaves the list as it is. The products the
+  // buyer owns list first, each group in the order the server gave. Only this rebuilds the list, never a Dock or Undock
+  // click, and focus on a product's button moves to that product's new button.
   async function loadProducts() {
     const answer = await ask("/products", [200, 500], (body, status) => status === 500 || isProducts(body.products));
     const found = answer && answer.products;
     if (!isProducts(found)) return;
-    products.replaceChildren(...(found.length ? found.map(productItem) : [listItem(WORDS.no_products)]));
+    canDock = answer.can_dock === true;
+    const owned = (product) => product.owned === true;
+    const ordered = found.filter(owned).concat(found.filter((product) => !owned(product)));
+    const focusedOn = actions.find((row) => row.button === document.activeElement);
+    actions = [];
+    products.replaceChildren(...(ordered.length ? ordered.map(productItem) : [listItem(WORDS.no_products)]));
+    const again = focusedOn && actions.find((row) => row.product.name === focusedOn.product.name);
+    if (again) again.button.focus();
   }
 
   function productItem(product) {
     const item = document.createElement("li");
     item.className = "product";
     if (product.status) item.dataset.status = product.status;
-    // Every product is listed, and one the buyer doesn't own is marked so. Owned, or not said, it shows as before.
+    // Every product is listed and marked as the buyer's or not; one not said either way is left unmarked.
+    if (typeof product.owned === "boolean") item.dataset.owned = String(product.owned);
     const notOwned = product.owned === false;
-    if (notOwned) item.dataset.owned = "false";
     const parts = [
       ["product-name", product.display_name || product.name],
       ["product-version", product.version],
@@ -197,6 +209,7 @@
       ["product-status", WORDS["product_" + product.status] || product.status],
       ["product-owned", notOwned ? WORDS.product_not_owned : ""],
     ];
+    const shown = {};
     for (const [name, text] of parts) {
       if (!text) continue;
       const part = document.createElement("span");
@@ -204,8 +217,99 @@
       part.textContent = text;
       if (item.childNodes.length) item.append(" ");
       item.append(part);
+      shown[name] = part;
+    }
+    // A product the buyer owns and installed here can dock and undock, where the page can: never the KeyRing, which
+    // comes with the gateway, nor a copy only the gateway carries.
+    if (canDock && product.owned === true && product.source === "user" && typeof product.name === "string") {
+      addAction(item, product, shown["product-status"]);
     }
     return item;
+  }
+
+  // The row's Dock or Undock button and the line under the name that says how the last click went. A screen reader
+  // hears the button as its word and the product's name: "Undock Paid Media Manager".
+  function addAction(item, product, status) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-quiet product-action";
+    const label = document.createElement("span");
+    label.textContent = WORDS[product.status === "docked" ? "undock" : "dock"];
+    const name = document.createElement("span");
+    name.className = "visually-hidden";
+    name.textContent = " " + (product.display_name || product.name);
+    button.append(label, name);
+    const result = document.createElement("span");
+    result.className = "product-result";
+    result.setAttribute("role", "status");
+    const row = { product, item, button, label, status, result, busy: false };
+    if (pageEnded()) button.setAttribute("aria-disabled", "true");
+    button.addEventListener("click", () => dockOrUndock(row));
+    item.append(" ", button, " ", result);
+    actions.push(row);
+  }
+
+  function pageEnded() {
+    return expired || ENDED.includes(lastState);
+  }
+
+  // Once the page has ended its server takes no more docks, so each button stays where it is, focus included, and does
+  // nothing. A button is never disabled: a browser drops focus from a focused button that becomes disabled.
+  function quietActions() {
+    for (const row of actions) row.button.setAttribute("aria-disabled", "true");
+  }
+
+  // A click updates its own row in place: the button's word, the row's status and the line under the name. While it
+  // runs, the button says it is busy and further clicks are ignored.
+  async function dockOrUndock(row) {
+    if (row.busy || pageEnded()) return;
+    const undocking = row.item.dataset.status === "docked";
+    row.busy = true;
+    row.button.setAttribute("aria-disabled", "true");
+    tell(row, WORDS[undocking ? "product_undocking" : "product_docking"], false);
+    const answer = await post(undocking ? "/undock" : "/dock", { name: row.product.name }, [200, 409, 410]);
+    row.busy = false;
+    if (answer === null) {
+      tell(row, "", false); // the page has ended, and every button with it, as the message above says
+      return;
+    }
+    if (!pageEnded()) row.button.removeAttribute("aria-disabled");
+    if (answer.error === "ended") {
+      tell(row, "", false);
+      await refresh();
+    } else if (answer.error === "busy") {
+      tell(row, WORDS.product_busy, true);
+    } else {
+      if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
+      tell(row, ...outcome(answer, undocking));
+    }
+  }
+
+  function showDocked(row, docked) {
+    const was = row.item.dataset.status;
+    const status = docked ? "docked" : was === "docked" ? "available" : was;
+    if (status) row.item.dataset.status = status;
+    if (status && row.status) setText(row.status, WORDS["product_" + status] || status);
+    setText(row.label, WORDS[docked ? "undock" : "dock"]);
+  }
+
+  // What the line under the name says after a click, and whether that is a failure. A restart the change needs is said
+  // in the restart notice's words.
+  function outcome(answer, undocking) {
+    if (answer.restart_needed === true) return [WORDS.restart, false];
+    if (answer.code === null) return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], false];
+    if (answer.code === "docked_list_not_written") {
+      return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], true];
+    }
+    if (answer.code === "not_docked") return [WORDS.product_not_docked, false];
+    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
+    return [WORDS[undocking ? "product_undock_failed" : "product_dock_failed"], true];
+  }
+
+  function tell(row, text, failed) {
+    setText(row.result, text);
+    if (failed) row.result.dataset.failed = "true";
+    else delete row.result.dataset.failed;
   }
 
   // The closing time only ever moves earlier: the earliest expires_at seen stands, whatever a later answer says.
@@ -232,6 +336,7 @@
       field.disabled = true;
     }
     for (const button of [sendButton, saveButton, updateButton]) button.disabled = true;
+    quietActions();
     emailMessage.textContent = "";
     if (lastState !== "done" && lastState !== "too_many_tries") say(WORDS.expired);
   }
