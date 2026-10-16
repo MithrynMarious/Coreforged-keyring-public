@@ -41,6 +41,11 @@ import cli_adapters
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
 
+try:
+    from coreforged_mcp import cfmcp_principal  # the variable the gateway's wrapper sets, by the name it uses too
+except ImportError:  # run without the gateway's package, or beside one that predates it
+    cfmcp_principal = None
+
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
 
@@ -143,17 +148,30 @@ def _get_secret(name: str) -> str | None:
     return secrets.get(name)
 
 
-def _check_permission(caller_id: str, secret_name: str) -> bool:
+def _grants(caller_id: str | None):
+    """What the grants let ``caller_id`` use: its own entry, or _default's for a caller with none. No principal (None)
+    gets nothing, and a product's principal its own entry alone, and only while its product is docked."""
+    if caller_id is None:
+        return []
     perms = _load_json(PERMISSIONS_PATH)
-    allowed = perms.get(caller_id, perms.get("_default", []))
+    if _is_product(caller_id):
+        own = perms.get(caller_id) if cfmcp_principal.is_docked(caller_id) else None
+        return own if isinstance(own, list) else []
+    return perms.get(caller_id, perms.get("_default", []))
+
+
+def _check_permission(caller_id: str | None, secret_name: str) -> bool:
+    allowed = _grants(caller_id)
     return "*" in allowed or secret_name in allowed
 
 
-def _granted_by_name(caller_id: str, secret_name: str) -> bool:
+def _granted_by_name(caller_id: str | None, secret_name: str) -> bool:
     """Is ``secret_name`` listed, as that exact name, in the caller's own entry in the grants? A "*"
     grant doesn't count, and neither does _default, the entry an unlisted caller falls back to: using
     a secret and destroying one are different powers, and removal can't be undone. Only
-    keyring_remove_secret asks."""
+    keyring_remove_secret asks. No principal, and a product's whose product isn't docked, has no grant."""
+    if caller_id is None or (_is_product(caller_id) and not cfmcp_principal.is_docked(caller_id)):
+        return False
     own = _load_json(PERMISSIONS_PATH).get(caller_id)
     return isinstance(own, list) and secret_name in own
 
@@ -203,14 +221,32 @@ def _open_ledger():
         return None
 
 
+def _call_fields() -> dict:
+    """What a checkout or denial line adds in a gateway that manages principals: the tool whose call it is, and where
+    the call's principal came from, its wrapper, the loadout named at launch, or none. Nothing on the KeyRing's own."""
+    if not _managed():
+        return {}
+    current = cfmcp_principal.principal.get()
+    source = ("wrapper" if isinstance(current, str) else "loadout" if current is cfmcp_principal.LAUNCH_CALLER
+              else "none")
+    return {"tool": cfmcp_principal.tool.get(), "principal_from": source}
+
+
 def _log_checkout(agent_id: str, secret_name: str, service: str, purpose: str | None, **extra) -> bool:
     return _append_ledger({"agent": agent_id, "secret": secret_name, "service": service,
-                           "purpose": purpose, **extra})
+                           "purpose": purpose, **_call_fields(), **extra})
 
 
-def _log_denial(agent_id: str, secret_name: str, service: str, reason: str, **extra) -> bool:
+def _log_denial(agent_id: str | None, secret_name: str, service: str, reason: str, **extra) -> bool:
     return _append_ledger({"status": "denied", "agent": agent_id, "secret": secret_name,
-                           "service": service, "reason": reason, **extra})
+                           "service": service, "reason": reason, **_call_fields(), **extra})
+
+
+def record_docking(plugin: str, principal: str, docked: bool) -> bool:
+    """One line for a product's principal as its product docks (the KeyRing serves it from then on) or undocks (it no
+    longer does). Not a tool: the gateway that docked this KeyRing calls it, with names from its product table. True
+    if it was written."""
+    return _append_ledger({"status": "docked" if docked else "undocked", "agent": principal, "plugin": plugin})
 
 
 # --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---
@@ -383,8 +419,15 @@ def principal_for(name: str | None) -> str:
     with `keyring add --grant <name>` lands on this principal, and a gateway launched as <name>
     serves it, so a product plugin compares it with keyring_list_available's "agent" to tell
     whether the gateway runs as the caller its names are granted to. It reads the alias map only,
-    never the store, the grants or a value."""
-    return _alias_principal(name, _CALLER_ALIASES_PATH)
+    never the store, the grants or a value.
+
+    In a gateway that manages principals, an entry naming a product's principal on either side is
+    ignored, so a product's principal is never another name's, and no other name maps to it."""
+    mapped = _alias_principal(name, _CALLER_ALIASES_PATH)
+    if GATEWAY_PRINCIPALS is not None and any(isinstance(n, str) and n.lower() in GATEWAY_PRINCIPALS
+                                              for n in (name, mapped)):
+        return name
+    return mapped
 
 
 def _principal_for(name: str | None) -> str:
@@ -401,6 +444,39 @@ def _launch_caller() -> str:
              or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip()
              or "default")
     return _principal_for(named)
+
+
+# Set by a gateway that wraps every tool it docks to run as a principal (cfmcp_principal), when it docks this KeyRing:
+# every product's principal. Then a call runs as the principal its wrapper set, used as it is, a product's only while
+# its product is docked; as the launch caller only where the wrapper says so, in this KeyRing's own tools under a
+# loadout named at launch; and as no principal otherwise, with no grants. While it is None, the KeyRing serves its
+# launch caller on every call, as it does on its own.
+GATEWAY_PRINCIPALS: frozenset[str] | None = None
+
+
+def _managed() -> bool:
+    return GATEWAY_PRINCIPALS is not None and cfmcp_principal is not None
+
+
+def _caller() -> str | None:
+    """The principal this call runs as, None for none (see GATEWAY_PRINCIPALS)."""
+    if not _managed():
+        return _launch_caller()
+    current = cfmcp_principal.principal.get()
+    if current is cfmcp_principal.LAUNCH_CALLER:
+        return _launch_caller()
+    return current if isinstance(current, str) else None
+
+
+def _is_product(caller_id) -> bool:
+    """Whether ``caller_id`` is a product's principal in a gateway that manages them."""
+    return _managed() and isinstance(caller_id, str) and (caller_id.lower() in GATEWAY_PRINCIPALS
+                                                          or cfmcp_principal.is_docked(caller_id))
+
+
+# DRAFT: the words a call with no principal is refused with wait for the wording pass.
+_NO_PRINCIPAL = ("This call runs as no KeyRing principal, so it can use no key. A product's keys are used through "
+                 "that product's own tools.")
 
 
 _ADMIN_PRINCIPALS = ("_admin", "admin")
@@ -425,13 +501,12 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
     """
     manifest = _load_json(MANIFEST_PATH)
     secrets = manifest.get("secrets", {})
-    perms = _load_json(PERMISSIONS_PATH)
 
-    # Access is decided by the launch identity, never by the agent_id argument: a
-    # caller could otherwise pass agent_id="_admin" and enumerate every secret
+    # Access is decided by the launch identity, or the call's principal, never by the agent_id
+    # argument: a caller could otherwise pass agent_id="_admin" and enumerate every secret
     # (S-65 r2 P8).
-    caller = _launch_caller()
-    allowed = perms.get(caller, perms.get("_default", []))
+    caller = _caller()
+    allowed = _grants(caller)
 
     available = {}
     today = date.today()
@@ -486,13 +561,13 @@ def declared_name_states(names) -> dict:
     calls it. It reads what keyring_list_available reads, the manifest and the grants, and never
     the store or a value.
 
-    For the launch caller, each declared name in ``names`` is 'granted' (on the ring and granted
+    For the call's principal, each declared name in ``names`` is 'granted' (on the ring and granted
     to it), 'not_granted' (on the ring, not granted to it) or 'missing' (not on the ring). Any
     other name is left out, so a plugin can't use this to look for names that aren't declared.
     restart_needed is True when the KeyRing files this gateway started with are no longer the
     ones it would read now: a key added since then is seen only after a restart.
     """
-    caller = _launch_caller()
+    caller = _caller()
     states = {}
     for name in names if isinstance(names, (list, tuple)) else ():
         found, decl, _why = declarations.lookup(name)
@@ -518,12 +593,12 @@ _PLAIN_NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 def record_refusal(plugin: str, service: str, refusal: str) -> bool:
     """One denial line for a request a product plugin refused before it reached the KeyRing
     (BIAB-261 S-45). Not a tool: only code docked in this gateway calls it. The line goes under
-    the launch caller, never a name it is handed, with the plugin, the service and the refusal;
+    the call's principal, never a name it is handed, with the plugin, the service and the refusal;
     never the request's endpoint, body or a value. A field that isn't a plain lowercase name is
     written as "(other)", so nothing a caller typed reaches the ledger. True if it was written."""
     def plain(value) -> str:
         return value if isinstance(value, str) and _PLAIN_NAME.fullmatch(value) else "(other)"
-    return _log_denial(_launch_caller(), None, plain(service), "refused_by_plugin",
+    return _log_denial(_caller(), None, plain(service), "refused_by_plugin",
                        plugin=plain(plugin), refusal=plain(refusal))
 
 
@@ -816,7 +891,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     entry = {"agent": caller, "secret": gads.REFRESH_TOKEN,
              "secrets": needed + [name for name in optional if name in values],
              "service": service, "purpose": purpose, "method": verb, "endpoint": endpoint,
-             "minted": 0}
+             "minted": 0, **_call_fields()}
     provider = oauth_loopback.Provider(
         name=service, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
         token_host=gads.declared(gads.OAUTH_CLIENT).host, scope=gads.ADS_SCOPE)
@@ -1106,7 +1181,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     if ledger is None:
         return {"error": "The checkout ledger could not be written, so nothing was sent."}
     entry = {"agent": caller, "secret": secret_name, "service": service, "purpose": purpose,
-             "method": verb, "endpoint": shape}
+             "method": verb, "endpoint": shape, **_call_fields()}
     if scope is not None:
         entry.update(scope=scope, minted=0)
     else:
@@ -1223,9 +1298,12 @@ def keyring_authenticated_request(
     import urllib.error
     import urllib.parse
 
-    # Identity is set by the launch configuration, never by a tool argument
-    # (S-65). A claimed agent_id/did/agentmail_inbox may only agree with it.
-    caller = _launch_caller()
+    # Identity is set by the launch configuration, or the call's principal, never by a tool
+    # argument (S-65). A claimed agent_id/did/agentmail_inbox may only agree with it.
+    caller = _caller()
+    if caller is None:
+        _log_denial(None, secret_name, service, "no_principal")
+        return {"error": _NO_PRINCIPAL}
     conflict = _claim_conflict(caller, agent_id, did, agentmail_inbox)
     if conflict:
         _log_denial(caller, secret_name, service, "identity_claim_conflict")
@@ -1440,8 +1518,8 @@ def keyring_run_cli(
         agent_id: Accepted only if it agrees with the launch identity (COREFORGED_CALLER);
                   a different claim is refused.
     """
-    # Identity is set by the launch configuration, never by a tool argument (S-65).
-    caller = _launch_caller()
+    # Identity is set by the launch configuration, or the call's principal, never by a tool argument (S-65).
+    caller = _caller()
     shown = cli_bridge._redact_command(command) if _is_text_list(command) else []
 
     def refuse(reason: str, message: str, secret_name: str = "", **extra) -> dict:
@@ -1467,6 +1545,8 @@ def keyring_run_cli(
         return refuse("no_adapter", message, available_services=sorted(registry.adapters))
     secret_name = adapter["secret_name"]
 
+    if caller is None:
+        return refuse("no_principal", _NO_PRINCIPAL, secret_name)
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict, secret_name)
@@ -1528,7 +1608,7 @@ def keyring_run_cli(
         result = {"error": f"The command could not be run ({type(e).__name__}).", "exit_code": -1}
     _append_ledger({"status": "completed", "agent": caller, "secret": secret_name, "service": service,
                     "via": "run_cli", "exit_code": result.get("exit_code"),
-                    "timed_out": bool(result.get("timed_out"))})
+                    "timed_out": bool(result.get("timed_out")), **_call_fields()})
     return result
 
 
@@ -1643,8 +1723,8 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         agent_id: Accepted only if it agrees with the launch identity (COREFORGED_CALLER);
                   a different claim is refused.
     """
-    # Identity is set by the launch configuration, never by a tool argument (S-65).
-    caller = _launch_caller()
+    # Identity is set by the launch configuration, or the call's principal, never by a tool argument (S-65).
+    caller = _caller()
     exact = cfkr_remove.is_exact_name(name)
 
     def refuse(reason: str, message: str) -> dict:
@@ -1652,6 +1732,8 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         _log_denial(caller, name if exact else "(not a name)", service, reason, via="remove")
         return {"error": message}
 
+    if caller is None:
+        return refuse("no_principal", _NO_PRINCIPAL)
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict)

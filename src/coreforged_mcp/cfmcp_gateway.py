@@ -30,6 +30,12 @@ never stand in for another's that share a name (_dock_native_plugin). Each plugi
 plugin with a tool whose name the gateway already has, or, but for the KeyRing, one starting keyring_ or coreforged_,
 docks none of its tools, and its coreforged_status entry names them (_check_tool_names).
 
+Each product's tools run as the product's own KeyRing principal, from the product table (cfmcp_product_install): the
+gateway wraps every tool it docks (_as_principal), and the KeyRing it docks reads the principal of the call that is
+running (cfmcp_principal). Code running outside a wrapped call has no principal and no grants, and so do the tools of a
+plugin that isn't a product. The KeyRing's own tools run as the launch caller only under a loadout named at launch, and
+as no principal otherwise (_principal_of). A product's principal is served only while the product is docked.
+
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
@@ -57,6 +63,7 @@ import atexit
 import concurrent.futures
 import json
 import importlib.util
+import inspect
 import logging
 import os
 import re
@@ -73,6 +80,7 @@ from mcp.server.lowlevel import NotificationOptions
 from mcp.types import ToolAnnotations
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
+from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
 
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
@@ -625,6 +633,79 @@ def _same_folder(entry, folder: str) -> bool:
     return os.path.normcase(os.path.abspath(entry)) == os.path.normcase(os.path.abspath(folder))
 
 
+def _principal_of(name: str):
+    """Whom plugin ``name``'s tools run as (cfmcp_principal). A product's run as its principal in the product table,
+    looked up by plugin. The KeyRing's own run as the launch caller when a loadout named at launch resolved, and as no
+    principal otherwise, whatever COREFORGED_CALLER and KEYRING_DEFAULT_CALLER say. Any other plugin's run as no
+    principal."""
+    if name == _KEYRING:
+        return cfmcp_principal.LAUNCH_CALLER if _active_loadout is not None else cfmcp_principal.NO_PRINCIPAL
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return next((product.principal for product in _PRODUCTS.values() if product.plugin == name and product.principal),
+                cfmcp_principal.NO_PRINCIPAL)
+
+
+def _product_principals() -> frozenset[str]:
+    """Every product's principal in the product table, docked or not: what the KeyRing keeps out of the alias map."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return frozenset(product.principal for product in _PRODUCTS.values() if product.principal)
+
+
+def _runs_async(fn) -> bool:
+    """Whether FastMCP awaits ``fn``, as it decides it: a coroutine function, through any functools.partial, or an
+    object whose __call__ is one."""
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(getattr(fn, "__call__", None))
+
+
+def _as_principal(fn, who, tool_name: str):
+    """``fn``, a docked tool's function, wrapped to run as ``who`` (cfmcp_principal.running_as), in a function of
+    ``fn``'s own kind. FastMCP awaits a coroutine function and calls any other on the event loop, so a plain wrapper
+    around a coroutine function would put the principal back before the tool's body ran. functools.wraps keeps the
+    signature FastMCP reads the tool's parameters and its Context parameter from."""
+    if _runs_async(fn):
+        @functools.wraps(fn)
+        async def run_as(*args, **kwargs):
+            with cfmcp_principal.running_as(who, tool_name):
+                return await fn(*args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def run_as(*args, **kwargs):
+            with cfmcp_principal.running_as(who, tool_name):
+                return fn(*args, **kwargs)
+    return run_as
+
+
+def _ledger_docking(name: str, principal: str, docked: bool) -> None:
+    """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks. Without a
+    docked KeyRing that keeps such lines, there is no ledger to write."""
+    record = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "record_docking", None)
+    if callable(record):
+        try:
+            record(name, principal, docked)
+        except Exception as e:
+            log.warning("  %s: the checkout ledger has no line for its principal (%s)", name, type(e).__name__)
+
+
+def _dock_principal(name: str) -> None:
+    """Plugin ``name`` has docked: the KeyRing serves its principal from now on, and the ledger says so. A plugin with
+    no principal of its own has none to serve."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        cfmcp_principal.add(principal)
+        _ledger_docking(name, principal, True)
+
+
+def _undock_principal(name: str) -> None:
+    """Plugin ``name`` is undocking: the KeyRing stops serving its principal at once, whatever the plugin left running,
+    and the ledger says so."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        cfmcp_principal.remove(principal)
+        _ledger_docking(name, principal, False)
+
+
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
     """Import a native plugin and dock its tools onto the gateway.
 
@@ -633,7 +714,9 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     the same name. The KeyRing is the exception: its modules import one another by their bare cfkr_ names, so its
     folder goes on sys.path, as it always has, and its module is _coreforged_plugin_keyring alone. Every plugin's module
     is also _coreforged_plugin_<name>. The plugin's tools dock all together or not at all (_check_tool_names), each
-    with its annotations and its meta, and _docked_tools records their names."""
+    with its annotations and its meta and wrapped to run as the plugin's principal (_as_principal), and _docked_tools
+    records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS) before any tool of
+    its docks."""
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -661,23 +744,27 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         plugin_mcp = getattr(mod, mcp_attr, None)
         if plugin_mcp is None:
             raise AttributeError(f"Module has no '{mcp_attr}' attribute")
+        if name == _KEYRING:
+            mod.GATEWAY_PRINCIPALS = _product_principals()
 
         tools = []
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
             tools = list(plugin_mcp._tool_manager._tools.values())
         _check_tool_names(name, [tool.name for tool in tools])
+        who = _principal_of(name)
         added = []
         for tool in tools:
             try:
                 # meta carries the tool's marks, such as the one the terminal route refuses a tool by
                 # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
                 # that tell a client which tools only read and which change or spend.
-                gateway.add_tool(tool.fn, name=tool.name, description=tool.description, annotations=tool.annotations,
-                                 meta=tool.meta)
+                gateway.add_tool(_as_principal(tool.fn, who, tool.name), name=tool.name, description=tool.description,
+                                 annotations=tool.annotations, meta=tool.meta)
                 added.append(tool.name)
             except Exception as e:
                 log.warning("Failed to dock tool %s from %s: %s", tool.name, name, e)
         _docked_tools[name] = added
+        _dock_principal(name)
         return {"tools": len(added)}
     finally:
         if name != _KEYRING:
@@ -712,8 +799,9 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
 
 
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
-    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), recording their
-    names in _docked_tools."""
+    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
+    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
+    than this process: the proxied server runs in its own."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -754,6 +842,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
 
     tools = resp["result"].get("tools", [])
     _check_tool_names(name, [tool["name"] for tool in tools])
+    who = _principal_of(name)
     added = []
     for tool in tools:
         tool_name = tool["name"]
@@ -790,7 +879,8 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
             annotations = tool.get("annotations")
-            gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc,
+            gateway.add_tool(_as_principal(_make_fn(name, tool_name, tool_desc), who, tool_name), name=tool_name,
+                             description=tool_desc,
                              annotations=None if annotations is None else ToolAnnotations.model_validate(annotations),
                              meta=meta or None)
             added.append(tool_name)
@@ -798,6 +888,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
             log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
 
     _docked_tools[name] = added
+    _dock_principal(name)
     return {"tools": len(added)}
 
 
@@ -953,6 +1044,15 @@ def load_gateway():
                 log.warning("  %s: %s", name, notice["problem"])
 
 
+def _keyring_tools() -> dict:
+    """What coreforged_status says of whom the KeyRing's own tools run as (_principal_of): the launch caller, under the
+    loadout named at launch; or no principal, with the variables naming a caller that are set and ignored."""
+    if _principal_of(_KEYRING) is cfmcp_principal.LAUNCH_CALLER:
+        return {"runs_as": "launch_caller", "loadout": _active_loadout}
+    named = ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER")
+    return {"runs_as": "no_principal", "ignored": [name for name in named if os.environ.get(name, "").strip()]}
+
+
 @gateway.tool()
 def coreforged_status() -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
@@ -975,6 +1075,8 @@ def coreforged_status() -> dict:
         }
     else:
         result["identity"] = {"registered": False}
+    if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
+        result["keyring_tools"] = _keyring_tools()
     if _list_mode:
         # A listed product docked since the start (dock_installed_product) is no longer skipped.
         result["docked_list"] = {
@@ -1160,29 +1262,6 @@ def _with_upgrade(name: str, manifest: dict, entry: dict, keys_unreadable: bool 
     return entry
 
 
-def _take_the_loadout(name: str) -> bool:
-    """After ``name`` docks while the gateway runs the defaults with no caller named at launch, the gateway takes the
-    loadout the product docks in (cfmcp_product_install's table), and the process the caller that loadout names
-    (COREFORGED_CALLER), which the KeyRing reads on each call: the product's keys work at once. True when it did.
-    Otherwise nothing changes, because a loadout, a plugin list or a caller named at launch is the launch's own."""
-    global _active_loadout
-    if _active_loadout is not None or os.environ.get("COREFORGED_PLUGINS", "").strip():
-        return False
-    if os.environ.get("COREFORGED_CALLER", "").strip() or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip():
-        return False
-    from coreforged_mcp.cfmcp_cli import _loadout_caller
-    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
-    loadout = next((product.loadout for product in _PRODUCTS.values() if product.plugin == name), None)
-    if loadout not in _loadouts:
-        return False
-    caller = _loadout_caller(loadout)  # None when the loadout names no caller, or names admin or default
-    if caller:
-        os.environ["COREFORGED_CALLER"] = caller
-    _active_loadout = loadout
-    log.info("  %s: the gateway now runs the '%s' loadout, as %s", name, loadout, caller or "the default caller")
-    return True
-
-
 async def _tell_the_client(session) -> None:
     """Send tools/list_changed on ``session``. A failure is logged, never raised: the product is docked either way, and
     the client finds its tools the next time it lists them."""
@@ -1225,9 +1304,8 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
         "status": "docked", "type": plugin_type, "tools": result["tools"], "load_time_ms": round(elapsed * 1000),
         "description": manifest.get("description", ""), "source": manifest.get("_source", "unknown")}, keys_unreadable)
     log.info("  %s (%s): %d tools, docked while running (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
-    restart_needed = not _take_the_loadout(name)
     await _tell_the_client(session)
-    return _dock_result(None, restart_needed=restart_needed, tools=result["tools"])
+    return _dock_result(None, tools=result["tools"])
 
 
 def dock_installed_product(plugin_name: str) -> dict:
@@ -1249,10 +1327,9 @@ def dock_installed_product(plugin_name: str) -> dict:
       (_check_tool_names); its coreforged_status entry names them.
     - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing was docked.
 
-    restart_needed is True for already_docked, no_session and timeout, and for a product docked while a loadout, a
-    plugin list or a caller named at launch is in force. It is False for a refusal, and when the gateway, running the
-    defaults, took the product's loadout and its caller (_take_the_loadout). Nothing here logs or returns a shard, an
-    email or an address."""
+    restart_needed is True for already_docked, no_session and timeout. It is False for a refusal, and once the product
+    docks: its tools run as its own principal from the first call (_as_principal), whatever the launch named, and the
+    caller the launch named stays as it was. Nothing here logs or returns a shard, an email or an address."""
     registry = _discover_plugins()
     if _plugin_status.get(plugin_name, {}).get("status") == "docked":
         return _dock_result("already_docked", restart_needed=True)
