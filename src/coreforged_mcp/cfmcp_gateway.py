@@ -3,6 +3,8 @@
 One server, one .mcp.json entry. Plugins dock their tools here instead of
 running as separate processes. Each user controls which plugins load via
 COREFORGED_PLUGINS (explicit list) or COREFORGED_LOADOUT (named profile).
+With neither, the gateway docks the KeyRing and the products the buyer has
+claimed and installed, from the list in ~/.coreforged/docked.json (list mode).
 
 Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
@@ -26,7 +28,7 @@ product owner's ruling of 2026-10-06: setup only).
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
-  # Default plugins
+  # The KeyRing and the products docked.json lists
   coreforged-mcp run
 
   # Specific plugins
@@ -99,6 +101,12 @@ _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
 _identity: dict | None = None
+# List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor COREFORGED_LOADOUT names what to dock, so the
+# docked list decides (_from_the_docked_list). Then _list_skipped holds each product the list names that didn't dock,
+# with why (_not_from_the_list), and _list_ignored what read_docked skipped of the file, each with its reason.
+_list_mode = False
+_list_skipped: dict[str, str] = {}
+_list_ignored: list[str] = []
 
 
 def _scan_plugins(search_dir: str) -> dict[str, dict]:
@@ -188,10 +196,13 @@ def _load_loadouts() -> dict:
 def _resolve_plugins(registry: dict) -> list[str]:
     """Determine which plugins to load.
 
-    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > defaults.
+    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the docked list. A loadout that is named
+    but unknown falls back to the plugins marked default, as it always has. With neither named, the gateway is in list
+    mode (_list_mode) and docks the KeyRing and the products docked.json lists (_from_the_docked_list).
     """
-    global _active_loadout
+    global _active_loadout, _list_mode, _list_skipped, _list_ignored
 
+    _list_mode, _list_skipped, _list_ignored = False, {}, []
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
         requested = [p.strip() for p in explicit.split(",") if p.strip()]
@@ -209,8 +220,64 @@ def _resolve_plugins(registry: dict) -> list[str]:
         return [p for p in plugins if p in registry]
     elif loadout_name:
         log.warning("Unknown loadout '%s', falling back to defaults", loadout_name)
+        return [name for name, entry in registry.items() if entry.get("default", False)]
 
-    return [name for name, entry in registry.items() if entry.get("default", False)]
+    _list_mode = True
+    return _from_the_docked_list(registry)
+
+
+def _from_the_docked_list(registry: dict) -> list[str]:
+    """List mode's plugins: the KeyRing, then each product ~/.coreforged/docked.json lists that is claimed here and
+    installed as the buyer's own copy, in the list's order (cfmcp_docked.read_docked). A copy the gateway carries, and
+    one no licence here is for, never dock from the list; a loadout can still dock them. Each listed product that
+    doesn't dock goes in _list_skipped with why, and what read_docked skipped of the file in _list_ignored, for
+    coreforged_status. The claims are read only when the list names a product."""
+    from coreforged_mcp.cfmcp_docked import read_docked
+
+    names, ignored = read_docked()
+    _list_ignored.extend(ignored)
+    for reason in ignored:
+        log.warning("  docked.json: %s", reason)
+    claimed = _claimed_plugins() if names else set()
+    docking = [_KEYRING] if _KEYRING in registry else []
+    for name in names:
+        why = _not_from_the_list(name, registry, claimed)
+        if why is None:
+            docking.append(name)
+        else:
+            _list_skipped[name] = why
+            log.warning("  %s: in docked.json, not docked: %s", name, why)
+    log.info("No loadout named: docking the KeyRing and the products docked.json lists (%s)",
+             ", ".join(name for name in docking if name != _KEYRING) or "none")
+    return docking
+
+
+def _claimed_plugins() -> set[str] | None:
+    """The plugin of each product a licence claimed here is for, or None when the claims can't be read (a KeyRing store
+    a newer KeyRing wrote, say), which is not the same as none claimed."""
+    try:
+        from coreforged_mcp.cfmcp_identity import load_all_identities
+        claimed = load_all_identities(write_back=False)
+    except Exception as e:
+        log.warning("The licences claimed here couldn't be read (%s)", type(e).__name__)
+        return None
+    from coreforged_mcp.cfmcp_product_install import product_for
+    return {product.plugin for product in map(product_for, claimed) if product is not None}
+
+
+def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> str | None:
+    """Why ``name``, a product the docked list names, doesn't dock from it, or None when it docks. The answer is a code:
+    claims_unreadable when the claims couldn't be read, not_claimed when no licence claimed here is for it, and
+    not_installed when ~/.coreforged/plugins holds no copy of it (the gateway's own copy doesn't count). No code is a
+    security refusal: the list docks what the buyer has claimed and installed here, and a loadout docks the rest."""
+    if claimed is None:
+        return "claims_unreadable"
+    if name not in claimed:
+        return "not_claimed"
+    manifest = registry.get(name)
+    if manifest is None or manifest.get("_source") != "user":
+        return "not_installed"
+    return None
 
 
 # The one plugin a plugin.json may require: the KeyRing that ships in the gateway. Nothing else,
@@ -806,6 +873,12 @@ def coreforged_status() -> dict:
         }
     else:
         result["identity"] = {"registered": False}
+    if _list_mode:
+        # A listed product docked since the start (dock_installed_product) is no longer skipped.
+        result["docked_list"] = {
+            "skipped": {name: why for name, why in _list_skipped.items()
+                        if _plugin_status.get(name, {}).get("status") != "docked"},
+            "ignored": list(_list_ignored)}
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale

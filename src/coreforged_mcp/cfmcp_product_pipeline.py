@@ -12,8 +12,9 @@ reports through the page's Steps:
 3. The package is fetched into a temporary folder and installed in ~/.coreforged/plugins/<plugin>, and its file and
    folder are removed whatever happens.
 4. The guides are opened in place. If they can't be, the product is installed all the same.
-5. ~/.coreforged/desktop.json names the product's loadout, which Claude Desktop's launcher starts the gateway with, and
-   the product docks: at once in the gateway, which passes its dock in, or else at the next start.
+5. The product joins the docked list, ~/.coreforged/docked.json, which every gateway started with no loadout docks
+   from, Claude Desktop's included, and the product docks: at once in the gateway, which passes its dock in, or else at
+   the next start. A claim adds to the list, so the products already on it stay.
 
 A refusal ends the claim in the page's stop for it, and any other failure in server_error. A claim whose page has gone
 (Steps.stopped) stops before the next step that would change this computer or use one of the licence's downloads, and
@@ -28,7 +29,6 @@ which docks every plugin as it is imported, so the gateway passes its dock in.
 """
 import contextlib
 import http.client
-import json
 import logging
 import os
 import re
@@ -38,6 +38,7 @@ import threading
 import urllib.error
 from typing import Callable
 
+from coreforged_mcp import cfmcp_docked as docked
 from coreforged_mcp import cfmcp_email_on_file as email_on_file
 from coreforged_mcp import cfmcp_identity as identity
 from coreforged_mcp import cfmcp_product_download as download
@@ -255,10 +256,10 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
 
 
 def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> None:
-    """Name the product's loadout in desktop.json, then dock the product, or say that a restart docks it."""
+    """Add the product to the docked list, then dock it, or say that a restart docks it."""
     steps.step("tools", "running")
-    _go_on(steps, "desktop.json")
-    _write_desktop_json(product.loadout)
+    _go_on(steps, "docked.json")
+    docked.add_docked(product.plugin)
     _go_on(steps, "dock")
     answer = _NO_DOCK if dock is None else dock(product.plugin)
     if answer.get("restart_needed"):
@@ -269,24 +270,6 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
         steps.step("tools", "failed", "tools_failed")
         return
     steps.step("tools", "done")
-
-
-def _write_desktop_json(loadout: str) -> None:
-    """~/.coreforged/desktop.json as {"loadout": ``loadout``}: the loadout Claude Desktop's launcher starts the gateway
-    with (coreforged_launch.py). It is written in one swap, so the launcher never reads half of it."""
-    folder = os.path.join(os.path.expanduser("~"), ".coreforged")
-    os.makedirs(folder, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix="desktop.json.", suffix=".tmp", dir=folder)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"loadout": loadout}, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temporary, os.path.join(folder, "desktop.json"))
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(temporary)
-        raise
 
 
 def _go_on(steps: Steps, step: str) -> None:

@@ -1,8 +1,12 @@
 """A product the buyer downloaded, installed: the package's checks, a staged install and swap, and its guides opened.
 
 A licence names its product by a slug, the one `claim` stores. product_for maps the slug to the product's plugin, the
-loadout that docks it and its name. The KeyRing comes with the gateway and is free, so it has nothing to download or
-install.
+loadout that docks it, its name, and the KeyRing principal its tools run as. The KeyRing comes with the gateway and is
+free, so it has nothing to download or install, and it has no principal of its own.
+
+Each product's principal is set in this table. It is a lowercase name, never one of the KeyRing's own (admin, _admin,
+default, _default), and no two products share one. _check_principals holds the table to that when this module is
+imported, so the module doesn't import with a table that breaks it.
 
 A product's package is a zip holding its plugin's files under plugin/ and its guides, docs and skills beside them.
 check_package reads the zip's directory and its plugin.json, and refuses a package that isn't safe to unpack, or isn't
@@ -29,7 +33,7 @@ import shutil
 import stat
 import unicodedata
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger("coreforged.products")
 
@@ -46,6 +50,10 @@ GUIDE_FOLDER = "guide"
 
 _CHUNK = 64 * 1024
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_PRINCIPAL = re.compile(r"[a-z][a-z0-9-]*")
+# The KeyRing's own names: its admins (admin, _admin), the caller when none is named (default), and the grants of a
+# caller with none of its own (_default).
+_NOT_A_PRINCIPAL = frozenset({"admin", "_admin", "default", "_default"})
 # Names Windows opens as a device instead of a file, with or without an extension.
 _DEVICES = frozenset({"con", "prn", "aux", "nul", "conin$", "conout$",
                       *(f"{port}{n}" for port in ("com", "lpt") for n in "123456789¹²³")})
@@ -55,12 +63,18 @@ _NOT_IN_A_WINDOWS_NAME = frozenset('<>"|?*')
 
 @dataclass(frozen=True)
 class Product:
-    """A product a licence can be for: its plugin's name, the loadout that docks it, its name for the buyer, and
-    whether it comes with the gateway (then there is nothing to download or install)."""
+    """A product a licence can be for: its plugin's name, the loadout that docks it, its name for the buyer, whether
+    it comes with the gateway (then there is nothing to download or install), and the KeyRing principal its tools run
+    as, None for the KeyRing.
+
+    The principal has a default and takes no part in comparing two products, so Product(plugin, loadout, name, bundled)
+    still makes and matches a product as it did before principals. The table's check keeps each principal to one
+    product."""
     plugin: str
     loadout: str
     name: str
     bundled: bool
+    principal: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -90,8 +104,8 @@ class PackageRefused(Exception):
         self.code = code
 
 
-_DIGITAL_ANALYTICS = Product("digital-analytics", "analytics", "Digital Analytics Manager", False)
-_PAID_MEDIA = Product("paid-media", "paid-media", "Paid Media Manager", False)
+_DIGITAL_ANALYTICS = Product("digital-analytics", "analytics", "Digital Analytics Manager", False, "dam")
+_PAID_MEDIA = Product("paid-media", "paid-media", "Paid Media Manager", False, "pmm")
 _KEYRING = Product("keyring", "default", "CoreforgedMCP KeyRing", True)
 
 # A product sells under its own slug and under the gateway's, and the KeyRing under three.
@@ -104,6 +118,25 @@ _PRODUCTS = {
     "keyring": _KEYRING,
     "coreforgedmcp": _KEYRING,
 }
+
+
+def _check_principals(table: dict) -> None:
+    """Raise ValueError unless every principal in ``table`` (a product table by slug, as _PRODUCTS is) is None or a
+    lowercase name ([a-z][a-z0-9-]*) that isn't admin, _admin, default or _default, and no two products (two plugins)
+    share one. A product sold under several slugs is one product."""
+    owners: dict[str, str] = {}
+    for product in table.values():
+        principal = product.principal
+        if principal is None:
+            continue
+        if not isinstance(principal, str) or not _PRINCIPAL.fullmatch(principal) or principal in _NOT_A_PRINCIPAL:
+            raise ValueError(f"{product.plugin} has {principal!r} as its principal, which isn't one a product can have")
+        owner = owners.setdefault(principal, product.plugin)
+        if owner != product.plugin:
+            raise ValueError(f"{owner} and {product.plugin} both have {principal!r} as their principal")
+
+
+_check_principals(_PRODUCTS)
 
 
 def product_for(slug: str) -> Product | None:

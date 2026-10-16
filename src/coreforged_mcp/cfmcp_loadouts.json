@@ -13,11 +13,6 @@
       "description": "KeyRing + Paid Media Manager — Google Ads search campaigns",
       "plugins": ["keyring", "paid-media"],
       "caller": "pmm"
-    },
-    "full": {
-      "description": "All installed plugins",
-      "plugins": ["keyring", "digital-analytics"],
-      "caller": "dam"
     }
   }
 }
