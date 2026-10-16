@@ -25,6 +25,11 @@ docks whatever the versions say, so a zip the buyer installed keeps running (cfm
 is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (the
 product owner's ruling of 2026-10-06: setup only).
 
+Each native plugin but the KeyRing docks as a package of its own, with its folder kept off sys.path, so its modules
+never stand in for another's that share a name (_dock_native_plugin). Each plugin's tools keep names of their own: a
+plugin with a tool whose name the gateway already has, or, but for the KeyRing, one starting keyring_ or coreforged_,
+docks none of its tools, and its coreforged_status entry names them (_check_tool_names).
+
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
@@ -65,6 +70,7 @@ import functools
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.lowlevel import NotificationOptions
+from mcp.types import ToolAnnotations
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 
@@ -107,6 +113,8 @@ _identity: dict | None = None
 _list_mode = False
 _list_skipped: dict[str, str] = {}
 _list_ignored: list[str] = []
+# The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
+_docked_tools: dict[str, list[str]] = {}
 
 
 def _scan_plugins(search_dir: str) -> dict[str, dict]:
@@ -487,6 +495,49 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
         requires=_needs(name, manifest), missing=requirement)
 
 
+# Tool names that start like the KeyRing's own or the gateway's, which only those two may use, so that no plugin's tool
+# can pass for one of theirs. Compared without regard to case.
+_RESERVED_PREFIXES = ("keyring_", "coreforged_")
+
+
+class _ToolNamesRefused(Exception):
+    """None of a plugin's tools docks, because of the names in ``names``: ``status`` is reserved_tool_name or
+    tool_name_collision."""
+
+    def __init__(self, status: str, names: list[str]):
+        super().__init__(f"{status}: {', '.join(names)}")
+        self.status, self.names = status, names
+
+
+def _check_tool_names(name: str, tool_names: list) -> None:
+    """Raise _ToolNamesRefused unless all of plugin ``name``'s tools may dock under their names, so that it docks all
+    of them or none. A name may not start with a reserved prefix, unless ``name`` is the KeyRing, and may not be one
+    the gateway has already, the gateway's own or another plugin's, nor one ``tool_names`` lists twice."""
+    names = [tool for tool in tool_names if isinstance(tool, str)]  # what isn't a name fails as the tool docks
+    if name != _KEYRING:
+        reserved = sorted({tool for tool in names if tool.lower().startswith(_RESERVED_PREFIXES)})
+        if reserved:
+            raise _ToolNamesRefused("reserved_tool_name", reserved)
+    taken = sorted({tool for tool in names
+                    if gateway._tool_manager.get_tool(tool) is not None or names.count(tool) > 1})
+    if taken:
+        raise _ToolNamesRefused("tool_name_collision", taken)
+
+
+# DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
+def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dict:
+    """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
+    named = ("a tool named " if len(refused.names) == 1 else "tools named ") + ", ".join(refused.names)
+    if refused.status == "reserved_tool_name":
+        error = (f"{name} has {named}, and only the KeyRing's and the gateway's own tools may have a name that starts "
+                 f"keyring_ or coreforged_, so {name} was not docked.")
+    else:
+        error = f"{name} has {named}, which this gateway has already, so {name} was not docked."
+    return _not_docked(manifest, refused.status, error,
+                       f"Install a version of {name} whose tools have names of their own, then restart Claude Code.",
+                       tool_names=refused.names)
+
+
 def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str, dict]]:
     """``plugins`` in the order they dock, each after the KeyRing when its plugin.json "requires"
     it, which docks whether or not ``plugins`` lists it. An outdated copy of a KeyRing product
@@ -546,8 +597,43 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
     return order, blocked
 
 
+def _product_package(name: str, folder: str) -> str:
+    """The name of a package of plugin ``name``'s own, _coreforged_product_<name>, made afresh for ``folder``, whose
+    __init__.py, if it has one, runs as any package's does. A module of the plugin's imported in it finds the plugin's
+    own files by a relative import, under names no other plugin holds. What an earlier dock of the plugin left under
+    that name goes first. A dot in the plugin's name becomes _, so that no plugin's package can sit inside another's."""
+    package = "_coreforged_product_" + name.replace(".", "_")
+    for loaded in [module for module in sys.modules if module == package or module.startswith(package + ".")]:
+        del sys.modules[loaded]
+    init = os.path.join(folder, "__init__.py")
+    if os.path.isfile(init):
+        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder])
+    else:
+        spec = importlib.util.spec_from_loader(package, None, is_package=True)
+        spec.submodule_search_locations = [folder]
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[package] = module
+    if spec.loader is not None:
+        spec.loader.exec_module(module)
+    return package
+
+
+def _same_folder(entry, folder: str) -> bool:
+    """Whether ``entry``, from sys.path, is ``folder``, however the two are spelled."""
+    if not isinstance(entry, str):
+        return False
+    return os.path.normcase(os.path.abspath(entry)) == os.path.normcase(os.path.abspath(folder))
+
+
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
-    """Import a native plugin and dock its tools onto the gateway."""
+    """Import a native plugin and dock its tools onto the gateway.
+
+    A plugin's module is imported in a package of the plugin's own (_product_package), and its folder is never left on
+    sys.path, whatever put it there, the plugin's own code included. So no plugin's modules stand in for another's of
+    the same name. The KeyRing is the exception: its modules import one another by their bare cfkr_ names, so its
+    folder goes on sys.path, as it always has, and its module is _coreforged_plugin_keyring alone. Every plugin's module
+    is also _coreforged_plugin_<name>. The plugin's tools dock all together or not at all (_check_tool_names), each
+    with its annotations and its meta, and _docked_tools records their names."""
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -558,16 +644,17 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
             stashed[mod_name] = sys.modules.pop(mod_name)
 
-    sys.path.insert(0, plugin_path)
+    if name == _KEYRING:
+        sys.path.insert(0, plugin_path)
     try:
-        spec = importlib.util.spec_from_file_location(
-            f"_coreforged_plugin_{name}",
-            os.path.join(plugin_path, f"{module_name}.py"),
-        )
+        qualified = (f"_coreforged_plugin_{name}" if name == _KEYRING
+                     else f"{_product_package(name, plugin_path)}.{module_name}")
+        spec = importlib.util.spec_from_file_location(qualified, os.path.join(plugin_path, f"{module_name}.py"))
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot find {module_name}.py in {plugin_path}")
 
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[qualified] = mod
         sys.modules[f"_coreforged_plugin_{name}"] = mod
         spec.loader.exec_module(mod)
 
@@ -575,21 +662,26 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         if plugin_mcp is None:
             raise AttributeError(f"Module has no '{mcp_attr}' attribute")
 
-        docked_tools = 0
+        tools = []
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
-            for tool_name, tool_obj in plugin_mcp._tool_manager._tools.items():
-                try:
-                    # meta carries the tool's marks, such as the one the terminal route refuses a tool by
-                    # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking.
-                    gateway.add_tool(
-                        tool_obj.fn, name=tool_obj.name, description=tool_obj.description, meta=tool_obj.meta,
-                    )
-                    docked_tools += 1
-                except Exception as e:
-                    log.warning("Failed to dock tool %s from %s: %s", tool_name, name, e)
-
-        return {"tools": docked_tools}
+            tools = list(plugin_mcp._tool_manager._tools.values())
+        _check_tool_names(name, [tool.name for tool in tools])
+        added = []
+        for tool in tools:
+            try:
+                # meta carries the tool's marks, such as the one the terminal route refuses a tool by
+                # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
+                # that tell a client which tools only read and which change or spend.
+                gateway.add_tool(tool.fn, name=tool.name, description=tool.description, annotations=tool.annotations,
+                                 meta=tool.meta)
+                added.append(tool.name)
+            except Exception as e:
+                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, e)
+        _docked_tools[name] = added
+        return {"tools": len(added)}
     finally:
+        if name != _KEYRING:
+            sys.path[:] = [entry for entry in sys.path if not _same_folder(entry, plugin_path)]
         for mod_name in list(sys.modules):
             if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
                 actual = sys.modules.pop(mod_name)
@@ -620,7 +712,8 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
 
 
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
-    """Spawn a proxy MCP server and dock its tools."""
+    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), recording their
+    names in _docked_tools."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -660,7 +753,8 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
         raise RuntimeError(f"Proxy {name} failed tools/list: {resp}")
 
     tools = resp["result"].get("tools", [])
-    docked = 0
+    _check_tool_names(name, [tool["name"] for tool in tools])
+    added = []
     for tool in tools:
         tool_name = tool["name"]
         tool_desc = tool.get("description", "")
@@ -689,18 +783,22 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
 
         # The tool's _meta may carry this gateway's marks, such as the one the terminal route refuses a tool by
         # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so those survive docking here as on the native path. Only keys
-        # under coreforged.com/ are carried; the rest of what a proxied server declares stays with it.
+        # under coreforged.com/ are carried; the rest of what a proxied server declares stays with it. Its annotations
+        # are carried whole, as on the native path; a tool whose annotations aren't valid doesn't dock.
         declared = tool.get("_meta")
         meta = {key: value for key, value in declared.items()
                 if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
+            annotations = tool.get("annotations")
             gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc,
+                             annotations=None if annotations is None else ToolAnnotations.model_validate(annotations),
                              meta=meta or None)
-            docked += 1
+            added.append(tool_name)
         except Exception as e:
             log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
 
-    return {"tools": docked}
+    _docked_tools[name] = added
+    return {"tools": len(added)}
 
 
 def _cleanup_proxies():
@@ -827,6 +925,10 @@ def load_gateway():
                 "source": manifest.get("_source", "unknown"),
             }
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
+
+        except _ToolNamesRefused as refused:
+            _plugin_status[name] = _names_refused(name, manifest, refused)
+            log.warning("  %s: not docked — %s", name, _plugin_status[name]["error"])
 
         except Exception as e:
             elapsed = time.time() - t0
@@ -1108,6 +1210,10 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
         else:
             keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
             result = _dock_native_plugin(name, manifest)
+    except _ToolNamesRefused as refused:
+        _plugin_status[name] = _with_upgrade(name, manifest, _names_refused(name, manifest, refused))
+        log.warning("  %s: not docked: %s (%s)", name, refused.status, ", ".join(refused.names))
+        return _dock_result(refused.status)
     except Exception as e:
         _plugin_status[name] = _with_upgrade(name, manifest, {
             "status": "failed", "type": plugin_type, "error": str(e), "load_time_ms": round((time.time() - t0) * 1000),
@@ -1139,6 +1245,8 @@ def dock_installed_product(plugin_name: str) -> dict:
     - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
     - missing_requirement, failed or license_failed: the checks refused it, or the dock failed; its coreforged_status
       entry says why.
+    - reserved_tool_name or tool_name_collision: none of its tools docked because of their names
+      (_check_tool_names); its coreforged_status entry names them.
     - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing was docked.
 
     restart_needed is True for already_docked, no_session and timeout, and for a product docked while a loadout, a
