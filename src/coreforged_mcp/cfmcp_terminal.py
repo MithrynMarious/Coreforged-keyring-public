@@ -64,10 +64,10 @@ _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the
 
 # --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
-# When the entry's loadout isn't installed, the gateway docks from the buyer's docked list, and the line says so. DRAFT:
-# these words wait for the wording pass.
-USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: the docked list, because '{name}' "
-                  "isn't installed).")
+# When the entry's loadout isn't installed, the gateway starts with none, docking the KeyRing alone, and the line says
+# so. DRAFT: these words wait for the wording pass.
+USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: none, because '{name}' isn't "
+                  "installed, so a product docks when a task needs it).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
             "coreforged-mcp init --loadout <name>")
 UNREADABLE = "{path} can't be read as JSON, so this project's loadout and caller can't be known. Fix that file, then try again."
@@ -197,7 +197,7 @@ class Project:
         if self.values.get(_PLUGINS, "").strip():
             return USING.format(path=self.path, caller=caller, loadout="plugins " + self.values[_PLUGINS].strip())
         loadout = self.values.get(_LOADOUT, "").strip()
-        # The gateway's own test (cfmcp_gateway._resolve_plugins): a loadout it doesn't hold docks from the docked list.
+        # The gateway's own test (cfmcp_gateway._resolve_plugins): a loadout it doesn't hold docks the KeyRing alone.
         if loadout and loadout not in self.gateway_module._loadouts:
             return USING_DEFAULTS.format(path=self.path, caller=caller, name=loadout)
         return USING.format(path=self.path, caller=caller, loadout=loadout or "none")
@@ -341,6 +341,34 @@ def execute(server, name: str, arguments: dict) -> tuple[str, bool]:
     return _text(result.content), bool(result.isError)
 
 
+def _lists_tool(manifest: dict, tool: str) -> bool:
+    """Whether a product's plugin.json lists ``tool`` among its tools, under "structure", as Paid Media's does."""
+    structure = manifest.get("structure")
+    tools = structure.get("tools") if isinstance(structure, dict) else None
+    return isinstance(tools, list) and tool in tools
+
+
+def dock_ready(project: Project, tool: str | None = None) -> None:
+    """Dock what a run needs, as an agent on the MCP route docks it, with coreforged_dock: before `tools`, each product
+    ready to dock (the gateway's ready_to_dock, which coreforged_status gives: claimed here, installed as the buyer's
+    own copy, not proxied, not docked), and before `call <tool>`, when the gateway hasn't got that tool, the first of
+    those whose plugin.json names it. A product that isn't ready stays undocked, its tools absent. Each run starts a
+    gateway of its own, which with no loadout docks the KeyRing alone, so without this no product's tool is there."""
+    gateway_module = project.gateway_module
+    if tool is not None and project.server._tool_manager.get_tool(tool) is not None:
+        return
+    registry = gateway_module._discover_plugins()
+    ready = gateway_module._ready_to_dock(registry)
+    if tool is not None:
+        ready = [name for name in ready if _lists_tool(registry[name], tool)][:1]
+    if ready:
+        async def dock_each(session):
+            for name in ready:
+                await session.call_tool("coreforged_dock", {"name": name})
+
+        _run_in_session(project.server, dock_each)
+
+
 # --- The two commands --------------------------------------------------------------------------------------------
 
 def run_tools() -> int:
@@ -348,6 +376,7 @@ def run_tools() -> int:
     try:
         project = open_project()
         print(project.summary(), file=sys.stderr)
+        dock_ready(project)
         for line in list_tool_lines(project.server):
             print(line)
     except Refused as e:
@@ -363,6 +392,7 @@ def run_call(tool: str, arguments_text: str | None) -> int:
         arguments = parse_arguments(arguments_text)
         project = open_project()
         print(project.summary(), file=sys.stderr)
+        dock_ready(project, tool)
         text, is_error = execute(project.server, tool, arguments)
     except Refused as e:
         print(f"error: {e}", file=sys.stderr)

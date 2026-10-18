@@ -294,15 +294,19 @@
   }
 
   // What the line under the name says after a click, and what kind of line that is: a failure, a restart the change
-  // needs (said in the restart notice's words, an instruction rather than news), or neither.
+  // needs (said in the restart notice's words, an instruction rather than news), or neither. A product docked already,
+  // as by the agent since the list was shown, reads as docked; one the agent was docking or undocking, as busy.
   function outcome(answer, undocking) {
     if (answer.restart_needed === true) return [WORDS.restart, "restart"];
-    if (answer.code === null) return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];
+    if (answer.code === null || answer.code === "already_docked") {
+      return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];
+    }
     if (answer.code === "docked_list_not_written") {
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
+    if (answer.code === "busy") return [WORDS.product_busy, "failed"];
     return [WORDS[undocking ? "product_undock_failed" : "product_dock_failed"], "failed"];
   }
 

@@ -11,7 +11,7 @@ The bundle is a launcher, not a copy of the gateway. It holds five files:
 | `manifest.json`            | Desktop's description of the extension. It's made from `manifest.template.json`, with the version and the tools that a real start listed                                         |
 | `pyproject.toml`           | Made from `pyproject.template.toml`. Its one dependency is `coreforged-mcp==<version>`, under Python 3.12                                                                         |
 | `uv.lock`                  | Pins the gateway and every package under it by sha256                                                                                                                            |
-| `src/coreforged_launch.py` | Starts `coreforged-mcp run` with no loadout, so the gateway docks the KeyRing and the products listed in `~/.coreforged/docked.json` that are claimed and installed here |
+| `src/coreforged_launch.py` | Starts `coreforged-mcp run` with no loadout, so the gateway docks the KeyRing alone, and each product claimed and installed here docks when a task needs it                     |
 | `icon.png`                 | **A placeholder** (a gold diamond) until Glasswright's mark replaces it                                                                                                           |
 
 Desktop starts it with `uv run --frozen --no-build --directory <extension folder> <extension folder>/src/coreforged_launch.py`.

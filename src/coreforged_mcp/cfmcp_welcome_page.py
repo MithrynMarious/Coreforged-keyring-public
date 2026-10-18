@@ -98,8 +98,7 @@ WORDS: dict[str, str] = {
     "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
     "done_no_product": "You're all set. Go back to Claude to carry on.",
     # Shown under the message, as notices, without ending the try.
-    "restart": ("Almost done: restart CoreForged. In Claude Desktop, open Settings, then Extensions, and switch "
-                "CoreForged off and on again."),
+    "restart": "Your product is installed. Claude docks it when a task needs it, so there's nothing to restart.",
     "email_not_saved": "This computer couldn't keep your email safely, so CoreForged will ask for it each time.",
     # The email row and the email on file.
     "email_label": "The email you bought with",
@@ -160,8 +159,10 @@ WORDS: dict[str, str] = {
     "product_docked_now": "Docked. Its tools are ready in Claude.",
     "product_undocked_now": ("Undocked. Its tools are out of Claude's list, and it stays installed with everything you "
                              "made. Dock brings them back."),
-    "product_docked_for_now": "Docked, but CoreForged couldn't save that, so it won't dock again on its own next time.",
-    "product_undocked_for_now": "Undocked, but CoreForged couldn't save that, so it docks again next time it starts.",
+    "product_docked_for_now": ("Docked, but CoreForged couldn't note that on this computer. Its tools are ready in "
+                               "Claude."),
+    "product_undocked_for_now": ("Undocked, but CoreForged couldn't note that on this computer. It docks again only "
+                                 "when a task needs it."),
     "product_not_docked": "It isn't docked.",
     "product_not_claimed": ("Its licence isn't claimed on this computer yet. Add it above with the shard from your "
                             "email."),

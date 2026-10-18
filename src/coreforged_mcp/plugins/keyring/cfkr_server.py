@@ -286,11 +286,13 @@ def _log_denial(agent_id: str | None, secret_name: str, service: str, reason: st
                            "service": service, "reason": reason, **_call_fields(), **extra})
 
 
-def record_docking(plugin: str, principal: str, docked: bool) -> bool:
+def record_docking(plugin: str, principal: str, docked: bool, by: str | None = None) -> bool:
     """One line for a product's principal as its product docks (the KeyRing serves it from then on) or undocks (it no
-    longer does). Not a tool: the gateway that docked this KeyRing calls it, with names from its product table. True
-    if it was written."""
-    return _append_ledger({"status": "docked" if docked else "undocked", "agent": principal, "plugin": plugin})
+    longer does), and for one while the gateway runs, who asked: "claim", "menu" or "agent". Not a tool: the gateway
+    that docked this KeyRing calls it, with names from its product table and its own word for who. True if it was
+    written."""
+    return _append_ledger({"status": "docked" if docked else "undocked", "agent": principal, "plugin": plugin,
+                           **({"by": by} if by else {})})
 
 
 # --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---

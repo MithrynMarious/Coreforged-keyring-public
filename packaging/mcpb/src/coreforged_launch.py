@@ -1,8 +1,8 @@
 """CoreForged's gateway, started the way Claude Desktop runs the extension.
 
 Desktop runs this file with `uv run --frozen`, in the extension's own locked environment. It starts the gateway as
-`coreforged-mcp run` with no loadout, so the gateway docks the KeyRing and the products the buyer has claimed and
-installed, from the list in ~/.coreforged/docked.json, as every other `coreforged-mcp run` with no loadout does.
+`coreforged-mcp run` with no loadout, so the gateway docks the KeyRing alone, and each product the buyer has claimed
+and installed docks when a task needs it, as with every other `coreforged-mcp run` with no loadout.
 
 The gateway runs in this process, which inherits whatever environment Desktop was started with. Four variables would
 change what it docks and whom its KeyRing serves, and the extension's manifest sets none of them, so they are removed
