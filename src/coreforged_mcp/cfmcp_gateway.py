@@ -35,11 +35,12 @@ docks none of its tools, and its coreforged_status entry names them (_check_tool
 Each product's tools run as the product's own KeyRing principal, from the product table (cfmcp_product_install): the
 gateway wraps every tool it docks (_as_principal), and the KeyRing it docks reads the principal of the call that is
 running (cfmcp_principal). Code running outside a wrapped call has no principal and no grants, and so do the tools of a
-plugin that isn't a product. The KeyRing's own tools run as the launch caller, but for a gateway with no loadout named
-at launch whose launch caller is a product's principal, which only the product's own tools run as: then they run as no
-principal (_principal_of). A product's principal is served only while the product is docked, so undocking it from the
-welcome page revokes it at once (undock_installed_product), and the KeyRing it docks keeps a product's keys from any
-other caller's "*" and from default's grants.
+plugin that isn't a product. The KeyRing's own tools run as the launch caller, which the KeyRing reads at each call,
+and as no principal while it names a product's principal, which only that product's own tools run as, unless a loadout
+named at launch runs them as that principal (_principal_of).
+A product's principal is served only while the product is docked, so undocking it from the welcome page revokes it at
+once (undock_installed_product), and the KeyRing it docks keeps a product's keys from any other caller's "*" and from
+default's grants.
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -676,15 +677,35 @@ def _is_a_products(caller: str) -> bool:
     return caller.lower() in _product_principals() or cfmcp_principal.is_docked(caller)
 
 
+def _launched_product() -> str | None:
+    """The product's principal the loadout named at launch runs the KeyRing's own tools as: the launch caller, as the
+    KeyRing resolves it, when a named loadout resolved and the caller is a product's principal (dam for analytics, pmm
+    for paid-media). None in list mode, under COREFORGED_PLUGINS, and for a loadout whose caller is no product's. The
+    gateway tells the KeyRing once, as it docks it (its LAUNCHED_PRODUCT), so a product's principal the launch caller
+    names later gets nothing."""
+    if _active_loadout is None:
+        return None
+    caller = _launch_caller()
+    return caller if any(map(_is_a_products, (_launch_name()[0], caller))) else None
+
+
+def _launch_names_a_product() -> bool:
+    """Whether the KeyRing's own tools, which run as the launch caller, would run as no principal if called now: the
+    launch's name, or the principal the KeyRing maps it to, is a product's principal, and not the one the loadout named
+    at launch runs them as. The KeyRing reads both at each call (its _served_launch_caller), so this is what
+    coreforged_status says at the time it is asked."""
+    caller = _launch_caller()
+    launched = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "LAUNCHED_PRODUCT", None)
+    return any(map(_is_a_products, (_launch_name()[0], caller))) and caller != launched
+
+
 def _principal_of(name: str):
     """Whom plugin ``name``'s tools run as (cfmcp_principal). A product's run as its principal in the product table,
-    looked up by plugin. The KeyRing's own run as the launch caller (_launch_caller): under a loadout named at launch
-    that resolved, whoever that is; with none, as in list mode, under COREFORGED_PLUGINS or after a loadout that isn't
-    installed, unless the launch names a product's principal, in any case, and then as no principal, since only that
-    product's own tools run as it. Any other plugin's run as no principal."""
+    looked up by plugin. The KeyRing's own run as the launch caller, which the KeyRing reads at each call. It serves a
+    product's principal only as the one a loadout named at launch runs them as (_launched_product): any other product's
+    principal, in list mode or appearing while the gateway runs, gets no principal, since only that product's own tools
+    run as it. Any other plugin's run as no principal."""
     if name == _KEYRING:
-        if _active_loadout is None and any(map(_is_a_products, (_launch_name()[0], _launch_caller()))):
-            return cfmcp_principal.NO_PRINCIPAL
         return cfmcp_principal.LAUNCH_CALLER
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     return next((product.principal for product in _PRODUCTS.values() if product.plugin == name and product.principal),
@@ -774,7 +795,8 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     is also _coreforged_plugin_<name>. The plugin's tools dock all together or not at all (_check_tool_names), each
     with its annotations and its meta and wrapped to run as the plugin's principal (_as_principal), and _docked_tools
     records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS), and where to find
-    each product's tools (its PRODUCT_TOOLS), before any tool of its docks."""
+    each product's tools (its PRODUCT_TOOLS) and which product's principal the loadout named at launch runs its own
+    tools as (its LAUNCHED_PRODUCT), before any tool of its docks."""
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -805,6 +827,7 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         if name == _KEYRING:
             mod.GATEWAY_PRINCIPALS = _product_principals()
             mod.PRODUCT_TOOLS = _product_tools
+            mod.LAUNCHED_PRODUCT = _launched_product()
 
         tools = []
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
@@ -1103,25 +1126,27 @@ def load_gateway():
 
 
 # DRAFT: what coreforged_status says of the KeyRing's own tools waits for the wording pass.
-_LAUNCH_NAMES_A_PRODUCT = ("The caller this gateway was started with is a product's own principal, which only that "
+_LAUNCH_NAMES_A_PRODUCT = ("The caller this gateway's environment names is a product's own principal, which only that "
                            "product's tools run as, so the KeyRing's own tools run as no principal and can use no key. "
                            "Name a caller of your own to use your keys through them.")
 _AGENT_NAME_UNUSED = "The Agent name setting wasn't used: it isn't a name a key can be granted to."
 
 
 def _keyring_tools() -> dict:
-    """What coreforged_status says of whom the KeyRing's own tools run as (_principal_of): the launch caller, under the
-    loadout named at launch, or with none, named by the variable "named_by" names (None for default); or no principal,
-    and why. It also says when Claude Desktop's Agent name setting wasn't used, and never what it holds: the launcher
-    leaves the setting in COREFORGED_DESKTOP_CALLER, stripped and empty for none, and copies it to COREFORGED_CALLER
-    only when a key can be granted to it."""
+    """What coreforged_status says of whom the KeyRing's own tools run as, read from the environment as it is when
+    status is called, as the KeyRing reads it at each call: the launch caller, under the loadout named at launch, or
+    with none, named by the variable "named_by" names (None for default); or no principal, when the launch names a
+    product's principal (_launch_names_a_product), and why. It also says when Claude Desktop's Agent name setting wasn't
+    used, and never what it holds: the launcher leaves the setting in COREFORGED_DESKTOP_CALLER, stripped and empty for
+    none, and copies it to COREFORGED_CALLER only when a key can be granted to it."""
     _named, variable = _launch_name()
-    if _principal_of(_KEYRING) is cfmcp_principal.LAUNCH_CALLER:
+    if not _launch_names_a_product():
         said = {"runs_as": "launch_caller", "loadout": _active_loadout}
         if _active_loadout is None:
             said["named_by"] = variable
     else:
-        said = {"runs_as": "no_principal", "loadout": None, "named_by": variable, "why": _LAUNCH_NAMES_A_PRODUCT}
+        said = {"runs_as": "no_principal", "loadout": _active_loadout, "named_by": variable,
+                "why": _LAUNCH_NAMES_A_PRODUCT}
     setting = os.environ.get("COREFORGED_DESKTOP_CALLER", "")
     if setting and setting != os.environ.get("COREFORGED_CALLER", ""):
         said["agent_name"] = _AGENT_NAME_UNUSED
@@ -1437,6 +1462,8 @@ def dock_installed_product(plugin_name: str) -> dict:
 
     - already_docked: a copy docked earlier keeps running, and the installed one docks at the next start.
     - not_installed: ~/.coreforged/plugins holds no copy by that name that the gateway would dock.
+    - proxied: its plugin.json says "type": "proxy", which neither the docked list nor the menu docks
+      (_not_from_the_list), so a claim doesn't either. Nothing is started.
     - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
     - missing_requirement, failed or license_failed: the checks refused it, or the dock failed; its coreforged_status
       entry says why.
@@ -1453,6 +1480,8 @@ def dock_installed_product(plugin_name: str) -> dict:
     manifest = registry.get(plugin_name)
     if manifest is None or manifest.get("_source") != "user":
         return _dock_result("not_installed")
+    if manifest.get("type") == "proxy":
+        return _dock_result("proxied")
     recorded = _welcome_session
     if recorded is None or recorded[0].is_closed() or not recorded[0].is_running():
         return _dock_result("no_session", restart_needed=True)

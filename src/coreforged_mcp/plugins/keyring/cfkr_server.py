@@ -262,12 +262,17 @@ def _open_ledger():
 
 def _call_fields() -> dict:
     """What a checkout or denial line adds in a gateway that manages principals: the tool whose call it is, and where
-    the call's principal came from, its wrapper, the loadout named at launch, or none. Nothing on the KeyRing's own."""
+    the call's principal came from, its wrapper, the launch (``loadout``), or none, as when the launch names a product's
+    principal. Nothing on the KeyRing's own."""
     if not _managed():
         return {}
     current = cfmcp_principal.principal.get()
-    source = ("wrapper" if isinstance(current, str) else "loadout" if current is cfmcp_principal.LAUNCH_CALLER
-              else "none")
+    if isinstance(current, str):
+        source = "wrapper"
+    elif current is cfmcp_principal.LAUNCH_CALLER and _served_launch_caller() is not None:
+        source = "loadout"
+    else:
+        source = "none"
     return {"tool": cfmcp_principal.tool.get(), "principal_from": source}
 
 
@@ -475,27 +480,38 @@ def _principal_for(name: str | None) -> str:
     return principal_for(name)
 
 
+def _launch_name() -> str:
+    """The name the launch configuration gives this keyring's caller: COREFORGED_CALLER, else
+    KEYRING_DEFAULT_CALLER, else 'default'."""
+    return (os.environ.get("COREFORGED_CALLER", "").strip()
+            or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip()
+            or "default")
+
+
 def _launch_caller() -> str:
     """The principal this keyring serves, from the launch configuration only:
     COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER, else 'default' (no grants).
     Never from a tool argument (S-65)."""
-    named = (os.environ.get("COREFORGED_CALLER", "").strip()
-             or os.environ.get("KEYRING_DEFAULT_CALLER", "").strip()
-             or "default")
-    return _principal_for(named)
+    return _principal_for(_launch_name())
 
 
 # Set by a gateway that wraps every tool it docks to run as a principal (cfmcp_principal), when it docks this KeyRing:
 # every product's principal. Then a call runs as the principal its wrapper set, used as it is, a product's only while
-# its product is docked; as the launch caller only where the wrapper says so, in this KeyRing's own tools; and as no
-# principal otherwise, with no grants. A product's key reaches no other caller through a "*" or a default (_may_use).
-# While it is None, the KeyRing serves its launch caller on every call, as it does on its own.
+# its product is docked; as the launch caller only where the wrapper says so, in this KeyRing's own tools, and never
+# when it names a product's principal but the launch's own (_served_launch_caller); and as no principal otherwise. A
+# product's key reaches no other caller through a "*" or a default (_may_use). While it is None, the KeyRing serves its
+# launch caller on every call, as it does on its own.
 GATEWAY_PRINCIPALS: frozenset[str] | None = None
 
 # Set with GATEWAY_PRINCIPALS: the gateway's answer, for a product's principal, of the product's name and the names of
 # the tools it has docked (none while it isn't docked), or None for a principal no product has. A call refused that
 # product's key is told to use it through those tools, named from here and never from the request.
 PRODUCT_TOOLS = None
+
+# Set with GATEWAY_PRINCIPALS: the product's principal a loadout named at launch runs this KeyRing's own tools as, as
+# the launch caller resolved when the KeyRing docked (dam for a loadout whose caller is dam), or None, as in list mode.
+# It is the one product's principal those tools may run as (_served_launch_caller).
+LAUNCHED_PRODUCT: str | None = None
 
 
 def _managed() -> bool:
@@ -508,8 +524,19 @@ def _caller() -> str | None:
         return _launch_caller()
     current = cfmcp_principal.principal.get()
     if current is cfmcp_principal.LAUNCH_CALLER:
-        return _launch_caller()
+        return _served_launch_caller()
     return current if isinstance(current, str) else None
+
+
+def _served_launch_caller() -> str | None:
+    """The launch caller, as this KeyRing's own tools run as it in a gateway that manages principals: read at each
+    call, and None when the name the launch gives, or the principal it maps to, is a product's principal, unless it is
+    the one the loadout named at launch runs them as (LAUNCHED_PRODUCT). Only a product's own tools run as its
+    principal otherwise, so code that changes the environment while the gateway runs gains nothing by naming one."""
+    caller = _launch_caller()
+    if (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
+        return None
+    return caller
 
 
 def _is_product(caller_id) -> bool:

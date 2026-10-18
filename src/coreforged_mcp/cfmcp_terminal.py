@@ -64,8 +64,9 @@ _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the
 
 # --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
-# When the entry's loadout isn't installed, the gateway runs its defaults, and the line says so.
-USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: the defaults, because '{name}' "
+# When the entry's loadout isn't installed, the gateway docks from the buyer's docked list, and the line says so. DRAFT:
+# these words wait for the wording pass.
+USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: the docked list, because '{name}' "
                   "isn't installed).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
             "coreforged-mcp init --loadout <name>")
@@ -196,7 +197,7 @@ class Project:
         if self.values.get(_PLUGINS, "").strip():
             return USING.format(path=self.path, caller=caller, loadout="plugins " + self.values[_PLUGINS].strip())
         loadout = self.values.get(_LOADOUT, "").strip()
-        # The gateway's own test (cfmcp_gateway._resolve_plugins): a loadout it doesn't hold gets its defaults.
+        # The gateway's own test (cfmcp_gateway._resolve_plugins): a loadout it doesn't hold docks from the docked list.
         if loadout and loadout not in self.gateway_module._loadouts:
             return USING_DEFAULTS.format(path=self.path, caller=caller, name=loadout)
         return USING.format(path=self.path, caller=caller, loadout=loadout or "none")

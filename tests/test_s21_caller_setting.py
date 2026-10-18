@@ -69,6 +69,17 @@ def load_launcher():
 build = _load("_s21_b9_mcpb_build", MCPB / "build.py")
 
 
+@pytest.fixture(autouse=True)
+def _the_environment_put_back():
+    """Every variable put back after each test as it was before it: the launcher sets COREFORGED_CALLER in os.environ
+    for the gateway it would start, and a test that runs later would otherwise inherit it."""
+    before = dict(os.environ)
+    yield
+    for name in set(os.environ) - set(before):
+        del os.environ[name]
+    os.environ.update(before)
+
+
 def test_the_products_have_principals_for_these_tests_to_use():
     assert PRINCIPALS and all(principal == principal.lower() for principal in PRINCIPALS)
 

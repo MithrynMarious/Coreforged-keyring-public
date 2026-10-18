@@ -21,16 +21,16 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
    product's tool through the gateway, all of it runs as the first product. It can't reach the other product's keys.
 4. **Outside a tool call there is no principal and no key.** Code a product runs as it loads, a thread it starts, and a
    callback that runs outside any tool call can use no key.
-5. **The KeyRing's own tools run as the caller the gateway was started with, never as a product.**
+5. **The KeyRing's own tools run as the caller the gateway was started with.**
    - Tools such as `keyring_list_available` and `keyring_authenticated_request` run as the caller `COREFORGED_CALLER`
-     names, else the one `KEYRING_DEFAULT_CALLER` names, else `default`.
+     names, else the one `KEYRING_DEFAULT_CALLER` names, else `default`. The KeyRing reads it at each call.
+   - A caller that is a product's principal, in any case, isn't used: the KeyRing's own tools then run as no principal
+     and can use no key, since only that product's own tools run as it. The one exception is a gateway started with a
+     loadout, by `coreforged-mcp run --loadout <name>` or by an entry that `coreforged-mcp init --loadout <name>`
+     wrote, whose launch names a product's principal: it runs them as that principal, and as no other product's.
+   - So changing the caller while the gateway runs can't make them a product's.
    - A gateway started with no loadout docks the products claimed and installed on this computer, and so does one
      started with a loadout that isn't installed.
-   - In such a gateway, and in one started with a list of plugins (`COREFORGED_PLUGINS`), a caller that is a product's
-     principal, in any case, isn't used. The KeyRing's own tools run as no principal and can use no key, since only
-     that product's own tools run as it.
-   - A gateway started with a loadout, by `coreforged-mcp run --loadout <name>` or by an entry that
-     `coreforged-mcp init --loadout <name>` wrote, runs them as the caller its launch names, whoever that is.
    - `coreforged_status` says which applies, and why when they run as no principal.
 6. **A wildcard reaches no product's keys but its holder's own.**
    - A product's keys are the names the KeyRing declares for that product's own requests, and any name granted by name
