@@ -21,28 +21,43 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
    product's tool through the gateway, all of it runs as the first product. It can't reach the other product's keys.
 4. **Outside a tool call there is no principal and no key.** Code a product runs as it loads, a thread it starts, and a
    callback that runs outside any tool call can use no key.
-5. **The KeyRing's own tools carry no product's keys.**
-   - A gateway started without a loadout docks the products claimed and installed on this computer. There, the
-     KeyRing's own tools, such as `keyring_list_available` and `keyring_authenticated_request`, run as no principal,
-     whatever `COREFORGED_CALLER` or `KEYRING_DEFAULT_CALLER` say, so they can use no key.
-   - Only a gateway started with a loadout, by `coreforged-mcp run --loadout <name>` or by an entry that
-     `coreforged-mcp init --loadout <name>` wrote, runs them as the caller its launch names.
-   - `coreforged_status` says which of the two applies.
-   - A product's keys are used through that product's own tools.
-6. **A product's principal works only while the product is docked.** When a product undocks, the KeyRing stops serving
+5. **The KeyRing's own tools run as the caller the gateway was started with, never as a product.**
+   - Tools such as `keyring_list_available` and `keyring_authenticated_request` run as the caller `COREFORGED_CALLER`
+     names, else the one `KEYRING_DEFAULT_CALLER` names, else `default`.
+   - A gateway started with no loadout docks the products claimed and installed on this computer, and so does one
+     started with a loadout that isn't installed.
+   - In such a gateway, and in one started with a list of plugins (`COREFORGED_PLUGINS`), a caller that is a product's
+     principal, in any case, isn't used. The KeyRing's own tools run as no principal and can use no key, since only
+     that product's own tools run as it.
+   - A gateway started with a loadout, by `coreforged-mcp run --loadout <name>` or by an entry that
+     `coreforged-mcp init --loadout <name>` wrote, runs them as the caller its launch names, whoever that is.
+   - `coreforged_status` says which applies, and why when they run as no principal.
+6. **A wildcard reaches no product's keys but its holder's own.**
+   - A product's keys are the names the KeyRing declares for that product's own requests, and any name granted by name
+     to that product's principal. Digital Analytics Manager's declared names are its Google Analytics, Search Console
+     and PageSpeed names, and Paid Media Manager's are its Google Ads names.
+   - A `*` grant reaches every key you keep for yourself and none of a product's, unless it is that product's own
+     grant: `"dam": ["*"]` reaches Digital Analytics Manager's keys and your own, never Paid Media Manager's. An `admin`
+     grant of `*` is no exception.
+   - A caller granted a product's key by its exact name keeps it, as `coreforged-mcp keyring add <name> --grant
+     <caller>` grants it.
+   - The grants of `default` and `_default` never reach a product's key, by name or by `*`.
+   - `keyring_list_available` lists only the keys the caller can use. A call refused a product's key is told to use it
+     through that product's own tools.
+7. **A product's principal works only while the product is docked.** When a product undocks, the KeyRing stops serving
    its principal at once, including to anything the product left running.
-7. **The checkout ledger names who, through what.** Each line in `~/.coreforged/keyring/checkout_ledger.jsonl` for a
+8. **The checkout ledger names who, through what.** Each line in `~/.coreforged/keyring/checkout_ledger.jsonl` for a
    key used or refused names:
    - the principal (`agent`), or none;
    - the tool whose call it was (`tool`);
-   - where the principal came from (`principal_from`): the product's tool (`wrapper`), the loadout the gateway
+   - where the principal came from (`principal_from`): the product's tool (`wrapper`), the caller the gateway was
      started with (`loadout`), or nowhere (`none`).
 
    A line also marks each product's principal as the product docks (`docked`) and undocks (`undocked`), so the ledger
    shows when each principal could be used.
-8. **What this keeps apart, and what it doesn't.**
+9. **What this keeps apart, and what it doesn't.**
    - It keeps each product's keys out of the other products' code. An agent reaches a product's keys only through that
-     product's own tools.
+     product's own tools, or through a grant of that key by its exact name.
    - It doesn't stop code that runs as the computer's own user. Such code can read the KeyRing's files directly, so
      install products only from CoreForged.
    - It doesn't contain a product that changes something every product in the gateway shares, such as switching off

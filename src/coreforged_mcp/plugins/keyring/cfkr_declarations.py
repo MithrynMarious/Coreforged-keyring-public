@@ -6,7 +6,8 @@ A CLI adapter is none of those, so no adapter, built in or yours, may receive a 
 retired name. The registry refuses such an adapter when it loads, and keyring_run_cli refuses the
 secret again before it is read. keyring_authenticated_request's generic path is none of those
 either: a declared name goes only by its own route, the google-ads route (S-72) or the DAM route
-(BIAB-261 S-45), each of which builds the request itself.
+(BIAB-261 S-45), each of which builds the request itself. Each route is one product's, and the names
+that go by it are that product's keys (route_principal).
 """
 from __future__ import annotations
 
@@ -19,6 +20,10 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 # a name of its own, so another 'adapters' package on sys.path can never stand in for it.
 _MODULE = "_coreforged_keyring_adapters_google_ads"
 _ANALYTICS_MODULE = "_coreforged_keyring_adapters_google_analytics"
+# Whose route each adapter's names go by, as that product's KeyRing principal: Paid Media Manager's Google Ads names and
+# Digital Analytics Manager's GA4, Search Console and PageSpeed names. Each is that product's key, which a "*" grant
+# reaches only for the product itself (cfkr_server._may_use). The gateway's product table gives each product the same.
+_ROUTE_PRINCIPALS = {_MODULE: "pmm", _ANALYTICS_MODULE: "dam"}
 
 
 def _load(module_name: str, filename: str):
@@ -73,6 +78,13 @@ def lookup(name):
     retirement reason or None). Intake refuses a retired name, and a near miss in case, with it."""
     found, decl, why, _adapter = _match(name)
     return found, decl, why
+
+
+def route_principal(name) -> str | None:
+    """The principal of the product whose route a declared or retired name, ``name`` in any case, goes by; None for any
+    other name."""
+    _found, _decl, _why, adapter = _match(name)
+    return None if adapter is None else _ROUTE_PRINCIPALS[adapter.__name__]
 
 
 def is_analytics_name(name) -> bool:

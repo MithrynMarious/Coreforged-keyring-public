@@ -148,32 +148,71 @@ def _get_secret(name: str) -> str | None:
     return secrets.get(name)
 
 
-def _grants(caller_id: str | None):
-    """What the grants let ``caller_id`` use: its own entry, or _default's for a caller with none. No principal (None)
-    gets nothing, and a product's principal its own entry alone, and only while its product is docked."""
+# The KeyRing's own names for no caller in particular: the caller a launch that names none runs as, and the entry an
+# unlisted caller falls back to. Their grants never reach a product's key.
+_DEFAULTS = ("default", "_default")
+
+
+def _granted(caller_id: str | None, perms: dict) -> tuple:
+    """(what the grants in ``perms`` let ``caller_id`` use, whether those are default's or _default's): its own entry,
+    or _default's for a caller with none. No principal (None) gets nothing, and a product's principal its own entry
+    alone, and only while its product is docked."""
     if caller_id is None:
-        return []
-    perms = _load_json(PERMISSIONS_PATH)
+        return [], False
     if _is_product(caller_id):
         own = perms.get(caller_id) if cfmcp_principal.is_docked(caller_id) else None
-        return own if isinstance(own, list) else []
-    return perms.get(caller_id, perms.get("_default", []))
+        return (own if isinstance(own, list) else []), False
+    if caller_id in perms:
+        return perms[caller_id], isinstance(caller_id, str) and caller_id.lower() in _DEFAULTS
+    return perms.get("_default", []), True
+
+
+def _owners(secret_name, perms: dict) -> list[str]:
+    """The principals of the products whose key ``secret_name`` is, in a gateway that manages principals: the product
+    whose route the KeyRing declares it for, first (cfkr_declarations.route_principal), then each product whose own
+    entry in ``perms``, under its principal in any case, grants it by that exact name. None for a key kept for no
+    product."""
+    products = GATEWAY_PRINCIPALS | cfmcp_principal.docked()
+    owners = [declarations.route_principal(secret_name)]
+    owners += [holder.lower() for holder, names in perms.items()
+               if isinstance(holder, str) and holder.lower() in products and isinstance(names, list)
+               and secret_name in names]
+    return list(dict.fromkeys(owner for owner in owners if owner is not None))
+
+
+def _may_use(caller_id: str | None, secret_name, perms: dict) -> bool:
+    """Whether the grants in ``perms`` let ``caller_id`` use ``secret_name``: a "*", or that name. In a gateway that
+    manages principals a product's key (_owners) is kept from every other caller: a "*" reaches only the holder's own,
+    a grant of the key by its exact name keeps it, and default's and _default's grants never reach it at all."""
+    allowed, defaults = _granted(caller_id, perms)
+    if not ("*" in allowed or secret_name in allowed):
+        return False
+    if not _managed():
+        return True
+    owners = _owners(secret_name, perms)
+    if not owners or caller_id in owners:
+        return True
+    return not defaults and secret_name in allowed
 
 
 def _check_permission(caller_id: str | None, secret_name: str) -> bool:
-    allowed = _grants(caller_id)
-    return "*" in allowed or secret_name in allowed
+    return _may_use(caller_id, secret_name, _load_json(PERMISSIONS_PATH))
 
 
 def _granted_by_name(caller_id: str | None, secret_name: str) -> bool:
     """Is ``secret_name`` listed, as that exact name, in the caller's own entry in the grants? A "*"
     grant doesn't count, and neither does _default, the entry an unlisted caller falls back to: using
     a secret and destroying one are different powers, and removal can't be undone. Only
-    keyring_remove_secret asks. No principal, and a product's whose product isn't docked, has no grant."""
+    keyring_remove_secret asks. No principal, and a product's whose product isn't docked, has no grant, and default's
+    and _default's own entries never grant a product's key."""
     if caller_id is None or (_is_product(caller_id) and not cfmcp_principal.is_docked(caller_id)):
         return False
-    own = _load_json(PERMISSIONS_PATH).get(caller_id)
-    return isinstance(own, list) and secret_name in own
+    perms = _load_json(PERMISSIONS_PATH)
+    own = perms.get(caller_id)
+    if not (isinstance(own, list) and secret_name in own):
+        return False
+    return not (_managed() and isinstance(caller_id, str) and caller_id.lower() in _DEFAULTS
+                and _owners(secret_name, perms))
 
 
 def _resolve_caller_identity(
@@ -448,10 +487,15 @@ def _launch_caller() -> str:
 
 # Set by a gateway that wraps every tool it docks to run as a principal (cfmcp_principal), when it docks this KeyRing:
 # every product's principal. Then a call runs as the principal its wrapper set, used as it is, a product's only while
-# its product is docked; as the launch caller only where the wrapper says so, in this KeyRing's own tools under a
-# loadout named at launch; and as no principal otherwise, with no grants. While it is None, the KeyRing serves its
-# launch caller on every call, as it does on its own.
+# its product is docked; as the launch caller only where the wrapper says so, in this KeyRing's own tools; and as no
+# principal otherwise, with no grants. A product's key reaches no other caller through a "*" or a default (_may_use).
+# While it is None, the KeyRing serves its launch caller on every call, as it does on its own.
 GATEWAY_PRINCIPALS: frozenset[str] | None = None
+
+# Set with GATEWAY_PRINCIPALS: the gateway's answer, for a product's principal, of the product's name and the names of
+# the tools it has docked (none while it isn't docked), or None for a principal no product has. A call refused that
+# product's key is told to use it through those tools, named from here and never from the request.
+PRODUCT_TOOLS = None
 
 
 def _managed() -> bool:
@@ -477,6 +521,24 @@ def _is_product(caller_id) -> bool:
 # DRAFT: the words a call with no principal is refused with wait for the wording pass.
 _NO_PRINCIPAL = ("This call runs as no KeyRing principal, so it can use no key. A product's keys are used through "
                  "that product's own tools.")
+
+# DRAFT: the words a call is refused another product's key with wait for the wording pass. {tools} is ": " and the
+# product's tool names, or nothing while it has none docked.
+_PRODUCT_KEY = "'{name}' is {product}'s key, so this call can't use it. Use it through {product}'s own tools{tools}."
+
+
+def _permission_refusal(caller_id: str | None, secret_name) -> str:
+    """Why ``caller_id`` may not use ``secret_name``. When it is a product's key and the caller isn't that product, the
+    words name the product and its tools (PRODUCT_TOOLS) as the way to use it, and never the key's value."""
+    owners = _owners(secret_name, _load_json(PERMISSIONS_PATH)) if _managed() else []
+    if owners and caller_id not in owners:
+        try:
+            found = PRODUCT_TOOLS(owners[0]) if callable(PRODUCT_TOOLS) else None
+        except Exception:
+            found = None
+        product, tools = found or (owners[0], [])
+        return _PRODUCT_KEY.format(name=secret_name, product=product, tools=(": " + ", ".join(tools)) if tools else "")
+    return f"Agent '{caller_id}' does not have permission to access '{secret_name}'."
 
 
 _ADMIN_PRINCIPALS = ("_admin", "admin")
@@ -506,12 +568,12 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
     # argument: a caller could otherwise pass agent_id="_admin" and enumerate every secret
     # (S-65 r2 P8).
     caller = _caller()
-    allowed = _grants(caller)
+    perms = _load_json(PERMISSIONS_PATH)
 
     available = {}
     today = date.today()
     for name, info in secrets.items():
-        if "*" in allowed or name in allowed:
+        if _may_use(caller, name, perms):
             entry = {
                 "description": info.get("description", ""),
                 "service": info.get("service", ""),
@@ -536,7 +598,7 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
     if caller not in _ADMIN_PRINCIPALS:
         for service, cfg in sorted(registry.adapters.items()):
             secret = cfg["secret_name"]
-            if "*" in allowed or secret in allowed:
+            if _may_use(caller, secret, perms):
                 cli_services[service] = {
                     "description": cfg.get("description", ""),
                     "secret_name": secret,
@@ -837,8 +899,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     needed += [name for placeholder, name in placeholders.items() if "{" + placeholder + "}" in endpoint]
     for name in needed:
         if not _check_permission(caller, name):
-            return deny("permission_denied",
-                        f"Agent '{caller}' does not have permission to access '{name}'.", name)
+            return deny("permission_denied", _permission_refusal(caller, name), name)
     # The login ID also goes in a header whenever it is on the ring and granted. Not granted,
     # it is simply not sent.
     optional = [name for name in (gads.LOGIN_CUSTOMER_ID,)
@@ -1143,8 +1204,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     value = account = api_key = None
     if scope is not None:
         if not _check_permission(caller, secret_name):
-            return deny("permission_denied",
-                        f"Agent '{caller}' does not have permission to access '{secret_name}'.")
+            return deny("permission_denied", _permission_refusal(caller, secret_name))
         try:
             value = _get_secret(secret_name)
         except Exception as e:
@@ -1330,7 +1390,7 @@ def keyring_authenticated_request(
 
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
-        return {"error": f"Agent '{caller}' does not have permission to access '{secret_name}'."}
+        return {"error": _permission_refusal(caller, secret_name)}
 
     # Whitespace or a control char in the endpoint would ride into an InvalidURL
     # error whose message can echo a secret embedded in the path (S-65 r2 P6a).
@@ -1557,8 +1617,7 @@ def keyring_run_cli(
                       "the secret to a named caller and launch with COREFORGED_CALLER set to it.",
                       secret_name)
     if not _check_permission(caller, secret_name):
-        return refuse("permission_denied",
-                      f"Agent '{caller}' does not have permission to access '{secret_name}'.", secret_name)
+        return refuse("permission_denied", _permission_refusal(caller, secret_name), secret_name)
     # A signing key never leaves the keyring on any path (S-64).
     if _manifest_entry(secret_name).get("service") == "git-signing":
         return refuse("signing_key", f"'{secret_name}' is a signing key and never leaves the keyring.",
@@ -1755,7 +1814,7 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         if _check_permission(caller, name):
             return refuse("not_granted_by_name", f"Agent '{caller}' has no grant of its own naming '{name}'. "
                           "A wildcard or default grant covers using a secret, not removing it.")
-        return refuse("permission_denied", f"Agent '{caller}' does not have permission to access '{name}'.")
+        return refuse("permission_denied", _permission_refusal(caller, name))
     try:
         done = cfkr_remove.remove_secret(name, store=SECRETS_PATH, manifest=MANIFEST_PATH,
                                          permissions=PERMISSIONS_PATH, ledger=LEDGER_PATH,

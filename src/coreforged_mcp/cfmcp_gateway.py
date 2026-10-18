@@ -4,7 +4,9 @@ One server, one .mcp.json entry. Plugins dock their tools here instead of
 running as separate processes. Each user controls which plugins load via
 COREFORGED_PLUGINS (explicit list) or COREFORGED_LOADOUT (named profile).
 With neither, the gateway docks the KeyRing and the products the buyer has
-claimed and installed, from the list in ~/.coreforged/docked.json (list mode).
+claimed and installed, from the list in ~/.coreforged/docked.json (list mode),
+and so it does for a loadout that is named but isn't installed. List mode never
+docks a proxied plugin.
 
 Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
@@ -33,9 +35,11 @@ docks none of its tools, and its coreforged_status entry names them (_check_tool
 Each product's tools run as the product's own KeyRing principal, from the product table (cfmcp_product_install): the
 gateway wraps every tool it docks (_as_principal), and the KeyRing it docks reads the principal of the call that is
 running (cfmcp_principal). Code running outside a wrapped call has no principal and no grants, and so do the tools of a
-plugin that isn't a product. The KeyRing's own tools run as the launch caller only under a loadout named at launch, and
-as no principal otherwise (_principal_of). A product's principal is served only while the product is docked, so
-undocking it from the welcome page revokes it at once (undock_installed_product).
+plugin that isn't a product. The KeyRing's own tools run as the launch caller, but for a gateway with no loadout named
+at launch whose launch caller is a product's principal, which only the product's own tools run as: then they run as no
+principal (_principal_of). A product's principal is served only while the product is docked, so undocking it from the
+welcome page revokes it at once (undock_installed_product), and the KeyRing it docks keeps a product's keys from any
+other caller's "*" and from default's grants.
 
 Cross-platform: Windows, Mac, Linux.
 
@@ -121,6 +125,10 @@ _loadouts: dict = {}
 _list_mode = False
 _list_skipped: dict[str, str] = {}
 _list_ignored: list[str] = []
+# Also set by _resolve_plugins: the loadout a start named that isn't installed, so it docked from the list instead, and
+# the plugins COREFORGED_PLUGINS named that the gateway knows, when a list named them; None otherwise.
+_loadout_not_found: str | None = None
+_plugin_list: list[str] | None = None
 # The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
 _docked_tools: dict[str, list[str]] = {}
 
@@ -212,12 +220,14 @@ def _load_loadouts() -> dict:
 def _resolve_plugins(registry: dict) -> list[str]:
     """Determine which plugins to load.
 
-    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the docked list. A loadout that is named
-    but unknown falls back to the plugins marked default, as it always has. With neither named, the gateway is in list
-    mode (_list_mode) and docks the KeyRing and the products docked.json lists (_from_the_docked_list).
+    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the docked list. With neither named, the
+    gateway is in list mode (_list_mode) and docks the KeyRing and the products docked.json lists
+    (_from_the_docked_list). A loadout that is named but isn't installed, as `full` isn't since it retired, docks from
+    the list too, so an entry naming one keeps docked what the buyer claimed and installed (_loadout_not_found).
     """
-    global _active_loadout, _list_mode, _list_skipped, _list_ignored
+    global _active_loadout, _list_mode, _list_skipped, _list_ignored, _loadout_not_found, _plugin_list
 
+    _active_loadout, _loadout_not_found, _plugin_list = None, None, None
     _list_mode, _list_skipped, _list_ignored = False, {}, []
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
@@ -225,7 +235,8 @@ def _resolve_plugins(registry: dict) -> list[str]:
         unknown = [p for p in requested if p not in registry]
         if unknown:
             log.warning("Unknown plugins ignored: %s", ", ".join(unknown))
-        return [p for p in requested if p in registry]
+        _plugin_list = [p for p in requested if p in registry]
+        return list(_plugin_list)
 
     loadout_name = os.environ.get("COREFORGED_LOADOUT", "").strip()
     if loadout_name and loadout_name in _loadouts:
@@ -235,8 +246,8 @@ def _resolve_plugins(registry: dict) -> list[str]:
         log.info("Loadout '%s': %s", loadout_name, profile.get("description", ""))
         return [p for p in plugins if p in registry]
     elif loadout_name:
-        log.warning("Unknown loadout '%s', falling back to defaults", loadout_name)
-        return [name for name, entry in registry.items() if entry.get("default", False)]
+        log.warning("Unknown loadout '%s': docking from docked.json instead", loadout_name)
+        _loadout_not_found = loadout_name
 
     _list_mode = True
     return _from_the_docked_list(registry)
@@ -283,9 +294,11 @@ def _claimed_plugins() -> set[str] | None:
 
 def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> str | None:
     """Why ``name``, a product the docked list names, doesn't dock from it, or None when it docks. The answer is a code:
-    claims_unreadable when the claims couldn't be read, not_claimed when no licence claimed here is for it, and
-    not_installed when ~/.coreforged/plugins holds no copy of it (the gateway's own copy doesn't count). No code is a
-    security refusal: the list docks what the buyer has claimed and installed here, and a loadout docks the rest."""
+    claims_unreadable when the claims couldn't be read, not_claimed when no licence claimed here is for it,
+    not_installed when ~/.coreforged/plugins holds no copy of it (the gateway's own copy doesn't count), and proxied
+    when its plugin.json says "type": "proxy". A proxied plugin runs in a process of its own, which this gateway can't
+    yet start with an environment of the plugin's own and its principal, so only a loadout or COREFORGED_PLUGINS docks
+    one. The list docks what the buyer has claimed and installed here, and a loadout docks the rest."""
     if claimed is None:
         return "claims_unreadable"
     if name not in claimed:
@@ -293,6 +306,8 @@ def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> s
     manifest = registry.get(name)
     if manifest is None or manifest.get("_source") != "user":
         return "not_installed"
+    if manifest.get("type") == "proxy":
+        return "proxied"
     return None
 
 
@@ -633,13 +648,44 @@ def _same_folder(entry, folder: str) -> bool:
     return os.path.normcase(os.path.abspath(entry)) == os.path.normcase(os.path.abspath(folder))
 
 
+# The variables a launch names the KeyRing's caller by, in the order the KeyRing reads them (its _launch_caller).
+_CALLER_VARIABLES = ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER")
+
+
+def _launch_name() -> tuple[str, str | None]:
+    """The name the launch gives the KeyRing's caller, and the variable that gives it, as the KeyRing reads them:
+    COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER, else default and no variable."""
+    variable = next((name for name in _CALLER_VARIABLES if os.environ.get(name, "").strip()), None)
+    return (os.environ[variable].strip() if variable else "default"), variable
+
+
+def _launch_caller() -> str:
+    """The launch's name as the docked KeyRing resolves it, through its alias map (its principal_for, which never maps a
+    name to or from a product's principal). An alias map that can't be read leaves the name as it is."""
+    named, _variable = _launch_name()
+    principal_for = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "principal_for", None)
+    try:
+        caller = principal_for(named) if callable(principal_for) else named
+    except Exception:  # the KeyRing's own lookup says so at each call
+        caller = named
+    return caller if isinstance(caller, str) else named
+
+
+def _is_a_products(caller: str) -> bool:
+    """Whether ``caller`` is a product's principal, in any case, as the KeyRing compares callers."""
+    return caller.lower() in _product_principals() or cfmcp_principal.is_docked(caller)
+
+
 def _principal_of(name: str):
     """Whom plugin ``name``'s tools run as (cfmcp_principal). A product's run as its principal in the product table,
-    looked up by plugin. The KeyRing's own run as the launch caller when a loadout named at launch resolved, and as no
-    principal otherwise, whatever COREFORGED_CALLER and KEYRING_DEFAULT_CALLER say. Any other plugin's run as no
-    principal."""
+    looked up by plugin. The KeyRing's own run as the launch caller (_launch_caller): under a loadout named at launch
+    that resolved, whoever that is; with none, as in list mode, under COREFORGED_PLUGINS or after a loadout that isn't
+    installed, unless the launch names a product's principal, in any case, and then as no principal, since only that
+    product's own tools run as it. Any other plugin's run as no principal."""
     if name == _KEYRING:
-        return cfmcp_principal.LAUNCH_CALLER if _active_loadout is not None else cfmcp_principal.NO_PRINCIPAL
+        if _active_loadout is None and any(map(_is_a_products, (_launch_name()[0], _launch_caller()))):
+            return cfmcp_principal.NO_PRINCIPAL
+        return cfmcp_principal.LAUNCH_CALLER
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     return next((product.principal for product in _PRODUCTS.values() if product.plugin == name and product.principal),
                 cfmcp_principal.NO_PRINCIPAL)
@@ -649,6 +695,18 @@ def _product_principals() -> frozenset[str]:
     """Every product's principal in the product table, docked or not: what the KeyRing keeps out of the alias map."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     return frozenset(product.principal for product in _PRODUCTS.values() if product.principal)
+
+
+def _product_tools(principal: str) -> tuple[str, list[str]] | None:
+    """The product whose principal is ``principal``, by its name for the buyer, and the names of the tools it has docked
+    here, none while it isn't docked; None for a principal no product in the table has. The docked KeyRing calls it
+    (its PRODUCT_TOOLS) to name the way to use that product's key when it refuses the key to another caller."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    product = next((product for product in _PRODUCTS.values() if product.principal == principal), None)
+    if product is None:
+        return None
+    tools = _docked_tools.get(product.plugin, []) if cfmcp_principal.is_docked(principal) else []
+    return product.name, list(tools)
 
 
 def _runs_async(fn) -> bool:
@@ -715,8 +773,8 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     folder goes on sys.path, as it always has, and its module is _coreforged_plugin_keyring alone. Every plugin's module
     is also _coreforged_plugin_<name>. The plugin's tools dock all together or not at all (_check_tool_names), each
     with its annotations and its meta and wrapped to run as the plugin's principal (_as_principal), and _docked_tools
-    records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS) before any tool of
-    its docks."""
+    records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS), and where to find
+    each product's tools (its PRODUCT_TOOLS), before any tool of its docks."""
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -746,6 +804,7 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
             raise AttributeError(f"Module has no '{mcp_attr}' attribute")
         if name == _KEYRING:
             mod.GATEWAY_PRINCIPALS = _product_principals()
+            mod.PRODUCT_TOOLS = _product_tools
 
         tools = []
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
@@ -1043,13 +1102,30 @@ def load_gateway():
                 log.warning("  %s: %s", name, notice["problem"])
 
 
+# DRAFT: what coreforged_status says of the KeyRing's own tools waits for the wording pass.
+_LAUNCH_NAMES_A_PRODUCT = ("The caller this gateway was started with is a product's own principal, which only that "
+                           "product's tools run as, so the KeyRing's own tools run as no principal and can use no key. "
+                           "Name a caller of your own to use your keys through them.")
+_AGENT_NAME_UNUSED = "The Agent name setting wasn't used: it isn't a name a key can be granted to."
+
+
 def _keyring_tools() -> dict:
     """What coreforged_status says of whom the KeyRing's own tools run as (_principal_of): the launch caller, under the
-    loadout named at launch; or no principal, with the variables naming a caller that are set and ignored."""
+    loadout named at launch, or with none, named by the variable "named_by" names (None for default); or no principal,
+    and why. It also says when Claude Desktop's Agent name setting wasn't used, and never what it holds: the launcher
+    leaves the setting in COREFORGED_DESKTOP_CALLER, stripped and empty for none, and copies it to COREFORGED_CALLER
+    only when a key can be granted to it."""
+    _named, variable = _launch_name()
     if _principal_of(_KEYRING) is cfmcp_principal.LAUNCH_CALLER:
-        return {"runs_as": "launch_caller", "loadout": _active_loadout}
-    named = ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER")
-    return {"runs_as": "no_principal", "ignored": [name for name in named if os.environ.get(name, "").strip()]}
+        said = {"runs_as": "launch_caller", "loadout": _active_loadout}
+        if _active_loadout is None:
+            said["named_by"] = variable
+    else:
+        said = {"runs_as": "no_principal", "loadout": None, "named_by": variable, "why": _LAUNCH_NAMES_A_PRODUCT}
+    setting = os.environ.get("COREFORGED_DESKTOP_CALLER", "")
+    if setting and setting != os.environ.get("COREFORGED_CALLER", ""):
+        said["agent_name"] = _AGENT_NAME_UNUSED
+    return said
 
 
 def _identities() -> list[dict]:
@@ -1067,13 +1143,22 @@ def _identities() -> list[dict]:
             for slug, entry in claimed.items() if isinstance(entry, dict)]
 
 
+# DRAFT: what status and loadout info say after a start named a loadout that isn't installed waits for the wording pass.
+_LOADOUT_NOT_FOUND =("The loadout this gateway was started with isn't installed, so it docks the KeyRing and the "
+                      "products on the buyer's docked list instead.")
+
+
 def _docked_list() -> dict:
     """What coreforged_status and coreforged_loadout_info say of the docked list in list mode: each listed product that
     didn't dock, with why, and what read_docked skipped of the file. A listed product docked since the start
-    (dock_installed_product) is no longer skipped."""
-    return {"skipped": {name: why for name, why in _list_skipped.items()
-                        if _plugin_status.get(name, {}).get("status") != "docked"},
-            "ignored": list(_list_ignored)}
+    (dock_installed_product) is no longer skipped. After a start that named a loadout that isn't installed, it names
+    that loadout and says the list was used instead."""
+    found = {"skipped": {name: why for name, why in _list_skipped.items()
+                         if _plugin_status.get(name, {}).get("status") != "docked"},
+             "ignored": list(_list_ignored)}
+    if _loadout_not_found is not None:
+        found.update(loadout_not_found=_loadout_not_found, note=_LOADOUT_NOT_FOUND)
+    return found
 
 
 @gateway.tool()
@@ -1125,8 +1210,18 @@ def coreforged_loadout_info() -> dict:
         # DRAFT: what loadout info says in list mode waits for the wording pass.
         return {
             "loadout": None,
-            "message": "No loadout active. The gateway docks the KeyRing and the products on the buyer's docked list.",
+            "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else (
+                "No loadout active. The gateway docks the KeyRing and the products on the buyer's docked list."),
             "docked_list": _docked_list(),
+            "available_loadouts": available,
+        }
+    if _plugin_list is not None:
+        # DRAFT: what loadout info says under a plugin list waits for the wording pass.
+        return {
+            "loadout": None,
+            "message": ("No loadout active. The gateway docks the plugins COREFORGED_PLUGINS names: "
+                        + (", ".join(_plugin_list) or "none it knows") + "."),
+            "plugins": list(_plugin_list),
             "available_loadouts": available,
         }
     return {
