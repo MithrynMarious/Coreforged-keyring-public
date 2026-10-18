@@ -6,7 +6,7 @@ The fast tests pack bundles here from stub locks, with no network, and check the
 - Desktop starts it with `uv run --frozen` and never with --with;
 - the lock pins coreforged-mcp at the manifest's version, and every package by hash;
 - no file that ships carries the City's internal language;
-- the launcher falls back to the defaults whenever ~/.coreforged/desktop.json can't name a loadout it can run.
+- the launcher starts `coreforged-mcp run` with no loadout, whatever the home folder holds.
 
 The slow test builds a real bundle from this checkout and starts it the way Desktop does, first cold (an empty uv cache
 and no Python) and then warm, and prints both times. It downloads about 90 MB, so it runs only with CF_MCPB_SLOW=1.
@@ -400,79 +400,42 @@ def test_no_file_that_ships_in_the_bundle_carries_the_citys_internal_language(tm
 
 # ── the launcher ──
 
-def _desktop_file(content) -> None:
+def _left_behind(name: str, content) -> None:
     folder = Path.home() / ".coreforged"  # the test's own home folder (conftest.py)
     folder.mkdir(parents=True, exist_ok=True)
     text = content if isinstance(content, str) else json.dumps(content)
-    (folder / "desktop.json").write_text(text, encoding="utf-8")
+    (folder / name).write_text(text, encoding="utf-8")
 
 
-@pytest.mark.parametrize("content, said", [
-    (None, ""),
-    ("{not json", "Couldn't read"),
-    (["analytics"], "names no loadout"),
-    ({"loadout": ""}, "names no loadout"),
-    ({"loadout": 7}, "names no loadout"),
-    ({"product": "analytics"}, "names no loadout"),
-    ({"loadout": "nope"}, "No loadout named 'nope'."),
-    pytest.param("[" * 100_000, "(RecursionError)", id="nested-past-pythons-recursion-limit"),
+@pytest.mark.parametrize("name, content", [
+    (None, None),
+    ("desktop.json", {"loadout": "analytics"}),
+    ("desktop.json", {"loadout": "-x"}),
+    ("desktop.json", "{not json"),
+    pytest.param("desktop.json", "[" * 100_000, id="nested-past-pythons-recursion-limit"),
+    ("docked.json", {"version": 2, "dock": ["digital-analytics", "paid-media"]}),
+    ("docked.json", "{not json"),
 ])
-def test_the_launcher_starts_the_defaults_when_desktop_json_names_no_loadout_it_can_run(content, said, capsys):
-    if content is not None:
-        _desktop_file(content)
-    assert launcher.chosen_loadout() is None
-    out, err = capsys.readouterr()
-    assert out == "", "stdout is the MCP channel"
-    if said:
-        assert said in err and "the defaults start." in err
-    else:
-        assert err == "", "a missing file is the usual case before a claim, and needs no line in the log"
-
-
-@pytest.mark.parametrize("name", ["default", "analytics", "paid-media", "full"])
-def test_the_launcher_runs_the_bundled_loadout_desktop_json_names(name, capsys):
-    _desktop_file({"loadout": name})
-    assert launcher.chosen_loadout() == name
-    assert capsys.readouterr() == ("", "")
-
-
-def test_the_launcher_runs_a_loadout_of_the_buyers_own():
-    _desktop_file({"loadout": "mine"})
-    loadouts = {"loadouts": {"mine": {"description": "Mine", "plugins": ["keyring"]}}}
-    (Path.home() / ".coreforged" / "loadouts.json").write_text(json.dumps(loadouts), encoding="utf-8")
-    assert launcher.chosen_loadout() == "mine"
-
-
-@pytest.mark.parametrize("content, argv", [
-    (None, ["coreforged-mcp", "run"]),
-    ({"loadout": "analytics"}, ["coreforged-mcp", "run", "--loadout=analytics"]),
-    ({"loadout": "nope"}, ["coreforged-mcp", "run"]),
-])
-def test_the_launcher_hands_the_cli_run_alone_or_run_with_the_loadout(content, argv, monkeypatch, capsys):
+def test_the_launcher_hands_the_cli_run_with_no_loadout_whatever_the_home_folder_holds(name, content, monkeypatch,
+                                                                                        capsys):
+    """The launcher reads no file: a desktop.json an earlier build left behind, or a docked.json in any state, changes
+    nothing it does."""
     import coreforged_mcp.cfmcp_cli as cli
-    if content is not None:
-        _desktop_file(content)
+    if name is not None:
+        _left_behind(name, content)
     seen = []
     monkeypatch.setattr(cli, "main", lambda: seen.append(list(sys.argv)))
     monkeypatch.setattr(sys, "argv", ["coreforged_launch.py"])
     launcher.main()
-    assert seen == [argv]
+    assert seen == [["coreforged-mcp", "run"]]
     out, err = capsys.readouterr()
-    assert out == "" and "[coreforged-launch] Python started at" in err
+    assert out == "", "stdout is the MCP channel"
+    assert err.startswith("[coreforged-launch] Python started at") and "with no loadout" in err
+    assert err.count("\n") == 1, "one line in Desktop's log, whatever the files say"
 
 
-def test_a_loadout_whose_name_starts_with_a_dash_reaches_run_as_its_value(monkeypatch):
-    """A buyer's loadouts.json may name a loadout "-x". As two words, `--loadout -x`, argparse would read "-x" as a flag
-    and `run` would exit 2, so the extension wouldn't start."""
-    import coreforged_mcp.cfmcp_cli as cli
-    _desktop_file({"loadout": "-x"})
-    loadouts = {"loadouts": {"-x": {"description": "Dashed", "plugins": ["keyring"]}}}
-    (Path.home() / ".coreforged" / "loadouts.json").write_text(json.dumps(loadouts), encoding="utf-8")
-    ran = []
-    monkeypatch.setattr(cli, "cmd_run", lambda args: ran.append(args.loadout))
-    monkeypatch.setattr(sys, "argv", ["coreforged_launch.py"])
-    launcher.main()
-    assert ran == ["-x"]
+def test_the_launcher_has_no_loadout_of_its_own_to_choose():
+    assert not hasattr(launcher, "chosen_loadout") and not hasattr(launcher, "DESKTOP_FILE")
 
 
 # ── the real thing, started the way Desktop starts it ──

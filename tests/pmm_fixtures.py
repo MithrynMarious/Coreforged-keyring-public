@@ -30,6 +30,7 @@ KEYRING_MODULE = "_coreforged_plugin_keyring"
 PMM_TOOLS = {
     "pmm_status",
     "pmm_verify_setup",
+    "pmm_google_ads_request",
     "pmm_journey_status",
     "pmm_journey_discover",
     "pmm_journey_advance",
@@ -179,9 +180,10 @@ def copy_plugin(tmp_path: Path) -> Path:
 class ImportSnapshot:
     """Restore sys.modules and sys.path after code that docks plugins.
 
-    The gateway leaves each docked plugin's directory on sys.path, and DAM and the
-    KeyRing register bare module names (journey, credentials, crypto, ...). Without
-    this, one test's dock would leak into every later test's imports.
+    The gateway puts the KeyRing's directory on sys.path, the KeyRing registers bare
+    module names (cfkr_crypto, ...), and each product docks as a package of its own
+    (_coreforged_product_<name>). Without this, one test's dock would leak into every
+    later test's imports.
     """
 
     def __enter__(self):

@@ -85,14 +85,14 @@ def test_call_docks_a_ready_product_whose_plugin_json_lists_no_tools_and_calls_i
     assert docked_by_the_run(home) == [DAM]
 
 
-def test_call_docks_every_ready_product_when_no_plugin_json_names_the_tool(scene):
+def test_call_docks_only_the_ready_products_that_list_no_tools_when_no_plugin_json_names_the_tool(scene):
     home, project = scene
     install(home, DAM, names_its_tool=False)
     install(home, PMM, names_its_tool=True)
     claim(home, DAM, PMM)
     called = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
-    assert sorted(docked_by_the_run(home)) == [DAM, PMM], "every ready product, as `tools` docks them"
+    assert docked_by_the_run(home) == [DAM], "the product that can't say, and not Paid Media, which lists its tools"
 
 
 def test_call_docks_only_the_product_whose_plugin_json_names_the_tool(scene):
