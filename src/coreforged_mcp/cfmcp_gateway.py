@@ -9,6 +9,10 @@ claimed and installed docks when a task needs it, by the agent's coreforged_dock
 or the menu's Dock, and coreforged_status lists the ones ready to dock, in every
 mode, which never include a proxied plugin.
 
+The wheel carries the KeyRing alone. A product docks from the buyer's own install in ~/.coreforged/plugins, or not at
+all: one that a loadout or COREFORGED_PLUGINS names and the buyer hasn't installed stays undocked, and coreforged_status
+lists it under not_installed with how to add it.
+
 Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
   - "proxy"   — External MCP servers spawned as subprocesses, tools bridged
@@ -125,6 +129,10 @@ _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
 # so only the KeyRing docks at start and each product docks when a task needs it.
 _list_mode = False
+# Also set by _resolve_plugins: each product a loadout or COREFORGED_PLUGINS named that has no copy here, by plugin,
+# with its coreforged_status entry. The wheel carries the KeyRing alone, so a product docks from the buyer's own
+# install or not at all (_note_not_installed, _not_installed_now).
+_not_installed: dict[str, dict] = {}
 # Also set by _resolve_plugins: the loadout a start named that isn't installed, so it started in list mode instead, and
 # the plugins COREFORGED_PLUGINS named that the gateway knows, when a list named them; None otherwise.
 _loadout_not_found: str | None = None
@@ -162,7 +170,7 @@ def _discover_plugins() -> dict[str, dict]:
     """Discover all available plugins from bundled and user directories.
 
     Plugins are discovered by finding plugin.json manifests in:
-    1. src/coreforged_mcp/plugins/  (bundled with the package)
+    1. src/coreforged_mcp/plugins/  (bundled with the package: the KeyRing alone, in the wheel)
     2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
 
     When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
@@ -229,10 +237,11 @@ def _resolve_plugins(registry: dict) -> list[str]:
 
     _active_loadout, _loadout_not_found, _plugin_list = None, None, None
     _list_mode = False
+    _not_installed.clear()
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
         requested = [p.strip() for p in explicit.split(",") if p.strip()]
-        unknown = [p for p in requested if p not in registry]
+        unknown = _note_not_installed([p for p in requested if p not in registry])
         if unknown:
             log.warning("Unknown plugins ignored: %s", ", ".join(unknown))
         _plugin_list = [p for p in requested if p in registry]
@@ -244,6 +253,7 @@ def _resolve_plugins(registry: dict) -> list[str]:
         profile = _loadouts[loadout_name]
         plugins = profile.get("plugins", [])
         log.info("Loadout '%s': %s", loadout_name, profile.get("description", ""))
+        _note_not_installed([p for p in plugins if p not in registry])
         return [p for p in plugins if p in registry]
     elif loadout_name:
         log.warning("Unknown loadout '%s': docking the KeyRing alone", loadout_name)
@@ -469,6 +479,31 @@ def _out_of_date(registry: dict) -> dict[str, dict]:
         if entry:
             found[name] = entry
     return found
+
+
+# DRAFT: what coreforged_status says of a product a launch names that isn't installed waits for the wording pass.
+_NOT_INSTALLED = "{name} isn't installed on this computer, so it wasn't docked."
+_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp welcome."
+
+
+def _note_not_installed(names: list[str]) -> list[str]:
+    """Record each product among ``names``, plugins a launch named that the gateway has no copy of, in _not_installed
+    with its coreforged_status entry, and log it. Returns the others, which no product in the table is. The KeyRing is
+    never recorded: it comes with the gateway, and reinstalling the gateway is what restores it (_requirement_fix)."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    bought = {product.plugin: product.name for product in _PRODUCTS.values() if not product.bundled}
+    for name in names:
+        if name in bought:
+            _not_installed[name] = {"status": "not_installed", "error": _NOT_INSTALLED.format(name=bought[name]),
+                                    "fix": _NOT_INSTALLED_FIX}
+            log.warning("  %s: not docked: it isn't installed here", name)
+    return [name for name in names if name not in bought]
+
+
+def _not_installed_now(registry: dict) -> dict[str, dict]:
+    """The products the launch named that have no copy in ``registry``: _not_installed, less any the buyer has installed
+    since, as the menu does while the gateway runs."""
+    return {name: entry for name, entry in _not_installed.items() if name not in registry}
 
 
 def _requirement_fix(requirement: str, installed: bool) -> str:
@@ -1190,6 +1225,9 @@ def coreforged_status() -> dict:
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
+    missing = _not_installed_now(registry)
+    if missing:
+        result["not_installed"] = missing
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale
@@ -1309,22 +1347,33 @@ def _display_name(name: str, manifest: dict) -> str:
 
 
 def menu_products() -> list[dict]:
-    """The products the welcome page lists, one per plugin the gateway knows, docked or not, each as {"name",
-    "display_name", "version", "status", "source"}. status is docked, available, failed, license_failed or blocked (a
-    requirement missing); source is bundled or user. No path, key or identity field. The page calls this from a thread
-    of its own, so it reads a copy of the status entries."""
+    """The products the welcome page lists: every product in the product table (cfmcp_product_install.catalog), the
+    KeyRing first, whether or not a copy is here, and nothing else, whatever other plugins the gateway knows. Each is
+    {"name", "display_name", "version", "status", "source"}. status is docked, available (a copy is here and isn't
+    docked), failed, license_failed, blocked (a requirement missing) or not_installed (no copy is here, and nothing says
+    otherwise); source is bundled or user, and none when no copy is here. A product with no copy has an empty version
+    and its name from _DISPLAY_NAMES, else the table's. No path, key or identity field. The page calls this from a
+    thread of its own, so it reads a copy of the status entries."""
+    from coreforged_mcp.cfmcp_product_install import catalog
     statuses = dict(_plugin_status)
     registry = _discover_plugins()
     products = []
-    for name in [*registry, *(name for name in statuses if name not in registry)]:
+    for product in catalog():
+        name = product.plugin
         manifest, entry = registry.get(name, {}), statuses.get(name)
         version = manifest.get("version")
+        if not isinstance(version, str):
+            version = None if manifest else ""
+        if entry:
+            status = _MENU_STATUS.get(entry.get("status"), "blocked")
+        else:
+            status = "available" if manifest else "not_installed"
         products.append({
             "name": name,
-            "display_name": _display_name(name, manifest),
-            "version": version if isinstance(version, str) else None,
-            "status": _MENU_STATUS.get(entry.get("status"), "blocked") if entry else "available",
-            "source": manifest.get("_source") or (entry or {}).get("source", "unknown"),
+            "display_name": _display_name(name, manifest) if manifest else _DISPLAY_NAMES.get(name, product.name),
+            "version": version,
+            "status": status,
+            "source": manifest.get("_source") or (entry or {}).get("source") or ("unknown" if entry else "none"),
         })
     return products
 

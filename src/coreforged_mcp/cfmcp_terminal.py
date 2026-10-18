@@ -202,6 +202,14 @@ class Project:
             return USING_DEFAULTS.format(path=self.path, caller=caller, name=loadout)
         return USING.format(path=self.path, caller=caller, loadout=loadout or "none")
 
+    def not_installed(self) -> list[str]:
+        """One line for each product the entry's loadout or plugins name that isn't installed here, so isn't docked,
+        in the gateway's own words (cfmcp_gateway._not_installed_now): the wheel carries no product, and a tool of one
+        would otherwise only be missing from the list."""
+        gateway = self.gateway_module
+        missing = gateway._not_installed_now(gateway._discover_plugins())
+        return [f"{entry['error']} {entry['fix']}" for entry in missing.values()]
+
 
 def open_project(start: str | os.PathLike | None = None) -> Project:
     """Find the project's entry, put the gateway's environment together from it, import the gateway (which docks its
@@ -376,6 +384,8 @@ def run_tools() -> int:
     try:
         project = open_project()
         print(project.summary(), file=sys.stderr)
+        for line in project.not_installed():
+            print(line, file=sys.stderr)
         dock_ready(project)
         for line in list_tool_lines(project.server):
             print(line)
@@ -392,6 +402,8 @@ def run_call(tool: str, arguments_text: str | None) -> int:
         arguments = parse_arguments(arguments_text)
         project = open_project()
         print(project.summary(), file=sys.stderr)
+        for line in project.not_installed():
+            print(line, file=sys.stderr)
         dock_ready(project, tool)
         text, is_error = execute(project.server, tool, arguments)
     except Refused as e:

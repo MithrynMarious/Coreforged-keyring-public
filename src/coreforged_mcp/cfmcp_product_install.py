@@ -2,7 +2,8 @@
 
 A licence names its product by a slug, the one `claim` stores. product_for maps the slug to the product's plugin, the
 loadout that docks it, its name, and the KeyRing principal its tools run as. The KeyRing comes with the gateway and is
-free, so it has nothing to download or install, and it has no principal of its own.
+free, so it has nothing to download or install, and it has no principal of its own. catalog lists each product once,
+the KeyRing first: they are the products the menu shows, whether or not a copy is installed.
 
 Each product's principal is set in this table. It is a lowercase name, never one of the KeyRing's own (admin, _admin,
 default, _default), and no two products share one. _check_principals holds the table to that when this module is
@@ -142,6 +143,13 @@ _check_principals(_PRODUCTS)
 def product_for(slug: str) -> Product | None:
     """The product a licence's slug names, in any case, or None for a slug this gateway doesn't know."""
     return _PRODUCTS.get(slug.lower()) if isinstance(slug, str) else None
+
+
+def catalog() -> list[Product]:
+    """The products the menu lists, whether or not a copy is installed: one for each plugin in the table, however many
+    slugs it sells under, the KeyRing first and the others in the table's order. Nothing else is a product."""
+    one_each = {product.plugin: product for product in _PRODUCTS.values()}  # a plugin keeps its first place
+    return sorted(one_each.values(), key=lambda product: not product.bundled)
 
 
 def check_package(zip_path: str, product: Product) -> Plan:

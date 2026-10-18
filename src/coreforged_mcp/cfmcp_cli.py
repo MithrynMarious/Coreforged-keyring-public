@@ -955,11 +955,22 @@ def _installed_products() -> list[dict]:
     return products
 
 
+def _catalog_products() -> list[dict]:
+    """The product table's catalog (cfmcp_product_install.catalog) as the page lists it, whether or not a copy is
+    installed: the row _installed_products gives where there is a copy, else one with no version, the source none and
+    the status not_installed. A plugin the table doesn't name is not a product, so it isn't listed, installed or not."""
+    from coreforged_mcp.cfmcp_product_install import catalog
+    installed = {row["name"]: row for row in _installed_products()}
+    return [installed.get(product.plugin) or {
+        "name": product.plugin, "display_name": _PRODUCT_NAMES.get(product.plugin, product.name), "version": "",
+        "status": "not_installed", "source": "none"} for product in catalog()]
+
+
 def _installed_products_for_page() -> list[dict]:
-    """What the page lists: every product _installed_products finds, each marked as the buyer's or not
+    """What the page lists: every product in the catalog (_catalog_products), each marked as the buyer's or not
     (cfmcp_product_pipeline.mark_owned)."""
     from coreforged_mcp.cfmcp_product_pipeline import mark_owned
-    return mark_owned(_installed_products())
+    return mark_owned(_catalog_products())
 
 
 def _past(expires_at) -> bool:
@@ -1191,6 +1202,11 @@ def _cmd_keyring_add(args):
     ))
 
 
+# DRAFT: what `setup --plugin` says for a product that isn't installed waits for the wording pass.
+SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
+                       "CoreForged menu (coreforged-mcp welcome), then run this again.")
+
+
 def cmd_setup(args):
     """Run the setup wizard."""
     plugin_name = getattr(args, "plugin", None)
@@ -1214,6 +1230,7 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
     loaded by path. Either runs with a character the console can't encode printed as '?' (_replace_unencodable_output).
+    The wheel carries no product, so a product with no copy in either place is said to be not installed.
     """
     from coreforged_mcp.cfmcp_plugin_copy import choose_copy, setup_note
     bundled = _copy_in(_BUNDLED_PLUGINS, plugin_name, "bundled")
@@ -1229,7 +1246,13 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
         elif used is not None:
             mod = _load_setup_at(used["_plugin_dir"], plugin_name)
         if mod is None:
-            print(f"Plugin '{plugin_name}' does not have a setup module.")
+            # The wheel carries no product, so a product with no copy anywhere is one the buyer hasn't installed.
+            from coreforged_mcp.cfmcp_product_install import catalog
+            product = next((p for p in catalog() if p.plugin == plugin_name and not p.bundled), None)
+            if used is None and product is not None:
+                print(SETUP_NOT_INSTALLED.format(name=product.name))
+            else:
+                print(f"Plugin '{plugin_name}' does not have a setup module.")
             return
         mod.run_setup(auto=auto)
 
