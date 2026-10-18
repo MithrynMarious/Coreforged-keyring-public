@@ -1,4 +1,5 @@
-"""The products the buyer docks: ~/.coreforged/docked.json, the list a gateway started with no loadout docks from.
+"""The products the buyer docks: ~/.coreforged/docked.json. No gateway docks from it at start any more, since a product
+docks when a task needs it, but a claim and the menu's Dock and Undock still write it.
 
 The file is {"version": 2, "dock": ["digital-analytics", "paid-media"]}, the plugin names of the products to dock, in
 the order they joined. A claim adds its product (add_docked) and undocking removes it (remove_docked). Each write goes
@@ -17,6 +18,7 @@ gateway, and drops the rest. It refuses a file a newer gateway wrote, and a list
 A gateway, the command line and another client's gateway can each read or write the file at the same moment, so every
 read and every read-and-write holds an OS lock on docked.json.lock beside it.
 """
+# debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
 import json
 import os

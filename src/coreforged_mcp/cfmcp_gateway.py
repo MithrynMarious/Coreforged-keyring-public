@@ -3,10 +3,10 @@
 One server, one .mcp.json entry. Plugins dock their tools here instead of
 running as separate processes. Each user controls which plugins load via
 COREFORGED_PLUGINS (explicit list) or COREFORGED_LOADOUT (named profile).
-With neither, the gateway docks the KeyRing and the products the buyer has
-claimed and installed, from the list in ~/.coreforged/docked.json (list mode),
-and so it does for a loadout that is named but isn't installed. List mode never
-docks a proxied plugin.
+With neither, the gateway docks the KeyRing alone (list mode), and so it does
+for a loadout that is named but isn't installed: each product the buyer has
+claimed and installed docks when a task needs it, and coreforged_status lists
+the ones ready to dock, which never include a proxied plugin.
 
 Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
@@ -45,7 +45,7 @@ default's grants.
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
-  # The KeyRing and the products docked.json lists
+  # The KeyRing alone: each product docks when a task needs it
   coreforged-mcp run
 
   # Specific plugins
@@ -120,13 +120,10 @@ _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
-# List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor COREFORGED_LOADOUT names what to dock, so the
-# docked list decides (_from_the_docked_list). Then _list_skipped holds each product the list names that didn't dock,
-# with why (_not_from_the_list), and _list_ignored what read_docked skipped of the file, each with its reason.
+# List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
+# so only the KeyRing docks at start and each product docks when a task needs it.
 _list_mode = False
-_list_skipped: dict[str, str] = {}
-_list_ignored: list[str] = []
-# Also set by _resolve_plugins: the loadout a start named that isn't installed, so it docked from the list instead, and
+# Also set by _resolve_plugins: the loadout a start named that isn't installed, so it started in list mode instead, and
 # the plugins COREFORGED_PLUGINS named that the gateway knows, when a list named them; None otherwise.
 _loadout_not_found: str | None = None
 _plugin_list: list[str] | None = None
@@ -221,15 +218,15 @@ def _load_loadouts() -> dict:
 def _resolve_plugins(registry: dict) -> list[str]:
     """Determine which plugins to load.
 
-    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the docked list. With neither named, the
-    gateway is in list mode (_list_mode) and docks the KeyRing and the products docked.json lists
-    (_from_the_docked_list). A loadout that is named but isn't installed, as `full` isn't since it retired, docks from
-    the list too, so an entry naming one keeps docked what the buyer claimed and installed (_loadout_not_found).
+    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the KeyRing alone. With neither named, the
+    gateway is in list mode (_list_mode): it docks the KeyRing and nothing else, and never reads docked.json, because
+    each product docks when a task needs it. A loadout that is named but isn't installed, as `full` isn't since it
+    retired, starts list mode too (_loadout_not_found).
     """
-    global _active_loadout, _list_mode, _list_skipped, _list_ignored, _loadout_not_found, _plugin_list
+    global _active_loadout, _list_mode, _loadout_not_found, _plugin_list
 
     _active_loadout, _loadout_not_found, _plugin_list = None, None, None
-    _list_mode, _list_skipped, _list_ignored = False, {}, []
+    _list_mode = False
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
         requested = [p.strip() for p in explicit.split(",") if p.strip()]
@@ -247,37 +244,12 @@ def _resolve_plugins(registry: dict) -> list[str]:
         log.info("Loadout '%s': %s", loadout_name, profile.get("description", ""))
         return [p for p in plugins if p in registry]
     elif loadout_name:
-        log.warning("Unknown loadout '%s': docking from docked.json instead", loadout_name)
+        log.warning("Unknown loadout '%s': docking the KeyRing alone", loadout_name)
         _loadout_not_found = loadout_name
 
     _list_mode = True
-    return _from_the_docked_list(registry)
-
-
-def _from_the_docked_list(registry: dict) -> list[str]:
-    """List mode's plugins: the KeyRing, then each product ~/.coreforged/docked.json lists that is claimed here and
-    installed as the buyer's own copy, in the list's order (cfmcp_docked.read_docked). A copy the gateway carries, and
-    one no licence here is for, never dock from the list; a loadout can still dock them. Each listed product that
-    doesn't dock goes in _list_skipped with why, and what read_docked skipped of the file in _list_ignored, for
-    coreforged_status. The claims are read only when the list names a product."""
-    from coreforged_mcp.cfmcp_docked import read_docked
-
-    names, ignored = read_docked()
-    _list_ignored.extend(ignored)
-    for reason in ignored:
-        log.warning("  docked.json: %s", reason)
-    claimed = _claimed_plugins() if names else set()
-    docking = [_KEYRING] if _KEYRING in registry else []
-    for name in names:
-        why = _not_from_the_list(name, registry, claimed)
-        if why is None:
-            docking.append(name)
-        else:
-            _list_skipped[name] = why
-            log.warning("  %s: in docked.json, not docked: %s", name, why)
-    log.info("No loadout named: docking the KeyRing and the products docked.json lists (%s)",
-             ", ".join(name for name in docking if name != _KEYRING) or "none")
-    return docking
+    log.info("No loadout named: docking the KeyRing alone; each product docks when a task needs it")
+    return [_KEYRING] if _KEYRING in registry else []
 
 
 def _claims_unreadable(error: BaseException) -> None:
@@ -294,12 +266,13 @@ def _claimed_plugins() -> set[str] | None:
 
 
 def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> str | None:
-    """Why ``name``, a product the docked list names, doesn't dock from it, or None when it docks. The answer is a code:
-    claims_unreadable when the claims couldn't be read, not_claimed when no licence claimed here is for it,
-    not_installed when ~/.coreforged/plugins holds no copy of it (the gateway's own copy doesn't count), and proxied
-    when its plugin.json says "type": "proxy". A proxied plugin runs in a process of its own, which this gateway can't
-    yet start with an environment of the plugin's own and its principal, so only a loadout or COREFORGED_PLUGINS docks
-    one. The list docks what the buyer has claimed and installed here, and a loadout docks the rest."""
+    """Why ``name``, a product's plugin, isn't one the buyer may dock while the gateway runs, or None when it is: the
+    test the menu's Dock and status's ready_to_dock apply. The answer is a code: claims_unreadable when the claims
+    couldn't be read, not_claimed when no licence claimed here is for it, not_installed when ~/.coreforged/plugins holds
+    no copy of it (the gateway's own copy doesn't count), and proxied when its plugin.json says "type": "proxy". A
+    proxied plugin runs in a process of its own, which this gateway can't yet start with an environment of the plugin's
+    own and its principal, so only a loadout or COREFORGED_PLUGINS docks one. What the buyer has claimed and installed
+    here docks when a task needs it, and a loadout docks the rest."""
     if claimed is None:
         return "claims_unreadable"
     if name not in claimed:
@@ -1168,19 +1141,28 @@ def _identities() -> list[dict]:
             for slug, entry in claimed.items() if isinstance(entry, dict)]
 
 
-# DRAFT: what status and loadout info say after a start named a loadout that isn't installed waits for the wording pass.
-_LOADOUT_NOT_FOUND =("The loadout this gateway was started with isn't installed, so it docks the KeyRing and the "
-                      "products on the buyer's docked list instead.")
+# DRAFT: what loadout info says in list mode, and what status and loadout info say after a start named a loadout that
+# isn't installed, wait for the wording pass.
+_ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
+_LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
 
 
-def _docked_list() -> dict:
-    """What coreforged_status and coreforged_loadout_info say of the docked list in list mode: each listed product that
-    didn't dock, with why, and what read_docked skipped of the file. A listed product docked since the start
-    (dock_installed_product) is no longer skipped. After a start that named a loadout that isn't installed, it names
-    that loadout and says the list was used instead."""
-    found = {"skipped": {name: why for name, why in _list_skipped.items()
-                         if _plugin_status.get(name, {}).get("status") != "docked"},
-             "ignored": list(_list_ignored)}
+def _ready_to_dock(registry: dict) -> list[str]:
+    """The products a task can dock now: each product in the product table, by its plugin's name there and in its
+    order, that the menu's Dock would take (_not_from_the_list: claimed here, installed as the buyer's own copy and not
+    proxied) and that isn't docked. Every name is the table's, never one from a manifest or a file. Claims that can't
+    be read give none."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    claimed = _claimed_plugins()
+    plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
+    return [name for name in plugins if _not_from_the_list(name, registry, claimed) is None and not _docked_now(name)]
+
+
+def _docked_list(registry: dict) -> dict:
+    """What coreforged_status and coreforged_loadout_info say in list mode: the products ready to dock, which drop off
+    as they dock (_ready_to_dock). After a start that named a loadout that isn't installed, it names that loadout and
+    says the gateway started with none instead."""
+    found = {"ready_to_dock": _ready_to_dock(registry)}
     if _loadout_not_found is not None:
         found.update(loadout_not_found=_loadout_not_found, note=_LOADOUT_NOT_FOUND)
     return found
@@ -1204,7 +1186,7 @@ def coreforged_status() -> dict:
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     if _list_mode:
-        result["docked_list"] = _docked_list()
+        result["docked_list"] = _docked_list(registry)
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale
@@ -1235,9 +1217,8 @@ def coreforged_loadout_info() -> dict:
         # DRAFT: what loadout info says in list mode waits for the wording pass.
         return {
             "loadout": None,
-            "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else (
-                "No loadout active. The gateway docks the KeyRing and the products on the buyer's docked list."),
-            "docked_list": _docked_list(),
+            "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else "No loadout active. " + _ON_DEMAND,
+            "docked_list": _docked_list(_discover_plugins()),
             "available_loadouts": available,
         }
     if _plugin_list is not None:
@@ -1571,6 +1552,7 @@ async def _undock_on_the_loop(name: str, session) -> dict:
             log.warning("  %s: its process didn't stop (%s)", name, type(e).__name__)
     reason = None
     try:
+        # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
         await asyncio.to_thread(remove_docked, name)
     except (ValueError, DockedListRefused, OSError) as e:
         log.warning("  %s: undocked, but docked.json wasn't written (%s), so it docks again at the next start", name,
@@ -1671,6 +1653,7 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
         if result["docked"] or code == "already_docked":
             from coreforged_mcp.cfmcp_docked import DockedListRefused, add_docked
             try:
+                # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
                 add_docked(plugin_name)
             except (ValueError, DockedListRefused, OSError) as e:
                 log.warning("  %s: docked, but docked.json wasn't written (%s), so it won't dock at the next start",

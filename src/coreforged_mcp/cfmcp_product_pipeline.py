@@ -12,9 +12,9 @@ reports through the page's Steps:
 3. The package is fetched into a temporary folder and installed in ~/.coreforged/plugins/<plugin>, and its file and
    folder are removed whatever happens.
 4. The guides are opened in place. If they can't be, the product is installed all the same.
-5. The product joins the docked list, ~/.coreforged/docked.json, which every gateway started with no loadout docks
-   from, Claude Desktop's included, and the product docks: at once in the gateway, which passes its dock in, or else at
-   the next start. A claim adds to the list, so the products already on it stay.
+5. The product joins the docked list, ~/.coreforged/docked.json, which no gateway docks from at start any more, and
+   the product docks at once in the gateway, which passes its dock in. A claim adds to the list, so the products
+   already on it stay.
 
 A refusal ends the claim in the page's stop for it, and any other failure in server_error. A claim whose page has gone
 (Steps.stopped) stops before the next step that would change this computer or use one of the licence's downloads, and
@@ -51,7 +51,8 @@ Dock = Callable[[str], dict]  # a plugin's name -> {"docked", "reason", "restart
 
 CLAIM_WAIT_S = 30  # how long a claim waits for a claim of the same product that is still running
 _KEYRING = "keyring"  # the KeyRing's plugin, which comes with the gateway
-# What docking answers when no dock is passed in, as on the command line: nothing docks there, and a restart docks it.
+# What docking answers when no dock is passed in, as on the command line: nothing docks there, and the page asks for a
+# restart.
 _NO_DOCK = {"docked": False, "reason": "no_session", "restart_needed": True, "tools": 0}
 # verify-shard's refusals by status. Any other status is server_error.
 _VERIFY_STOPS = {400: "wrong_shard", 403: "revoked", 404: "not_found"}
@@ -83,7 +84,7 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
     """The page's pipeline: claim the product that ``request``'s shard is for, reporting through ``steps``.
 
     ``dock`` docks an installed product by its plugin's name and answers as cfmcp_gateway.dock_installed_product does.
-    None, as on the command line, means nothing docks in this process, so a restart docks the product. A refusal ends
+    None, as on the command line, means nothing docks in this process, and the page asks for a restart. A refusal ends
     the claim in the page's stop for it, and any other failure in server_error. Either way the step it stopped at is
     marked failed, and the log says why by codes alone.
     """
@@ -256,9 +257,10 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
 
 
 def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> None:
-    """Add the product to the docked list, then dock it, or say that a restart docks it."""
+    """Add the product to the docked list, then dock it, or have the page ask for a restart."""
     steps.step("tools", "running")
     _go_on(steps, "docked.json")
+    # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
     docked.add_docked(product.plugin)
     _go_on(steps, "dock")
     answer = _NO_DOCK if dock is None else dock(product.plugin)
