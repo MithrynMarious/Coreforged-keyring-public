@@ -24,7 +24,7 @@ This adds CoreforgedMCP to your `.mcp.json`. Restart Claude Code — you're runn
 
 - **Plugin docking** — native Python plugins load in-process; proxy plugins spawn as subprocesses
 - **Products on demand** — products come from your CoreForged menu and dock when a task needs them; a named loadout such as `COREFORGED_LOADOUT=analytics` docks, when the gateway starts, the products it names that you have installed
-- **Plugin discovery** — drop a plugin into `~/.coreforged/plugins/` and it auto-loads
+- **Plugin discovery** — drop a plugin into `~/.coreforged/plugins/` and the gateway finds it; a product you own docks when a task needs it, from your CoreForged menu or when your agent asks, and any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it
 - **Cross-platform** — Windows, Mac, Linux
 
 ### KeyRing — Free Secret Management
@@ -74,7 +74,9 @@ Get KeyRing free at [coreforged.com/products/keyring](https://coreforged.com/pro
 
 ## Usage
 
-### Basic (default plugins)
+### Basic (no loadout)
+
+With no loadout, only the KeyRing docks at start. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks.
 
 ```json
 {
@@ -131,7 +133,7 @@ docks, when the gateway starts, the installed products it names (`analytics` nam
 coreforged-mcp install-plugin analytics-bundle.zip --key YOUR_LICENSE_KEY
 ```
 
-Plugins install to `~/.coreforged/plugins/` and are discovered automatically on next restart.
+Plugins install to `~/.coreforged/plugins/`. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks; any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it, after you restart Claude Code.
 
 ### From a directory
 

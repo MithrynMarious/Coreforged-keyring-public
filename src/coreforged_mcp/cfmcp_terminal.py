@@ -349,21 +349,27 @@ def execute(server, name: str, arguments: dict) -> tuple[str, bool]:
     return _text(result.content), bool(result.isError)
 
 
-def _lists_tool(manifest: dict, tool: str) -> bool:
-    """Whether a product's plugin.json lists ``tool`` among its tools, under "structure", as Paid Media's does."""
+def _listed_tools(manifest: dict) -> list:
+    """The tools a product's plugin.json lists, under "structure", as Paid Media's does. Digital Analytics Manager's
+    lists none, so its plugin.json can't say which tool is its."""
     structure = manifest.get("structure")
     tools = structure.get("tools") if isinstance(structure, dict) else None
-    return isinstance(tools, list) and tool in tools
+    return tools if isinstance(tools, list) else []
+
+
+def _lists_tool(manifest: dict, tool: str) -> bool:
+    """Whether a product's plugin.json lists ``tool`` among its tools."""
+    return tool in _listed_tools(manifest)
 
 
 def dock_ready(project: Project, tool: str | None = None) -> None:
     """Dock what a run needs, as an agent on the MCP route docks it, with coreforged_dock: before `tools`, each product
     ready to dock (the gateway's ready_to_dock, which coreforged_status gives: claimed here, installed as the buyer's
     own copy, not proxied, not docked), and before `call <tool>`, when the gateway hasn't got that tool, the first of
-    those whose plugin.json names it, or every one of them when none does, since a plugin.json that names no tools
-    (Digital Analytics Manager's) can't say which tool is its. A product that isn't ready stays undocked, its tools
-    absent. Each run starts a gateway of its own, which with no loadout docks the KeyRing alone, so without this no
-    product's tool is there."""
+    those whose plugin.json names it, or, when none does, each of those whose plugin.json lists no tools at all, which
+    can't say which tool is its (Digital Analytics Manager's). A product that lists its tools and not this one stays
+    undocked, and so does one that isn't ready: their tools are absent. Each run starts a gateway of its own, which
+    with no loadout docks the KeyRing alone, so without this no product's tool is there."""
     gateway_module = project.gateway_module
     if tool is not None and project.server._tool_manager.get_tool(tool) is not None:
         return
@@ -371,7 +377,7 @@ def dock_ready(project: Project, tool: str | None = None) -> None:
     ready = gateway_module._ready_to_dock(registry)
     if tool is not None:
         named = [name for name in ready if _lists_tool(registry[name], tool)][:1]
-        ready = named or ready
+        ready = named or [name for name in ready if not _listed_tools(registry[name])]
     if ready:
         async def dock_each(session):
             for name in ready:

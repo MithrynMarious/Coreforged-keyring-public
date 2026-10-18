@@ -852,6 +852,13 @@ def _apply_loadout_flag(args) -> int | None:
     return None
 
 
+# DRAFT: what `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
+# other plugin docks only when the launch names it.
+INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your CoreForged menu or when your agent "
+                       "asks. Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you restart "
+                       "Claude Code.")
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file."""
     import zipfile
@@ -952,7 +959,7 @@ def cmd_install_plugin(args):
     print(f"Installed plugin '{plugin_name}' to {dest}")
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
-    print("Restart Claude Code to load the new plugin.")
+    print(INSTALL_PLUGIN_NEXT)
 
 
 def _skill_name_from_frontmatter(text: str) -> str | None:

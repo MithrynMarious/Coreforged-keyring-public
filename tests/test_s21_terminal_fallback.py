@@ -2,10 +2,11 @@
 names the tool.
 
 Digital Analytics Manager's plugin.json lists no tools, so `call` can't tell from the manifests that one of its tools is
-its. When no ready product's plugin.json names the called tool, `call` docks every ready product, as `tools` does, and
-then calls: the tool is found when a ready product has it. When a ready product's plugin.json does name the tool, only
-that product docks, as before. A product that isn't ready (not claimed here, or not installed) never docks, and a tool
-the gateway already has docks nothing.
+its. When a ready product's plugin.json names the called tool, only that product docks. When none does, `call` docks the
+ready products whose plugin.json lists no tools at all, which can't say, and then calls: the tool is found when one of
+them has it. A product that lists its tools (Paid Media) never docks for a tool it doesn't name, so a typo docks only the
+products that can't say. A product that isn't ready (not claimed here, or not installed) never docks, and a tool the
+gateway already has docks nothing.
 
 Each case runs the command line as a child under a scratch home with no loadout, so the gateway docks the KeyRing
 alone, and reads what the run docked from the KeyRing's ledger. Every name and shard here is made up.
@@ -34,15 +35,18 @@ def {tool}() -> str:
 '''
 
 
-def install(home, name: str, names_its_tool: bool) -> None:
+def install(home, name: str, names_its_tool: bool, structure: dict | None = None) -> None:
     """A made-up copy of ``name`` installed as the buyer's own, with one tool. Its plugin.json lists that tool, as Paid
-    Media's lists its tools, only when ``names_its_tool``: Digital Analytics Manager's lists none."""
+    Media's lists its tools, only when ``names_its_tool``: Digital Analytics Manager's lists none. ``structure``, when
+    given, is the plugin.json's "structure" as it is, whatever it lists."""
     folder = home / ".coreforged" / "plugins" / name
     folder.mkdir(parents=True)
     manifest = {"name": name, "version": "9.0.0", "description": f"A made-up copy of {name}", "type": "native",
                 "module": "server", "mcp_attr": "mcp", "requires": ["keyring"]}
     if names_its_tool:
         manifest["structure"] = {"tools": [TOOLS[name]]}
+    if structure is not None:
+        manifest["structure"] = structure
     (folder / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (folder / "server.py").write_text(SERVER.format(name=name, tool=TOOLS[name]), encoding="utf-8")
 
@@ -119,6 +123,47 @@ def test_call_with_nothing_ready_docks_nothing_and_says_the_tool_is_unknown(scen
     assert refused.returncode == 1 and refused.stdout == ""
     assert terminal.UNKNOWN_TOOL.format(name=TOOLS[DAM]) in refused.stderr
     assert docked_by_the_run(home) == []
+
+
+def test_a_typo_docks_only_the_ready_products_that_cant_say_which_tools_are_theirs(scene):
+    home, project = scene
+    install(home, DAM, names_its_tool=False)
+    install(home, PMM, names_its_tool=True)
+    claim(home, DAM, PMM)
+    refused = run_cli(home, project, "call", "s21_no_such_tool", "{}")
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert terminal.UNKNOWN_TOOL.format(name="s21_no_such_tool") in refused.stderr
+    assert docked_by_the_run(home) == [DAM], "the product that can't say docked; Paid Media, which lists its tools, didn't"
+
+
+def test_a_product_that_lists_its_tools_never_docks_for_a_tool_it_doesnt_name(scene):
+    home, project = scene
+    install(home, PMM, names_its_tool=True)
+    claim(home, PMM)
+    refused = run_cli(home, project, "call", TOOLS[DAM], "{}")
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert terminal.UNKNOWN_TOOL.format(name=TOOLS[DAM]) in refused.stderr
+    assert docked_by_the_run(home) == []
+
+
+@pytest.mark.parametrize("structure", [{}, {"tools": []}], ids=["no tools key", "an empty list"])
+def test_a_plugin_json_that_lists_no_tools_in_any_shape_cant_say_so_it_docks_for_a_tool_nobody_names(scene, structure):
+    home, project = scene
+    install(home, DAM, names_its_tool=False, structure=structure)
+    claim(home, DAM)
+    called = run_cli(home, project, "call", TOOLS[DAM], "{}")
+    assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
+    assert docked_by_the_run(home) == [DAM]
+
+
+def test_every_ready_product_that_cant_say_docks_not_just_the_first(scene):
+    home, project = scene
+    install(home, DAM, names_its_tool=False)
+    install(home, PMM, names_its_tool=False, structure={})  # Paid Media's, with its tools left out
+    claim(home, DAM, PMM)
+    called = run_cli(home, project, "call", TOOLS[DAM], "{}")
+    assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
+    assert sorted(docked_by_the_run(home)) == [DAM, PMM]
 
 
 def test_call_of_a_tool_the_gateway_already_has_docks_nothing(scene):
