@@ -23,7 +23,7 @@ This adds CoreforgedMCP to your `.mcp.json`. Restart Claude Code — you're runn
 ### The Gateway (free, open source)
 
 - **Plugin docking** — native Python plugins load in-process; proxy plugins spawn as subprocesses
-- **Named loadouts** — switch your entire tool stack by setting `COREFORGED_LOADOUT=analytics`
+- **Products on demand** — products come from your CoreForged menu and dock when a task needs them; a named loadout such as `COREFORGED_LOADOUT=analytics` docks, when the gateway starts, the products it names that you have installed
 - **Plugin discovery** — drop a plugin into `~/.coreforged/plugins/` and it auto-loads
 - **Cross-platform** — Windows, Mac, Linux
 
@@ -88,6 +88,10 @@ Get KeyRing free at [coreforged.com/products/keyring](https://coreforged.com/pro
 ```
 
 ### With a loadout
+
+Products come from your CoreForged menu and dock when a task needs them, so most setups need no loadout. A loadout
+docks, when the gateway starts, the installed products it names (`analytics` names Digital Analytics Manager), and
+`coreforged_status` says which of them isn't installed.
 
 ```json
 {

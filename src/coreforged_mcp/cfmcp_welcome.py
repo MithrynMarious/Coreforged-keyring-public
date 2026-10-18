@@ -122,7 +122,8 @@ def _build_welcome(use_color: bool) -> str:
         product_name = installed_names[0].title()
         lines.append(line(f"Thank you for installing CoreforgedMCP with {product_name}."))
         lines.append(line())
-        lines.append(line(f"You purchased {product_name} {DASH} {pw['tagline']}. It runs as a"))
+        # DRAFT: the KeyRing comes free with the gateway, so the banner says it is installed, not purchased.
+        lines.append(line(f"{product_name} is installed {DASH} {pw['tagline']}. It runs as a"))
         lines.append(line(f"plugin inside CoreforgedMCP, a gateway that docks AI plugins"))
         lines.append(line(f"behind a single endpoint. One install, one connection {DASH} every"))
         lines.append(line(f"plugin you add shares the gateway."))

@@ -51,8 +51,8 @@ Dock = Callable[[str], dict]  # a plugin's name -> {"docked", "reason", "restart
 
 CLAIM_WAIT_S = 30  # how long a claim waits for a claim of the same product that is still running
 _KEYRING = "keyring"  # the KeyRing's plugin, which comes with the gateway
-# What docking answers when no dock is passed in, as on the command line: nothing docks there, and the page asks for a
-# restart.
+# What docking answers when no dock is passed in, as on the command line: nothing docks there, and the page says
+# Claude docks the product when a task needs it (its "restart" notice, which asks for no restart).
 _NO_DOCK = {"docked": False, "reason": "no_session", "restart_needed": True, "tools": 0}
 # verify-shard's refusals by status. Any other status is server_error.
 _VERIFY_STOPS = {400: "wrong_shard", 403: "revoked", 404: "not_found"}
@@ -84,9 +84,9 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
     """The page's pipeline: claim the product that ``request``'s shard is for, reporting through ``steps``.
 
     ``dock`` docks an installed product by its plugin's name and answers as cfmcp_gateway.dock_installed_product does.
-    None, as on the command line, means nothing docks in this process, and the page asks for a restart. A refusal ends
-    the claim in the page's stop for it, and any other failure in server_error. Either way the step it stopped at is
-    marked failed, and the log says why by codes alone.
+    None, as on the command line, means nothing docks in this process, and the page says Claude docks the product when
+    a task needs it. A refusal ends the claim in the page's stop for it, and any other failure in server_error. Either
+    way the step it stopped at is marked failed, and the log says why by codes alone.
     """
     masked, step = None, "identity"
     try:
@@ -257,7 +257,8 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
 
 
 def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> None:
-    """Add the product to the docked list, then dock it, or have the page ask for a restart."""
+    """Add the product to the docked list, then dock it, or, where nothing docks in this process, have the page say
+    Claude docks it when a task needs it."""
     steps.step("tools", "running")
     _go_on(steps, "docked.json")
     # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
