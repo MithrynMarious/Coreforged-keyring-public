@@ -286,13 +286,17 @@ def _log_denial(agent_id: str | None, secret_name: str, service: str, reason: st
                            "service": service, "reason": reason, **_call_fields(), **extra})
 
 
-def record_docking(plugin: str, principal: str, docked: bool, by: str | None = None) -> bool:
+def record_docking(plugin: str, principal: str, docked: bool, by: str | None = None, consent: str | None = None,
+                   refused: str | None = None, why: str | None = None) -> bool:
     """One line for a product's principal as its product docks (the KeyRing serves it from then on) or undocks (it no
-    longer does), and for one while the gateway runs, who asked: "claim", "menu" or "agent". Not a tool: the gateway
-    that docked this KeyRing calls it, with names from its product table and its own word for who. True if it was
-    written."""
-    return _append_ledger({"status": "docked" if docked else "undocked", "agent": principal, "plugin": plugin,
-                           **({"by": by} if by else {})})
+    longer does), and for one while the gateway runs, who asked: "claim", "menu" or "agent", and for a dock, the yes it
+    docked on (consent: "claim", "menu", "standing" or "elicited"). An agent's dock the gateway refused for want of the
+    user's yes has a line too: its status is the code (``refused``, needs_your_yes), with ``why``, and no consent. Not a
+    tool: the gateway that docked this KeyRing calls it, with names from its product table and its own words for the
+    rest. True if it was written."""
+    status = refused or ("docked" if docked else "undocked")
+    said = {key: value for key, value in (("by", by), ("consent", consent), ("why", why)) if value}
+    return _append_ledger({"status": status, "agent": principal, "plugin": plugin, **said})
 
 
 # --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---

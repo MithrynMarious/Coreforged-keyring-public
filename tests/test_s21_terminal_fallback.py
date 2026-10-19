@@ -58,6 +58,13 @@ def claim(home, *names: str) -> None:
     (home / ".coreforged" / "identity.json").write_text(json.dumps({"products": products}), encoding="utf-8")
 
 
+def standing_yes(home, *names: str) -> None:
+    """The user's standing yes for each of ``names``, as cfmcp_docked.allow keeps it, so `call` docks them as an agent
+    does (bullet 14a)."""
+    (home / ".coreforged" / "agent_dock.json").write_text(json.dumps({"version": 1, "products": list(names)}),
+                                                          encoding="utf-8")
+
+
 def docked_by_the_run(home) -> list[str]:
     """The plugin of each dock the KeyRing's ledger holds, in order: none when nothing docked."""
     ledger = home / ".coreforged" / "keyring" / "checkout_ledger.jsonl"
@@ -80,6 +87,7 @@ def test_call_docks_a_ready_product_whose_plugin_json_lists_no_tools_and_calls_i
     home, project = scene
     install(home, DAM, names_its_tool=False)
     claim(home, DAM)
+    standing_yes(home, DAM)
     called = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
     assert docked_by_the_run(home) == [DAM]
@@ -90,6 +98,7 @@ def test_call_docks_only_the_ready_products_that_list_no_tools_when_no_plugin_js
     install(home, DAM, names_its_tool=False)
     install(home, PMM, names_its_tool=True)
     claim(home, DAM, PMM)
+    standing_yes(home, DAM, PMM)
     called = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
     assert docked_by_the_run(home) == [DAM], "the product that can't say, and not Paid Media, which lists its tools"
@@ -100,6 +109,7 @@ def test_call_docks_only_the_product_whose_plugin_json_names_the_tool(scene):
     install(home, DAM, names_its_tool=False)
     install(home, PMM, names_its_tool=True)
     claim(home, DAM, PMM)
+    standing_yes(home, DAM, PMM)
     called = run_cli(home, project, "call", TOOLS[PMM], "{}")
     assert (called.returncode, called.stdout) == (0, "paid-media answered\n"), called.stderr
     assert docked_by_the_run(home) == [PMM], "one product, not every ready one"
@@ -130,6 +140,7 @@ def test_a_typo_docks_only_the_ready_products_that_cant_say_which_tools_are_thei
     install(home, DAM, names_its_tool=False)
     install(home, PMM, names_its_tool=True)
     claim(home, DAM, PMM)
+    standing_yes(home, DAM, PMM)
     refused = run_cli(home, project, "call", "s21_no_such_tool", "{}")
     assert refused.returncode == 1 and refused.stdout == ""
     assert terminal.UNKNOWN_TOOL.format(name="s21_no_such_tool") in refused.stderr
@@ -140,6 +151,7 @@ def test_a_product_that_lists_its_tools_never_docks_for_a_tool_it_doesnt_name(sc
     home, project = scene
     install(home, PMM, names_its_tool=True)
     claim(home, PMM)
+    standing_yes(home, PMM)
     refused = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert refused.returncode == 1 and refused.stdout == ""
     assert terminal.UNKNOWN_TOOL.format(name=TOOLS[DAM]) in refused.stderr
@@ -151,6 +163,7 @@ def test_a_plugin_json_that_lists_no_tools_in_any_shape_cant_say_so_it_docks_for
     home, project = scene
     install(home, DAM, names_its_tool=False, structure=structure)
     claim(home, DAM)
+    standing_yes(home, DAM)
     called = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
     assert docked_by_the_run(home) == [DAM]
@@ -161,6 +174,7 @@ def test_every_ready_product_that_cant_say_docks_not_just_the_first(scene):
     install(home, DAM, names_its_tool=False)
     install(home, PMM, names_its_tool=False, structure={})  # Paid Media's, with its tools left out
     claim(home, DAM, PMM)
+    standing_yes(home, DAM, PMM)
     called = run_cli(home, project, "call", TOOLS[DAM], "{}")
     assert (called.returncode, called.stdout) == (0, "digital-analytics answered\n"), called.stderr
     assert sorted(docked_by_the_run(home)) == [DAM, PMM]
@@ -170,6 +184,7 @@ def test_call_of_a_tool_the_gateway_already_has_docks_nothing(scene):
     home, project = scene
     install(home, DAM, names_its_tool=False)
     claim(home, DAM)
+    standing_yes(home, DAM)
     called = run_cli(home, project, "call", "coreforged_status", "{}")
     assert called.returncode == 0, called.stderr
     assert json.loads(called.stdout)["docked_list"]["ready_to_dock"] == [DAM], "still ready, so not docked"

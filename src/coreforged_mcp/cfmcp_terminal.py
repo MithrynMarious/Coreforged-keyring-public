@@ -29,14 +29,20 @@ What this cannot do is make the entry harder to change than the file it is. An a
 the loadout and the caller for its next call, where the MCP route takes a change only when the client restarts. The
 route is as strong as that file; the refusals above narrow what an edit can claim, and the line printed to stderr on
 every run names the caller, the loadout and the file that were used, so the transcript shows them.
+
+A product this route docks, it docks as an agent does, through coreforged_dock, so only on the user's yes: their
+standing yes, or, for `call` with a person at the terminal, a y to the question it asks there (_at_a_terminal). An
+agent's own shell has no terminal, so it is never asked, and its run says which product waits for the yes.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
 import sys
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -87,6 +93,13 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    r"argument. Put a backslash before each double quote, such as '{\"name\": \"value\"}', or run the "
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
+# DRAFT: what the route asks and says when a product docks only on the user's yes, for the wording pass.
+DOCK_PROMPT = "Dock {product} for this run? [y/N] "
+NEEDS_YOUR_YES_CALL = ("{product} docks only with your yes, so '{name}' didn't run. Run this command yourself in a "
+                       "terminal and answer y, or give your yes on your CoreForged menu (run: coreforged-mcp welcome).")
+NEEDS_YOUR_YES_TOOLS = ("{product} is ready, but it docks only with your yes, so its tools aren't listed. Run a call "
+                        "to one of them yourself in a terminal and answer y, or give your yes on your CoreForged menu "
+                        "(run: coreforged-mcp welcome).")
 
 
 class Refused(Exception):
@@ -259,18 +272,111 @@ def _text(blocks) -> str:
     return "\n".join(parts)
 
 
-def _run_in_session(server, work):
+def _run_in_session(server, work, elicitation_callback=None):
     """Run ``work(session)``, a coroutine function, against ``server`` over an in-memory connection, and return what it
     returns. The session is the SDK's client session, and the server end is the gateway's own request handling, so a
-    request goes through the same initialize, validation and result-building steps as it does over a pipe."""
+    request goes through the same initialize, validation and result-building steps as it does over a pipe. With an
+    ``elicitation_callback`` the client declares it can answer the gateway's questions to the user, and that answers
+    them; with none it declares nothing, as Claude Desktop does, so the gateway never asks."""
     import anyio
     from mcp.shared.memory import create_connected_server_and_client_session
 
     async def go():
-        async with create_connected_server_and_client_session(server) as session:
+        async with create_connected_server_and_client_session(
+                server, elicitation_callback=elicitation_callback) as session:
             return await work(session)
 
     return anyio.run(go)
+
+
+# --- Whether a person is here to say yes (CipherWard's check 3) ---------------------------------------------------
+
+_IS_WINDOWS = os.name == "nt"
+_isatty = os.isatty  # a seam, as the KeyRing's intake has one, so each case can be tested without a terminal
+
+
+def _windows_console(fd: int) -> bool:
+    """True when ``fd`` is a console's handle. On Windows os.isatty is true for every character device, NUL included,
+    so it can't tell a console from `< NUL` on its own (the KeyRing's intake checks the same way)."""
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def _at_a_terminal() -> bool:
+    """Whether a person is at this run's terminal, so `call` may ask them: stdin and stdout are both the process's own
+    and both a terminal, and on Windows a console's. An agent's own shell gives neither, and piped input makes stdin no
+    terminal, so neither is ever asked."""
+    for stream, own in ((sys.stdin, sys.__stdin__), (sys.stdout, sys.__stdout__)):
+        if stream is None or stream is not own:
+            return False
+        try:
+            fd = stream.fileno()
+            if not _isatty(fd):
+                return False
+        except (AttributeError, OSError, ValueError):
+            return False
+        if _IS_WINDOWS and not _windows_console(fd):
+            return False
+    return True
+
+
+# How much longer than the gateway's own wait for an answer (cfmcp_gateway._CONSENT_TIMEOUT_S) the terminal waits for
+# the person's line, so the gateway's no_answer is the answer that counts when none comes in time.
+_TERMINAL_MARGIN_S = 2
+
+
+async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
+    """The person's answer to ``prompt``: the prompt on stderr, so stdout keeps the tool's output alone, and one line
+    read from stdin, "" at the end of input, or None when no line comes within ``wait`` seconds. The line is read in a
+    thread of its own, straight from stdin's file descriptor, so the event loop goes on meanwhile and Ctrl+C ends the
+    wait, and a read still waiting when the run ends holds none of sys.stdin's locks."""
+    loop = asyncio.get_running_loop()
+    line = loop.create_future()
+
+    def read() -> None:
+        try:
+            said = os.read(sys.stdin.fileno(), 1024).decode("utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            said = ""
+        try:
+            loop.call_soon_threadsafe(lambda: line.done() or line.set_result(said))
+        except RuntimeError:  # the run has ended, and no one waits for the line
+            pass
+
+    print(prompt, end="", file=sys.stderr, flush=True)
+    threading.Thread(target=read, name="coreforged-terminal-yes", daemon=True).start()
+    try:
+        return await asyncio.wait_for(line, wait)
+    except TimeoutError:
+        return None
+
+
+def _terminal_yes(asking: dict, wait: float):
+    """The elicitation callback for `call`'s own client, at a terminal: it asks the person there, in one line
+    (DOCK_PROMPT, naming asking["product"], the product being docked, by its name in the product table), and answers
+    accept only for y or yes, in any case, with from_now_on false, so the yes covers this run's dock alone. Anything
+    else declines, and no line within ``wait`` seconds cancels."""
+    import mcp.types
+
+    async def ask(context, params):
+        answer = await _ask_the_terminal(DOCK_PROMPT.format(product=asking["product"]), wait)
+        if answer is None:
+            return mcp.types.ElicitResult(action="cancel")
+        if answer.strip().lower() in ("y", "yes"):
+            return mcp.types.ElicitResult(action="accept", content={"from_now_on": False})
+        return mcp.types.ElicitResult(action="decline")
+
+    return ask
 
 
 async def _list_all(session) -> list:
@@ -362,40 +468,66 @@ def _lists_tool(manifest: dict, tool: str) -> bool:
     return tool in _listed_tools(manifest)
 
 
-def dock_ready(project: Project, tool: str | None = None) -> None:
+def dock_ready(project: Project, tool: str | None = None) -> list[str]:
     """Dock what a run needs, as an agent on the MCP route docks it, with coreforged_dock: before `tools`, each product
     ready to dock (the gateway's ready_to_dock, which coreforged_status gives: claimed here, installed as the buyer's
     own copy, not proxied, not docked), and before `call <tool>`, when the gateway hasn't got that tool, the first of
     those whose plugin.json names it, or, when none does, each of those whose plugin.json lists no tools at all, which
     can't say which tool is its (Digital Analytics Manager's). A product that lists its tools and not this one stays
     undocked, and so does one that isn't ready: their tools are absent. Each run starts a gateway of its own, which
-    with no loadout docks the KeyRing alone, so without this no product's tool is there."""
+    with no loadout docks the KeyRing alone, so without this no product's tool is there.
+
+    Each docks only on the user's yes, as an agent's dock does: their standing yes, or, for `call` with a person at the
+    terminal (_at_a_terminal), a y to the question asked there (_terminal_yes). `tools` never asks. Returns the products
+    left undocked for want of that yes (coreforged_dock's needs_your_yes), by plugin name, in the order they were
+    tried."""
     gateway_module = project.gateway_module
     if tool is not None and project.server._tool_manager.get_tool(tool) is not None:
-        return
+        return []
     registry = gateway_module._discover_plugins()
     ready = gateway_module._ready_to_dock(registry)
     if tool is not None:
         named = [name for name in ready if _lists_tool(registry[name], tool)][:1]
         ready = named or [name for name in ready if not _listed_tools(registry[name])]
+    waiting = []
     if ready:
+        asking = {}
+
         async def dock_each(session):
             for name in ready:
-                await session.call_tool("coreforged_dock", {"name": name})
+                asking["product"] = gateway_module._product_name(name)
+                answer = _answer_of(await session.call_tool("coreforged_dock", {"name": name}))
+                if answer.get("code") == "needs_your_yes":
+                    waiting.append(name)
 
-        _run_in_session(project.server, dock_each)
+        asks = None
+        if tool is not None and _at_a_terminal():
+            asks = _terminal_yes(asking, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
+        _run_in_session(project.server, dock_each, elicitation_callback=asks)
+    return waiting
+
+
+def _answer_of(result) -> dict:
+    """What a gateway tool answered, as the object it returned (its text, as JSON); {} for anything else."""
+    try:
+        answer = json.loads(_text(result.content))
+    except (TypeError, ValueError):
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
 
 # --- The two commands --------------------------------------------------------------------------------------------
 
 def run_tools() -> int:
-    """`coreforged-mcp tools`: the tools the project's entry docks, one line each. Returns the exit status."""
+    """`coreforged-mcp tools`: the tools the project's entry docks, one line each, and on stderr a line for each product
+    ready to dock that waits for the user's yes (it never asks). Returns the exit status."""
     try:
         project = open_project()
         print(project.summary(), file=sys.stderr)
         for line in project.not_installed():
             print(line, file=sys.stderr)
-        dock_ready(project)
+        for name in dock_ready(project):
+            print(NEEDS_YOUR_YES_TOOLS.format(product=project.gateway_module._product_name(name)), file=sys.stderr)
         for line in list_tool_lines(project.server):
             print(line)
     except Refused as e:
@@ -406,14 +538,21 @@ def run_tools() -> int:
 
 def run_call(tool: str, arguments_text: str | None) -> int:
     """`coreforged-mcp call <tool> '<json>'`: run one tool as the MCP route would and print the result: to stdout when
-    the tool succeeded, to stderr (with exit status 1) when it came back as an error. Returns the exit status."""
+    the tool succeeded, to stderr (with exit status 1) when it came back as an error. When the tool isn't there because
+    the user's yes is missing, a line naming each product that waits for it, and exit status 1. Returns the exit
+    status."""
     try:
         arguments = parse_arguments(arguments_text)
         project = open_project()
         print(project.summary(), file=sys.stderr)
         for line in project.not_installed():
             print(line, file=sys.stderr)
-        dock_ready(project, tool)
+        waiting = dock_ready(project, tool)
+        if waiting and project.server._tool_manager.get_tool(tool) is None:
+            for name in waiting:
+                print("error: " + NEEDS_YOUR_YES_CALL.format(product=project.gateway_module._product_name(name),
+                                                             name=tool), file=sys.stderr)
+            return 1
         text, is_error = execute(project.server, tool, arguments)
     except Refused as e:
         print(f"error: {e}", file=sys.stderr)

@@ -7,7 +7,8 @@ With neither, the gateway docks the KeyRing alone (list mode), and so it does
 for a loadout that is named but isn't installed: each product the buyer has
 claimed and installed docks when a task needs it, by the agent's coreforged_dock
 or the menu's Dock, and coreforged_status lists the ones ready to dock, in every
-mode, which never include a proxied plugin.
+mode, which never include a proxied plugin. The agent's docks only on the user's
+yes: their standing yes, or one they give when it asks (_the_agents_dock).
 
 The wheel carries the KeyRing alone. A product docks from the buyer's own install in ~/.coreforged/plugins, or not at
 all: one that a loadout or COREFORGED_PLUGINS names and the buyer hasn't installed stays undocked, and coreforged_status
@@ -90,6 +91,7 @@ import functools
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.lowlevel import NotificationOptions
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
@@ -769,12 +771,29 @@ def _as_principal(fn, who, tool_name: str):
 
 def _ledger_docking(name: str, principal: str, docked: bool) -> None:
     """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
-    asked while the gateway runs: a claim, the menu or the agent (_changed_by). Without a docked KeyRing that keeps
-    such lines, there is no ledger to write."""
+    asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
+    (_consent: "claim", "menu", "standing" or "elicited"), which the gateway decides, never a caller."""
+    said = {"by": _changed_by} if _changed_by else {}
+    if docked and _consent:
+        said["consent"] = _consent
+    _record_docking(name, principal, docked, **said)
+
+
+def _ledger_needs_your_yes(name: str, why: str) -> None:
+    """The ledger's line for an agent's dock of plugin ``name`` refused for want of the user's yes: the code, by
+    "agent", why, and no consent. It is written outside the lock, so it names who asked itself."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        _record_docking(name, principal, False, by="agent", refused="needs_your_yes", why=why)
+
+
+def _record_docking(name: str, principal: str, docked: bool, **said) -> None:
+    """The KeyRing's record_docking, with ``said``. Without a docked KeyRing that keeps such lines, there is no ledger
+    to write."""
     record = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "record_docking", None)
     if callable(record):
         try:
-            record(name, principal, docked, **({"by": _changed_by} if _changed_by else {}))
+            record(name, principal, docked, **said)
         except Exception as e:
             log.warning("  %s: the checkout ledger has no line for its principal (%s)", name, type(e).__name__)
 
@@ -1207,6 +1226,25 @@ def _docked_list(registry: dict) -> dict:
     return found
 
 
+def _standing_yes() -> list[str]:
+    """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing). A file that can't be used
+    whole is no standing yes, and the log says why, by its code."""
+    from coreforged_mcp.cfmcp_docked import read_standing
+    names, problem = read_standing()
+    if problem:
+        log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
+    return names
+
+
+def _agent_dock() -> dict:
+    """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
+    names in the product table's order, read afresh."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    standing = set(_standing_yes())
+    plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
+    return {"standing_yes": [name for name in plugins if name in standing]}
+
+
 @gateway.tool()
 def coreforged_status() -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
@@ -1225,6 +1263,7 @@ def coreforged_status() -> dict:
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
+    result["agent_dock"] = _agent_dock()
     missing = _not_installed_now(registry)
     if missing:
         result["not_installed"] = missing
@@ -1318,9 +1357,17 @@ _NOTIFY_TIMEOUT_S = 5  # how long telling the client may take before the dock re
 # Every dock and undock while the gateway runs, by a claim, the menu or the agent, holds one lock on the event loop
 # while it changes the tool list (_changing_the_tools): an asyncio lock, made for the loop that serves, since one
 # belongs to the first loop it waits on. A claim waits for it; the menu and the agent answer busy at once. _changed_by
-# is who holds it, for the ledger's line.
+# is who holds it, and _consent the yes its dock is on, for the ledger's line.
 _tools_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 _changed_by: str | None = None
+_consent: str | None = None
+# How long coreforged_dock waits for the user's answer when it asks: below the clients' own limits for a tool call
+# (Claude Desktop's 240 s for a remote connector; Claude Code's are hours, with 30 minutes idle for stdio), so the agent
+# always hears the answer, a no_answer at worst.
+_CONSENT_TIMEOUT_S = 180
+# _dock_on_the_loop's reason when an agent's dock finds no standing yes inside the lock, so the user is asked. Never an
+# answer: _the_agents_dock turns it into the question.
+_NO_STANDING_YES = "no_standing_yes"
 
 # The page's names for the plugins it knows; any other goes by its plugin.json's description.
 _DISPLAY_NAMES = {_KEYRING: "KeyRing", **_KEYRING_PRODUCTS}
@@ -1471,33 +1518,42 @@ def _busy(by: str) -> bool:
 
 
 @contextlib.asynccontextmanager
-async def _changing_the_tools(by: str):
+async def _changing_the_tools(by: str, consent: str | None = None):
     """Hold the lock while a dock or an undock asked for by ``by`` ("claim", "menu" or "agent") changes the tool list,
-    and name ``by`` in the ledger's lines meanwhile."""
-    global _changed_by
+    and name ``by`` in the ledger's lines meanwhile, and for a dock, the yes it docks on (``consent``)."""
+    global _changed_by, _consent
     async with _the_lock():
-        _changed_by = by
+        _changed_by, _consent = by, consent
         try:
             yield
         finally:
-            _changed_by = None
+            _changed_by, _consent = None, None
 
 
-async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session, by: str = "claim") -> dict:
+async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session, by: str = "claim",
+                            consent: str | None = None) -> dict:
     """dock_installed_product's part on the event loop's thread, the one place FastMCP's tool list and _plugin_status
     change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
-    for it, and the menu and the agent (``by``) answer busy at once."""
+    for it, and the menu and the agent (``by``) answer busy at once.
+
+    A claim and the menu's Dock are the user's own acts, and the ledger's line says so ("claim", "menu"). An agent's
+    dock goes on only on the yes ``consent`` names, checked again here, inside the lock, with X-6's gate
+    (_the_agents_yes_holds): "standing", the user's standing yes, or "elicited", the yes they gave just now."""
     if _docked_now(name):
         return _dock_result("already_docked")
     if _busy(by):
         return _dock_result("busy")
-    async with _changing_the_tools(by):
+    async with _changing_the_tools(by, consent if by == "agent" else by):
         if _docked_now(name):  # another call docked it while this one waited
             return _dock_result("already_docked")
         if refusal is not None:
             _plugin_status[name] = _with_upgrade(name, manifest, refusal)
             log.warning("  %s: not docked: %s", name, refusal["status"])
             return _dock_result(refusal["status"])
+        if by == "agent":
+            held = await _the_agents_yes_holds(name, consent)
+            if held is not None:
+                return _dock_result(held)
         plugin_type = manifest.get("type", "native")
         keys_unreadable = False
         t0 = time.time()
@@ -1640,26 +1696,32 @@ def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> st
     return _product_refusal(plugin_name) or _not_from_the_list(plugin_name, registry, claimed)
 
 
-async def _dock_by_name(plugin_name: str, session, by: str) -> dict:
+async def _dock_by_name(plugin_name: str, session, by: str, ask=None) -> dict:
     """Dock a product by its name while the gateway runs, the one way the menu's Dock (``by`` "menu") and the agent's
     coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
     (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
     a licence can take a while, so each runs in a thread of its own while the loop goes on; the licence isn't checked
-    while another dock or undock holds the lock, which makes the answer busy.
+    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock is the user's own act; the
+    agent's docks only on the user's yes (_the_agents_dock), and ``ask`` asks them for it (_ask_the_user).
 
     Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
     docked, else the gate's code (keyring, unknown_product, claims_unreadable, not_claimed, not_installed, proxied),
-    busy, dock_installed_product's reason, or docked_list_not_written when it is docked but docked.json couldn't be
-    written, which nothing reads at start. Never a path or an exception's text."""
+    busy, dock_installed_product's reason, docked_list_not_written when it is docked but docked.json couldn't be
+    written, which nothing reads at start, or, for the agent, needs_your_yes, with "why" as _the_agents_dock gives it.
+    Never a path or an exception's text."""
     from coreforged_mcp.cfmcp_docked import DockedListRefused, add_docked
 
     registry = _discover_plugins()
     code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
+    why = None
     if code is None:
         manifest, refusal = registry[plugin_name], None
         if not _docked_now(plugin_name) and not _busy(by):  # else _dock_on_the_loop answers with no check to make
             refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)
-        result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by)
+        if by == "agent":
+            result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask)
+        else:
+            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by)
         code = result["reason"]
         if result["docked"]:  # by this call or before it: either way, the list names it
             try:
@@ -1668,7 +1730,136 @@ async def _dock_by_name(plugin_name: str, session, by: str) -> dict:
             except (ValueError, DockedListRefused, OSError) as e:
                 log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
                 code = "docked_list_not_written"
-    return {"docked": _docked_now(plugin_name), "code": code}
+    answer = {"docked": _docked_now(plugin_name), "code": code}
+    if why is not None:
+        answer["why"] = why
+    return answer
+
+
+# --- The user's yes to an agent's dock (CipherWard's checks 1 to 5) ---------------------------------------------------
+
+async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session,
+                           ask) -> tuple[dict, str | None]:
+    """The agent's dock of a product that passed the gate, on the user's yes and nothing else, the same steps every
+    time: first on their standing yes, read inside the lock (_dock_on_the_loop), which also answers a product docked
+    already, a lock another holds and a refusal of _refusal's, as it always has, with nothing asked. With no standing
+    yes, ``ask`` asks the user (_ask_the_user), outside the lock, so waiting for them holds up neither the menu nor
+    another dock, and on their yes it docks, the gate and the docked state checked again inside the lock. Any other
+    answer docks nothing: needs_your_yes, with why, and a line in the ledger.
+
+    Returns _dock_on_the_loop's answer, and why there is no yes (None when there is one). A yes the user gives here
+    covers this product and this dock alone: nothing of it is kept, but the standing yes when they ask for one."""
+    result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
+    if result["reason"] != _NO_STANDING_YES:
+        return result, None
+    why = "cannot_ask" if ask is None else await ask(plugin_name)
+    if why is not None:
+        _ledger_needs_your_yes(plugin_name, why)
+        return _dock_result("needs_your_yes"), why
+    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "elicited"), None
+
+
+async def _the_agents_yes_holds(name: str, consent: str | None) -> str | None:
+    """Inside the lock, just before an agent's dock: None when it may go on, else why not. With ``consent`` "standing"
+    the user's standing yes is read here, so one taken back before this dock holds for it (_NO_STANDING_YES when there
+    is none); "elicited" is the yes the user gave a moment ago, and any other consent is no yes. Then X-6's gate runs
+    again, so a product that stopped passing it while the user was asked isn't docked, and its code is the answer."""
+    if consent == "standing":
+        if name not in await asyncio.to_thread(_standing_yes):
+            return _NO_STANDING_YES
+    elif consent != "elicited":
+        return _NO_STANDING_YES
+    return _dock_gate(name, _discover_plugins(), await asyncio.to_thread(_claimed_plugins))
+
+
+# DRAFT: what coreforged_dock asks the user, and what it tells the agent when it doesn't dock, wait for the wording
+# pass. The question names the product by its name in the product table, never by anything the agent passed, and the
+# notes hold no colon, slash or path.
+_ASK = "Dock {product}? Its tools join Claude's until it is undocked."
+_FROM_NOW_ON_TITLE = "Don't ask again for this product"
+_FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
+_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes; they can press Dock beside it on "
+                   "their CoreForged menu, which coreforged_welcome opens.")
+_DECLINED = "The user said no to docking {product}, so don't ask again for this task unless the user asks."
+
+
+# What the user answers when coreforged_dock asks: their yes, by accepting, and whether it stands from now on. Strict,
+# so an answer whose from_now_on is anything but true or false isn't one. No docstring: it would go to the client.
+class _YourYes(BaseModel):
+    model_config = ConfigDict(strict=True, title="Dock a product")
+
+    from_now_on: bool = Field(default=False, title=_FROM_NOW_ON_TITLE, description=_FROM_NOW_ON)
+
+
+def _product_name(plugin_name: str) -> str:
+    """The product's name for the buyer, from the product table: what the question and the notes call it."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
+
+
+def _can_ask(ctx) -> bool:
+    """Whether the client that made this call declared it can show the user a form: MCP's elicitation capability, in
+    form mode (an empty one means form mode alone). Claude Code declares it; Claude Desktop declares none, so it is
+    never asked. Read from what the client declared, never from its name."""
+    params = getattr(getattr(ctx, "session", None), "client_params", None)
+    elicitation = getattr(getattr(params, "capabilities", None), "elicitation", None)
+    return elicitation is not None and (getattr(elicitation, "form", None) is not None
+                                        or getattr(elicitation, "url", None) is None)
+
+
+async def _ask_the_user(ctx, plugin_name: str) -> str | None:
+    """Ask the user, in a dialog their client shows (an MCP elicitation), whether the agent may dock ``plugin_name``:
+    None for their yes, else why there is none, and each of these fails closed: cannot_ask when the client can't show
+    one (_can_ask), declined, cancelled, no_answer within _CONSENT_TIMEOUT_S, or error, for a client's error, an accept
+    with nothing in it and an answer that isn't _YourYes's. The question is the gateway's own words (_ASK). A yes with
+    from_now_on checked gives the standing yes as well (_keep_the_standing_yes).
+
+    The question waits in a task of its own, which the timeout never cancels: cancelling the SDK's wait for an answer
+    that is arriving at that moment closes the stream the answer is being put on, and the session's whole receive loop
+    ends with it (mcp 1.27, BaseSession._handle_response). Left to wait, a late answer is taken in and ignored, and the
+    session's end ends the wait."""
+    if not _can_ask(ctx):
+        return "cannot_ask"
+    question = asyncio.ensure_future(ctx.elicit(_ASK.format(product=_product_name(plugin_name)), _YourYes))
+    question.add_done_callback(_settled)
+    try:
+        answer = await asyncio.wait_for(asyncio.shield(question), _CONSENT_TIMEOUT_S)
+    except TimeoutError:
+        return "no_answer"
+    except Exception as e:  # never its text, which can quote the client
+        log.warning("  %s: the user's answer couldn't be read (%s)", plugin_name, type(e).__name__)
+        return "error"
+    if answer.action == "decline":
+        return "declined"
+    if answer.action != "accept":
+        return "cancelled"
+    if answer.data.from_now_on:
+        await _keep_the_standing_yes(plugin_name)
+    return None
+
+
+def _settled(question: asyncio.Future) -> None:
+    """A question's end, once nothing may wait for it: an answer that came too late, or the error that ended it, is
+    read here and dropped, so asyncio has nothing to report."""
+    if not question.cancelled():
+        question.exception()
+
+
+async def _keep_the_standing_yes(plugin_name: str) -> None:
+    """The user checked from_now_on: their standing yes for ``plugin_name`` (cfmcp_docked.allow), in a thread of its
+    own, since it waits for the file's lock. One that can't be kept is said in the log, by its code, and the dock goes
+    on all the same, on the yes the user has just given."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow
+    try:
+        await asyncio.to_thread(allow, plugin_name)
+    except (ValueError, StandingYesRefused, OSError) as e:
+        log.warning("  %s: the user's yes from now on wasn't kept (%s)", plugin_name,
+                    getattr(e, "code", None) or type(e).__name__)
+
+
+def _needs_your_yes_note(plugin_name: str, why: str) -> str:
+    """The sentence coreforged_dock's needs_your_yes gives the agent to relay."""
+    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name))
 
 
 def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -> dict:
@@ -1807,13 +1998,23 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
     stay as they are whether it is docked or not. ready_to_dock, in coreforged_status's docked_list, lists the products
     this takes: each one claimed on this computer, installed as the buyer's own copy and not docked yet.
 
+    It docks a product only on the user's own yes: one they gave for it from now on, or the one it asks them for in a
+    dialog their client shows, when the client can show one. Nothing you pass gives that yes, and a yes in the
+    conversation doesn't either.
+
     Returns name, docked (whether it is docked now), code (null once it has docked, else why not; busy means another
-    dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked)."""
-    answer = await _dock_by_name(name, ctx.session, "agent")
+    dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked). The code
+    needs_your_yes means it isn't docked because the user's yes is missing, and comes with why (cannot_ask, the client
+    can't show the dialog; declined, the user said no; cancelled, the user closed it; no_answer, no answer came in time;
+    error, the answer couldn't be read) and note, a sentence to pass on to the user."""
+    answer = await _dock_by_name(name, ctx.session, "agent", ask=functools.partial(_ask_the_user, ctx))
     if answer["code"] == "unknown_product":  # no product has that name, so none of it comes back
         return {"name": None, "docked": None, "code": "unknown_product", "tools": []}
-    return {"name": name, "docked": answer["docked"], "code": answer["code"],
+    said = {"name": name, "docked": answer["docked"], "code": answer["code"],
             "tools": list(_docked_tools.get(name, [])) if answer["docked"] else []}
+    if answer["code"] == "needs_your_yes":
+        said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
+    return said
 
 
 @gateway.tool(annotations=_DOCKING)
