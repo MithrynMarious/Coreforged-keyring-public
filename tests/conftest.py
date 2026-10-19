@@ -45,6 +45,15 @@ def _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one(tmp_path
 
 
 @pytest.fixture(autouse=True)
+def _no_test_opens_a_real_browser(monkeypatch):
+    """COREFORGED_NO_BROWSER=1 for every test, so nothing a test runs opens a window on the machine running the suite:
+    not in this process, and not in a child it starts, since child_env copies the environment. A test of the real launch
+    path deletes it and replaces webbrowser.open with a fake. On 2026-10-19 one test without this opened a real window on
+    the Magistrate's screen every time the suite ran."""
+    monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
+
+
+@pytest.fixture(autouse=True)
 def _a_test_never_leaves_the_route_label_it_set():
     """coreforged_mcp._route put back after each test to what it was before. cfmcp_cli.main() labels the route "cli" for
     every subcommand but `run`, and nothing in a process sets it back, so a test that runs main() in this process would
