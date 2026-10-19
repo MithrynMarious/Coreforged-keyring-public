@@ -30,9 +30,11 @@ the loadout and the caller for its next call, where the MCP route takes a change
 route is as strong as that file; the refusals above narrow what an edit can claim, and the line printed to stderr on
 every run names the caller, the loadout and the file that were used, so the transcript shows them.
 
-A product this route docks, it docks as an agent does, through coreforged_dock, so only on the user's yes: their
-standing yes, or, for `call` with a person at the terminal, a y to the question it asks there (_at_a_terminal). An
-agent's own shell has no terminal, so it is never asked, and its run says which product waits for the yes.
+A product this route docks, it docks as an agent does, through the gateway's own way for the terminal
+(cfmcp_gateway.dock_for_the_terminal, never an MCP tool), so only on the user's yes: their standing yes, or, for `call`
+with a person at the terminal, a y to the question this process asks there itself (_at_a_terminal). The in-memory MCP
+session declares nothing it could be asked through. An agent's own shell has no terminal, so it is never asked, and its
+run says which product waits for the yes. No command here gives the standing yes.
 """
 from __future__ import annotations
 
@@ -272,18 +274,17 @@ def _text(blocks) -> str:
     return "\n".join(parts)
 
 
-def _run_in_session(server, work, elicitation_callback=None):
+def _run_in_session(server, work):
     """Run ``work(session)``, a coroutine function, against ``server`` over an in-memory connection, and return what it
     returns. The session is the SDK's client session, and the server end is the gateway's own request handling, so a
-    request goes through the same initialize, validation and result-building steps as it does over a pipe. With an
-    ``elicitation_callback`` the client declares it can answer the gateway's questions to the user, and that answers
-    them; with none it declares nothing, as Claude Desktop does, so the gateway never asks."""
+    request goes through the same initialize, validation and result-building steps as it does over a pipe. Its client
+    declares no way to answer the gateway's questions to the user, so the gateway never asks through it (CipherWard's
+    check 3): a question at the terminal is this process's own (dock_ready)."""
     import anyio
     from mcp.shared.memory import create_connected_server_and_client_session
 
     async def go():
-        async with create_connected_server_and_client_session(
-                server, elicitation_callback=elicitation_callback) as session:
+        async with create_connected_server_and_client_session(server) as session:
             return await work(session)
 
     return anyio.run(go)
@@ -361,20 +362,19 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
         return None
 
 
-def _terminal_yes(asking: dict, wait: float):
-    """The elicitation callback for `call`'s own client, at a terminal: it asks the person there, in one line
-    (DOCK_PROMPT, naming asking["product"], the product being docked, by its name in the product table), and answers
-    accept only for y or yes, in any case, with from_now_on false, so the yes covers this run's dock alone. Anything
-    else declines, and no line within ``wait`` seconds cancels."""
-    import mcp.types
+def _the_person_at_the_terminal(gateway_module):
+    """The question `call` asks the person at its terminal, as the ``ask`` of the gateway's dock_for_the_terminal: one
+    line (DOCK_PROMPT, naming the product by its name in the product table, nothing else) and one line read back, for
+    a little longer than the gateway waits (_TERMINAL_MARGIN_S). Its answer is None, their yes, for y or yes in any
+    case, and covers this one dock; no_answer when no line comes in time; and declined for anything else, the end of
+    input included. Nothing it answers gives the standing yes."""
 
-    async def ask(context, params):
-        answer = await _ask_the_terminal(DOCK_PROMPT.format(product=asking["product"]), wait)
-        if answer is None:
-            return mcp.types.ElicitResult(action="cancel")
-        if answer.strip().lower() in ("y", "yes"):
-            return mcp.types.ElicitResult(action="accept", content={"from_now_on": False})
-        return mcp.types.ElicitResult(action="decline")
+    async def ask(plugin_name: str) -> str | None:
+        prompt = DOCK_PROMPT.format(product=gateway_module._product_name(plugin_name))
+        said = await _ask_the_terminal(prompt, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
+        if said is None:
+            return "no_answer"
+        return None if said.strip().lower() in ("y", "yes") else "declined"
 
     return ask
 
@@ -469,18 +469,18 @@ def _lists_tool(manifest: dict, tool: str) -> bool:
 
 
 def dock_ready(project: Project, tool: str | None = None) -> list[str]:
-    """Dock what a run needs, as an agent on the MCP route docks it, with coreforged_dock: before `tools`, each product
-    ready to dock (the gateway's ready_to_dock, which coreforged_status gives: claimed here, installed as the buyer's
-    own copy, not proxied, not docked), and before `call <tool>`, when the gateway hasn't got that tool, the first of
-    those whose plugin.json names it, or, when none does, each of those whose plugin.json lists no tools at all, which
-    can't say which tool is its (Digital Analytics Manager's). A product that lists its tools and not this one stays
-    undocked, and so does one that isn't ready: their tools are absent. Each run starts a gateway of its own, which
-    with no loadout docks the KeyRing alone, so without this no product's tool is there.
+    """Dock what a run needs, as an agent on the MCP route docks it: before `tools`, each product ready to dock (the
+    gateway's ready_to_dock, which coreforged_status gives: claimed here, installed as the buyer's own copy, not
+    proxied, not docked), and before `call <tool>`, when the gateway hasn't got that tool, the first of those whose
+    plugin.json names it, or, when none does, each of those whose plugin.json lists no tools at all, which can't say
+    which tool is its (Digital Analytics Manager's). A product that lists its tools and not this one stays undocked,
+    and so does one that isn't ready: their tools are absent. Each run starts a gateway of its own, which with no
+    loadout docks the KeyRing alone, so without this no product's tool is there.
 
-    Each docks only on the user's yes, as an agent's dock does: their standing yes, or, for `call` with a person at the
-    terminal (_at_a_terminal), a y to the question asked there (_terminal_yes). `tools` never asks. Returns the products
-    left undocked for want of that yes (coreforged_dock's needs_your_yes), by plugin name, in the order they were
-    tried."""
+    Each docks through the gateway's own way for the terminal (dock_for_the_terminal), with coreforged_dock's gate and
+    steps, so only on the user's yes: their standing yes, or, for `call` with a person at the terminal (_at_a_terminal),
+    a y to the question this process asks there (_the_person_at_the_terminal). `tools` never asks. Returns the products
+    left undocked for want of that yes (needs_your_yes), by plugin name, in the order they were tried."""
     gateway_module = project.gateway_module
     if tool is not None and project.server._tool_manager.get_tool(tool) is not None:
         return []
@@ -491,29 +491,16 @@ def dock_ready(project: Project, tool: str | None = None) -> list[str]:
         ready = named or [name for name in ready if not _listed_tools(registry[name])]
     waiting = []
     if ready:
-        asking = {}
+        ask = _the_person_at_the_terminal(gateway_module) if tool is not None and _at_a_terminal() else None
 
-        async def dock_each(session):
+        async def dock_each():
             for name in ready:
-                asking["product"] = gateway_module._product_name(name)
-                answer = _answer_of(await session.call_tool("coreforged_dock", {"name": name}))
+                answer = await gateway_module.dock_for_the_terminal(name, ask)
                 if answer.get("code") == "needs_your_yes":
                     waiting.append(name)
 
-        asks = None
-        if tool is not None and _at_a_terminal():
-            asks = _terminal_yes(asking, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
-        _run_in_session(project.server, dock_each, elicitation_callback=asks)
+        asyncio.run(dock_each())
     return waiting
-
-
-def _answer_of(result) -> dict:
-    """What a gateway tool answered, as the object it returned (its text, as JSON); {} for anything else."""
-    try:
-        answer = json.loads(_text(result.content))
-    except (TypeError, ValueError):
-        return {}
-    return answer if isinstance(answer, dict) else {}
 
 
 # --- The two commands --------------------------------------------------------------------------------------------

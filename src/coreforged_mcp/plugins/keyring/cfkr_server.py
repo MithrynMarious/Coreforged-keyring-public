@@ -290,13 +290,22 @@ def record_docking(plugin: str, principal: str, docked: bool, by: str | None = N
                    refused: str | None = None, why: str | None = None) -> bool:
     """One line for a product's principal as its product docks (the KeyRing serves it from then on) or undocks (it no
     longer does), and for one while the gateway runs, who asked: "claim", "menu" or "agent", and for a dock, the yes it
-    docked on (consent: "claim", "menu", "standing" or "elicited"). An agent's dock the gateway refused for want of the
-    user's yes has a line too: its status is the code (``refused``, needs_your_yes), with ``why``, and no consent. Not a
-    tool: the gateway that docked this KeyRing calls it, with names from its product table and its own words for the
-    rest. True if it was written."""
+    docked on (consent: "claim", "menu", "standing", "elicited" or "tty"). An agent's dock the gateway refused for want
+    of the user's yes has a line too: its status is the code (``refused``, needs_your_yes), with ``why``, and no
+    consent. Not a tool: the gateway that docked this KeyRing calls it, with names from its product table and its own
+    words for the rest. True if it was written."""
     status = refused or ("docked" if docked else "undocked")
     said = {key: value for key, value in (("by", by), ("consent", consent), ("why", why)) if value}
     return _append_ledger({"status": status, "agent": principal, "plugin": plugin, **said})
+
+
+def record_standing_yes(plugin: str, principal: str, on: bool, by: str) -> bool:
+    """One line for a product's standing yes, the user's leave for the agent to dock it with no question, as it is
+    turned on or off, and how ("menu" or "elicitation"). Not a tool: the gateway that docked this KeyRing calls it, with
+    names from its product table. A standing yes with no line behind it was set past the gateway. True if it was
+    written."""
+    return _append_ledger({"status": "standing_yes_on" if on else "standing_yes_off", "agent": principal,
+                           "plugin": plugin, "by": by})
 
 
 # --- KEYRING-220 S-64/S-65: bind a secret to its host and its caller. ---

@@ -19,16 +19,22 @@ A gateway, the command line and another client's gateway can each read or write 
 read and every read-and-write holds an OS lock on docked.json.lock beside it.
 
 The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by the same code: {"version": 1,
-"products": [...]}, the plugin names of the products the agent may dock with no question (cfmcp_gateway._dock_by_name).
-read_standing reads it, and only allow and disallow write it: the same lock, temporary file and replace, size cap and
-entry rules as docked.json's, a name only a newer gateway knows kept, a newer gateway's file never written over (_FORMS
-says which file is which). allow refuses a product's own code (_a_products_own_call), so no product gives itself or
-another one a yes; disallow only takes a yes away, so anyone may.
+"products": {"paid-media": {"since": "2026-10-18T19:35:03+00:00", "by": "menu"}}}, each product the agent may dock with
+no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given, on the menu or
+in the dialog coreforged_dock shows ("elicitation"). read_standing (the names) and read_standing_records (with since
+and by) read it afresh each time, and only allow and disallow write it, each with a line in the KeyRing's ledger: the
+same lock, temporary file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows
+kept, a newer gateway's file never written over (_FORMS says which file is which and how its entries are held). A
+claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
+(_a_products_own_call), so no product gives itself or another one a yes; disallow only takes a yes away, so anyone may.
 """
 # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
+import datetime
 import json
+import logging
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -37,16 +43,24 @@ import time
 from coreforged_mcp import cfmcp_principal  # by this one name, as the gateway and the KeyRing import it: one variable
 from coreforged_mcp.cfmcp_product_install import _PLUGIN_NAME, _PRODUCTS
 
+log = logging.getLogger("coreforged")
+
 FILE_NAME = "docked.json"
 VERSION = 2
 STANDING_FILE = "agent_dock.json"
 STANDING_VERSION = 1
 MAX_BYTES = 16 * 1024
 MAX_ENTRIES = 64
-# Each file of product names kept here, by its name: the version it is written at and the key that holds its list.
-_FORMS = {FILE_NAME: (VERSION, "dock"), STANDING_FILE: (STANDING_VERSION, "products")}
+# Each file of products kept here, by its name: the version it is written at, the key that holds its entries, and what
+# holds them, a list of names (docked.json) or an object of each name's record (agent_dock.json).
+_FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, "products", dict)}
+# How a standing yes is given, the "by" of its record and of its ledger line: the menu's switch, or the user's "from now
+# on" in the dialog coreforged_dock shows.
+STANDING_BY = ("menu", "elicitation")
+_SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
 _PRODUCT_PACKAGE = "_coreforged_product_"
+_KEYRING_MODULE = "_coreforged_plugin_keyring"  # the docked KeyRing, which keeps the ledger
 
 _LOCK_WAIT = 10.0  # seconds a read or a write waits for another; each holds the lock for one read and one replace
 _LOCK_POLL = 0.05
@@ -112,10 +126,19 @@ def remove_docked(name: str) -> bool:
 
 
 def read_standing() -> tuple[list[str], str | None]:
-    """The products the user's standing yes covers, as plugin names in its order, read afresh under the lock, and None;
-    or no products and a code for why the file can't be used whole (_FILE_REASONS's codes, "locked" or "unreadable"),
-    which counts as no standing yes. No file is no products and None. An entry that isn't exactly a product's plugin
-    name is passed over, as read_docked passes it over. Never raises.
+    """The products the user's standing yes covers, by plugin name in the file's order, read afresh, and None; or no
+    names and a code for why the file can't be used whole, as read_standing_records says. Never raises."""
+    records, problem = read_standing_records()
+    return list(records), problem
+
+
+def read_standing_records() -> tuple[dict[str, dict], str | None]:
+    """The user's standing yes, read afresh under the lock: each product it covers, by plugin name in the file's order,
+    with its record, {"since", "by"}, and None; or nothing and a code for why the file can't be used whole
+    (_FILE_REASONS's codes, "locked" or "unreadable"; "no_list" when its products aren't an object of records), which
+    counts as no standing yes. No file is nothing and None. An entry counts only when its name is exactly a product's
+    plugin name and its record is one allow writes: since in UTC to the second, and by one of STANDING_BY. Any other
+    entry is passed over. Never raises, and nothing of it is kept.
 
     It reads through the lock and the load docked.json's readers are bound to, under their own names (_lock_beside,
     _load_file), so docked.json's readers (read_docked, _read, _load, _kept, _locked) are only ever asked about
@@ -124,40 +147,82 @@ def read_standing() -> tuple[list[str], str | None]:
     path = _path(STANDING_FILE)
     try:
         if not os.path.lexists(path):
-            return [], None
+            return {}, None
         with _lock_beside(path):
             data, problem = _load_file(path)
     except DockedListRefused:
-        return [], "locked"
+        return {}, "locked"
     except Exception:  # whatever is wrong with the file, it is no standing yes
-        return [], "unreadable"
+        return {}, "unreadable"
     if problem:
-        return [], problem
-    return _entries(data[_form(path)[1]])[0], None
+        return {}, problem
+    holds = _products()[0]
+    found = {}
+    for name, record in list(data[_form(path)[1]].items())[:MAX_ENTRIES]:
+        if name in holds and _a_record(record):
+            found[name] = {"since": record["since"], "by": record["by"]}
+    return found, None
 
 
-def allow(name: str) -> bool:
-    """Give the user's standing yes for ``name``, a product's plugin name, at the end of the list, so the agent docks it
-    with no question from then on. Called for the user alone: their "from now on" when coreforged_dock asks them, and
-    their switch on the menu. Returns whether the list changed: False when it was there already.
+def allow(name: str, by: str = "menu") -> bool:
+    """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
+    then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
+    now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
+    dialog. Returns whether the file changed: False when the yes was there already, which keeps its first since and by.
 
     Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it (CipherWard's check
-    1, _a_products_own_call), and otherwise raises as add_docked does, with StandingYesRefused for its refusals."""
+    1, _a_products_own_call); ValueError for a name that isn't a product's plugin name, the KeyRing's included, or a by
+    that isn't one of STANDING_BY; StandingYesRefused for DockedListRefused's codes; and OSError when the file can't be
+    written."""
     if _a_products_own_call():
         raise StandingYesRefused("not_the_users")
+    _check_by(by)
+    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     try:
-        return _add(STANDING_FILE, name)
+        changed = _set_record(STANDING_FILE, name, {"since": since, "by": by})
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
+    if changed:
+        _record_standing(name, True, by)
+    return changed
 
 
-def disallow(name: str) -> bool:
-    """Take the user's standing yes for ``name`` away, so the agent asks before it docks it again. It only takes a yes
-    away, so any caller may. Returns whether the list changed, and raises as allow does, but never "not_the_users"."""
+def disallow(name: str, by: str = "menu") -> bool:
+    """Take the user's standing yes for ``name`` away, so the agent asks before it docks it again, with a line in the
+    ledger saying ``by`` what. It only takes a yes away, so any caller may. Returns whether the file changed, and raises
+    as allow does, but never "not_the_users"."""
+    _check_by(by)
     try:
-        return _remove(STANDING_FILE, name)
+        changed = _drop_record(STANDING_FILE, name)
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
+    if changed:
+        _record_standing(name, False, by)
+    return changed
+
+
+def _check_by(by) -> None:
+    if by not in STANDING_BY:
+        raise ValueError("a standing yes is given on the menu or in the dialog")
+
+
+def _a_record(record) -> bool:
+    """Whether ``record`` is a standing yes's record as allow writes it."""
+    return (isinstance(record, dict) and isinstance(record.get("since"), str)
+            and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY)
+
+
+def _record_standing(name: str, on: bool, by: str) -> None:
+    """The ledger's line for the standing yes of plugin ``name`` turned on or off, by the docked KeyRing's
+    record_standing_yes, naming the product's principal. Without a docked KeyRing that keeps such lines, there is no
+    ledger to write."""
+    record = getattr(sys.modules.get(_KEYRING_MODULE), "record_standing_yes", None)
+    principal = next((product.principal for product in _PRODUCTS.values() if product.plugin == name), None)
+    if callable(record) and isinstance(principal, str):
+        try:
+            record(name, principal, on, by)
+        except Exception as e:
+            log.warning("  %s: the checkout ledger has no line for its standing yes (%s)", name, type(e).__name__)
 
 
 def _a_products_own_call() -> bool:
@@ -205,14 +270,46 @@ def _remove(file_name: str, name: str) -> bool:
     return True
 
 
+def _set_record(file_name: str, name: str, record: dict) -> bool:
+    """``record`` kept for ``name`` in ``file_name``'s object of records, under the lock, unless a record allow writes
+    is there already. Returns whether the file changed. Raises as add_docked does."""
+    _check(name)
+    path = _path(file_name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _locked(path):
+        kept = _kept(path)
+        if _a_record(kept.get(name)):
+            return False
+        if name not in kept and len(kept) >= MAX_ENTRIES:
+            raise DockedListRefused("full")
+        _write(path, {**kept, name: record})
+    return True
+
+
+def _drop_record(file_name: str, name: str) -> bool:
+    """``name``'s record taken out of ``file_name``'s object of records, under the lock. Returns whether the file
+    changed. Raises as add_docked does."""
+    _check(name)
+    path = _path(file_name)
+    if not os.path.lexists(path):
+        return False
+    with _locked(path):
+        kept = _kept(path)
+        if name not in kept:
+            return False
+        _write(path, {entry: record for entry, record in kept.items() if entry != name})
+    return True
+
+
 def _path(file_name: str = FILE_NAME) -> str:
     """~/.coreforged/<file_name>, docked.json unless another is named, worked out each time: the home folder is read
     when the file is used."""
     return os.path.join(os.path.expanduser("~"), ".coreforged", file_name)
 
 
-def _form(path: str) -> tuple[int, str]:
-    """The version the file at ``path`` is written at and the key that holds its list, by its name (_FORMS)."""
+def _form(path: str) -> tuple[int, str, type]:
+    """The version the file at ``path`` is written at, the key that holds its entries and what holds them, a list or
+    an object, by its name (_FORMS)."""
     return _FORMS[os.path.basename(path)]
 
 
@@ -248,10 +345,11 @@ def _read(path: str) -> tuple[list[str], list[str]]:
 
 
 def _load_file(path: str) -> tuple[dict | None, str | None]:
-    """The file's object when it is at its version with a list under its key (_form: docked.json is version 2 with a
-    list to dock), else None and a code for what is wrong with it (_FILE_REASONS). Raises OSError when the file can't be
-    opened or read. It opens without waiting, so a pipe put in the file's place can't hold up the gateway's start."""
-    wanted, key = _form(path)
+    """The file's object when it is at its version with its entries under its key, held as _form says (docked.json is
+    version 2 with a list to dock), else None and a code for what is wrong with it (_FILE_REASONS). Raises OSError when
+    the file can't be opened or read. It opens without waiting, so a pipe put in the file's place can't hold up the
+    gateway's start."""
+    wanted, key, held_in = _form(path)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
     with open(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
@@ -271,7 +369,7 @@ def _load_file(path: str) -> tuple[dict | None, str | None]:
         return None, "newer"
     if not whole or version != wanted:
         return None, "not_version"
-    if not isinstance(data.get(key), list):
+    if not isinstance(data.get(key), held_in):
         return None, "no_list"
     return data, None
 
@@ -302,29 +400,36 @@ def _entries(dock: list) -> tuple[list[str], list[str]]:
     return names, skipped
 
 
-def _kept(path: str) -> list[str]:
-    """What a write keeps of the file (docked.json or agent_dock.json): each of its first MAX_ENTRIES entries shaped
-    like a plugin name, but the KeyRing and repeats, in its order. Nothing when there is no file or it isn't a list this
-    gateway reads, which the write then replaces. Raises DockedListRefused("newer") for a file a newer gateway wrote."""
+def _kept(path: str) -> list[str] | dict[str, dict]:
+    """What a write keeps of the file: each of its first MAX_ENTRIES entries shaped like a plugin name, but the KeyRing
+    and repeats, in its order, as a list of names (docked.json) or, in agent_dock.json, an object of each name's record
+    as it is, whatever it holds. Nothing when there is no file or it isn't one this gateway reads, which the write then
+    replaces. Raises DockedListRefused("newer") for a file a newer gateway wrote."""
+    held_in = _form(path)[2]
     if not os.path.lexists(path):
-        return []
+        return held_in()
     data, problem = _load(path)
     if problem == "newer":
         raise DockedListRefused("newer")
     if data is None:
-        return []
+        return held_in()
     bundled = _products()[1]
+    entries = data[_form(path)[1]]
+    if held_in is dict:
+        return {entry: record for entry, record in list(entries.items())[:MAX_ENTRIES]
+                if _PLUGIN_NAME.fullmatch(entry) and entry not in bundled and isinstance(record, dict)}
     kept = []
-    for entry in data[_form(path)[1]][:MAX_ENTRIES]:
+    for entry in entries[:MAX_ENTRIES]:
         if isinstance(entry, str) and _PLUGIN_NAME.fullmatch(entry) and entry not in bundled and entry not in kept:
             kept.append(entry)
     return kept
 
 
-def _write(path: str, names: list[str]) -> None:
-    """The file at its version listing ``names`` (docked.json as version 2), through a temporary file of its own in
-    the same folder and one replace, so a failure leaves the earlier file as it was and no temporary file behind."""
-    version, key = _form(path)
+def _write(path: str, names: list[str] | dict[str, dict]) -> None:
+    """The file at its version holding ``names`` (docked.json as version 2 listing them), through a temporary file of
+    its own in the same folder and one replace, so a failure leaves the earlier file as it was and no temporary file
+    behind."""
+    version, key, _held_in = _form(path)
     fd, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "wb") as f:
