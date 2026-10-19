@@ -1817,7 +1817,7 @@ def forget_the_no(plugin_name: str) -> None:
 # pass. The question names the product by its name in the product table and says what docking does, never with
 # anything the agent passed, and the notes hold no colon, slash, path or address.
 _ASK = "Dock {product}? Its tools join Claude's until it is undocked."
-_YES_TITLE = "Yes, dock it"
+_YES_TITLE = "Let Claude dock this product"
 _FROM_NOW_ON_TITLE = "Don't ask again for this product"
 _FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give, in "
