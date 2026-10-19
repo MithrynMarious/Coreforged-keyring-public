@@ -1133,6 +1133,9 @@ PAGE_OPENED = ("Your CoreForged welcome page is open in your browser. If you don
                "This command waits until the page closes; press Ctrl+C to close it now.")
 PAGE_READY = ("Your CoreForged welcome page is ready. Open the address above in your browser. This command waits until "
               "the page closes; press Ctrl+C to close it now.")
+PAGE_REFRESHED = ("Your CoreForged welcome page was already open in your browser, so CoreForged refreshed it there "
+                  "instead of opening another window. If you don't see it, open the address above. This command waits "
+                  "until the page closes; press Ctrl+C to close it now.")
 PAGE_NOT_STARTED = "CoreForged couldn't start its welcome page on this computer."
 WELCOME_HELP = "Open the CoreForged welcome page in your browser, where you add a product with the shard from your email"
 EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open the welcome page at its email form "
@@ -1266,9 +1269,11 @@ def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) ->
         except OSError:
             print(PAGE_NOT_STARTED, file=sys.stderr)
             return 1
-        last, expires_at = opened["state"], opened["expires_at"]
+        last, expires_at, said = opened["state"], opened["expires_at"], opened["browser_opened"]
         print(opened["url"], flush=True)
-        print(PAGE_OPENED if opened["browser_opened"] is True else PAGE_READY, flush=True)
+        # REFRESHED and OPENING come only from a page this process had open already, whose tab was refreshed or opens.
+        print(PAGE_REFRESHED if said == welcome_page.REFRESHED else
+              PAGE_OPENED if said is True or said == welcome_page.OPENING else PAGE_READY, flush=True)
         while True:
             current = welcome_page.current_page()
             if current is None:

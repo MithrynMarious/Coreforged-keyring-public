@@ -13,6 +13,12 @@
   const SHOWS_THE_EMAIL_ROW = ["email_needed", "wrong_email", "email_check", "email_mismatch"];
   const ENDED = ["done", "expired", "too_many_tries"];
   const SHARD = /^[0-9a-f]{64}$/i;
+  // How often a live page with no claim running asks for its status all the same: the heartbeat that tells its server
+  // a tab has it open, so that opening the menu again refreshes this tab instead of opening another window. It is the
+  // server's HEARTBEAT_S, and a test keeps the two equal. Each ask for the status says it is a tab's own, in the
+  // header the server reads for that (its TAB_HEADER).
+  const HEARTBEAT_MS = 3000;
+  const A_TABS_OWN = { "CoreForged-Tab": "1" };
 
   const byId = (id) => document.getElementById(id);
   const addProduct = byId("add-product");
@@ -45,6 +51,7 @@
   let expiresAt = null;
   let expiryTimer = null;
   let pollTimer = null;
+  let beatTimer = null; // the heartbeat's next ask, while the page is live and no claim runs
   let expired = false;
   let canDock = false; // the products list said its owned products can dock and undock here
   let actions = []; // each row with a Dock or Undock button: {product, item, button, label, status, result, busy}
@@ -107,6 +114,31 @@
   function stopPolling() {
     if (pollTimer !== null) clearInterval(pollTimer);
     pollTimer = null;
+  }
+
+  // The heartbeat: a timeout set again once each answer is shown, so a slow answer never has a second ask stacked
+  // behind it. The polling above asks every second while a claim runs, and a page that has ended has no more to hear.
+  function beatSoon() {
+    if (beatTimer === null) beatTimer = setTimeout(beat, HEARTBEAT_MS);
+  }
+
+  function beat() {
+    beatTimer = null;
+    refresh();
+  }
+
+  function stopBeating() {
+    if (beatTimer !== null) clearTimeout(beatTimer);
+    beatTimer = null;
+  }
+
+  // The menu was opened again while this tab had it open, and the server says so once, in a status answer: the tab
+  // reloads, to show the menu as it is now. Where a reload would lose something of the buyer's (a shard the page keeps
+  // for the claim, or anything typed in a field), it lists its products afresh instead, its status already shown.
+  function reloadOrRefresh() {
+    const typed = [shardField, emailField, newEmailField].some((field) => field.value !== "");
+    if (keptShard === null && !typed) location.reload();
+    else loadProducts();
   }
 
   // The stops that ask for the shard again. The email stops ask for the email, and SHOWS_THE_EMAIL_ROW names them.
@@ -176,10 +208,13 @@
     if (state === "expired" || (expiresAt !== null && Date.now() >= expiresAt)) expire();
     if (running && !expired) startPolling();
     else stopPolling();
+    if (running || expired || ENDED.includes(state)) stopBeating();
+    else beatSoon();
+    if (status.reload === true && !expired) reloadOrRefresh();
   }
 
   async function refresh() {
-    const status = await ask("/status", [200], isStatus);
+    const status = await ask("/status", [200], isStatus, { headers: A_TABS_OWN });
     if (status !== null) render(status);
   }
 
@@ -463,6 +498,7 @@
     expired = true;
     keptShard = sentEmail = checkedEmail = checkedNewEmail = null;
     stopPolling();
+    stopBeating();
     clearTimeout(expiryTimer);
     for (const field of [shardField, emailField, newEmailField]) {
       field.value = "";

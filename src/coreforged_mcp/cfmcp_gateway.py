@@ -1470,7 +1470,8 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     passes through this tool: the buyer types them into the page, so don't ask for them in the conversation.
     show="email" opens the page at the email on file. Returns the page's address (url), whether the browser opened,
     when the page closes and its state, and tell_the_buyer, a sentence to give the buyer as it is. While the page is
-    open, another call returns the same page and opens the browser on it again."""
+    open, another call returns the same page and opens no second window: a tab that has it open is refreshed, and
+    browser_opened and tell_the_buyer say so."""
     global _welcome_session
     _welcome_session = (asyncio.get_running_loop(), ctx.session)
     from coreforged_mcp import cfmcp_welcome_page as page
@@ -1480,7 +1481,11 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
                                      standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_from_the_menu,
                                      fragment=fragment)
-    line = page.WORDS["agent_line_email" if fragment else "agent_line"].replace("{url}", opened["url"])
+    if opened["browser_opened"] == page.REFRESHED:
+        said = "agent_line_email_refreshed" if fragment else "agent_line_refreshed"
+    else:
+        said = "agent_line_email" if fragment else "agent_line"
+    line = page.WORDS[said].replace("{url}", opened["url"])
     return {"url": opened["url"], "browser_opened": opened["browser_opened"], "expires_at": opened["expires_at"],
             "state": opened["state"], "tell_the_buyer": line}
 

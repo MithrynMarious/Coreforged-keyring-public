@@ -45,8 +45,18 @@ The page opens in the buyer's browser through webbrowser, and no child process t
 osascript) gets the gateway's stdin, stdout or stderr, which carry its MCP stream: each comes from DEVNULL unless the
 launch pipes it to the child itself, as osascript's script, and on POSIX the child has a session of its own.
 
-Every sentence the buyer reads is in WORDS, as drafts for the wording pass. LIFETIME_S, TRIES and GRACE_S are draft
-figures for the security review.
+A page opens in the browser once (the Magistrate, 2026-10-19). The page's script asks for its status every HEARTBEAT_S
+seconds while no claim runs (every second while one does), and each of those asks carries the TAB_HEADER, which says it
+is a tab's own. Such an ask is the server's word that a tab has the page open, and nothing else is: neither another
+request with the token nor a request without it. An open_page while a tab has asked within TAB_OPEN_S opens no browser.
+It says REFRESHED, and the tab's next ask is answered with "reload": true, once: the tab reloads, or, where a reload
+would lose what the buyer has on it, lists its products afresh. A launch the browser took counts as a tab opening for
+OPENING_S, until the tab first asks, so a burst of opens gives one window, and each open after the first says OPENING.
+An open after the tab has been quiet past TAB_OPEN_S, and any open of a new page, opens the browser again. The signal
+travels only in the /status answer, behind the token, and no route is added for it.
+
+Every sentence the buyer reads is in WORDS, as drafts for the wording pass. LIFETIME_S, TRIES, GRACE_S, HEARTBEAT_S,
+TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
 from __future__ import annotations
 
@@ -76,8 +86,15 @@ LOOPBACK = "127.0.0.1"
 LIFETIME_S = 900  # seconds a page lives
 TRIES = 5  # wrong shards, unknown shards and mismatched emails a page takes before it refuses more claims
 GRACE_S = 120  # seconds a page stays up after a claim finishes or the tries run out, so it can show the outcome
+HEARTBEAT_S = 3  # seconds between a tab's asks for its status while no claim runs: app.js's HEARTBEAT_MS
+TAB_OPEN_S = 10  # a tab that asked this many seconds ago or less has the page open: three heartbeats and a second
+OPENING_S = 30  # seconds a launch the browser took counts as a tab opening, until the tab first asks
 MAX_BODY = 4096  # bytes in a POST body
 PAGE_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "welcome_page")
+TAB_HEADER = "CoreForged-Tab"  # with the value "1", on each of the page's own asks for its status
+# What browser_opened says for an open that leaves the browser alone, because the page is open in it already.
+REFRESHED = "not opened again: the menu was already open, and it has been refreshed"
+OPENING = "not opened again: the menu is already opening in the browser"
 
 _DRAIN_CAP = 65536  # a refused POST's body is read up to this, so closing the connection doesn't reset the answer
 _CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
@@ -154,6 +171,12 @@ WORDS: dict[str, str] = {
                    "there. If you don't see the page, open this address: {url}"),
     "agent_line_email": ("Your CoreForged menu is open in your browser, at your email on file. If you don't see the "
                          "page, open this address: {url}"),
+    # The same, when the menu was already open in a tab, which was refreshed instead of a new window opening.
+    "agent_line_refreshed": ("Your CoreForged menu was already open in your browser, so CoreForged refreshed it there "
+                             "instead of opening another window. If you don't see it, open this address: {url}"),
+    "agent_line_email_refreshed": ("Your CoreForged menu was already open in your browser, so CoreForged refreshed it "
+                                   "there instead of opening another window. Your email on file is under Your "
+                                   "email. If you don't see the page, open this address: {url}"),
     # Notes the pipeline puts beside a step that didn't go to plan, when the claim goes on all the same.
     "guides_failed": "Your guides couldn't be unlocked on this computer. Your product is installed all the same.",
     "guides_locked": "Some of your guides are still locked. Your product is installed all the same.",
@@ -521,6 +544,9 @@ class _Page:
         self._email_busy = False
         self._docking = False  # a dock, an undock or a standing yes's switch runs
         self._stopped = False
+        self._asked_at: float | None = None  # when a tab last asked for its status, on _clock
+        self._launched_at: float | None = None  # when the launch the browser took, or may yet take, began
+        self._reload = False  # a tab's next ask is told to reload
         self._deadline = _clock() + lifetime_s
         self._expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_s)
         self._server = _Server(self)
@@ -552,10 +578,15 @@ class _Page:
             return {"url": self.url, "expires_at": _iso(self._expires), "state": self.state,
                     "tries_left": self.tries_left}
 
-    def status(self) -> dict:
+    def status(self, tab: bool = False) -> dict:
+        """What GET /status answers. ``tab`` says the ask is a tab's own (it carries the TAB_HEADER): it is noted as a
+        tab having the page open, and only its answer takes a waiting reload, once. Any other ask is told no reload."""
         email = self._email_block()
         with self._lock:
             self._expire_if_due()
+            reload = False
+            if tab:
+                self._asked_at, reload, self._reload = _clock(), self._reload, False
             return {
                 "state": self.state,
                 "steps": [{"id": step, "label": WORDS["step_" + step], "status": self._steps[step],
@@ -566,6 +597,7 @@ class _Page:
                 "expires_at": _iso(self._expires),
                 "product": self.product,
                 "email": email,
+                "reload": reload,
             }
 
     def products(self) -> tuple[int, dict]:
@@ -695,6 +727,29 @@ class _Page:
             with self._lock:
                 self._docking = False
         return 200, _standing_outcome(name, answer)
+
+    def find_a_tab(self) -> str | None:
+        """For an open that wants the browser, decided under the lock, so that opens side by side agree. REFRESHED when
+        a tab asked within TAB_OPEN_S, and its next ask is told to reload. OPENING when a launch began within OPENING_S
+        and no tab has asked since. Otherwise None: the caller launches, and the launch is noted now, so an open beside
+        this one finds the page opening. The tab that launch opens loads afresh, so no reload waits for it."""
+        with self._lock:
+            now = _clock()
+            if self._asked_at is not None and now - self._asked_at <= TAB_OPEN_S:
+                self._reload = True
+                return REFRESHED
+            if (self._launched_at is not None and now - self._launched_at <= OPENING_S
+                    and (self._asked_at is None or self._asked_at < self._launched_at)):
+                return OPENING
+            self._launched_at, self._reload = now, False
+            return None
+
+    def launched(self, taken: bool) -> None:
+        """The launch find_a_tab noted has been answered. One the browser didn't take (it said no, it failed, or it
+        wasn't tried) is forgotten, so the next open tries again."""
+        if not taken:
+            with self._lock:
+                self._launched_at = None
 
     def stop(self, reason: str) -> None:
         with self._lock:
@@ -902,7 +957,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if route in page.files:
                 return self._send(200, *page.files[route])
             if route == "/status":
-                return self._json(200, page.status())
+                return self._json(200, page.status(self.headers.get_all(TAB_HEADER) == ["1"]))
             if route == "/products":
                 return self._json(*page.products())
         elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE):
@@ -1062,17 +1117,21 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
               standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
               fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
               tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
-    """Start the page, or find the live one, and open it in the buyer's browser.
+    """Start the page, or find the live one, and open it in the buyer's browser, once.
 
     Returns {"url", "browser_opened", "expires_at" (ISO, UTC), "state"}. A live page that can still take a claim is
-    returned as it is, with nothing new started, and the browser is opened on it again, since the buyer may have
-    closed the tab. A page that has ended (done, expired or out of tries) is stopped, and a new one starts with a new
-    token and port. ``fragment`` "email" opens the page at its email form. browser_opened is what the browser answered
-    (True or False), or a short reason when it wasn't tried. Without a pipeline, every claim ends in server_error;
-    without the email hooks, no email is on file and an update answers server_error. With both dock_product and
-    undock_product the list offers Dock and Undock; without a hook, its route answers the code no_session. With
-    standing_yes the list shows each product's standing yes that it names, and with switch_standing_yes as well each
-    has a switch; without that one, POST /standing answers the code no_session."""
+    returned as it is, with nothing new started. A page that has ended (done, expired or out of tries) is stopped, and
+    a new one starts with a new token and port. The browser opens on a new page, and on a live one whose tab has been
+    quiet past TAB_OPEN_S, since the buyer may have closed it. On a live page whose tab asked within TAB_OPEN_S it
+    doesn't: the tab's next ask is told to reload, and browser_opened is REFRESHED. Nor does it while a launch of the
+    last OPENING_S has had no ask from its tab: browser_opened is OPENING. ``fragment`` "email" opens the page at its
+    email form. browser_opened is otherwise what the browser answered (True or False), or a short reason when it wasn't
+    tried, and a launch the browser didn't take counts for nothing, so the next open tries again. open_browser False
+    leaves the browser, and any tab, alone. Without a pipeline, every claim ends in server_error; without the email
+    hooks, no email is on file and an update answers server_error. With both dock_product and undock_product the list
+    offers Dock and Undock; without a hook, its route answers the code no_session. With standing_yes the list shows
+    each product's standing yes that it names, and with switch_standing_yes as well each has a switch; without that
+    one, POST /standing answers the code no_session."""
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
@@ -1085,9 +1144,13 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
                                  dock_product, undock_product, standing_yes, switch_standing_yes)
             summary = page.summary()
+        opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
     url = page.url + (f"#{fragment}" if fragment else "")
-    return {"url": url, "browser_opened": _open_browser(url, open_browser), "expires_at": summary["expires_at"],
-            "state": summary["state"]}
+    if opened is None:
+        opened = _open_browser(url, open_browser)
+        if open_browser:
+            page.launched(opened is True)
+    return {"url": url, "browser_opened": opened, "expires_at": summary["expires_at"], "state": summary["state"]}
 
 
 def current_page() -> dict | None:
