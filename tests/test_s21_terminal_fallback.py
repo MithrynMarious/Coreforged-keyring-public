@@ -62,7 +62,7 @@ def standing_yes(home, *names: str) -> None:
     """The user's standing yes for each of ``names``, as cfmcp_docked.allow keeps it, so `call` docks them as an agent
     does (bullet 14a)."""
     given = {name: {"since": "2026-10-18T19:35:03+00:00", "by": "menu"} for name in names}
-    (home / ".coreforged" / "agent_dock.json").write_text(json.dumps({"version": 1, "products": given}),
+    (home / ".coreforged" / "agent_dock.json").write_text(json.dumps({"version": 2, "products": given}),
                                                           encoding="utf-8")
 
 

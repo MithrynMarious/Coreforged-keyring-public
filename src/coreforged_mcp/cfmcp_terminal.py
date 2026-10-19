@@ -48,6 +48,8 @@ import threading
 from collections.abc import Mapping
 from pathlib import Path
 
+log = logging.getLogger("coreforged")
+
 ENTRY_NAME = "coreforged"  # the key `coreforged-mcp init` writes under mcpServers
 
 _LOADOUT = "COREFORGED_LOADOUT"
@@ -342,11 +344,38 @@ def _at_a_terminal() -> bool:
 _TERMINAL_MARGIN_S = 2
 
 
+def _drop_typeahead() -> None:
+    """Drop what was typed at the terminal before its question shows, so a key pressed early, for something else, can't
+    answer it (CipherWard's C-5): on POSIX the terminal's input queue (termios.tcflush), on Windows the console's input
+    buffer (FlushConsoleInputBuffer). Only at a real terminal, the only place the question shows: stdin that is no
+    terminal, such as a pipe or NUL, is left as it is. Raises when a terminal's input can't be dropped."""
+    try:
+        fd = sys.stdin.fileno()
+        if not _isatty(fd):
+            return
+    except (AttributeError, OSError, ValueError):
+        return
+    if _IS_WINDOWS:
+        if not _windows_console(fd):
+            return
+        import ctypes
+        import msvcrt
+        flush = ctypes.WinDLL("kernel32", use_last_error=True).FlushConsoleInputBuffer
+        flush.argtypes, flush.restype = [ctypes.c_void_p], ctypes.c_long  # HANDLE and BOOL, as wintypes has them
+        if not flush(msvcrt.get_osfhandle(fd)):
+            raise OSError("the console's input wasn't dropped")
+    else:
+        import termios
+        termios.tcflush(fd, termios.TCIFLUSH)
+
+
 async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
     """The person's answer to ``prompt``: the prompt on stderr, so stdout keeps the tool's output alone, and one line
-    read from stdin, "" at the end of input, or None when no line comes within ``wait`` seconds. The line is read in a
-    thread of its own, straight from stdin's file descriptor, so the event loop goes on meanwhile and Ctrl+C ends the
-    wait, and a read still waiting when the run ends holds none of sys.stdin's locks."""
+    read from stdin, "" at the end of input, or None when no line comes within ``wait`` seconds. What was typed before
+    the prompt shows is dropped first (_drop_typeahead), so only a line typed for it answers it; when that can't be
+    done, nothing is asked and the answer is None. The line is read in a thread of its own, straight from stdin's file
+    descriptor, so the event loop goes on meanwhile and Ctrl+C ends the wait, and a read still waiting when the run ends
+    holds none of sys.stdin's locks."""
     loop = asyncio.get_running_loop()
     line = loop.create_future()
 
@@ -360,11 +389,17 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
         except RuntimeError:  # the run has ended, and no one waits for the line
             pass
 
+    try:
+        _drop_typeahead()
+    except Exception as e:  # never its text; DRAFT: the line waits for the wording pass
+        log.warning("What was typed before the terminal's question couldn't be dropped (%s), so it isn't asked",
+                    type(e).__name__)
+        return None
     print(prompt, end="", file=sys.stderr, flush=True)
     threading.Thread(target=read, name="coreforged-terminal-yes", daemon=True).start()
     try:
         return await asyncio.wait_for(line, wait)
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
         return None
 
 
@@ -372,8 +407,8 @@ def _the_person_at_the_terminal(gateway_module):
     """The question `call` asks the person at its terminal, as the ``ask`` of the gateway's dock_for_the_terminal: one
     line (DOCK_PROMPT, naming the product by its name in the product table, nothing else) and one line read back, for
     a little longer than the gateway waits (_TERMINAL_MARGIN_S). Its answer is None, their yes, for y or yes in any
-    case, and covers this one dock; no_answer when no line comes in time; and declined for anything else, the end of
-    input included. Nothing it answers gives the standing yes."""
+    case, and covers this one dock; no_answer when no line comes in time, or none can be asked for (_ask_the_terminal);
+    and declined for anything else, the end of input included. Nothing it answers gives the standing yes."""
 
     async def ask(plugin_name: str) -> str | None:
         prompt = DOCK_PROMPT.format(product=gateway_module._product_name(plugin_name))

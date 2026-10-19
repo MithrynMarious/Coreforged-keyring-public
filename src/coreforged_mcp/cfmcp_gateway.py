@@ -1911,7 +1911,7 @@ async def _ask_the_user(ctx, plugin_name: str) -> str | None:
     _open_question = (loop, question)
     try:
         answer = await asyncio.wait_for(asyncio.shield(question), _CONSENT_TIMEOUT_S)
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
         return "no_answer"
     except Exception as e:  # never its text, which can quote the client
         log.warning("  %s: the user's answer couldn't be read (%s)", plugin_name, type(e).__name__)
@@ -2206,7 +2206,7 @@ async def _in_time(ask, plugin_name: str) -> str | None:
     it, no_answer, and the question is given up."""
     try:
         return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
         return "no_answer"
 
 

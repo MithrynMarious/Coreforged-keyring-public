@@ -18,7 +18,7 @@ gateway, and drops the rest. It refuses a file a newer gateway wrote, and a list
 A gateway, the command line and another client's gateway can each read or write the file at the same moment, so every
 read and every read-and-write holds an OS lock on docked.json.lock beside it.
 
-The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by the same code: {"version": 1,
+The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by the same code: {"version": 2,
 "products": {"paid-media": {"since": "2026-10-18T19:35:03+00:00", "by": "menu"}}}, each product the agent may dock with
 no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given, on the menu or
 in the dialog coreforged_dock shows ("elicitation"). read_standing (the names) and read_standing_records (with since
@@ -51,7 +51,10 @@ log = logging.getLogger("coreforged")
 FILE_NAME = "docked.json"
 VERSION = 2
 STANDING_FILE = "agent_dock.json"
-STANDING_VERSION = 1
+# 2 since its products became records (CipherWard's C-6). The first builds wrote a list and then the records, both at
+# version 1, so a gateway that wrote the list now refuses this file as newer rather than writing its list over the
+# records. Neither shipped, so a file at version 1 is no standing yes.
+STANDING_VERSION = 2
 MAX_BYTES = 16 * 1024
 MAX_ENTRIES = 64
 # Each file of products kept here, by its name: the version it is written at, the key that holds its entries, and what
