@@ -789,15 +789,17 @@ def browser(monkeypatch):
     return fake
 
 
-def test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_again(browser):
+def test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_once(browser):
     first = page.open_page(pipeline=Recorder())
     second = page.open_page(pipeline=Recorder(lambda steps: steps.fail("revoked")))
     assert second["url"] == first["url"] and second["expires_at"] == first["expires_at"]
-    assert first["browser_opened"] is True and second["browser_opened"] is True
-    assert browser.calls == [(first["url"], 1, True)] * 2
+    assert first["browser_opened"] is True and second["browser_opened"] == page.OPENING, "its tab is opening"
+    request(first["url"], "GET", "/status", extra=[(page.TAB_HEADER, "1")])  # the tab's first ask
+    assert page.open_page()["browser_opened"] == page.REFRESHED, "its tab is open, and is told to reload"
+    assert browser.calls == [(first["url"], 1, True)]
     third = page.open_page(open_browser=False)
     assert third["url"] == first["url"] and third["browser_opened"] == "not tried: the caller asked for no browser"
-    assert len(browser.calls) == 2
+    assert len(browser.calls) == 1
     claim(first["url"], {"shard": SHARD})
     settled(first["url"], "done")  # the first page's own pipeline ran: the second call's was never wired
 
