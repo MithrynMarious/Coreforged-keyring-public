@@ -171,11 +171,14 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
     return found, None
 
 
-def allow(name: str, by: str = "menu") -> bool:
+def allow(name: str, by: str) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
     then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
     now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
     dialog. Returns whether the file changed: False when the yes was there already, which keeps its first since and by.
+
+    ``by`` has no default (CipherWard's C-7): each caller says how the yes was given, and a call without it is a
+    TypeError, as Python raises it, before anything is written.
 
     No line, no yes (CipherWard's C-2): the line is written first, under the file's lock once nothing else refuses the
     write, and the yes only after it. A write that fails after its line leaves a line with no yes, which is harmless,
@@ -196,11 +199,12 @@ def allow(name: str, by: str = "menu") -> bool:
         raise StandingYesRefused(refused.code) from None
 
 
-def disallow(name: str, by: str = "menu") -> bool:
+def disallow(name: str, by: str) -> bool:
     """Take the user's standing yes for ``name`` away, so the agent asks before it docks it again, with a line in the
-    ledger saying ``by`` what. It only takes a yes away, so any caller may, and its line comes after the write and is
-    no condition of it: a yes kept for want of a line would keep the power the user meant to take back. Returns whether
-    the file changed, and raises as allow does, but never "not_the_users" or "no_ledger"."""
+    ledger saying ``by`` what, which is required, as allow's is. It only takes a yes away, so any caller may, and its
+    line comes after the write and is no condition of it: a yes kept for want of a line would keep the power the user
+    meant to take back. Returns whether the file changed, and raises as allow does, but never "not_the_users" or
+    "no_ledger"."""
     _check_by(by)
     try:
         changed = _drop_record(STANDING_FILE, name)
