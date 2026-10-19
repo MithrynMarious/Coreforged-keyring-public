@@ -75,7 +75,7 @@ _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the
 # --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
 # When the entry's loadout isn't installed, the gateway starts with none, docking the KeyRing alone, and the line says
-# so. DRAFT: these words wait for the wording pass.
+# so. The wording was approved on 2026-10-19.
 USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: none, because '{name}' isn't "
                   "installed, so a product docks when a task needs it).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
@@ -97,19 +97,20 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    r"argument. Put a backslash before each double quote, such as '{\"name\": \"value\"}', or run the "
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
-# DRAFT: what the route asks and says when a product docks only on the user's yes, for the wording pass. An agent's
-# shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's condition
-# 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
+# What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
+# yes, and of the sentence they end with, was approved on 2026-10-19; DOCK_PROMPT is a DRAFT for the wording pass. An
+# agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's
+# condition 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
 NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't answer the terminal's prompt for you, "
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
                       "address, the page's endpoints or agent_dock.json.")
 NEEDS_YOUR_YES_CALL = ("{product} docks only with your yes, so '{name}' didn't run. Run this command yourself in a "
-                       "terminal and answer y, or give your yes on your CoreForged menu (run: coreforged-mcp welcome). "
+                       "terminal and answer y, or ask Claude to open your CoreForged menu and give your yes there. "
                        + NOT_THE_AGENTS_YES)
 NEEDS_YOUR_YES_TOOLS = ("{product} is ready, but it docks only with your yes, so its tools aren't listed. Run a call "
-                        "to one of them yourself in a terminal and answer y, or give your yes on your CoreForged menu "
-                        "(run: coreforged-mcp welcome). " + NOT_THE_AGENTS_YES)
+                        "to one of them yourself in a terminal and answer y, or ask Claude to open your CoreForged "
+                        "menu and give your yes there. " + NOT_THE_AGENTS_YES)
 
 
 class Refused(Exception):

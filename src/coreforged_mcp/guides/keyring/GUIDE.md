@@ -124,6 +124,11 @@ If the file already has other servers, add the `"coreforged"` entry inside the e
 
 **Step 3.** Save the file and restart Claude Desktop.
 
+**Claude Desktop asks once for each tool.** The first time Claude uses one of CoreForged's tools, Desktop asks you to
+allow it. Choose **Always allow** and Desktop won't ask about that tool again. **Allow once** asks again next time. Each
+product brings several tools, so when a product docks you may see one question for each of its tools as Claude first
+uses them. That's Desktop asking about each new tool once, not the same question over and over.
+
 **Verify it worked:**
 
 ```

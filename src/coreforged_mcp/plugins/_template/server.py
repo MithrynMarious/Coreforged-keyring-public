@@ -3,7 +3,7 @@
 This file works both as a standalone MCP server and as a docked plugin.
 
 Standalone:  python server.py
-Docked:      Place this directory in ~/.coreforged/plugins/ and restart Claude Code.
+Docked:      Place this directory in ~/.coreforged/plugins/ and restart Claude.
 """
 
 from mcp.server.fastmcp import FastMCP

@@ -55,8 +55,8 @@ OPENING_S, until the tab first asks, so a burst of opens gives one window, and e
 An open after the tab has been quiet past TAB_OPEN_S, and any open of a new page, opens the browser again. The signal
 travels only in the /status answer, behind the token, and no route is added for it.
 
-Every sentence the buyer reads is in WORDS, as drafts for the wording pass. LIFETIME_S, TRIES, GRACE_S, HEARTBEAT_S,
-TAB_OPEN_S and OPENING_S are draft figures for the security review.
+Every sentence the buyer reads is in WORDS, whose wording was approved on 2026-10-19. LIFETIME_S, TRIES, GRACE_S,
+HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ _CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
 _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
-# --- What the buyer reads. Every sentence is a DRAFT for the wording pass. -------------------------------------------
+# --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
     "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
@@ -203,6 +203,10 @@ WORDS: dict[str, str] = {
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
+    # Under the products list wherever it offers Dock and Undock (the gateway's page, until it ends): Claude Desktop
+    # asks once for each of a product's tools, the first time Claude uses it.
+    "desktop_asks_once": ("In Claude Desktop, the first use of each of a product's tools asks you once. Always "
+                          "allow stops the question for that tool."),
     # A product's standing yes (bullet 14b): the switch's label, which a screen reader hears after the product's name;
     # the line under it, which says whether the yes is on and, when it is, since when ({since}, in the buyer's own
     # time) and how it was given; and how a click went, in the Dock lines' words where they fit. The command line's
@@ -214,6 +218,9 @@ WORDS: dict[str, str] = {
     "standing_off": "Off: Claude asks for your yes before it docks this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
+    # When the ledger couldn't record a change (no_ledger), so it wasn't made: trying again alone won't help.
+    "standing_no_ledger": ("CoreForged couldn't record this change, so it didn't make it. Restart Claude, then "
+                           "try again."),
     "standing_newer": "A newer CoreForged keeps this on this computer, so this one can't change it. Update CoreForged.",
     "standing_elsewhere": ("The switch that lets Claude dock a product without asking is on the CoreForged menu Claude "
                            "opens for you. Ask Claude to open your CoreForged menu to change it."),

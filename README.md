@@ -133,7 +133,7 @@ docks, when the gateway starts, the installed products it names (`analytics` nam
 coreforged-mcp install-plugin analytics-bundle.zip --key YOUR_LICENSE_KEY
 ```
 
-Plugins install to `~/.coreforged/plugins/`. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks; any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it, after you restart Claude Code.
+Plugins install to `~/.coreforged/plugins/`. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks; any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it, after you restart Claude.
 
 ### From a directory
 

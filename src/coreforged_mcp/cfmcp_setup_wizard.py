@@ -312,7 +312,7 @@ def run_setup(auto: bool = False):
     print()
 
     if wired:
-        print("  Restart Claude Code (or Claude Desktop) to load the gateway.")
+        print("  Restart Claude to load the gateway.")
     elif not skipped_existing:
         print("  Run 'coreforged-mcp init' in your project directory to wire the gateway.")
 

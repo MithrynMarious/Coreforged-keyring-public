@@ -71,7 +71,7 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
 
 ## Your yes to a dock
 
-DRAFT: this section waits for the wording pass.
+<!-- The wording of this section was approved on 2026-10-19. -->
 
 A product docks only on your yes: you press Dock beside it on your CoreForged menu, you say yes in the dialog Claude
 Code shows when your agent asks, you answer y when `coreforged-mcp call` asks at your terminal, or you have given that
