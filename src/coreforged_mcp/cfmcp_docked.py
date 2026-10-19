@@ -27,6 +27,8 @@ same lock, temporary file and replace, size cap and entry rules as docked.json's
 kept, a newer gateway's file never written over (_FORMS says which file is which and how its entries are held). A
 claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
 (_a_products_own_call), so no product gives itself or another one a yes; disallow only takes a yes away, so anyone may.
+allow writes its ledger line first and the yes only once the line is written, so a yes with no line behind it was
+written past the gateway (CipherWard's C-2: no line, no yes).
 """
 # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
@@ -39,6 +41,7 @@ import stat
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 
 from coreforged_mcp import cfmcp_principal  # by this one name, as the gateway and the KeyRing import it: one variable
 from coreforged_mcp.cfmcp_product_install import _PLUGIN_NAME, _PRODUCTS
@@ -90,7 +93,8 @@ class DockedListRefused(Exception):
 
 class StandingYesRefused(Exception):
     """A change to the standing yes that was refused, with nothing written. ``code`` says why: "not_the_users" when a
-    product's own code asked allow (_a_products_own_call), else as DockedListRefused's: "newer", "full" or "busy"."""
+    product's own code asked allow (_a_products_own_call), "no_ledger" when allow's line in the ledger couldn't be
+    written first, else as DockedListRefused's: "newer", "full" or "busy"."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -170,27 +174,30 @@ def allow(name: str, by: str = "menu") -> bool:
     now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
     dialog. Returns whether the file changed: False when the yes was there already, which keeps its first since and by.
 
+    No line, no yes (CipherWard's C-2): the line is written first, under the file's lock once nothing else refuses the
+    write, and the yes only after it. A write that fails after its line leaves a line with no yes, which is harmless,
+    since the menu shows the yes off.
+
     Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it (CipherWard's check
-    1, _a_products_own_call); ValueError for a name that isn't a product's plugin name, the KeyRing's included, or a by
-    that isn't one of STANDING_BY; StandingYesRefused for DockedListRefused's codes; and OSError when the file can't be
-    written."""
+    1, _a_products_own_call); StandingYesRefused("no_ledger"), writing no yes, when the line can't be written, as when
+    no KeyRing that keeps the ledger is docked (the command line's own welcome page docks none); ValueError for a name
+    that isn't a product's plugin name, the KeyRing's included, or a by that isn't one of STANDING_BY;
+    StandingYesRefused for DockedListRefused's codes; and OSError when the file can't be written."""
     if _a_products_own_call():
         raise StandingYesRefused("not_the_users")
     _check_by(by)
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     try:
-        changed = _set_record(STANDING_FILE, name, {"since": since, "by": by})
+        return _set_record(STANDING_FILE, name, {"since": since, "by": by}, lambda: _line_first(name, by))
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
-    if changed:
-        _record_standing(name, True, by)
-    return changed
 
 
 def disallow(name: str, by: str = "menu") -> bool:
     """Take the user's standing yes for ``name`` away, so the agent asks before it docks it again, with a line in the
-    ledger saying ``by`` what. It only takes a yes away, so any caller may. Returns whether the file changed, and raises
-    as allow does, but never "not_the_users"."""
+    ledger saying ``by`` what. It only takes a yes away, so any caller may, and its line comes after the write and is
+    no condition of it: a yes kept for want of a line would keep the power the user meant to take back. Returns whether
+    the file changed, and raises as allow does, but never "not_the_users" or "no_ledger"."""
     _check_by(by)
     try:
         changed = _drop_record(STANDING_FILE, name)
@@ -212,17 +219,26 @@ def _a_record(record) -> bool:
             and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY)
 
 
-def _record_standing(name: str, on: bool, by: str) -> None:
+def _line_first(name: str, by: str) -> None:
+    """allow's line in the ledger for the standing yes of plugin ``name`` turned on ``by`` what, written before the
+    yes is: StandingYesRefused("no_ledger") when it can't be."""
+    if not _record_standing(name, True, by):
+        raise StandingYesRefused("no_ledger")
+
+
+def _record_standing(name: str, on: bool, by: str) -> bool:
     """The ledger's line for the standing yes of plugin ``name`` turned on or off, by the docked KeyRing's
-    record_standing_yes, naming the product's principal. Without a docked KeyRing that keeps such lines, there is no
-    ledger to write."""
+    record_standing_yes, naming the product's principal. Returns whether it was written: never without a docked KeyRing
+    that keeps such lines, and not when record_standing_yes says it wasn't (its False) or raises."""
     record = getattr(sys.modules.get(_KEYRING_MODULE), "record_standing_yes", None)
     principal = next((product.principal for product in _PRODUCTS.values() if product.plugin == name), None)
-    if callable(record) and isinstance(principal, str):
-        try:
-            record(name, principal, on, by)
-        except Exception as e:
-            log.warning("  %s: the checkout ledger has no line for its standing yes (%s)", name, type(e).__name__)
+    if not callable(record) or not isinstance(principal, str):
+        return False
+    try:
+        return record(name, principal, on, by) is True
+    except Exception as e:
+        log.warning("  %s: the checkout ledger has no line for its standing yes (%s)", name, type(e).__name__)
+        return False
 
 
 def _a_products_own_call() -> bool:
@@ -270,9 +286,10 @@ def _remove(file_name: str, name: str) -> bool:
     return True
 
 
-def _set_record(file_name: str, name: str, record: dict) -> bool:
+def _set_record(file_name: str, name: str, record: dict, first: Callable[[], None]) -> bool:
     """``record`` kept for ``name`` in ``file_name``'s object of records, under the lock, unless a record allow writes
-    is there already. Returns whether the file changed. Raises as add_docked does."""
+    is there already. ``first`` runs under the lock just before the write, once nothing else refuses it, and refuses it
+    by raising. Returns whether the file changed. Raises as add_docked does, and as ``first`` does."""
     _check(name)
     path = _path(file_name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -282,6 +299,7 @@ def _set_record(file_name: str, name: str, record: dict) -> bool:
             return False
         if name not in kept and len(kept) >= MAX_ENTRIES:
             raise DockedListRefused("full")
+        first()
         _write(path, {**kept, name: record})
     return True
 

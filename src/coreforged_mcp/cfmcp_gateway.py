@@ -2097,10 +2097,10 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
-    not_the_users), or write_failed when the file couldn't be written. on, since and by are the standing yes once this
-    answers, read afresh (_standing_state): on as asked when code is None, with since and by None when its record
-    couldn't be read back, and all three None after a refusal when the file couldn't be read. Never a path or an
-    exception's text."""
+    not_the_users, and no_ledger when allow couldn't write the ledger's line first, so it gave no yes), or write_failed
+    when the file couldn't be written. on, since and by are the standing yes once this answers, read afresh
+    (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
+    and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
     from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records
     try:
         asyncio.get_running_loop()

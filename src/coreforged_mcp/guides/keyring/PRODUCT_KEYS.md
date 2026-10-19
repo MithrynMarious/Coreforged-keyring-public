@@ -80,8 +80,9 @@ the menu, "Claude may dock this when a task needs it", which "Don't ask again fo
 on. Each switch is for one product, and it starts off when you claim the product. The menu shows since when it has been
 on and how it was turned on, and you can turn it off there at any time. Each change to it writes a line in the checkout
 ledger naming the product and how it was set (`standing_yes_on` or `standing_yes_off`, by `menu` or by `elicitation`),
-and each dock's line says which yes it docked on (`consent`). A switch that is on with no such line behind it was set by
-something other than the menu or the dialog: turn it off.
+and each dock's line says which yes it docked on (`consent`). CoreForged writes the `standing_yes_on` line before it
+turns a switch on, and leaves the switch off when it can't write the line, so a switch that is on with no such line
+behind it was set by something other than the menu or the dialog: turn it off.
 
 What the yes holds against, and what it doesn't:
 - It holds against an agent limited to MCP tools. No tool gives the yes, and nothing an agent passes counts as one.
@@ -89,6 +90,7 @@ What the yes holds against, and what it doesn't:
   sends HTTP requests to the menu with its address, and one that writes files in `~/.coreforged`. An agent with a
   shell, the browser or the computer can be any of them.
 - In Claude Code, an Elicitation hook of your own can answer the dialog for you.
+- An agent with a shell can answer y for you when `coreforged-mcp call` asks, through a pseudo-terminal.
 
 The yes decides what docks. It isn't a sandbox: it doesn't contain an agent that runs with your own access to this
 computer.
