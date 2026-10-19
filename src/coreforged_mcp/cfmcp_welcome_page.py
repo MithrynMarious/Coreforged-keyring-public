@@ -45,7 +45,7 @@ The page opens in the buyer's browser through webbrowser, and no child process t
 osascript) gets the gateway's stdin, stdout or stderr, which carry its MCP stream: each comes from DEVNULL unless the
 launch pipes it to the child itself, as osascript's script, and on POSIX the child has a session of its own.
 
-A page opens in the browser once (the Magistrate, 2026-10-19). The page's script asks for its status every HEARTBEAT_S
+A page opens in the browser once. The page's script asks for its status every HEARTBEAT_S
 seconds while no claim runs (every second while one does), and each of those asks carries the TAB_HEADER, which says it
 is a tab's own. Such an ask is the server's word that a tab has the page open, and nothing else is: neither another
 request with the token nor a request without it. An open_page while a tab has asked within TAB_OPEN_S opens no browser.
