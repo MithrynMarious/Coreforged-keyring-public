@@ -28,6 +28,7 @@
   const notices = byId("notices");
   const expires = byId("expires");
   const products = byId("products");
+  const standingNote = byId("standing-note");
   const emailOnFile = byId("email-on-file");
   const emailMasked = byId("email-masked");
   const updateButton = byId("update-email");
@@ -47,6 +48,10 @@
   let expired = false;
   let canDock = false; // the products list said its owned products can dock and undock here
   let actions = []; // each row with a Dock or Undock button: {product, item, button, label, status, result, busy}
+  let canSwitch = false; // the products list said each standing yes it shows has a switch here (the gateway's page)
+  let standing = {}; // the standing yes of each product claimed here but the KeyRing, by plugin name, as last listed
+  let switches = []; // each row's standing yes: {product, on, since, by, input, said, result, busy, wanted}
+  let switchCount = 0; // so each switch's checkbox and line have ids of their own, however often the list is rebuilt
 
   // A request to the page's own server. Only an answer the route gives is believed: one of its statuses, with a JSON
   // object that fits. Anything else, a network error included, means the server has gone or another program answers on
@@ -179,18 +184,23 @@
   }
 
   // A 500 is the server's own answer when it can't read the products, and leaves the list as it is. The products the
-  // buyer owns list first, each group in the order the server gave. Only this rebuilds the list, never a Dock or Undock
-  // click, and focus on a product's button moves to that product's new button.
+  // buyer owns list first, each group in the order the server gave. Only this rebuilds the list, never a Dock, Undock
+  // or switch click, and focus on a product's button moves to that product's new button. The line saying where the
+  // switches are shows where the list shows a standing yes it can't change (the command line's page).
   async function loadProducts() {
     const answer = await ask("/products", [200, 500], (body, status) => status === 500 || isProducts(body.products));
     const found = answer && answer.products;
     if (!isProducts(found)) return;
     canDock = answer.can_dock === true;
+    canSwitch = answer.can_switch === true;
+    standing = isObject(answer.standing) ? answer.standing : {};
     const owned = (product) => product.owned === true;
     const ordered = found.filter(owned).concat(found.filter((product) => !owned(product)));
     const focusedOn = actions.find((row) => row.button === document.activeElement);
     actions = [];
+    switches = [];
     products.replaceChildren(...(ordered.length ? ordered.map(productItem) : [listItem(WORDS.no_products)]));
+    standingNote.hidden = canSwitch || switches.length === 0;
     const again = focusedOn && actions.find((row) => row.product.name === focusedOn.product.name);
     if (again) again.button.focus();
   }
@@ -224,6 +234,8 @@
     if (canDock && product.owned === true && product.source === "user" && typeof product.name === "string") {
       addAction(item, product, shown["product-status"]);
     }
+    const record = standingOf(product);
+    if (record !== null) addSwitch(item, product, record);
     return item;
   }
 
@@ -248,14 +260,128 @@
     actions.push(row);
   }
 
+  // The standing yes the products list gave for a product, by its plugin name: one for each product claimed here but
+  // the KeyRing, which the server names. Any other product, and a record that doesn't say on or off, has none.
+  function standingOf(product) {
+    const name = product.name;
+    if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(standing, name)) return null;
+    const record = standing[name];
+    return isObject(record) && typeof record.on === "boolean" ? record : null;
+  }
+
+  // A product's standing yes, under its other lines. On the gateway's page it is a checkbox with its label, which a
+  // screen reader hears after the product's name ("Paid Media Manager: Claude may dock this when a task needs it"), the
+  // line that says whether it is on, since when and how (the checkbox's description), and a line for how a click went.
+  // On the command line's page it is the label's words and that line alone, since only the gateway's page can change
+  // it. Once the page has ended, the checkbox is hidden, here and in rows built later; the words and lines stay.
+  function addSwitch(item, product, record) {
+    const id = "standing-" + switchCount++;
+    const block = document.createElement("span");
+    block.className = "product-standing";
+    const said = document.createElement("span");
+    said.className = "standing-said";
+    said.id = id + "-said";
+    const row = { product, on: record.on, since: record.since, by: record.by, input: null, said, result: null,
+                  busy: false, wanted: record.on };
+    if (canSwitch) {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = id;
+      input.className = "standing-switch";
+      input.checked = record.on;
+      input.hidden = pageEnded();
+      input.setAttribute("aria-describedby", said.id);
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      const name = document.createElement("span");
+      name.className = "visually-hidden";
+      name.textContent = (product.display_name || product.name) + ": ";
+      label.append(name, WORDS.standing_switch);
+      const result = document.createElement("span");
+      result.className = "standing-result";
+      result.setAttribute("role", "status");
+      input.addEventListener("change", () => switchStanding(row));
+      Object.assign(row, { input, result });
+      block.append(input, " ", label, " ", said, " ", result);
+    } else {
+      const label = document.createElement("span");
+      label.className = "standing-label";
+      label.textContent = WORDS.standing_switch;
+      block.append(label, " ", said);
+    }
+    setText(said, standingSaid(row));
+    item.append(" ", block);
+    switches.push(row);
+  }
+
+  // What the line under a switch says: on, since when, in the buyer's own time, and how the yes was given, on this menu
+  // or when Claude asked; on alone when the server couldn't say since when; or off.
+  function standingSaid(row) {
+    if (!row.on) return WORDS.standing_off;
+    const when = Date.parse(row.since);
+    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog" : null;
+    if (!Number.isFinite(when) || how === null) return WORDS.standing_on;
+    const shown = new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    return WORDS[how].replace("{since}", shown);
+  }
+
+  // A click on a switch asks the server for the state the checkbox now shows, and the row shows what the server says
+  // back. While the answer is out, and only then, the checkbox is aria-disabled, its line says so, and a click puts the
+  // checkbox back to the state asked for; once the page has ended, a click puts it back as it stands. It is never
+  // disabled: a browser drops focus from a focused control that becomes disabled.
+  async function switchStanding(row) {
+    if (row.busy || pageEnded()) {
+      row.input.checked = row.busy ? row.wanted : row.on;
+      return;
+    }
+    row.busy = true;
+    row.wanted = row.input.checked;
+    row.input.setAttribute("aria-disabled", "true");
+    tellSwitch(row, WORDS.standing_saving, false);
+    const answer = await post("/standing", { name: row.product.name, on: row.wanted }, [200, 409, 410]);
+    row.busy = false;
+    row.input.removeAttribute("aria-disabled");
+    if (answer !== null && typeof answer.on === "boolean") {
+      Object.assign(row, { on: answer.on, since: answer.since, by: answer.by });
+    }
+    row.input.checked = row.on;
+    setText(row.said, standingSaid(row));
+    if (answer === null || answer.error === "ended") {
+      tellSwitch(row, "", false); // the page has ended, and its switches are hidden, as the message above says
+      if (answer !== null) await refresh();
+    } else if (answer.error === "busy") {
+      tellSwitch(row, WORDS.product_busy, true);
+    } else {
+      tellSwitch(row, ...switchOutcome(answer));
+    }
+  }
+
+  // What the line under a switch says after a click, and whether that is a failure: nothing once the server has done
+  // it, else why not.
+  function switchOutcome(answer) {
+    if (answer.code === null) return ["", false];
+    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
+    if (answer.code === "busy") return [WORDS.product_busy, true];
+    if (answer.code === "newer") return [WORDS.standing_newer, true];
+    return [WORDS.standing_not_changed, true];
+  }
+
+  function tellSwitch(row, text, failed) {
+    setText(row.result, text);
+    if (failed) row.result.dataset.failed = "true";
+    else delete row.result.dataset.failed;
+  }
+
   function pageEnded() {
     return expired || ENDED.includes(lastState);
   }
 
   // Once the page has ended its server takes no more docks, so the list is marked and the stylesheet hides every Dock
-  // and Undock button in it, rows the list is rebuilt with later included. The lines under the names stay.
+  // and Undock button in it, rows the list is rebuilt with later included. The lines under the names stay. Each
+  // standing yes's checkbox is hidden too (addSwitch hides those of rows built later), its words and lines left.
   function quietActions() {
     products.dataset.ended = "true";
+    for (const row of switches) if (row.input !== null) row.input.hidden = true;
   }
 
   // A click updates its own row in place: the button's word, the row's status and the line under the name. While it

@@ -1224,6 +1224,23 @@ def _installed_products_for_page() -> list[dict]:
     return mark_owned(_catalog_products())
 
 
+# debt: cfmcp_gateway has the same reader, and a test keeps the two equal | revisit: with _PRODUCT_NAMES' debt
+def _standing_yes_for_page() -> dict:
+    """What the page shows of the user's standing yes, read-only, each time it lists its products: for each product in
+    the catalog but the KeyRing that a licence claimed here is for, {"on", "since", "by"}, read afresh. This page has
+    no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
+    line behind it is what CipherWard's KILL watches for, so the page says the switch is on the menu Claude opens
+    (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    from coreforged_mcp.cfmcp_identity import claimed_plugins
+    from coreforged_mcp.cfmcp_product_install import catalog
+    claimed = claimed_plugins() or set()
+    records = read_standing_records()[0]
+    off = {"on": False, "since": None, "by": None}
+    return {product.plugin: {"on": True, **records[product.plugin]} if product.plugin in records else dict(off)
+            for product in catalog() if not product.bundled and product.plugin in claimed}
+
+
 def _past(expires_at) -> bool:
     """True when the time the page said it would close, as current_page gives it (ISO, UTC, to the second), has come
     or is less than a second away."""
@@ -1244,7 +1261,8 @@ def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) ->
     try:
         try:
             opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_installed_products_for_page,
-                                            fragment=fragment, open_browser=open_browser)
+                                            standing_yes=_standing_yes_for_page, fragment=fragment,
+                                            open_browser=open_browser)
         except OSError:
             print(PAGE_NOT_STARTED, file=sys.stderr)
             return 1

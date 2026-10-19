@@ -25,6 +25,15 @@ alone, never beside a claim or an email update (409), never takes a try, and ans
 "restart_needed"}: codes, never a path or an exception's text. Which product may dock is the hook's to say. A page
 without the hooks (the command line's) shows no button, and both routes answer the code no_session.
 
+A page given the standing_yes hook (the gateway's and the command line's) shows the user's standing yes, the yes that
+lets Claude dock a product with no question (bullet 14b): for each product the hook names, whether it is on and, when
+it is, since when and how it was given. The hook is asked each time GET /products answers, so a yes written straight
+into its file shows too. A page also given the switch_standing_yes hook (the gateway's alone) gives each of them a
+switch, and POST /<token>/standing runs that hook with {"name": <the product's plugin name>, "on": <true or false>} and
+nothing else, behind the gates Dock takes, alone as Dock runs, and answers {"name", "on", "since", "by", "code"}: codes,
+never a path or an exception's text. Which product may switch is the hook's to say. Without that hook the route
+answers the code no_session and the list shows each yes as it stands, read-only, with a line saying where the switch is.
+
 The shard and the email travel only in a POST body from the browser to this server. Nothing here logs, returns or
 echoes either of them, the token or the page's address: the request log is silenced, an error answers with a short
 code, and only open_page and current_page hand the address to the caller, who gives it to the buyer. The email comes
@@ -171,6 +180,20 @@ WORDS: dict[str, str] = {
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
+    # A product's standing yes (bullet 14b): the switch's label, which a screen reader hears after the product's name;
+    # the line under it, which says whether the yes is on and, when it is, since when ({since}, in the buyer's own
+    # time) and how it was given; and how a click went, in the Dock lines' words where they fit. The command line's
+    # page shows the label and the line alone, and one line saying where the switch is.
+    "standing_switch": "Claude may dock this when a task needs it",
+    "standing_on_menu": "On since {since}, set on this menu.",
+    "standing_on_dialog": "On since {since}, set when Claude asked you.",
+    "standing_on": "On.",
+    "standing_off": "Off: Claude asks for your yes before it docks this.",
+    "standing_saving": "Saving…",
+    "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
+    "standing_newer": "A newer CoreForged keeps this on this computer, so this one can't change it. Update CoreForged.",
+    "standing_elsewhere": ("The switch that lets Claude dock a product without asking is on the CoreForged menu Claude "
+                           "opens for you. Ask Claude to open your CoreForged menu to change it."),
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -192,8 +215,13 @@ _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
 # Each product field the page passes on, with the type it must have: a field missing or of another type answers None.
 _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
 _DOCK_ROUTES = ("/dock", "/undock")
+_STANDING_ROUTE = "/standing"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
+# A standing yes's since, in UTC to the second, and its by, the menu's switch or Claude's dialog, as cfmcp_docked keeps
+# them: the only shapes the page passes on.
+_SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+_STANDING_BY = ("menu", "elicitation")
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
@@ -282,6 +310,8 @@ ListProducts = Callable[[], list]  # -> [{"name", "display_name", "version", "st
 EmailStatus = Callable[[], dict]  # -> {"present": bool, "masked": str | None, "can_store": bool}
 UpdateEmail = Callable[[str, bool], dict]  # (email, confirm_email) -> {"state": one of EMAIL_ANSWERS, "masked"}
 DockProduct = Callable[[str], dict]  # a plugin's name -> {"docked": bool, "code": str | None, "restart_needed": bool}
+StandingYes = Callable[[], dict]  # -> {plugin name: {"on": bool, "since": str | None, "by": str | None}, ...}
+SwitchStandingYes = Callable[[str, bool], dict]  # (a plugin's name, on) -> {"on", "since", "by", "code": str | None}
 
 
 def _no_pipeline(request: ClaimRequest, steps: Steps) -> None:
@@ -397,6 +427,50 @@ def _dock_outcome(name: str, answer: object) -> dict:
     return _dock_answer(name, None, "server_error", False)
 
 
+def _standing_fields(payload: dict | None) -> tuple[str, bool] | None:
+    """The name and the state a switch asks for, from a body that is exactly {"name": <str>, "on": <true or false>},
+    else None."""
+    if payload is None or set(payload) != {"name", "on"}:
+        return None
+    name, on = payload["name"], payload["on"]
+    return (name, on) if isinstance(name, str) and isinstance(on, bool) else None
+
+
+def _standing_record(record: object) -> dict | None:
+    """A product's standing yes as the page passes it on, {"on", "since", "by"}, or None for one a hook shouldn't have
+    given: on that isn't True or False, or, when on, a since that isn't UTC to the second or a by that is neither the
+    menu's nor the dialog's. Either may be None when on, as for a yes whose record couldn't be read back. Off has
+    neither."""
+    if not isinstance(record, dict) or not isinstance(record.get("on"), bool):
+        return None
+    if not record["on"]:
+        return {"on": False, "since": None, "by": None}
+    since, by = record.get("since"), record.get("by")
+    if not (since is None or isinstance(since, str) and _SINCE.fullmatch(since)):
+        return None
+    if not (by is None or isinstance(by, str) and by in _STANDING_BY):
+        return None
+    return {"on": True, "since": since, "by": by}
+
+
+def _standing_answer(name: str | None, record: dict | None, code: str | None) -> dict:
+    shown = record or {"on": None, "since": None, "by": None}
+    return {"name": name, "on": shown["on"], "since": shown["since"], "by": shown["by"], "code": code}
+
+
+def _standing_outcome(name: str, answer: object) -> dict:
+    """The switch hook's answer as the route gives it, or server_error with the state after unknown (on None) for
+    anything it shouldn't have said: a state _standing_record refuses, or a code that isn't None or a short code. A
+    refusal may leave the state unknown, with on, since and by all None; a yes done as asked never does."""
+    if isinstance(answer, dict):
+        record, code = _standing_record(answer), answer.get("code")
+        if record is None and code is not None and all(answer.get(key) is None for key in ("on", "since", "by")):
+            record = {"on": None, "since": None, "by": None}
+        if record is not None and (code is None or isinstance(code, str) and _CODE.fullmatch(code)):
+            return _standing_answer(name, record, code)
+    return _standing_answer(name, None, "server_error")
+
+
 def _page_files(base: str) -> dict[str, tuple[bytes, str]]:
     """The page's files as this page serves them, by route: the HTML with WORDS and its own path filled in, and the
     script with WORDS put before it. A placeholder that WORDS doesn't name raises KeyError here, before anything is
@@ -419,12 +493,15 @@ class _Page:
     def __init__(self, pipeline: Pipeline | None, list_products: ListProducts | None,
                  email_status: EmailStatus | None, update_email: UpdateEmail | None,
                  lifetime_s: float, tries: int, grace_s: float,
-                 dock_product: DockProduct | None = None, undock_product: DockProduct | None = None):
+                 dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
+                 standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None):
         self._pipeline = pipeline or _no_pipeline
         self._list_products = list_products or _no_products
         self._email_status = email_status or _no_email_status
         self._update_email = update_email or _no_email_update
         self._dock_hooks = {"/dock": dock_product, "/undock": undock_product}
+        self._standing_yes = standing_yes
+        self._switch_standing_yes = switch_standing_yes
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)
         self._token = self.token.encode("ascii")
@@ -442,7 +519,7 @@ class _Page:
         self._try_open = False
         self._claim_email: str | None = None
         self._email_busy = False
-        self._docking = False
+        self._docking = False  # a dock, an undock or a standing yes's switch runs
         self._stopped = False
         self._deadline = _clock() + lifetime_s
         self._expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_s)
@@ -503,7 +580,28 @@ class _Page:
                                for item in found if isinstance(item, dict)]}
         if all(self._dock_hooks.values()):  # only then does the page offer Dock and Undock
             answer["can_dock"] = True
+        standing = self._standing()
+        if standing:
+            answer["standing"] = standing
+            if self._switch_standing_yes is not None:  # only then does the page offer the switches
+                answer["can_switch"] = True
         return 200, answer
+
+    def _standing(self) -> dict:
+        """The standing yes of each product the standing_yes hook names, by plugin name, asked afresh for each answer
+        of GET /products: each as _standing_record passes it on, and none whose name isn't shaped like a plugin's or
+        whose record it refuses. Nothing without the hook, or when the hook fails or answers what it shouldn't."""
+        if self._standing_yes is None:
+            return {}
+        try:
+            found = self._standing_yes()
+        except Exception:  # its text can name a path, so it goes nowhere
+            return {}
+        if not isinstance(found, dict):
+            return {}
+        shown = {name: _standing_record(record) for name, record in found.items()
+                 if isinstance(name, str) and _PLUGIN_NAME.fullmatch(name)}
+        return {name: record for name, record in shown.items() if record is not None}
 
     def claim(self, raw_shard: str, raw_email: str | None, confirm_email: bool) -> tuple[int, dict]:
         with self._lock:
@@ -572,6 +670,31 @@ class _Page:
             with self._lock:
                 self._docking = False
         return 200, _dock_outcome(name, answer)
+
+    def switch_standing_yes(self, name: str, on: bool) -> tuple[int, dict]:
+        """Turn the user's standing yes for the product ``name`` on or off (``on``) through the switch_standing_yes
+        hook, in the request's thread: the hook can wait for the file's lock, and never on an event loop. Its gates are
+        Dock's: 410 once the page has ended, 409 while a claim, an email update, a dock, an undock or another switch
+        runs, never a try taken, and the claim's state unchanged. Without the hook (the command line's page) the code is
+        no_session and nothing is written, and a name not shaped like a plugin's is unknown_product, unechoed; neither
+        reaches a hook."""
+        with self._lock:
+            refusal = self._refusal(_ENDED, docking_too=True)
+            if refusal:
+                return refusal
+            hook, shaped = self._switch_standing_yes, bool(_PLUGIN_NAME.fullmatch(name))
+            if hook is None or not shaped:
+                code = "no_session" if hook is None else "unknown_product"
+                return 200, _standing_answer(name if shaped else None, None, code)
+            self._docking = True
+        try:
+            answer = hook(name, on)
+        except Exception:  # its text can name a path, so it goes nowhere
+            answer = None
+        finally:
+            with self._lock:
+                self._docking = False
+        return 200, _standing_outcome(name, answer)
 
     def stop(self, reason: str) -> None:
         with self._lock:
@@ -667,8 +790,8 @@ class _Page:
                 "can_store": answer.get("can_store") is True}
 
     def _refusal(self, ended: tuple[str, ...], docking_too: bool = False) -> tuple[int, dict] | None:
-        """410 once the page has ended, 409 while a claim or an email update runs, and with ``docking_too`` while a dock
-        or an undock runs, otherwise None."""
+        """410 once the page has ended, 409 while a claim or an email update runs, and with ``docking_too`` while a
+        dock, an undock or a standing yes's switch runs, otherwise None."""
         self._expire_if_due()
         if self._stopped or self.state in ended:
             return 410, {"error": "ended", "state": self.state}
@@ -782,7 +905,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status())
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -804,6 +927,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if name is None:
                 return self._refuse(400, "bad_request")
             return self._json(*page.change_docking(route, name))
+        if route == _STANDING_ROUTE:
+            switch = _standing_fields(payload)
+            return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 
@@ -933,6 +1059,7 @@ def _open_browser(url: str, wanted: bool) -> bool | str:
 def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts | None = None,
               email_status: EmailStatus | None = None, update_email: UpdateEmail | None = None,
               dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
+              standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
               fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
               tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
     """Start the page, or find the live one, and open it in the buyer's browser.
@@ -943,7 +1070,9 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     token and port. ``fragment`` "email" opens the page at its email form. browser_opened is what the browser answered
     (True or False), or a short reason when it wasn't tried. Without a pipeline, every claim ends in server_error;
     without the email hooks, no email is on file and an update answers server_error. With both dock_product and
-    undock_product the list offers Dock and Undock; without a hook, its route answers the code no_session."""
+    undock_product the list offers Dock and Undock; without a hook, its route answers the code no_session. With
+    standing_yes the list shows each product's standing yes that it names, and with switch_standing_yes as well each
+    has a switch; without that one, POST /standing answers the code no_session."""
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
@@ -954,7 +1083,7 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
             if page is not None:
                 page.stop("a new page replaced it")
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
-                                 dock_product, undock_product)
+                                 dock_product, undock_product, standing_yes, switch_standing_yes)
             summary = page.summary()
     url = page.url + (f"#{fragment}" if fragment else "")
     return {"url": url, "browser_opened": _open_browser(url, open_browser), "expires_at": summary["expires_at"],

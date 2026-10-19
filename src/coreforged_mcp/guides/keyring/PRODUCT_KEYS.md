@@ -21,6 +21,10 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
    product's tool through the gateway, all of it runs as the first product. It can't reach the other product's keys.
 4. **Outside a tool call there is no principal and no key.** Code a product runs as it loads, a thread it starts, and a
    callback that runs outside any tool call can use no key.
+   - The one exception is a Python that starts each thread with a copy of its starter's context, as Python 3.14's
+     free-threaded builds do, and as `-X thread_inherit_context` or `PYTHON_THREAD_INHERIT_CONTEXT` makes others do.
+     There, a thread a product's tool starts carries that product's principal, as a task the tool starts does. It
+     reaches only that product's own keys, and only while the product is docked.
 5. **The KeyRing's own tools run as the caller the gateway was started with.**
    - Tools such as `keyring_list_available` and `keyring_authenticated_request` run as the caller `COREFORGED_CALLER`
      names, else the one `KEYRING_DEFAULT_CALLER` names, else `default`. The KeyRing reads it at each call.
@@ -41,6 +45,8 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
      grant of `*` is no exception.
    - A caller granted a product's key by its exact name keeps it, as `coreforged-mcp keyring add <name> --grant
      <caller>` grants it.
+   - So granting one of your own keys to a product by its name makes it that product's key: from then on no other
+     caller's `*` reaches it, your agent's included, until you grant it to that caller by its name too.
    - The grants of `default` and `_default` never reach a product's key, by name or by `*`.
    - `keyring_list_available` lists only the keys the caller can use. A call refused a product's key is told to use it
      through that product's own tools.
@@ -62,3 +68,27 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
      install products only from CoreForged.
    - It doesn't contain a product that changes something every product in the gateway shares, such as switching off
      certificate checks for every connection. Reviewing each product's code before it ships is what catches that.
+
+## Your yes to a dock
+
+DRAFT: this section waits for the wording pass.
+
+A product docks only on your yes: you press Dock beside it on your CoreForged menu, you say yes in the dialog Claude
+Code shows when your agent asks, you answer y when `coreforged-mcp call` asks at your terminal, or you have given that
+product a standing yes, which lets your agent dock it when a task needs it. A standing yes is the product's switch on
+the menu, "Claude may dock this when a task needs it", which "Don't ask again for this product" in the dialog also turns
+on. Each switch is for one product, and it starts off when you claim the product. The menu shows since when it has been
+on and how it was turned on, and you can turn it off there at any time. Each change to it writes a line in the checkout
+ledger naming the product and how it was set (`standing_yes_on` or `standing_yes_off`, by `menu` or by `elicitation`),
+and each dock's line says which yes it docked on (`consent`). A switch that is on with no such line behind it was set by
+something other than the menu or the dialog: turn it off.
+
+What the yes holds against, and what it doesn't:
+- It holds against an agent limited to MCP tools. No tool gives the yes, and nothing an agent passes counts as one.
+- Three kinds of agent can turn a switch on and press Dock as if they were you: one that drives your browser, one that
+  sends HTTP requests to the menu with its address, and one that writes files in `~/.coreforged`. An agent with a
+  shell, the browser or the computer can be any of them.
+- In Claude Code, an Elicitation hook of your own can answer the dialog for you.
+
+The yes decides what docks. It isn't a sandbox: it doesn't contain an agent that runs with your own access to this
+computer.

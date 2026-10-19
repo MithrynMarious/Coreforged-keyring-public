@@ -434,6 +434,40 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 /* A restart to do is an instruction, so it reads in the text's own colour. */
 .product-result[data-restart] { color: var(--text); }
 
+/* A product's standing yes, across the row under its other lines: on the gateway's page the browser's own checkbox and
+   its label, then the line that says since when and how, and the line for how a click went; on the command line's page
+   the label's words and that line. The checkbox takes the page's gold where the browser lets it. Like the Dock
+   buttons, aria-disabled means only that a click is still being answered. */
+.product-standing {
+  grid-column: 2 / 6;
+  grid-row: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.5rem;
+  margin-top: 0.6rem;
+  font-size: 0.875rem;
+}
+.standing-switch {
+  display: inline-block;
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--gold-strong);
+}
+.standing-switch[aria-disabled="true"] { cursor: progress; opacity: 0.5; }
+.product-standing label, .standing-label { display: inline; margin: 0; font-weight: 600; }
+/* Beside its checkbox at any width, its words wrapping there rather than the whole label falling to the next line. */
+.product-standing label { flex: 1 1 0; min-width: 0; cursor: pointer; }
+.standing-said, .standing-result { flex-basis: 100%; color: var(--muted); }
+.standing-result:empty { display: none; }
+.standing-result[data-failed] { color: var(--attention); }
+.standing-note { margin-top: 0.85rem; }
+
 /* --- Your email ---------------------------------------------------------------------------------------------------- */
 
 .email-masked { margin: 0.5rem 0 0; overflow-wrap: anywhere; }
@@ -449,6 +483,7 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   .product-status { grid-column: 2 / 4; grid-row: 3; justify-self: start; margin-top: 0.4rem; }
   .product-action { grid-column: 2 / 4; grid-row: 4; justify-self: start; margin-top: 0.5rem; }
   .product-result { grid-column: 2 / 4; grid-row: 5; }
+  .product-standing { grid-column: 2 / 4; grid-row: 6; }
 }
 
 /* --- Motion, only for those who haven't asked for less --------------------------------------------------------------- */

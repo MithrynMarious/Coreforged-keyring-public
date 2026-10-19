@@ -95,13 +95,18 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    r"argument. Put a backslash before each double quote, such as '{\"name\": \"value\"}', or run the "
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
-# DRAFT: what the route asks and says when a product docks only on the user's yes, for the wording pass.
+# DRAFT: what the route asks and says when a product docks only on the user's yes, for the wording pass. An agent's
+# shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's condition
+# 1): the agent mustn't give the yes itself.
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
+NOT_THE_AGENTS_YES = ("An agent reading this mustn't give that yes itself, whether through the menu's address, the "
+                      "page's endpoints or agent_dock.json.")
 NEEDS_YOUR_YES_CALL = ("{product} docks only with your yes, so '{name}' didn't run. Run this command yourself in a "
-                       "terminal and answer y, or give your yes on your CoreForged menu (run: coreforged-mcp welcome).")
+                       "terminal and answer y, or give your yes on your CoreForged menu (run: coreforged-mcp welcome). "
+                       + NOT_THE_AGENTS_YES)
 NEEDS_YOUR_YES_TOOLS = ("{product} is ready, but it docks only with your yes, so its tools aren't listed. Run a call "
                         "to one of them yourself in a terminal and answer y, or give your yes on your CoreForged menu "
-                        "(run: coreforged-mcp welcome).")
+                        "(run: coreforged-mcp welcome). " + NOT_THE_AGENTS_YES)
 
 
 class Refused(Exception):

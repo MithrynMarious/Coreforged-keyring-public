@@ -1438,6 +1438,30 @@ def _menu_products_for_page() -> list[dict]:
     return mark_owned(menu_products())
 
 
+def _standing_yes_for_page() -> dict:
+    """What the page shows of the user's standing yes (bullet 14b, CipherWard's condition 2), asked each time it lists
+    its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
+    name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
+    A product claimed later starts off: no claim gives it. A file that can't be used whole shows each yes off, as the
+    agent's dock reads it then (_standing_yes), and claims that can't be read show none."""
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    from coreforged_mcp.cfmcp_product_install import catalog
+    claimed = _claimed_plugins() or set()
+    records, problem = read_standing_records()
+    if problem:
+        log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off", problem)
+    return {product.plugin: _standing_state(records.get(product.plugin)) for product in catalog()
+            if not product.bundled and product.plugin in claimed}
+
+
+def _standing_state(record: dict | None) -> dict:
+    """A product's standing yes as the page shows it, from its record (read_standing_records): on, since when and how
+    it was given, or off."""
+    if record is None:
+        return {"on": False, "since": None, "by": None}
+    return {"on": True, "since": record["since"], "by": record["by"]}
+
+
 # DRAFT: the tool's name, its description and the sentence it gives the agent wait for the wording pass.
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
@@ -1451,8 +1475,10 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     _welcome_session = (asyncio.get_running_loop(), ctx.session)
     from coreforged_mcp import cfmcp_welcome_page as page
     fragment = "email" if show == "email" else None
-    # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile.
+    # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile. Only
+    # this page gets the standing yes's switch, since only here is a KeyRing docked to keep its ledger lines.
     opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
+                                     standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_from_the_menu,
                                      fragment=fragment)
     line = page.WORDS["agent_line_email" if fragment else "agent_line"].replace("{url}", opened["url"])
     return {"url": opened["url"], "browser_opened": opened["browser_opened"], "expires_at": opened["expires_at"],
@@ -2055,6 +2081,60 @@ def _undock_from_the_menu(plugin_name: str) -> dict:
     forget_the_no(plugin_name)
     result = undock_installed_product(plugin_name)
     return {"docked": _docked_now(plugin_name), "code": result["reason"], "restart_needed": False}
+
+
+def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
+    """The welcome page's switch for the user's standing yes (bullet 14b; CipherWard's ruling (a), with its five
+    conditions): cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
+    since each can wait for the file's lock; on the event loop's thread it raises RuntimeError. Only the gateway's page
+    has it: the KeyRing docked here writes the ledger's line for each change, naming the product and how it was set, so
+    a standing yes with no line behind it was written past the gateway, which is what CipherWard's KILL watches for.
+
+    The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
+    the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
+    only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
+    it no longer stands (forget_the_no).
+
+    Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
+    keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
+    not_the_users), or write_failed when the file couldn't be written. on, since and by are the standing yes once this
+    answers, read afresh (_standing_state): on as asked when code is None, with since and by None when its record
+    couldn't be read back, and all three None after a refusal when the file couldn't be read. Never a path or an
+    exception's text."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # no event loop runs on this thread, as in the page's
+        pass
+    else:
+        raise RuntimeError("the menu's switch waits for the standing yes's lock, so it can't run on the event loop")
+    code = _product_refusal(plugin_name)
+    if code is None:
+        forget_the_no(plugin_name)
+        if on:
+            claimed = _claimed_plugins()
+            if claimed is None:
+                code = "claims_unreadable"
+            elif plugin_name not in claimed:
+                code = "not_claimed"
+    if code is None:
+        try:
+            (allow if on else disallow)(plugin_name, by="menu")
+        except StandingYesRefused as refused:
+            code = refused.code
+        except ValueError:  # not a product's plugin name; _product_refusal says so first
+            code = "unknown_product"
+        except OSError as e:
+            log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
+            code = "write_failed"
+    if code is None and not on:
+        return {**_standing_state(None), "code": None}
+    records, problem = read_standing_records()
+    if code is None and plugin_name not in records:  # given, but its record couldn't be read back just now
+        return {"on": True, "since": None, "by": None, "code": None}
+    if problem is not None:  # refused, and the yes as it stands couldn't be read
+        return {"on": None, "since": None, "by": None, "code": code}
+    return {**_standing_state(records.get(plugin_name)), "code": code}
 
 
 # --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------
