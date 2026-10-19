@@ -9,7 +9,10 @@ Supports multiple products per customer — each product has its own shard slot.
 """
 
 import json
+import logging
 import os
+import stat
+import tempfile
 import urllib.request
 import urllib.error
 
@@ -19,6 +22,11 @@ IDENTITY_FILE = os.path.join(COREFORGED_DIR, "identity.json")
 KEYRING_SECRETS_PATH = os.path.join(COREFORGED_DIR, "keyring", ".secrets.json")
 
 VERIFY_ENDPOINT = "https://ndklgfuimyfbtzdosfem.supabase.co/functions/v1/verify-shard"
+
+log = logging.getLogger("coreforged.identity")
+
+# True once this process has read identity.json and looked at its mode (_tighten_identity_file_mode).
+_identity_mode_checked = False
 
 
 def _migrate_identity(data: dict) -> dict:
@@ -52,6 +60,26 @@ def _is_identity_shape(data) -> bool:
     return not data or bool(data.get("shard") and data.get("product"))
 
 
+def _tighten_identity_file_mode() -> None:
+    """Make an identity.json that other accounts can read owner-only (0600), the first time this process reads it.
+
+    An earlier version wrote the file at the umask's mode, usually 0644, so on a computer with other accounts they
+    could read every shard in it. Best effort: it never raises, so a read is never failed or held up by it, and what
+    it logs is the path and nothing from the file. Windows has no POSIX modes. There identity.json takes the access
+    list of the user profile folder it sits in, which is private to the user by default, so nothing is done.
+    """
+    global _identity_mode_checked
+    if _identity_mode_checked or os.name != "posix":
+        return
+    _identity_mode_checked = True
+    try:
+        if os.stat(IDENTITY_FILE).st_mode & (stat.S_IRGRP | stat.S_IROTH):
+            os.chmod(IDENTITY_FILE, 0o600)
+            log.warning("%s was readable by other accounts. It is now owner-only (0600).", IDENTITY_FILE)
+    except OSError:
+        pass
+
+
 def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
     """Read and auto-migrate identity.json. Returns multi-product format.
 
@@ -63,6 +91,7 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
     """
     if not os.path.isfile(IDENTITY_FILE):
         return {"products": {}}
+    _tighten_identity_file_mode()
     try:
         with open(IDENTITY_FILE, encoding="utf-8") as f:
             data = json.load(f)
@@ -87,12 +116,21 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
 
 
 def _write_identity_file(data: dict):
-    """Write identity.json in one swap, so a failed write leaves the old file whole."""
+    """Write identity.json in one swap, so a failed write leaves the old file whole.
+
+    The swap goes through a temp file of its own in the same folder, so two writers never share one. mkstemp creates it
+    0600 on POSIX, and the swap puts that file, mode and all, in identity.json's place: the file is owner-only after
+    every write, an older one that other accounts could read included. Windows has no POSIX modes. There the temp file
+    and identity.json take the access list of the user profile folder, which is private to the user by default, so
+    nothing more is done.
+    """
     os.makedirs(COREFORGED_DIR, exist_ok=True)
-    tmp = IDENTITY_FILE + ".tmp"
+    fd, tmp = tempfile.mkstemp(prefix="identity.json.", suffix=".tmp", dir=COREFORGED_DIR)
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, IDENTITY_FILE)
     except BaseException:
         try:
@@ -150,6 +188,22 @@ def load_all_identities(write_back: bool = True) -> dict[str, dict]:
             products[slug] = {"shard": shard}
 
     return products
+
+
+def claimed_plugins(report=None) -> set[str] | None:
+    """The plugin of each product a licence claimed here is for, or None when the claims can't be read (a KeyRing store
+    a newer KeyRing wrote, say), which is not the same as none claimed. A slug no product has is left out. The gateway
+    and the menu page's pipeline both ask it. Nothing is written back to identity.json. ``report`` is called with the
+    error that made the claims unreadable, so each caller can say so in its own words; the error's text is never logged
+    here, as it can quote what it was handed."""
+    try:
+        claimed = load_all_identities(write_back=False)
+    except Exception as e:
+        if report is not None:
+            report(e)
+        return None
+    from coreforged_mcp.cfmcp_product_install import product_for
+    return {product.plugin for product in map(product_for, claimed) if product is not None}
 
 
 def verify_shard(shard: str, timeout: float = 15.0) -> dict:

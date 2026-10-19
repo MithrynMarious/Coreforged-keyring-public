@@ -46,7 +46,7 @@ class TestPackagingConfig:
         loadouts = json.loads(LOADOUTS.read_text(encoding="utf-8"))["loadouts"]
         assert loadouts["paid-media"]["plugins"] == ["keyring", "paid-media"]
         assert loadouts["paid-media"]["caller"] == "pmm"
-        assert loadouts["full"]["plugins"] == ["keyring", "digital-analytics"]  # left alone
+        assert "full" not in loadouts  # retired: the docked list docks every owned product
 
 
 class TestMenu:
@@ -99,6 +99,6 @@ def test_built_wheel_carries_no_paid_media_path(tmp_path):
     names, loadouts = _build_wheel(tmp_path)
     leaked = [n for n in names if "paid-media" in n or "paid_media" in n]
     assert leaked == []
-    assert DAM_WHEEL_FILES <= set(names)                       # the 9-tool parity surface still ships
+    assert DAM_WHEEL_FILES.isdisjoint(names) and not [n for n in names if "digital-analytics" in n]  # no product
     assert "coreforged_mcp/plugins/keyring/cfkr_server.py" in names
     assert loadouts["loadouts"]["paid-media"]["plugins"] == ["keyring", "paid-media"]

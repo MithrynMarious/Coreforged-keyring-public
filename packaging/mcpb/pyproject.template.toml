@@ -1,0 +1,17 @@
+# CoreForged for Claude Desktop: the extension's own project, written by packaging/mcpb/build.py in coreforged-mcp.
+# It has no [build-system], and package = false, so uv installs the locked dependencies and runs
+# src/coreforged_launch.py without building this project. The one dependency is the gateway, pinned exactly.
+[project]
+name = "coreforged-desktop"
+version = "$version"
+description = "CoreForged's gateway, as Claude Desktop starts it"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "coreforged-mcp==$version",
+]
+
+[tool.uv]
+package = false
+# The lock was resolved as of this moment, so a rebuild with build.py --exclude-newer and the same value locks the same.
+exclude-newer = "$exclude_newer"
+$sources

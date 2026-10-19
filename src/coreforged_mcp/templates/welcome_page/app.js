@@ -1,0 +1,570 @@
+// The CoreForged page's script. The server sends one line before this file, `const WORDS = {...};`: every sentence the
+// page shows, from the gateway's one dictionary of drafts. Nothing here keeps anything in the browser's storage, in a
+// cookie or in the address, and the shard never goes into the page: after a send it is held in a variable only while
+// the claim may still need it, so the buyer can add or correct the email without pasting the shard again.
+(() => {
+  "use strict";
+
+  // Every request goes to "/" + token + its route. The token is the address bar's path with every leading and trailing
+  // slash dropped, so no address built here can start with "//", which a browser would read as another host.
+  const token = location.pathname.replace(/^\/+|\/+$/g, "");
+  const RUNNING = ["sending", "verifying", "downloading", "installing", "decrypting", "docking"];
+  const KEEPS_THE_SHARD = RUNNING.concat(["email_needed", "wrong_email", "email_check", "email_mismatch"]);
+  const SHOWS_THE_EMAIL_ROW = ["email_needed", "wrong_email", "email_check", "email_mismatch"];
+  const ENDED = ["done", "expired", "too_many_tries"];
+  const SHARD = /^[0-9a-f]{64}$/i;
+  // How often a live page with no claim running asks for its status all the same: the heartbeat that tells its server
+  // a tab has it open, so that opening the menu again refreshes this tab instead of opening another window. It is the
+  // server's HEARTBEAT_S, and a test keeps the two equal. Each ask for the status says it is a tab's own, in the
+  // header the server reads for that (its TAB_HEADER).
+  const HEARTBEAT_MS = 3000;
+  const A_TABS_OWN = { "CoreForged-Tab": "1" };
+
+  const byId = (id) => document.getElementById(id);
+  const addProduct = byId("add-product");
+  const shardForm = byId("shard-form");
+  const shardField = byId("shard");
+  const emailRow = byId("email-row");
+  const emailField = byId("email");
+  const emailNote = byId("email-note");
+  const sendButton = byId("send");
+  const steps = byId("steps");
+  const stepNews = byId("step-news");
+  const message = byId("message");
+  const notices = byId("notices");
+  const expires = byId("expires");
+  const products = byId("products");
+  const standingNote = byId("standing-note");
+  const emailOnFile = byId("email-on-file");
+  const emailMasked = byId("email-masked");
+  const updateButton = byId("update-email");
+  const emailForm = byId("email-form");
+  const newEmailField = byId("new-email");
+  const saveButton = byId("save-email");
+  const emailMessage = byId("email-message");
+
+  let keptShard = null; // the shard last sent, while the claim may still need it
+  let sentEmail = null; // the email sent with it
+  let checkedEmail = null; // the email an email_check answer questioned; sent again unchanged, it is confirmed
+  let checkedNewEmail = null; // the same, for the update form
+  let lastState = null;
+  let expiresAt = null;
+  let expiryTimer = null;
+  let pollTimer = null;
+  let beatTimer = null; // the heartbeat's next ask, while the page is live and no claim runs
+  let expired = false;
+  let canDock = false; // the products list said its owned products can dock and undock here
+  let actions = []; // each row with a Dock or Undock button: {product, item, button, label, status, result, busy}
+  let canSwitch = false; // the products list said each standing yes it shows has a switch here (the gateway's page)
+  let standing = {}; // the standing yes of each product claimed here but the KeyRing, by plugin name, as last listed
+  let switches = []; // each row's standing yes: {product, on, since, by, input, said, result, busy, wanted}
+  let switchCount = 0; // so each switch's checkbox and line have ids of their own, however often the list is rebuilt
+
+  // A request to the page's own server. Only an answer the route gives is believed: one of its statuses, with a JSON
+  // object that fits. Anything else, a network error included, means the server has gone or another program answers on
+  // its port, so the page ends at once, asks nothing more, and the answer is null.
+  async function ask(route, statuses, fits, options) {
+    if (!expired && token !== "") {
+      try {
+        const answer = await fetch("/" + token + route, { ...options, credentials: "same-origin", cache: "no-store" });
+        const body = statuses.includes(answer.status) ? await answer.json() : null;
+        if (isObject(body) && fits(body, answer.status)) return body;
+      } catch (error) {
+        // no answer, or one that isn't JSON
+      }
+    }
+    expire();
+    return null;
+  }
+
+  function post(route, body, statuses) {
+    const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    return ask(route, statuses, () => true, options);
+  }
+
+  function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  // What render reads of a status, so an answer that only looks like one can't break the page.
+  function isStatus(status) {
+    return typeof status.state === "string" && typeof status.message === "string" &&
+      typeof status.expires_at === "string" && Array.isArray(status.steps) && status.steps.every(isObject) &&
+      Array.isArray(status.notices) && isObject(status.email);
+  }
+
+  function isProducts(found) {
+    return Array.isArray(found) && found.every(isObject);
+  }
+
+  function listItem(text) {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  }
+
+  function say(text) {
+    message.textContent = text;
+  }
+
+  function startPolling() {
+    if (pollTimer === null) pollTimer = setInterval(refresh, 1000);
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  // The heartbeat: a timeout set again once each answer is shown, so a slow answer never has a second ask stacked
+  // behind it. The polling above asks every second while a claim runs, and a page that has ended has no more to hear.
+  function beatSoon() {
+    if (beatTimer === null) beatTimer = setTimeout(beat, HEARTBEAT_MS);
+  }
+
+  function beat() {
+    beatTimer = null;
+    refresh();
+  }
+
+  function stopBeating() {
+    if (beatTimer !== null) clearTimeout(beatTimer);
+    beatTimer = null;
+  }
+
+  // The menu was opened again while this tab had it open, and the server says so once, in a status answer: the tab
+  // reloads, to show the menu as it is now. Where a reload would lose something of the buyer's (a shard the page keeps
+  // for the claim, or anything typed in a field), it lists its products afresh instead, its status already shown.
+  function reloadOrRefresh() {
+    const typed = [shardField, emailField, newEmailField].some((field) => field.value !== "");
+    if (keptShard === null && !typed) location.reload();
+    else loadProducts();
+  }
+
+  // The stops that ask for the shard again. The email stops ask for the email, and SHOWS_THE_EMAIL_ROW names them.
+  const ASKS_FOR_THE_SHARD = ["wrong_shard", "not_found", "network_error", "server_error"];
+  let shownNotices = ""; // the notices on show, so a poll that brings the same ones leaves the list alone
+
+  // Text is written only when it changes, so a poll every second doesn't make a screen reader say it again.
+  function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
+  // A stop moves focus to the field it asks for only while focus rests on the shard form or nowhere, never away from
+  // where the buyer has gone.
+  function focusIsFree() {
+    const at = document.activeElement;
+    return !at || at === document.body || at === sendButton || at === shardField || at === emailField;
+  }
+
+  function render(status) {
+    const state = status.state;
+    const running = RUNNING.includes(state);
+    if (!KEEPS_THE_SHARD.includes(state)) keptShard = null;
+    checkedEmail = state === "email_check" ? sentEmail : null;
+    addProduct.dataset.state = state; // for the stylesheet only
+
+    let started = running || state === "done";
+    const news = []; // each step whose status changed, for the screen reader's live region
+    for (const step of status.steps) {
+      const item = byId("step-" + step.id);
+      if (!item) continue;
+      const said = WORDS["status_" + step.status] || "";
+      if (said && step.status !== "pending" && step.status !== item.dataset.status) {
+        news.push(step.label + ": " + said + ".");
+      }
+      item.dataset.status = step.status;
+      setText(item.querySelector(".step-label"), step.label);
+      setText(item.querySelector(".step-status"), said);
+      setText(item.querySelector(".step-note"), step.note || "");
+      if (step.status !== "pending") started = true;
+    }
+    steps.hidden = !started;
+    if (news.length) setText(stepNews, news.join(" "));
+    if (!expired) setText(message, state === "ready" ? "" : status.message);
+    const noticesNow = status.notices.join("\n");
+    if (noticesNow !== shownNotices) {
+      shownNotices = noticesNow;
+      notices.replaceChildren(...status.notices.map(listItem));
+    }
+
+    const email = status.email;
+    setText(emailMasked, email.present
+      ? WORDS.email_on_file.replace("{masked}", email.masked || "")
+      : WORDS.no_email_on_file);
+    setText(emailNote, email.can_store ? WORDS.email_hint : WORDS.email_not_saved);
+    emailRow.hidden = email.present && !SHOWS_THE_EMAIL_ROW.includes(state);
+
+    shardField.disabled = sendButton.disabled = expired || running || ENDED.includes(state);
+    if (state !== lastState && !expired && focusIsFree()) {
+      if (SHOWS_THE_EMAIL_ROW.includes(state) && !emailRow.hidden) emailField.focus();
+      else if (ASKS_FOR_THE_SHARD.includes(state) && !shardField.disabled) shardField.focus();
+    }
+    if (state === "done") emailField.value = ""; // the claim no longer needs the address, so it leaves the screen
+    if (state === "done" && lastState !== "done") loadProducts();
+    lastState = state;
+    if (ENDED.includes(state)) quietActions();
+    setExpiry(status.expires_at);
+    if (state === "expired" || (expiresAt !== null && Date.now() >= expiresAt)) expire();
+    if (running && !expired) startPolling();
+    else stopPolling();
+    if (running || expired || ENDED.includes(state)) stopBeating();
+    else beatSoon();
+    if (status.reload === true && !expired) reloadOrRefresh();
+  }
+
+  async function refresh() {
+    const status = await ask("/status", [200], isStatus, { headers: A_TABS_OWN });
+    if (status !== null) render(status);
+  }
+
+  // A 500 is the server's own answer when it can't read the products, and leaves the list as it is. The products the
+  // buyer owns list first, each group in the order the server gave. Only this rebuilds the list, never a Dock, Undock
+  // or switch click, and focus on a product's button moves to that product's new button. The line saying where the
+  // switches are shows where the list shows a standing yes it can't change (the command line's page).
+  async function loadProducts() {
+    const answer = await ask("/products", [200, 500], (body, status) => status === 500 || isProducts(body.products));
+    const found = answer && answer.products;
+    if (!isProducts(found)) return;
+    canDock = answer.can_dock === true;
+    canSwitch = answer.can_switch === true;
+    standing = isObject(answer.standing) ? answer.standing : {};
+    const owned = (product) => product.owned === true;
+    const ordered = found.filter(owned).concat(found.filter((product) => !owned(product)));
+    const focusedOn = actions.find((row) => row.button === document.activeElement);
+    actions = [];
+    switches = [];
+    products.replaceChildren(...(ordered.length ? ordered.map(productItem) : [listItem(WORDS.no_products)]));
+    standingNote.hidden = canSwitch || switches.length === 0;
+    const again = focusedOn && actions.find((row) => row.product.name === focusedOn.product.name);
+    if (again) again.button.focus();
+  }
+
+  function productItem(product) {
+    const item = document.createElement("li");
+    item.className = "product";
+    if (product.status) item.dataset.status = product.status;
+    // Every product is listed and marked as the buyer's or not; one not said either way is left unmarked.
+    if (typeof product.owned === "boolean") item.dataset.owned = String(product.owned);
+    const notOwned = product.owned === false;
+    const parts = [
+      ["product-name", product.display_name || product.name],
+      ["product-version", product.version],
+      // The status in words where WORDS has some for it; any other shows as the gateway gave it.
+      ["product-status", WORDS["product_" + product.status] || product.status],
+      ["product-owned", notOwned ? WORDS.product_not_owned : ""],
+    ];
+    const shown = {};
+    for (const [name, text] of parts) {
+      if (!text) continue;
+      const part = document.createElement("span");
+      part.className = name;
+      part.textContent = text;
+      if (item.childNodes.length) item.append(" ");
+      item.append(part);
+      shown[name] = part;
+    }
+    // A product the buyer owns and installed here can dock and undock, where the page can: never the KeyRing, which
+    // comes with the gateway, nor a copy only the gateway carries.
+    if (canDock && product.owned === true && product.source === "user" && typeof product.name === "string") {
+      addAction(item, product, shown["product-status"]);
+    }
+    const record = standingOf(product);
+    if (record !== null) addSwitch(item, product, record);
+    return item;
+  }
+
+  // The row's Dock or Undock button and the line under the name that says how the last click went. A screen reader
+  // hears the button as its word and the product's name: "Undock Paid Media Manager".
+  function addAction(item, product, status) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-quiet product-action";
+    const label = document.createElement("span");
+    label.textContent = WORDS[product.status === "docked" ? "undock" : "dock"];
+    const name = document.createElement("span");
+    name.className = "visually-hidden";
+    name.textContent = " " + (product.display_name || product.name);
+    button.append(label, name);
+    const result = document.createElement("span");
+    result.className = "product-result";
+    result.setAttribute("role", "status");
+    const row = { product, item, button, label, status, result, busy: false };
+    button.addEventListener("click", () => dockOrUndock(row));
+    item.append(" ", button, " ", result);
+    actions.push(row);
+  }
+
+  // The standing yes the products list gave for a product, by its plugin name: one for each product claimed here but
+  // the KeyRing, which the server names. Any other product, and a record that doesn't say on or off, has none.
+  function standingOf(product) {
+    const name = product.name;
+    if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(standing, name)) return null;
+    const record = standing[name];
+    return isObject(record) && typeof record.on === "boolean" ? record : null;
+  }
+
+  // A product's standing yes, under its other lines. On the gateway's page it is a checkbox with its label, which a
+  // screen reader hears after the product's name ("Paid Media Manager: Claude may dock this when a task needs it"), the
+  // line that says whether it is on, since when and how (the checkbox's description), and a line for how a click went.
+  // On the command line's page it is the label's words and that line alone, since only the gateway's page can change
+  // it. Once the page has ended, the checkbox is hidden, here and in rows built later; the words and lines stay.
+  function addSwitch(item, product, record) {
+    const id = "standing-" + switchCount++;
+    const block = document.createElement("span");
+    block.className = "product-standing";
+    const said = document.createElement("span");
+    said.className = "standing-said";
+    said.id = id + "-said";
+    const row = { product, on: record.on, since: record.since, by: record.by, input: null, said, result: null,
+                  busy: false, wanted: record.on };
+    if (canSwitch) {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = id;
+      input.className = "standing-switch";
+      input.checked = record.on;
+      input.hidden = pageEnded();
+      input.setAttribute("aria-describedby", said.id);
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      const name = document.createElement("span");
+      name.className = "visually-hidden";
+      name.textContent = (product.display_name || product.name) + ": ";
+      label.append(name, WORDS.standing_switch);
+      const result = document.createElement("span");
+      result.className = "standing-result";
+      result.setAttribute("role", "status");
+      input.addEventListener("change", () => switchStanding(row));
+      Object.assign(row, { input, result });
+      block.append(input, " ", label, " ", said, " ", result);
+    } else {
+      const label = document.createElement("span");
+      label.className = "standing-label";
+      label.textContent = WORDS.standing_switch;
+      block.append(label, " ", said);
+    }
+    setText(said, standingSaid(row));
+    item.append(" ", block);
+    switches.push(row);
+  }
+
+  // What the line under a switch says: on, since when, in the buyer's own time, and how the yes was given, on this menu
+  // or when Claude asked; on alone when the server couldn't say since when; or off.
+  function standingSaid(row) {
+    if (!row.on) return WORDS.standing_off;
+    const when = Date.parse(row.since);
+    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog" : null;
+    if (!Number.isFinite(when) || how === null) return WORDS.standing_on;
+    const shown = new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    return WORDS[how].replace("{since}", shown);
+  }
+
+  // A click on a switch asks the server for the state the checkbox now shows, and the row shows what the server says
+  // back. While the answer is out, and only then, the checkbox is aria-disabled, its line says so, and a click puts the
+  // checkbox back to the state asked for; once the page has ended, a click puts it back as it stands. It is never
+  // disabled: a browser drops focus from a focused control that becomes disabled.
+  async function switchStanding(row) {
+    if (row.busy || pageEnded()) {
+      row.input.checked = row.busy ? row.wanted : row.on;
+      return;
+    }
+    row.busy = true;
+    row.wanted = row.input.checked;
+    row.input.setAttribute("aria-disabled", "true");
+    tellSwitch(row, WORDS.standing_saving, false);
+    const answer = await post("/standing", { name: row.product.name, on: row.wanted }, [200, 409, 410]);
+    row.busy = false;
+    row.input.removeAttribute("aria-disabled");
+    if (answer !== null && typeof answer.on === "boolean") {
+      Object.assign(row, { on: answer.on, since: answer.since, by: answer.by });
+    }
+    row.input.checked = row.on;
+    setText(row.said, standingSaid(row));
+    if (answer === null || answer.error === "ended") {
+      tellSwitch(row, "", false); // the page has ended, and its switches are hidden, as the message above says
+      if (answer !== null) await refresh();
+    } else if (answer.error === "busy") {
+      tellSwitch(row, WORDS.product_busy, true);
+    } else {
+      tellSwitch(row, ...switchOutcome(answer));
+    }
+  }
+
+  // What the line under a switch says after a click, and whether that is a failure: nothing once the server has done
+  // it, else why not.
+  function switchOutcome(answer) {
+    if (answer.code === null) return ["", false];
+    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
+    if (answer.code === "busy") return [WORDS.product_busy, true];
+    if (answer.code === "newer") return [WORDS.standing_newer, true];
+    return [WORDS.standing_not_changed, true];
+  }
+
+  function tellSwitch(row, text, failed) {
+    setText(row.result, text);
+    if (failed) row.result.dataset.failed = "true";
+    else delete row.result.dataset.failed;
+  }
+
+  function pageEnded() {
+    return expired || ENDED.includes(lastState);
+  }
+
+  // Once the page has ended its server takes no more docks, so the list is marked and the stylesheet hides every Dock
+  // and Undock button in it, rows the list is rebuilt with later included. The lines under the names stay. Each
+  // standing yes's checkbox is hidden too (addSwitch hides those of rows built later), its words and lines left.
+  function quietActions() {
+    products.dataset.ended = "true";
+    for (const row of switches) if (row.input !== null) row.input.hidden = true;
+  }
+
+  // A click updates its own row in place: the button's word, the row's status and the line under the name. While it
+  // runs, and only then, the button is aria-disabled and further clicks are ignored. A button is never disabled: a
+  // browser drops focus from a focused button that becomes disabled.
+  async function dockOrUndock(row) {
+    if (row.busy || pageEnded()) return;
+    const undocking = row.item.dataset.status === "docked";
+    row.busy = true;
+    row.button.setAttribute("aria-disabled", "true");
+    tell(row, WORDS[undocking ? "product_undocking" : "product_docking"], null);
+    const answer = await post(undocking ? "/undock" : "/dock", { name: row.product.name }, [200, 409, 410]);
+    row.busy = false;
+    row.button.removeAttribute("aria-disabled");
+    if (answer === null) {
+      tell(row, "", null); // the page has ended, and its buttons are hidden, as the message above says
+      return;
+    }
+    if (answer.error === "ended") {
+      tell(row, "", null);
+      await refresh();
+    } else if (answer.error === "busy") {
+      tell(row, WORDS.product_busy, "failed");
+    } else {
+      if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
+      tell(row, ...outcome(answer, undocking));
+    }
+  }
+
+  function showDocked(row, docked) {
+    const was = row.item.dataset.status;
+    const status = docked ? "docked" : was === "docked" ? "available" : was;
+    if (status) row.item.dataset.status = status;
+    if (status && row.status) setText(row.status, WORDS["product_" + status] || status);
+    setText(row.label, WORDS[docked ? "undock" : "dock"]);
+  }
+
+  // What the line under the name says after a click, and what kind of line that is: a failure, a restart the change
+  // needs (said in the restart notice's words, an instruction rather than news), or neither. A product docked already,
+  // as by the agent since the list was shown, reads as docked; one the agent was docking or undocking, as busy.
+  function outcome(answer, undocking) {
+    if (answer.restart_needed === true) return [WORDS.restart, "restart"];
+    if (answer.code === null || answer.code === "already_docked") {
+      return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];
+    }
+    if (answer.code === "docked_list_not_written") {
+      return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
+    }
+    if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
+    if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
+    if (answer.code === "busy") return [WORDS.product_busy, "failed"];
+    return [WORDS[undocking ? "product_undock_failed" : "product_dock_failed"], "failed"];
+  }
+
+  // The line's kind is a mark the stylesheet colours it by: data-failed or data-restart, never both.
+  function tell(row, text, kind) {
+    setText(row.result, text);
+    for (const mark of ["failed", "restart"]) {
+      if (mark === kind) row.result.dataset[mark] = "true";
+      else delete row.result.dataset[mark];
+    }
+  }
+
+  // The closing time only ever moves earlier: the earliest expires_at seen stands, whatever a later answer says.
+  function setExpiry(iso) {
+    const when = Date.parse(iso);
+    if (!Number.isFinite(when) || (expiresAt !== null && when >= expiresAt)) return;
+    expiresAt = when;
+    const time = new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expires.textContent = WORDS.closes_at.replace("{time}", time);
+    clearTimeout(expiryTimer);
+    expiryTimer = setTimeout(expire, Math.max(0, when - Date.now()));
+  }
+
+  // The page's time is up: both forms are cleared and disabled, whether or not the server still answers. A page that
+  // ended in done or too many tries keeps that sentence, which already says what to do next.
+  function expire() {
+    if (expired) return;
+    expired = true;
+    keptShard = sentEmail = checkedEmail = checkedNewEmail = null;
+    stopPolling();
+    stopBeating();
+    clearTimeout(expiryTimer);
+    for (const field of [shardField, emailField, newEmailField]) {
+      field.value = "";
+      field.disabled = true;
+    }
+    for (const button of [sendButton, saveButton, updateButton]) button.disabled = true;
+    quietActions();
+    emailMessage.textContent = "";
+    if (lastState !== "done" && lastState !== "too_many_tries") say(WORDS.expired);
+  }
+
+  shardForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (expired || sendButton.disabled) return;
+    const typed = shardField.value.replace(/\s+/g, "");
+    shardField.value = "";
+    const shard = typed || keptShard;
+    if (!shard || !SHARD.test(shard)) {
+      keptShard = null;
+      say(WORDS.wrong_shard);
+      shardField.focus();
+      return;
+    }
+    const body = { shard };
+    const email = emailRow.hidden ? "" : emailField.value;
+    sentEmail = null;
+    if (email.trim() !== "") {
+      body.email = email;
+      if (email === checkedEmail) body.confirm_email = true;
+      sentEmail = email;
+    }
+    keptShard = shard;
+    sendButton.disabled = true;
+    if ((await post("/claim", body, [202, 400, 409, 410])) === null) return;
+    startPolling();
+    await refresh();
+  });
+
+  updateButton.addEventListener("click", () => {
+    emailForm.hidden = false;
+    updateButton.setAttribute("aria-expanded", "true");
+    newEmailField.focus();
+  });
+
+  emailForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (expired || saveButton.disabled) return;
+    const email = newEmailField.value;
+    const body = { email };
+    if (email === checkedNewEmail) body.confirm_email = true;
+    saveButton.disabled = true;
+    const answer = await post("/email", body, [200, 400, 409, 410]);
+    if (answer === null) return;
+    saveButton.disabled = expired;
+    checkedNewEmail = answer.state === "email_check" ? email : null;
+    emailMessage.textContent = answer.message || "";
+    if (answer.state === "saved") newEmailField.value = "";
+    await refresh();
+  });
+
+  if (location.hash === "#email") {
+    emailForm.hidden = false;
+    updateButton.setAttribute("aria-expanded", "true");
+    emailOnFile.scrollIntoView();
+    newEmailField.focus();
+  }
+  refresh();
+  loadProducts();
+})();

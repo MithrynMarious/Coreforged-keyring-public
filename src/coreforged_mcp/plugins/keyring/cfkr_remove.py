@@ -250,7 +250,8 @@ def _open_ledger(path: str):
 
 
 def _ledger_write(handle, entry: dict) -> bool:
-    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), **entry}
+    import coreforged_mcp
+    line = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "route": coreforged_mcp._route, **entry}
     try:
         with handle:
             handle.write(json.dumps(line) + "\n")

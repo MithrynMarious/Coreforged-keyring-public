@@ -3,6 +3,16 @@
 One server, one .mcp.json entry. Plugins dock their tools here instead of
 running as separate processes. Each user controls which plugins load via
 COREFORGED_PLUGINS (explicit list) or COREFORGED_LOADOUT (named profile).
+With neither, the gateway docks the KeyRing alone (list mode), and so it does
+for a loadout that is named but isn't installed: each product the buyer has
+claimed and installed docks when a task needs it, by the agent's coreforged_dock
+or the menu's Dock, and coreforged_status lists the ones ready to dock, in every
+mode, which never include a proxied plugin. The agent's docks only on the user's
+yes: their standing yes, or one they give when it asks (_the_agents_dock).
+
+The wheel carries the KeyRing alone. A product docks from the buyer's own install in ~/.coreforged/plugins, or not at
+all: one that a loadout or COREFORGED_PLUGINS names and the buyer hasn't installed stays undocked, and coreforged_status
+lists it under not_installed with how to add it.
 
 Two plugin types:
   - "native"  — Python/FastMCP modules imported in-process
@@ -23,10 +33,25 @@ docks whatever the versions say, so a zip the buyer installed keeps running (cfm
 is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (the
 product owner's ruling of 2026-10-06: setup only).
 
+Each native plugin but the KeyRing docks as a package of its own, with its folder kept off sys.path, so its modules
+never stand in for another's that share a name (_dock_native_plugin). Each plugin's tools keep names of their own: a
+plugin with a tool whose name the gateway already has, or, but for the KeyRing, one starting keyring_ or coreforged_,
+docks none of its tools, and its coreforged_status entry names them (_check_tool_names).
+
+Each product's tools run as the product's own KeyRing principal, from the product table (cfmcp_product_install): the
+gateway wraps every tool it docks (_as_principal), and the KeyRing it docks reads the principal of the call that is
+running (cfmcp_principal). Code running outside a wrapped call has no principal and no grants, and so do the tools of a
+plugin that isn't a product. The KeyRing's own tools run as the launch caller, which the KeyRing reads at each call,
+and as no principal while it names a product's principal, which only that product's own tools run as, unless a loadout
+named at launch runs them as that principal (_principal_of).
+A product's principal is served only while the product is docked, so undocking it, from the welcome page or by the
+agent's coreforged_undock, revokes it at once (_undock_on_the_loop), and the KeyRing it docks keeps a product's keys
+from any other caller's "*" and from default's grants.
+
 Cross-platform: Windows, Mac, Linux.
 
 Usage:
-  # Default plugins
+  # The KeyRing alone: each product docks when a task needs it
   coreforged-mcp run
 
   # Specific plugins
@@ -45,9 +70,13 @@ Usage:
   }
 """
 
+import asyncio
 import atexit
+import concurrent.futures
+import contextlib
 import json
 import importlib.util
+import inspect
 import logging
 import os
 import re
@@ -55,12 +84,16 @@ import subprocess
 import sys
 import time
 import threading
+from typing import Literal
 
 import functools
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.lowlevel import NotificationOptions
+from mcp.types import ToolAnnotations
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
+from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
 
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
@@ -80,6 +113,13 @@ gateway = FastMCP(
 # version as the gateway's. Setting it makes the handshake say what coreforged_status says.
 if getattr(gateway, "_mcp_server", None) is not None:
     gateway._mcp_server.version = GATEWAY_VERSION
+    # FastMCP builds the handshake from the server's create_initialization_options() with no NotificationOptions, which
+    # tells a client the tool list never changes. A product installed while the gateway runs docks at once and the
+    # client is told (dock_installed_product), so the server's own default says it can change, for every path that
+    # builds the handshake.
+    gateway._mcp_server.create_initialization_options = functools.partial(
+        gateway._mcp_server.create_initialization_options,
+        notification_options=NotificationOptions(tools_changed=True))
 
 _plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 _user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
@@ -87,7 +127,19 @@ _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
 _active_loadout: str | None = None
 _loadouts: dict = {}
-_identity: dict | None = None
+# List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
+# so only the KeyRing docks at start and each product docks when a task needs it.
+_list_mode = False
+# Also set by _resolve_plugins: each product a loadout or COREFORGED_PLUGINS named that has no copy here, by plugin,
+# with its coreforged_status entry. The wheel carries the KeyRing alone, so a product docks from the buyer's own
+# install or not at all (_note_not_installed, _not_installed_now).
+_not_installed: dict[str, dict] = {}
+# Also set by _resolve_plugins: the loadout a start named that isn't installed, so it started in list mode instead, and
+# the plugins COREFORGED_PLUGINS named that the gateway knows, when a list named them; None otherwise.
+_loadout_not_found: str | None = None
+_plugin_list: list[str] | None = None
+# The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
+_docked_tools: dict[str, list[str]] = {}
 
 
 def _scan_plugins(search_dir: str) -> dict[str, dict]:
@@ -119,7 +171,7 @@ def _discover_plugins() -> dict[str, dict]:
     """Discover all available plugins from bundled and user directories.
 
     Plugins are discovered by finding plugin.json manifests in:
-    1. src/coreforged_mcp/plugins/  (bundled with the package)
+    1. src/coreforged_mcp/plugins/  (bundled with the package: the KeyRing alone, in the wheel)
     2. ~/.coreforged/plugins/       (user-installed, including paid plugins)
 
     When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
@@ -160,9 +212,16 @@ def _load_loadouts() -> dict:
             try:
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
-                _loadouts.update(data.get("loadouts", {}))
             except (json.JSONDecodeError, OSError) as e:
                 log.warning("Failed to read %s: %s", path, e)
+                continue
+            # A profile that isn't an object is skipped and named once, by the same helper `run --loadout` and `status
+            # --loadout` read through (cfmcp_cli._object_profiles). Its name then reads as unknown, or as the bundled
+            # profile of the same name.
+            found = data.get("loadouts") if isinstance(data, dict) else None
+            if isinstance(found, dict):
+                from coreforged_mcp.cfmcp_cli import _object_profiles
+                _loadouts.update(_object_profiles(found, path, report=log.warning))
 
     return _loadouts
 
@@ -170,17 +229,24 @@ def _load_loadouts() -> dict:
 def _resolve_plugins(registry: dict) -> list[str]:
     """Determine which plugins to load.
 
-    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > defaults.
+    Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the KeyRing alone. With neither named, the
+    gateway is in list mode (_list_mode): it docks the KeyRing and nothing else, and never reads docked.json, because
+    each product docks when a task needs it. A loadout that is named but isn't installed, as `full` isn't since it
+    retired, starts list mode too (_loadout_not_found).
     """
-    global _active_loadout
+    global _active_loadout, _list_mode, _loadout_not_found, _plugin_list
 
+    _active_loadout, _loadout_not_found, _plugin_list = None, None, None
+    _list_mode = False
+    _not_installed.clear()
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
         requested = [p.strip() for p in explicit.split(",") if p.strip()]
-        unknown = [p for p in requested if p not in registry]
+        unknown = _note_not_installed([p for p in requested if p not in registry])
         if unknown:
             log.warning("Unknown plugins ignored: %s", ", ".join(unknown))
-        return [p for p in requested if p in registry]
+        _plugin_list = [p for p in requested if p in registry]
+        return list(_plugin_list)
 
     loadout_name = os.environ.get("COREFORGED_LOADOUT", "").strip()
     if loadout_name and loadout_name in _loadouts:
@@ -188,11 +254,49 @@ def _resolve_plugins(registry: dict) -> list[str]:
         profile = _loadouts[loadout_name]
         plugins = profile.get("plugins", [])
         log.info("Loadout '%s': %s", loadout_name, profile.get("description", ""))
+        _note_not_installed([p for p in plugins if p not in registry])
         return [p for p in plugins if p in registry]
     elif loadout_name:
-        log.warning("Unknown loadout '%s', falling back to defaults", loadout_name)
+        log.warning("Unknown loadout '%s': docking the KeyRing alone", loadout_name)
+        _loadout_not_found = loadout_name
 
-    return [name for name, entry in registry.items() if entry.get("default", False)]
+    _list_mode = True
+    log.info("No loadout named: docking the KeyRing alone; each product docks when a task needs it")
+    return [_KEYRING] if _KEYRING in registry else []
+
+
+def _claims_unreadable(error: BaseException) -> None:
+    """Say in the log that the licences claimed here couldn't be read: the error's type, never its text."""
+    log.warning("The licences claimed here couldn't be read (%s)", type(error).__name__)
+
+
+def _claimed_plugins() -> set[str] | None:
+    """The plugin of each product a licence claimed here is for, or None when the claims can't be read (a KeyRing store
+    a newer KeyRing wrote, say), which is not the same as none claimed. The menu page's pipeline asks the same function
+    (cfmcp_identity.claimed_plugins) and words the log line for unreadable claims its own way."""
+    from coreforged_mcp.cfmcp_identity import claimed_plugins
+    return claimed_plugins(report=_claims_unreadable)
+
+
+def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> str | None:
+    """Why ``name``, a product's plugin, isn't one the buyer may dock while the gateway runs, or None when it is: the
+    test the menu's Dock, coreforged_dock and status's ready_to_dock apply (_dock_gate). The answer is a code:
+    claims_unreadable when the claims couldn't be read, not_claimed when no licence claimed here is for it,
+    not_installed when ~/.coreforged/plugins holds no copy of it (the gateway's own copy doesn't count), and proxied
+    when its plugin.json says "type": "proxy". A
+    proxied plugin runs in a process of its own, which this gateway can't yet start with an environment of the plugin's
+    own and its principal, so only a loadout or COREFORGED_PLUGINS docks one. What the buyer has claimed and installed
+    here docks when a task needs it, and a loadout docks the rest."""
+    if claimed is None:
+        return "claims_unreadable"
+    if name not in claimed:
+        return "not_claimed"
+    manifest = registry.get(name)
+    if manifest is None or manifest.get("_source") != "user":
+        return "not_installed"
+    if manifest.get("type") == "proxy":
+        return "proxied"
+    return None
 
 
 # The one plugin a plugin.json may require: the KeyRing that ships in the gateway. Nothing else,
@@ -378,6 +482,31 @@ def _out_of_date(registry: dict) -> dict[str, dict]:
     return found
 
 
+# DRAFT: what coreforged_status says of a product a launch names that isn't installed waits for the wording pass.
+_NOT_INSTALLED = "{name} isn't installed on this computer, so it wasn't docked."
+_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp welcome."
+
+
+def _note_not_installed(names: list[str]) -> list[str]:
+    """Record each product among ``names``, plugins a launch named that the gateway has no copy of, in _not_installed
+    with its coreforged_status entry, and log it. Returns the others, which no product in the table is. The KeyRing is
+    never recorded: it comes with the gateway, and reinstalling the gateway is what restores it (_requirement_fix)."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    bought = {product.plugin: product.name for product in _PRODUCTS.values() if not product.bundled}
+    for name in names:
+        if name in bought:
+            _not_installed[name] = {"status": "not_installed", "error": _NOT_INSTALLED.format(name=bought[name]),
+                                    "fix": _NOT_INSTALLED_FIX}
+            log.warning("  %s: not docked: it isn't installed here", name)
+    return [name for name in names if name not in bought]
+
+
+def _not_installed_now(registry: dict) -> dict[str, dict]:
+    """The products the launch named that have no copy in ``registry``: _not_installed, less any the buyer has installed
+    since, as the menu does while the gateway runs."""
+    return {name: entry for name, entry in _not_installed.items() if name not in registry}
+
+
 def _requirement_fix(requirement: str, installed: bool) -> str:
     if installed:
         return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
@@ -400,6 +529,49 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
         f"{name} requires the {requirement} plugin, which {why}, so {name} was not docked.",
         _requirement_fix(requirement, installed),
         requires=_needs(name, manifest), missing=requirement)
+
+
+# Tool names that start like the KeyRing's own or the gateway's, which only those two may use, so that no plugin's tool
+# can pass for one of theirs. Compared without regard to case.
+_RESERVED_PREFIXES = ("keyring_", "coreforged_")
+
+
+class _ToolNamesRefused(Exception):
+    """None of a plugin's tools docks, because of the names in ``names``: ``status`` is reserved_tool_name or
+    tool_name_collision."""
+
+    def __init__(self, status: str, names: list[str]):
+        super().__init__(f"{status}: {', '.join(names)}")
+        self.status, self.names = status, names
+
+
+def _check_tool_names(name: str, tool_names: list) -> None:
+    """Raise _ToolNamesRefused unless all of plugin ``name``'s tools may dock under their names, so that it docks all
+    of them or none. A name may not start with a reserved prefix, unless ``name`` is the KeyRing, and may not be one
+    the gateway has already, the gateway's own or another plugin's, nor one ``tool_names`` lists twice."""
+    names = [tool for tool in tool_names if isinstance(tool, str)]  # what isn't a name fails as the tool docks
+    if name != _KEYRING:
+        reserved = sorted({tool for tool in names if tool.lower().startswith(_RESERVED_PREFIXES)})
+        if reserved:
+            raise _ToolNamesRefused("reserved_tool_name", reserved)
+    taken = sorted({tool for tool in names
+                    if gateway._tool_manager.get_tool(tool) is not None or names.count(tool) > 1})
+    if taken:
+        raise _ToolNamesRefused("tool_name_collision", taken)
+
+
+# DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
+def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dict:
+    """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
+    named = ("a tool named " if len(refused.names) == 1 else "tools named ") + ", ".join(refused.names)
+    if refused.status == "reserved_tool_name":
+        error = (f"{name} has {named}, and only the KeyRing's and the gateway's own tools may have a name that starts "
+                 f"keyring_ or coreforged_, so {name} was not docked.")
+    else:
+        error = f"{name} has {named}, which this gateway has already, so {name} was not docked."
+    return _not_docked(manifest, refused.status, error,
+                       f"Install a version of {name} whose tools have names of their own, then restart Claude Code.",
+                       tool_names=refused.names)
 
 
 def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str, dict]]:
@@ -461,8 +633,200 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
     return order, blocked
 
 
+def _product_package(name: str, folder: str) -> str:
+    """The name of a package of plugin ``name``'s own, _coreforged_product_<name>, made afresh for ``folder``, whose
+    __init__.py, if it has one, runs as any package's does. A module of the plugin's imported in it finds the plugin's
+    own files by a relative import, under names no other plugin holds. What an earlier dock of the plugin left under
+    that name goes first. A dot in the plugin's name becomes _, so that no plugin's package can sit inside another's."""
+    package = "_coreforged_product_" + name.replace(".", "_")
+    for loaded in [module for module in sys.modules if module == package or module.startswith(package + ".")]:
+        del sys.modules[loaded]
+    init = os.path.join(folder, "__init__.py")
+    if os.path.isfile(init):
+        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder])
+    else:
+        spec = importlib.util.spec_from_loader(package, None, is_package=True)
+        spec.submodule_search_locations = [folder]
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[package] = module
+    if spec.loader is not None:
+        spec.loader.exec_module(module)
+    return package
+
+
+def _same_folder(entry, folder: str) -> bool:
+    """Whether ``entry``, from sys.path, is ``folder``, however the two are spelled."""
+    if not isinstance(entry, str):
+        return False
+    return os.path.normcase(os.path.abspath(entry)) == os.path.normcase(os.path.abspath(folder))
+
+
+# The variables a launch names the KeyRing's caller by, in the order the KeyRing reads them (its _launch_caller).
+_CALLER_VARIABLES = ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER")
+
+
+def _launch_name() -> tuple[str, str | None]:
+    """The name the launch gives the KeyRing's caller, and the variable that gives it, as the KeyRing reads them:
+    COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER, else default and no variable."""
+    variable = next((name for name in _CALLER_VARIABLES if os.environ.get(name, "").strip()), None)
+    return (os.environ[variable].strip() if variable else "default"), variable
+
+
+def _launch_caller() -> str:
+    """The launch's name as the docked KeyRing resolves it, through its alias map (its principal_for, which never maps a
+    name to or from a product's principal). An alias map that can't be read leaves the name as it is."""
+    named, _variable = _launch_name()
+    principal_for = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "principal_for", None)
+    try:
+        caller = principal_for(named) if callable(principal_for) else named
+    except Exception:  # the KeyRing's own lookup says so at each call
+        caller = named
+    return caller if isinstance(caller, str) else named
+
+
+def _is_a_products(caller: str) -> bool:
+    """Whether ``caller`` is a product's principal, in any case, as the KeyRing compares callers."""
+    return caller.lower() in _product_principals() or cfmcp_principal.is_docked(caller)
+
+
+def _launched_product() -> str | None:
+    """The product's principal the loadout named at launch runs the KeyRing's own tools as: the launch caller, as the
+    KeyRing resolves it, when a named loadout resolved and the caller is a product's principal (dam for analytics, pmm
+    for paid-media). None in list mode, under COREFORGED_PLUGINS, and for a loadout whose caller is no product's. The
+    gateway tells the KeyRing once, as it docks it (its LAUNCHED_PRODUCT), so a product's principal the launch caller
+    names later gets nothing."""
+    if _active_loadout is None:
+        return None
+    caller = _launch_caller()
+    return caller if any(map(_is_a_products, (_launch_name()[0], caller))) else None
+
+
+def _launch_names_a_product() -> bool:
+    """Whether the KeyRing's own tools, which run as the launch caller, would run as no principal if called now: the
+    launch's name, or the principal the KeyRing maps it to, is a product's principal, and not the one the loadout named
+    at launch runs them as. The KeyRing reads both at each call (its _served_launch_caller), so this is what
+    coreforged_status says at the time it is asked."""
+    caller = _launch_caller()
+    launched = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "LAUNCHED_PRODUCT", None)
+    return any(map(_is_a_products, (_launch_name()[0], caller))) and caller != launched
+
+
+def _principal_of(name: str):
+    """Whom plugin ``name``'s tools run as (cfmcp_principal). A product's run as its principal in the product table,
+    looked up by plugin. The KeyRing's own run as the launch caller, which the KeyRing reads at each call. It serves a
+    product's principal only as the one a loadout named at launch runs them as (_launched_product): any other product's
+    principal, in list mode or appearing while the gateway runs, gets no principal, since only that product's own tools
+    run as it. Any other plugin's run as no principal."""
+    if name == _KEYRING:
+        return cfmcp_principal.LAUNCH_CALLER
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return next((product.principal for product in _PRODUCTS.values() if product.plugin == name and product.principal),
+                cfmcp_principal.NO_PRINCIPAL)
+
+
+def _product_principals() -> frozenset[str]:
+    """Every product's principal in the product table, docked or not: what the KeyRing keeps out of the alias map."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return frozenset(product.principal for product in _PRODUCTS.values() if product.principal)
+
+
+def _product_tools(principal: str) -> tuple[str, list[str]] | None:
+    """The product whose principal is ``principal``, by its name for the buyer, and the names of the tools it has docked
+    here, none while it isn't docked; None for a principal no product in the table has. The docked KeyRing calls it
+    (its PRODUCT_TOOLS) to name the way to use that product's key when it refuses the key to another caller."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    product = next((product for product in _PRODUCTS.values() if product.principal == principal), None)
+    if product is None:
+        return None
+    tools = _docked_tools.get(product.plugin, []) if cfmcp_principal.is_docked(principal) else []
+    return product.name, list(tools)
+
+
+def _runs_async(fn) -> bool:
+    """Whether FastMCP awaits ``fn``, as it decides it: a coroutine function, through any functools.partial, or an
+    object whose __call__ is one."""
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(getattr(fn, "__call__", None))
+
+
+def _as_principal(fn, who, tool_name: str):
+    """``fn``, a docked tool's function, wrapped to run as ``who`` (cfmcp_principal.running_as), in a function of
+    ``fn``'s own kind. FastMCP awaits a coroutine function and calls any other on the event loop, so a plain wrapper
+    around a coroutine function would put the principal back before the tool's body ran. functools.wraps keeps the
+    signature FastMCP reads the tool's parameters and its Context parameter from."""
+    if _runs_async(fn):
+        @functools.wraps(fn)
+        async def run_as(*args, **kwargs):
+            with cfmcp_principal.running_as(who, tool_name):
+                return await fn(*args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def run_as(*args, **kwargs):
+            with cfmcp_principal.running_as(who, tool_name):
+                return fn(*args, **kwargs)
+    return run_as
+
+
+def _ledger_docking(name: str, principal: str, docked: bool) -> None:
+    """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
+    asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
+    (_consent: "claim", "menu", "standing", "elicited" or "tty"), which the gateway decides, never a caller."""
+    said = {"by": _changed_by} if _changed_by else {}
+    if docked and _consent:
+        said["consent"] = _consent
+    _record_docking(name, principal, docked, **said)
+
+
+def _ledger_needs_your_yes(name: str, why: str) -> None:
+    """The ledger's line for an agent's dock of plugin ``name`` refused for want of the user's yes: the code, by
+    "agent", why, and no consent. It is written outside the lock, so it names who asked itself."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        _record_docking(name, principal, False, by="agent", refused="needs_your_yes", why=why)
+
+
+def _record_docking(name: str, principal: str, docked: bool, **said) -> None:
+    """The KeyRing's record_docking, with ``said``. Without a docked KeyRing that keeps such lines, there is no ledger
+    to write."""
+    record = getattr(sys.modules.get(f"_coreforged_plugin_{_KEYRING}"), "record_docking", None)
+    if callable(record):
+        try:
+            record(name, principal, docked, **said)
+        except Exception as e:
+            log.warning("  %s: the checkout ledger has no line for its principal (%s)", name, type(e).__name__)
+
+
+def _dock_principal(name: str) -> None:
+    """Plugin ``name`` has docked: the KeyRing serves its principal from now on, and the ledger says so. A plugin with
+    no principal of its own has none to serve."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        cfmcp_principal.add(principal)
+        _ledger_docking(name, principal, True)
+
+
+def _undock_principal(name: str) -> None:
+    """Plugin ``name`` is undocking: the KeyRing stops serving its principal at once, whatever the plugin left running,
+    and the ledger says so."""
+    principal = _principal_of(name)
+    if isinstance(principal, str):
+        cfmcp_principal.remove(principal)
+        _ledger_docking(name, principal, False)
+
+
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
-    """Import a native plugin and dock its tools onto the gateway."""
+    """Import a native plugin and dock its tools onto the gateway.
+
+    A plugin's module is imported in a package of the plugin's own (_product_package), and its folder is never left on
+    sys.path, whatever put it there, the plugin's own code included. So no plugin's modules stand in for another's of
+    the same name. The KeyRing is the exception: its modules import one another by their bare cfkr_ names, so its
+    folder goes on sys.path, as it always has, and its module is _coreforged_plugin_keyring alone. Every plugin's module
+    is also _coreforged_plugin_<name>. The plugin's tools dock all together or not at all (_check_tool_names), each
+    with its annotations and its meta and wrapped to run as the plugin's principal (_as_principal), and _docked_tools
+    records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS), and where to find
+    each product's tools (its PRODUCT_TOOLS) and which product's principal the loadout named at launch runs its own
+    tools as (its LAUNCHED_PRODUCT), before any tool of its docks."""
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -473,36 +837,50 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
             stashed[mod_name] = sys.modules.pop(mod_name)
 
-    sys.path.insert(0, plugin_path)
+    if name == _KEYRING:
+        sys.path.insert(0, plugin_path)
     try:
-        spec = importlib.util.spec_from_file_location(
-            f"_coreforged_plugin_{name}",
-            os.path.join(plugin_path, f"{module_name}.py"),
-        )
+        qualified = (f"_coreforged_plugin_{name}" if name == _KEYRING
+                     else f"{_product_package(name, plugin_path)}.{module_name}")
+        spec = importlib.util.spec_from_file_location(qualified, os.path.join(plugin_path, f"{module_name}.py"))
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot find {module_name}.py in {plugin_path}")
 
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[qualified] = mod
         sys.modules[f"_coreforged_plugin_{name}"] = mod
         spec.loader.exec_module(mod)
 
         plugin_mcp = getattr(mod, mcp_attr, None)
         if plugin_mcp is None:
             raise AttributeError(f"Module has no '{mcp_attr}' attribute")
+        if name == _KEYRING:
+            mod.GATEWAY_PRINCIPALS = _product_principals()
+            mod.PRODUCT_TOOLS = _product_tools
+            mod.LAUNCHED_PRODUCT = _launched_product()
 
-        docked_tools = 0
+        tools = []
         if hasattr(plugin_mcp, '_tool_manager') and hasattr(plugin_mcp._tool_manager, '_tools'):
-            for tool_name, tool_obj in plugin_mcp._tool_manager._tools.items():
-                try:
-                    gateway.add_tool(
-                        tool_obj.fn, name=tool_obj.name, description=tool_obj.description,
-                    )
-                    docked_tools += 1
-                except Exception as e:
-                    log.warning("Failed to dock tool %s from %s: %s", tool_name, name, e)
-
-        return {"tools": docked_tools}
+            tools = list(plugin_mcp._tool_manager._tools.values())
+        _check_tool_names(name, [tool.name for tool in tools])
+        who = _principal_of(name)
+        added = []
+        for tool in tools:
+            try:
+                # meta carries the tool's marks, such as the one the terminal route refuses a tool by
+                # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
+                # that tell a client which tools only read and which change or spend.
+                gateway.add_tool(_as_principal(tool.fn, who, tool.name), name=tool.name, description=tool.description,
+                                 annotations=tool.annotations, meta=tool.meta)
+                added.append(tool.name)
+            except Exception as e:
+                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, e)
+        _docked_tools[name] = added
+        _dock_principal(name)
+        return {"tools": len(added)}
     finally:
+        if name != _KEYRING:
+            sys.path[:] = [entry for entry in sys.path if not _same_folder(entry, plugin_path)]
         for mod_name in list(sys.modules):
             if any(mod_name == p or mod_name.startswith(p + ".") for p in collision_prefixes):
                 actual = sys.modules.pop(mod_name)
@@ -533,7 +911,9 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
 
 
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
-    """Spawn a proxy MCP server and dock its tools."""
+    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
+    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
+    than this process: the proxied server runs in its own."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -573,7 +953,9 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
         raise RuntimeError(f"Proxy {name} failed tools/list: {resp}")
 
     tools = resp["result"].get("tools", [])
-    docked = 0
+    _check_tool_names(name, [tool["name"] for tool in tools])
+    who = _principal_of(name)
+    added = []
     for tool in tools:
         tool_name = tool["name"]
         tool_desc = tool.get("description", "")
@@ -600,13 +982,26 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
             proxy_fn.__doc__ = tdesc
             return proxy_fn
 
+        # The tool's _meta may carry this gateway's marks, such as the one the terminal route refuses a tool by
+        # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so those survive docking here as on the native path. Only keys
+        # under coreforged.com/ are carried; the rest of what a proxied server declares stays with it. Its annotations
+        # are carried whole, as on the native path; a tool whose annotations aren't valid doesn't dock.
+        declared = tool.get("_meta")
+        meta = {key: value for key, value in declared.items()
+                if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
-            gateway.add_tool(_make_fn(name, tool_name, tool_desc), name=tool_name, description=tool_desc)
-            docked += 1
+            annotations = tool.get("annotations")
+            gateway.add_tool(_as_principal(_make_fn(name, tool_name, tool_desc), who, tool_name), name=tool_name,
+                             description=tool_desc,
+                             annotations=None if annotations is None else ToolAnnotations.model_validate(annotations),
+                             meta=meta or None)
+            added.append(tool_name)
         except Exception as e:
             log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
 
-    return {"tools": docked}
+    _docked_tools[name] = added
+    _dock_principal(name)
+    return {"tools": len(added)}
 
 
 def _cleanup_proxies():
@@ -646,18 +1041,17 @@ def _wrap_with_menu(fn, tool_name: str):
 
 
 def _load_identity():
-    """Load identity shard on startup if claimed."""
-    global _identity
+    """Log the first licence claimed here at startup. coreforged_status reads the claims afresh at each call
+    (_identities), so this keeps nothing."""
     try:
         from coreforged_mcp.cfmcp_identity import load_identity, _friendly_product
-        _identity = load_identity()
-        if _identity:
+        identity = load_identity()
+        if identity:
             log.info("Identity: %s — %s",
-                     _identity.get("email_masked", "?"),
-                     _friendly_product(_identity.get("product", "?")))
+                     identity.get("email_masked", "?"),
+                     _friendly_product(identity.get("product", "?")))
     except Exception as e:
         log.warning("Failed to load identity: %s", e)
-        _identity = None
 
 
 def load_gateway():
@@ -734,6 +1128,10 @@ def load_gateway():
             }
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
 
+        except _ToolNamesRefused as refused:
+            _plugin_status[name] = _names_refused(name, manifest, refused)
+            log.warning("  %s: not docked — %s", name, _plugin_status[name]["error"])
+
         except Exception as e:
             elapsed = time.time() - t0
             _plugin_status[name] = {
@@ -757,6 +1155,95 @@ def load_gateway():
                 log.warning("  %s: %s", name, notice["problem"])
 
 
+# DRAFT: what coreforged_status says of the KeyRing's own tools waits for the wording pass.
+_LAUNCH_NAMES_A_PRODUCT = ("The caller this gateway's environment names is a product's own principal, which only that "
+                           "product's tools run as, so the KeyRing's own tools run as no principal and can use no key. "
+                           "Name a caller of your own to use your keys through them.")
+_AGENT_NAME_UNUSED = "The Agent name setting wasn't used: it isn't a name a key can be granted to."
+
+
+def _keyring_tools() -> dict:
+    """What coreforged_status says of whom the KeyRing's own tools run as, read from the environment as it is when
+    status is called, as the KeyRing reads it at each call: the launch caller, under the loadout named at launch, or
+    with none, named by the variable "named_by" names (None for default); or no principal, when the launch names a
+    product's principal (_launch_names_a_product), and why. It also says when Claude Desktop's Agent name setting wasn't
+    used, and never what it holds: the launcher leaves the setting in COREFORGED_DESKTOP_CALLER, stripped and empty for
+    none, and copies it to COREFORGED_CALLER only when a key can be granted to it."""
+    _named, variable = _launch_name()
+    if not _launch_names_a_product():
+        said = {"runs_as": "launch_caller", "loadout": _active_loadout}
+        if _active_loadout is None:
+            said["named_by"] = variable
+    else:
+        said = {"runs_as": "no_principal", "loadout": _active_loadout, "named_by": variable,
+                "why": _LAUNCH_NAMES_A_PRODUCT}
+    setting = os.environ.get("COREFORGED_DESKTOP_CALLER", "")
+    if setting and setting != os.environ.get("COREFORGED_CALLER", ""):
+        said["agent_name"] = _AGENT_NAME_UNUSED
+    return said
+
+
+def _identities() -> list[dict]:
+    """What coreforged_status says of each product a licence claimed here, in the order the claims are kept: the
+    product's slug as "product", the email masked and the capabilities, and never the shard. The claims are read at each
+    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read show none."""
+    try:
+        from coreforged_mcp.cfmcp_identity import load_all_identities
+        claimed = load_all_identities(write_back=False)
+    except Exception as e:
+        _claims_unreadable(e)
+        return []
+    return [{"product": slug, "email_masked": entry.get("email_masked", ""),
+             "capabilities": entry.get("capabilities", [])}
+            for slug, entry in claimed.items() if isinstance(entry, dict)]
+
+
+# DRAFT: what loadout info says in list mode, and what status and loadout info say after a start named a loadout that
+# isn't installed, wait for the wording pass.
+_ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
+_LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
+
+
+def _ready_to_dock(registry: dict) -> list[str]:
+    """The products a task can dock now: each product in the product table, by its plugin's name there and in its
+    order, that coreforged_dock and the menu's Dock would take (_dock_gate: claimed here, installed as the buyer's own
+    copy and not proxied) and that isn't docked. Every name is the table's, never one from a manifest or a file. Claims
+    that can't be read give none."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    claimed = _claimed_plugins()
+    plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
+    return [name for name in plugins if _dock_gate(name, registry, claimed) is None and not _docked_now(name)]
+
+
+def _docked_list(registry: dict) -> dict:
+    """What coreforged_status says in every mode, and coreforged_loadout_info in list mode: the products ready to dock,
+    which drop off as they dock (_ready_to_dock). After a start that named a loadout that isn't installed, it names that
+    loadout and says the gateway started with none instead."""
+    found = {"ready_to_dock": _ready_to_dock(registry)}
+    if _loadout_not_found is not None:
+        found.update(loadout_not_found=_loadout_not_found, note=_LOADOUT_NOT_FOUND)
+    return found
+
+
+def _standing_yes() -> list[str]:
+    """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing). A file that can't be used
+    whole is no standing yes, and the log says why, by its code."""
+    from coreforged_mcp.cfmcp_docked import read_standing
+    names, problem = read_standing()
+    if problem:
+        log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
+    return names
+
+
+def _agent_dock() -> dict:
+    """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
+    names in the product table's order, read afresh."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    standing = set(_standing_yes())
+    plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
+    return {"standing_yes": [name for name in plugins if name in standing]}
+
+
 @gateway.tool()
 def coreforged_status() -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
@@ -770,15 +1257,15 @@ def coreforged_status() -> dict:
         "total_tools": total_tools,
         "available_plugins": list(registry.keys()),
     }
-    if _identity:
-        result["identity"] = {
-            "registered": True,
-            "product": _identity.get("product", "unknown"),
-            "email_masked": _identity.get("email_masked", ""),
-            "capabilities": _identity.get("capabilities", []),
-        }
-    else:
-        result["identity"] = {"registered": False}
+    claimed = _identities()
+    result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
+    if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
+        result["keyring_tools"] = _keyring_tools()
+    result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
+    result["agent_dock"] = _agent_dock()
+    missing = _not_installed_now(registry)
+    if missing:
+        result["not_installed"] = missing
     stale = _stale_files()
     if stale:
         result["stale_files"] = stale
@@ -804,12 +1291,28 @@ def coreforged_loadout_info() -> dict:
             "description": profile.get("description", ""),
             "plugins_loaded": list(_plugin_status.keys()),
         }
+    available = {name: prof.get("description", "") for name, prof in _loadouts.items()}
+    if _list_mode:
+        # DRAFT: what loadout info says in list mode waits for the wording pass.
+        return {
+            "loadout": None,
+            "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else "No loadout active. " + _ON_DEMAND,
+            "docked_list": _docked_list(_discover_plugins()),
+            "available_loadouts": available,
+        }
+    if _plugin_list is not None:
+        # DRAFT: what loadout info says under a plugin list waits for the wording pass.
+        return {
+            "loadout": None,
+            "message": ("No loadout active. The gateway docks the plugins COREFORGED_PLUGINS names: "
+                        + (", ".join(_plugin_list) or "none it knows") + "."),
+            "plugins": list(_plugin_list),
+            "available_loadouts": available,
+        }
     return {
         "loadout": None,
         "message": "No loadout active. Using default plugins.",
-        "available_loadouts": {
-            name: prof.get("description", "") for name, prof in _loadouts.items()
-        },
+        "available_loadouts": available,
     }
 
 
@@ -840,6 +1343,891 @@ def coreforged_plugin_list() -> dict:
             "source": manifest.get("_source", "unknown"),
         }
     return result
+
+
+# --- The welcome page: the menu where the buyer adds a product, docks it and undocks it while the gateway runs -------
+
+# The event loop the gateway serves MCP on, and the client's session, as the last coreforged_welcome call found them. A
+# product the page installs or docks docks on that loop, one it undocks undocks there, and the client is told on that
+# session (dock_installed_product, undock_installed_product).
+_welcome_session: tuple[asyncio.AbstractEventLoop, object] | None = None
+_DOCK_TIMEOUT_S = 60  # how long a dock or an undock waits for the event loop, which a long tool call can hold
+_NOTIFY_TIMEOUT_S = 5  # how long telling the client may take before the dock reports all the same
+# Every dock and undock while the gateway runs, by a claim, the menu or the agent, holds one lock on the event loop
+# while it changes the tool list (_changing_the_tools): an asyncio lock, made for the loop that serves, since one
+# belongs to the first loop it waits on. A claim waits for it; the menu and the agent answer busy at once. _changed_by
+# is who holds it, and _consent the yes its dock is on, for the ledger's line.
+_tools_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+_changed_by: str | None = None
+_consent: str | None = None
+# How long coreforged_dock waits for the user's answer when it asks, and the terminal's dock for its y/N: below the
+# clients' own limits for a tool call (Claude Desktop's 240 s for a remote connector; Claude Code's are hours, with 30
+# minutes idle for stdio), so the agent always hears the answer, a no_answer at worst.
+_CONSENT_TIMEOUT_S = 180
+# _dock_on_the_loop's reason when an agent's dock finds no standing yes inside the lock, so the user is asked. Never an
+# answer: _the_agents_dock turns it into the question.
+_NO_STANDING_YES = "no_standing_yes"
+# Against approval fatigue (CipherWard's review): the one question to the user that may still be open in this gateway,
+# with the loop it runs on, so no second dialog stacks on it; and each product the user said no to here, which nothing
+# asks about again until the user acts on the menu for it (forget_the_no). The page's thread clears that set, so a lock
+# keeps it whole.
+_open_question: tuple[asyncio.AbstractEventLoop, asyncio.Future] | None = None
+_said_no: set[str] = set()
+_said_no_lock = threading.Lock()
+
+# The page's names for the plugins it knows; any other goes by its plugin.json's description.
+_DISPLAY_NAMES = {_KEYRING: "KeyRing", **_KEYRING_PRODUCTS}
+# What the page shows for each coreforged_status entry's status. A plugin with no entry is available.
+_MENU_STATUS = {"docked": "docked", "failed": "failed", "license_failed": "license_failed",
+                "missing_requirement": "blocked"}
+
+
+def _welcome_hooks() -> dict:
+    """What the welcome page runs for a claim, for the email on file and for its Dock and Undock buttons, by open_page's
+    names: pipeline, email_status and update_email (cfmcp_product_pipeline), and dock_product and undock_product. The
+    pipeline docks the product it installs here, at once."""
+    from coreforged_mcp import cfmcp_product_pipeline as pipeline
+    return {"pipeline": functools.partial(pipeline.run_claim, dock=dock_installed_product),
+            "email_status": pipeline.email_status, "update_email": pipeline.update_email,
+            "dock_product": _dock_from_the_menu, "undock_product": _undock_from_the_menu}
+
+
+def _display_name(name: str, manifest: dict) -> str:
+    description = manifest.get("description")
+    if name in _DISPLAY_NAMES:
+        return _DISPLAY_NAMES[name]
+    return description.strip() if isinstance(description, str) and description.strip() else name
+
+
+def menu_products() -> list[dict]:
+    """The products the welcome page lists: every product in the product table (cfmcp_product_install.catalog), the
+    KeyRing first, whether or not a copy is here, and nothing else, whatever other plugins the gateway knows. Each is
+    {"name", "display_name", "version", "status", "source"}. status is docked, available (a copy is here and isn't
+    docked), failed, license_failed, blocked (a requirement missing) or not_installed (no copy is here, and nothing says
+    otherwise); source is bundled or user, and none when no copy is here. A product with no copy has an empty version
+    and its name from _DISPLAY_NAMES, else the table's. No path, key or identity field. The page calls this from a
+    thread of its own, so it reads a copy of the status entries."""
+    from coreforged_mcp.cfmcp_product_install import catalog
+    statuses = dict(_plugin_status)
+    registry = _discover_plugins()
+    products = []
+    for product in catalog():
+        name = product.plugin
+        manifest, entry = registry.get(name, {}), statuses.get(name)
+        version = manifest.get("version")
+        if not isinstance(version, str):
+            version = None if manifest else ""
+        if entry:
+            status = _MENU_STATUS.get(entry.get("status"), "blocked")
+        else:
+            status = "available" if manifest else "not_installed"
+        products.append({
+            "name": name,
+            "display_name": _display_name(name, manifest) if manifest else _DISPLAY_NAMES.get(name, product.name),
+            "version": version,
+            "status": status,
+            "source": manifest.get("_source") or (entry or {}).get("source") or ("unknown" if entry else "none"),
+        })
+    return products
+
+
+def _menu_products_for_page() -> list[dict]:
+    """What the page lists: every product menu_products gives, each marked as the buyer's or not
+    (cfmcp_product_pipeline.mark_owned)."""
+    from coreforged_mcp.cfmcp_product_pipeline import mark_owned
+    return mark_owned(menu_products())
+
+
+def _standing_yes_for_page() -> dict:
+    """What the page shows of the user's standing yes (bullet 14b, CipherWard's condition 2), asked each time it lists
+    its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
+    name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
+    A product claimed later starts off: no claim gives it. A file that can't be used whole shows each yes off, as the
+    agent's dock reads it then (_standing_yes), and claims that can't be read show none."""
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    from coreforged_mcp.cfmcp_product_install import catalog
+    claimed = _claimed_plugins() or set()
+    records, problem = read_standing_records()
+    if problem:
+        log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off", problem)
+    return {product.plugin: _standing_state(records.get(product.plugin)) for product in catalog()
+            if not product.bundled and product.plugin in claimed}
+
+
+def _standing_state(record: dict | None) -> dict:
+    """A product's standing yes as the page shows it, from its record (read_standing_records): on, since when and how
+    it was given, or off."""
+    if record is None:
+        return {"on": False, "since": None, "by": None}
+    return {"on": True, "since": record["since"], "by": record["by"]}
+
+
+# DRAFT: the tool's name, its description and the sentence it gives the agent wait for the wording pass.
+@gateway.tool()
+async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
+    """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
+    shard from their email, see their products, and update the email on file. Neither the shard nor the email ever
+    passes through this tool: the buyer types them into the page, so don't ask for them in the conversation.
+    show="email" opens the page at the email on file. Returns the page's address (url), whether the browser opened,
+    when the page closes and its state, and tell_the_buyer, a sentence to give the buyer as it is. While the page is
+    open, another call returns the same page and opens no second window: a tab that has it open is refreshed, and
+    browser_opened and tell_the_buyer say so."""
+    global _welcome_session
+    _welcome_session = (asyncio.get_running_loop(), ctx.session)
+    from coreforged_mcp import cfmcp_welcome_page as page
+    fragment = "email" if show == "email" else None
+    # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile. Only
+    # this page gets the standing yes's switch, since only here is a KeyRing docked to keep its ledger lines.
+    opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
+                                     standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_from_the_menu,
+                                     fragment=fragment)
+    if opened["browser_opened"] == page.REFRESHED:
+        said = "agent_line_email_refreshed" if fragment else "agent_line_refreshed"
+    else:
+        said = "agent_line_email" if fragment else "agent_line"
+    line = page.WORDS[said].replace("{url}", opened["url"])
+    return {"url": opened["url"], "browser_opened": opened["browser_opened"], "expires_at": opened["expires_at"],
+            "state": opened["state"], "tell_the_buyer": line}
+
+
+def _dock_result(reason: str | None, restart_needed: bool = False, tools: int = 0) -> dict:
+    """dock_installed_product's answer. docked says whether the product is docked once it answers: when it docked, and
+    when it was docked already."""
+    return {"docked": reason in (None, "already_docked"), "reason": reason, "restart_needed": restart_needed,
+            "tools": tools}
+
+
+def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
+    """The coreforged_status entry load_gateway would write for ``name`` in place of docking it, or None when it may
+    dock: a "requires" _dock_order blocks, a requirement that isn't docked, or, when plugin.json says license_required,
+    a license check_plugin_license refuses. A license check that fails to run lets it dock, as at start."""
+    blocked = _dock_order([name], registry)[1]
+    if name in blocked:
+        return blocked[name]
+    unmet = [r for r in _needs(name, manifest) or [] if _plugin_status.get(r, {}).get("status") != "docked"]
+    if unmet:
+        return _missing_requirement(name, manifest, unmet[0], installed=True)
+    if manifest.get("license_required", False):
+        try:
+            from coreforged_mcp.cfmcp_licensing import check_plugin_license
+            result = check_plugin_license(name, manifest)
+            if not result["allowed"]:
+                return {"status": "license_failed", "type": manifest.get("type", "native"),
+                        "error": result.get("message", result["reason"]),
+                        "description": manifest.get("description", "")}
+        except Exception as e:
+            log.warning("  %s: license check error — %s (allowing)", name, type(e).__name__)
+    return None
+
+
+def _with_upgrade(name: str, manifest: dict, entry: dict, keys_unreadable: bool = False) -> dict:
+    """``entry`` with the upgrade notice load_gateway gives an outdated copy's entry, whatever became of the copy."""
+    notice = _upgrade_notice(name, manifest)
+    if notice:
+        if keys_unreadable and entry["status"] == "docked":
+            notice["problem"] = _KEYS_UNREADABLE.format(copy=_copy_of(name, manifest))
+        entry["upgrade"] = notice
+    return entry
+
+
+async def _tell_the_client(session) -> None:
+    """Send tools/list_changed on ``session``. A failure is logged, never raised: the product is docked either way, and
+    the client finds its tools the next time it lists them. The terminal's dock has no session (dock_for_the_terminal):
+    its run lists the tools afresh."""
+    if session is None:
+        return
+    try:
+        await asyncio.wait_for(session.send_tool_list_changed(), _NOTIFY_TIMEOUT_S)
+    except Exception as e:
+        log.warning("Couldn't tell the client its tool list changed (%s)", type(e).__name__)
+
+
+def _the_lock() -> asyncio.Lock:
+    """The lock every dock and undock holds while the gateway runs, the one for the event loop running now."""
+    global _tools_lock
+    loop = asyncio.get_running_loop()
+    if _tools_lock is None or _tools_lock[0] is not loop:
+        _tools_lock = (loop, asyncio.Lock())
+    return _tools_lock[1]
+
+
+def _busy(by: str) -> bool:
+    """Whether a dock or an undock asked for by ``by`` answers busy now: another holds the lock, and ``by`` isn't a
+    claim, which waits for it."""
+    return by != "claim" and _the_lock().locked()
+
+
+@contextlib.asynccontextmanager
+async def _changing_the_tools(by: str, consent: str | None = None):
+    """Hold the lock while a dock or an undock asked for by ``by`` ("claim", "menu" or "agent") changes the tool list,
+    and name ``by`` in the ledger's lines meanwhile, and for a dock, the yes it docks on (``consent``)."""
+    global _changed_by, _consent
+    async with _the_lock():
+        _changed_by, _consent = by, consent
+        try:
+            yield
+        finally:
+            _changed_by, _consent = None, None
+
+
+async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session, by: str = "claim",
+                            consent: str | None = None) -> dict:
+    """dock_installed_product's part on the event loop's thread, the one place FastMCP's tool list and _plugin_status
+    change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
+    for it, and the menu and the agent (``by``) answer busy at once.
+
+    A claim and the menu's Dock are the user's own acts, and the ledger's line says so ("claim", "menu"). An agent's
+    dock goes on only on the yes ``consent`` names, checked again here, inside the lock, with X-6's gate
+    (_the_agents_yes_holds): "standing", the user's standing yes, or "elicited" or "tty", the yes they gave just now in
+    the dialog or at the terminal."""
+    if _docked_now(name):
+        return _dock_result("already_docked")
+    if _busy(by):
+        return _dock_result("busy")
+    async with _changing_the_tools(by, consent if by == "agent" else by):
+        if _docked_now(name):  # another call docked it while this one waited
+            return _dock_result("already_docked")
+        if refusal is not None:
+            _plugin_status[name] = _with_upgrade(name, manifest, refusal)
+            log.warning("  %s: not docked: %s", name, refusal["status"])
+            return _dock_result(refusal["status"])
+        if by == "agent":
+            held = await _the_agents_yes_holds(name, consent)
+            if held is not None:
+                return _dock_result(held)
+        plugin_type = manifest.get("type", "native")
+        keys_unreadable = False
+        t0 = time.time()
+        try:
+            if plugin_type == "proxy":
+                result = _dock_proxy_plugin(name, manifest)
+            else:
+                keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
+                result = _dock_native_plugin(name, manifest)
+        except _ToolNamesRefused as refused:
+            _plugin_status[name] = _with_upgrade(name, manifest, _names_refused(name, manifest, refused))
+            log.warning("  %s: not docked: %s (%s)", name, refused.status, ", ".join(refused.names))
+            return _dock_result(refused.status)
+        except Exception as e:
+            _plugin_status[name] = _with_upgrade(name, manifest, {
+                "status": "failed", "type": plugin_type, "error": str(e),
+                "load_time_ms": round((time.time() - t0) * 1000), "description": manifest.get("description", "")})
+            log.error("  %s: FAILED — %s", name, type(e).__name__)
+            return _dock_result("failed")
+        elapsed = time.time() - t0
+        _plugin_status[name] = _with_upgrade(name, manifest, {
+            "status": "docked", "type": plugin_type, "tools": result["tools"], "load_time_ms": round(elapsed * 1000),
+            "description": manifest.get("description", ""), "source": manifest.get("_source", "unknown")},
+            keys_unreadable)
+        log.info("  %s (%s): %d tools, docked while running (%.0fms)", name, plugin_type, result["tools"],
+                 elapsed * 1000)
+        await _tell_the_client(session)
+        return _dock_result(None, tools=result["tools"])
+
+
+def dock_installed_product(plugin_name: str) -> dict:
+    """Dock a product the buyer installed in ~/.coreforged/plugins while the gateway runs, so its tools work at once,
+    and tell the client its tool list changed. It is for the welcome page's claim, which runs in a thread of its own:
+    it waits for the event loop, so calling it on the loop's own thread raises RuntimeError.
+
+    It checks what load_gateway checks before docking (_refusal), then docks on the event loop the last
+    coreforged_welcome call ran on, never on the caller's thread, so FastMCP's tool list changes only there, waiting
+    for any other dock or undock to finish first (_dock_on_the_loop). The plugin's coreforged_status entry is the one
+    load_gateway writes. Returns {"docked", "reason", "restart_needed", "tools"}, where docked is whether it is docked
+    once this answers, tools is how many docked and reason is None once docked, else one of:
+
+    - already_docked: docked is True: a copy docked earlier keeps running, and the installed one is the copy that
+      docks the next time the product docks, after an undock.
+    - not_installed: ~/.coreforged/plugins holds no copy by that name that the gateway would dock.
+    - proxied: its plugin.json says "type": "proxy", which neither the menu nor coreforged_dock docks
+      (_not_from_the_list), so a claim doesn't either. Nothing is started.
+    - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
+    - missing_requirement, failed or license_failed: the checks refused it, or the dock failed; its coreforged_status
+      entry says why.
+    - reserved_tool_name or tool_name_collision: none of its tools docked because of their names
+      (_check_tool_names); its coreforged_status entry names them.
+    - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing was docked.
+
+    restart_needed is True for no_session and timeout, where nothing docked in this gateway, so the page gives its
+    restart notice, which says the product docks when a task needs it. It is False for already_docked, whose tools are
+    there already, for a refusal, and once the product docks: its tools run as its own principal from the first call
+    (_as_principal), whatever the launch named, and the caller the launch named stays as it was. Nothing here logs or
+    returns a shard, an email or an address."""
+    registry = _discover_plugins()
+    if _docked_now(plugin_name):
+        return _dock_result("already_docked")
+    manifest = registry.get(plugin_name)
+    if manifest is None or manifest.get("_source") != "user":
+        return _dock_result("not_installed")
+    if manifest.get("type") == "proxy":
+        return _dock_result("proxied")
+
+    async def dock(session) -> dict:
+        refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)  # a licence check can take a while
+        return await _dock_on_the_loop(plugin_name, manifest, refusal, session)
+
+    return _from_the_page(plugin_name, "dock", dock, _dock_result("no_session", restart_needed=True),
+                          _dock_result("timeout", restart_needed=True))
+
+
+def _from_the_page(plugin_name: str, doing: str, work, no_session: dict, timed_out: dict) -> dict:
+    """``work(session)``, a coroutine function, run on the event loop the last coreforged_welcome call ran on, with that
+    call's session, and waited for in the welcome page's thread, which calls this: the one way a claim's dock and the
+    menu's Dock and Undock reach the loop. Answers what ``work`` answers, ``no_session`` when no call has recorded a
+    loop or it has closed, as on the command line, and ``timed_out`` when the loop didn't get to ``work`` within
+    _DOCK_TIMEOUT_S, after which it never runs. On the loop's own thread it raises RuntimeError rather than wait for
+    itself. ``doing`` ("dock" or "undock") is for the log."""
+    recorded = _welcome_session
+    if recorded is None or recorded[0].is_closed() or not recorded[0].is_running():
+        return no_session
+    loop, session = recorded
+    try:
+        on_the_loop = asyncio.get_running_loop() is loop
+    except RuntimeError:  # no event loop runs on this thread
+        on_the_loop = False
+    if on_the_loop:
+        raise RuntimeError(f"a {doing} from the welcome page waits for the event loop, so it can't run on the loop's "
+                           "thread")
+    claim = threading.Lock()
+    begun = {"started": False, "abandoned": False}
+
+    async def run() -> dict:
+        with claim:
+            if begun["abandoned"]:
+                return timed_out
+            begun["started"] = True
+        return await work(session)
+
+    coroutine = run()
+    try:
+        future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+    except RuntimeError:  # the loop closed since the check above
+        coroutine.close()
+        return no_session
+    try:
+        return future.result(timeout=_DOCK_TIMEOUT_S)
+    except concurrent.futures.TimeoutError:
+        with claim:
+            begun["abandoned"] = not begun["started"]
+        if begun["abandoned"]:
+            future.cancel()
+            log.warning("  %s: not %sed: the event loop didn't get to it within %d s", plugin_name, doing,
+                        _DOCK_TIMEOUT_S)
+            return timed_out
+        return future.result()  # begun in time; past that, it waits only on what the work waits on, each limited
+
+
+def _product_refusal(plugin_name: str) -> str | None:
+    """Why ``plugin_name`` can't be docked or undocked by name while the gateway runs, or None: keyring for the KeyRing,
+    which always docks, and unknown_product for a name that isn't exactly a product's plugin in the product table."""
+    if plugin_name == _KEYRING:
+        return "keyring"
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    if not any(product.plugin == plugin_name for product in _PRODUCTS.values()):
+        return "unknown_product"
+    return None
+
+
+def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> str | None:
+    """Why ``plugin_name`` can't be docked by name while the gateway runs, or None: X-6's one gate, which the menu's
+    Dock and coreforged_dock both pass (_dock_by_name) and status's ready_to_dock asks too, so what status offers is
+    what either takes. The name must be exactly a product's plugin in the product table, and not the KeyRing's
+    (_product_refusal), and is never joined into a path. The product must be claimed here (``claimed``, None when the
+    claims can't be read) and installed in ``registry`` as the buyer's own copy, not proxied (_not_from_the_list)."""
+    return _product_refusal(plugin_name) or _not_from_the_list(plugin_name, registry, claimed)
+
+
+async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str = "elicited") -> dict:
+    """Dock a product by its name while the gateway runs, the one way the menu's Dock (``by`` "menu") and the agent's
+    coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
+    (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
+    a licence can take a while, so each runs in a thread of its own while the loop goes on; the licence isn't checked
+    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock is the user's own act; the
+    agent's docks only on the user's yes (_the_agents_dock), and ``ask`` asks them for it, in the dialog
+    (_ask_the_user) or at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent``.
+
+    Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
+    docked, else the gate's code (keyring, unknown_product, claims_unreadable, not_claimed, not_installed, proxied),
+    busy, dock_installed_product's reason, docked_list_not_written when it is docked but docked.json couldn't be
+    written, which nothing reads at start, or, for the agent, needs_your_yes, with "why" as _the_agents_dock gives it.
+    Never a path or an exception's text."""
+    from coreforged_mcp.cfmcp_docked import DockedListRefused, add_docked
+
+    registry = _discover_plugins()
+    code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
+    why = None
+    if code is None:
+        manifest, refusal = registry[plugin_name], None
+        if not _docked_now(plugin_name) and not _busy(by):  # else _dock_on_the_loop answers with no check to make
+            refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)
+        if by == "agent":
+            result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
+        else:
+            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by)
+        code = result["reason"]
+        if result["docked"]:  # by this call or before it: either way, the list names it
+            try:
+                # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
+                await asyncio.to_thread(add_docked, plugin_name)
+            except (ValueError, DockedListRefused, OSError) as e:
+                log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
+                code = "docked_list_not_written"
+    answer = {"docked": _docked_now(plugin_name), "code": code}
+    if why is not None:
+        answer["why"] = why
+    return answer
+
+
+# --- The user's yes to an agent's dock (CipherWard's checks 1 to 5) ---------------------------------------------------
+
+async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
+                           consent: str) -> tuple[dict, str | None]:
+    """The agent's dock of a product that passed the gate, on the user's yes and nothing else, the same steps every
+    time: first on their standing yes, read inside the lock (_dock_on_the_loop), which also answers a product docked
+    already, a lock another holds and a refusal of _refusal's, as it always has, with nothing asked. With no standing
+    yes, a product the user said no to in this gateway is declined again with nothing asked (_said_no_to). Else ``ask``
+    asks the user, outside the lock, so waiting for them holds up neither the menu nor another dock, and on their yes it
+    docks on ``consent``, the gate and the docked state checked again inside the lock. Any other answer docks nothing:
+    needs_your_yes, with why, and a line in the ledger; a no is remembered.
+
+    Returns _dock_on_the_loop's answer, and why there is no yes (None when there is one). A yes the user gives here is
+    for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
+    yes when they ask for one."""
+    result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
+    if result["reason"] != _NO_STANDING_YES:
+        return result, None
+    if _said_no_to(plugin_name):
+        why = "declined"
+    else:
+        why = "cannot_ask" if ask is None else await ask(plugin_name)
+        if why == "declined":
+            _remember_the_no(plugin_name)
+    if why is not None:
+        _ledger_needs_your_yes(plugin_name, why)
+        return _dock_result("needs_your_yes"), why
+    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent), None
+
+
+# The yes the user has just given for an agent's dock: in the dialog coreforged_dock shows, or at the terminal.
+_YES_JUST_GIVEN = ("elicited", "tty")
+
+
+async def _the_agents_yes_holds(name: str, consent: str | None) -> str | None:
+    """Inside the lock, just before an agent's dock: None when it may go on, else why not. With ``consent`` "standing"
+    the user's standing yes is read here, so one taken back before this dock holds for it (_NO_STANDING_YES when there
+    is none); "elicited" or "tty" is the yes the user gave a moment ago, and any other consent is no yes. Then X-6's
+    gate runs again, so a product that stopped passing it while the user was asked isn't docked, and its code is the
+    answer."""
+    if consent == "standing":
+        if name not in await asyncio.to_thread(_standing_yes):
+            return _NO_STANDING_YES
+    elif consent not in _YES_JUST_GIVEN:
+        return _NO_STANDING_YES
+    return _dock_gate(name, _discover_plugins(), await asyncio.to_thread(_claimed_plugins))
+
+
+def _said_no_to(plugin_name: str) -> bool:
+    with _said_no_lock:
+        return plugin_name in _said_no
+
+
+def _remember_the_no(plugin_name: str) -> None:
+    with _said_no_lock:
+        _said_no.add(plugin_name)
+
+
+def forget_the_no(plugin_name: str) -> None:
+    """The user has acted on the menu for ``plugin_name``: its Dock, its Undock, or its standing yes's switch (bullet
+    14b calls this as the switch changes), so a no they gave the agent for it in this gateway no longer stands, and the
+    agent's next dock of it may ask them again. Safe from any thread; a name with no no is left as it was."""
+    with _said_no_lock:
+        _said_no.discard(plugin_name)
+
+
+# DRAFT: what coreforged_dock asks the user, and what it tells the agent when it doesn't dock, wait for the wording
+# pass. The question names the product by its name in the product table and says what docking does, never with
+# anything the agent passed, and the notes hold no colon, slash, path or address.
+_ASK = "Dock {product}? Its tools join Claude's until it is undocked."
+_YES_TITLE = "Let Claude dock this product"
+_FROM_NOW_ON_TITLE = "Don't ask again for this product"
+_FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
+_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give, in "
+                   "the dialog this tool shows when their client can show one, or on their CoreForged menu, which "
+                   "coreforged_welcome opens, where they can press Dock beside it. Don't give the yes yourself, "
+                   "whether through the menu's address, the page's endpoints or agent_dock.json.")
+_DECLINED = ("The user said no to docking {product}, so don't dock it another way, and don't ask again for this task "
+             "unless the user asks. The yes is theirs to give, on their CoreForged menu, which coreforged_welcome "
+             "opens. Don't give it yourself, whether through the menu's address, the page's endpoints or "
+             "agent_dock.json.")
+
+# The form the question shows: the yes itself, which the user gives by checking "dock" (CipherWard's check 2: an accept
+# without it is no yes), and whether it stands from now on. Written out, not built from a model, so the gateway
+# checks each field of the answer itself (_ask_the_user), and nothing of its own but these words reaches the client.
+_QUESTION = {
+    "type": "object",
+    "properties": {
+        "dock": {"type": "boolean", "title": _YES_TITLE, "default": False},
+        "from_now_on": {"type": "boolean", "title": _FROM_NOW_ON_TITLE, "description": _FROM_NOW_ON, "default": False},
+    },
+    "required": ["dock"],
+}
+
+
+def _product_name(plugin_name: str) -> str:
+    """The product's name for the buyer, from the product table: what the question and the notes call it."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
+
+
+def _can_ask(ctx) -> bool:
+    """Whether the client that made this call declared it can show the user a form: MCP's elicitation capability, in
+    form mode (an empty one means form mode alone). Claude Code declares it; Claude Desktop declares none, so it is
+    never asked. Read from what the client declared, never from its name."""
+    params = getattr(getattr(ctx, "session", None), "client_params", None)
+    elicitation = getattr(getattr(params, "capabilities", None), "elicitation", None)
+    return elicitation is not None and (getattr(elicitation, "form", None) is not None
+                                        or getattr(elicitation, "url", None) is None)
+
+
+async def _ask_the_user(ctx, plugin_name: str) -> str | None:
+    """Ask the user, in a dialog their client shows (an MCP elicitation), whether the agent may dock ``plugin_name``:
+    None for their yes, else why there is none, and each of these fails closed: cannot_ask when the client can't show
+    one (_can_ask); already_asking while another question of this gateway's is still open, so dialogs never stack;
+    declined; cancelled; not_yes for an accept whose dock is false; no_answer within _CONSENT_TIMEOUT_S; or error, for
+    a client's error, an accept with nothing in it, and an answer whose dock is missing or whose dock or from_now_on
+    isn't true or false. Only an accept with dock true is a yes. The question is the gateway's own words (_ASK,
+    _QUESTION). A yes with from_now_on there and true gives the standing yes as well (_keep_the_standing_yes).
+
+    The question waits in a task of its own, which the timeout never cancels: cancelling the SDK's wait for an answer
+    that is arriving at that moment closes the stream the answer is being put on, and the session's whole receive loop
+    ends with it (mcp 1.27, BaseSession._handle_response). Left to wait, a late answer is taken in and ignored, and the
+    session's end ends the wait. Until one of those ends it, the question is still open on the client, so it is the
+    one open question (_open_question) all the same."""
+    global _open_question
+    if not _can_ask(ctx):
+        return "cannot_ask"
+    loop = asyncio.get_running_loop()
+    if _open_question is not None and _open_question[0] is loop and not _open_question[1].done():
+        return "already_asking"
+    question = asyncio.ensure_future(ctx.session.elicit_form(
+        message=_ASK.format(product=_product_name(plugin_name)), requestedSchema=_QUESTION,
+        related_request_id=ctx.request_id))
+    question.add_done_callback(functools.partial(_settled, plugin_name))
+    _open_question = (loop, question)
+    try:
+        answer = await asyncio.wait_for(asyncio.shield(question), _CONSENT_TIMEOUT_S)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+        return "no_answer"
+    except Exception as e:  # never its text, which can quote the client
+        log.warning("  %s: the user's answer couldn't be read (%s)", plugin_name, type(e).__name__)
+        return "error"
+    if answer.action == "decline":
+        return "declined"
+    if answer.action != "accept":
+        return "cancelled"
+    said = answer.content if isinstance(answer.content, dict) else {}
+    yes, from_now_on = said.get("dock"), said.get("from_now_on", False)
+    if not isinstance(yes, bool) or not isinstance(from_now_on, bool):
+        return "error"
+    if not yes:
+        return "not_yes"
+    if from_now_on:
+        await _keep_the_standing_yes(plugin_name)
+    return None
+
+
+def _settled(plugin_name: str, question: asyncio.Future) -> None:
+    """A question's end, once nothing may wait for it: an answer that came too late, or the error that ended it, is
+    read here and dropped, so asyncio has nothing to report. A no is the user's no whenever it comes, so one that came
+    too late is remembered as one in time is (_remember_the_no)."""
+    if question.cancelled() or question.exception() is not None:
+        return
+    if getattr(question.result(), "action", None) == "decline":
+        _remember_the_no(plugin_name)
+
+
+async def _keep_the_standing_yes(plugin_name: str) -> None:
+    """The user checked from_now_on: their standing yes for ``plugin_name`` (cfmcp_docked.allow), in a thread of its
+    own, since it waits for the file's lock. One that can't be kept is said in the log, by its code, and the dock goes
+    on all the same, on the yes the user has just given."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow
+    try:
+        await asyncio.to_thread(allow, plugin_name, "elicitation")
+    except (ValueError, StandingYesRefused, OSError) as e:
+        log.warning("  %s: the user's yes from now on wasn't kept (%s)", plugin_name,
+                    getattr(e, "code", None) or type(e).__name__)
+
+
+def _needs_your_yes_note(plugin_name: str, why: str) -> str:
+    """The sentence coreforged_dock's needs_your_yes gives the agent to relay."""
+    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name))
+
+
+def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -> dict:
+    return {"undocked": undocked, "reason": reason, "tools": tools}
+
+
+def _stop_proxy(name: str, process: subprocess.Popen) -> None:
+    """Stop one proxied plugin's process, as _cleanup_proxies stops each at exit."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        log.info("Proxy %s terminated", name)
+
+
+async def _undock_on_the_loop(name: str, session, by: str = "menu") -> dict:
+    """undock_installed_product's part on the event loop's thread, in its order, holding the lock every dock and undock
+    holds (_changing_the_tools), which the menu and the agent (``by``) don't wait for: they answer busy. Stopping a
+    proxied process and writing docked.json can wait, so each runs in a thread of its own while the loop goes on."""
+    from coreforged_mcp.cfmcp_docked import DockedListRefused, remove_docked
+
+    if not _docked_now(name):  # another call undocked it meanwhile
+        return _undock_result("not_docked")
+    if _busy(by):
+        return _undock_result("busy")
+    async with _changing_the_tools(by):
+        _undock_principal(name)  # first, so whatever the product left running is refused its keys from here on
+        removed = 0
+        for tool in _docked_tools.pop(name, []):
+            try:
+                gateway.remove_tool(tool)
+                removed += 1
+            except Exception as e:  # gone already: there is nothing of it to take away
+                log.warning("  %s: its tool %s wasn't there to undock (%s)", name, tool, type(e).__name__)
+        _plugin_status.pop(name, None)
+        process = _proxy_processes.pop(name, None)
+        if process is not None:
+            try:
+                await asyncio.to_thread(_stop_proxy, name, process)
+            except OSError as e:  # its tools are gone and its principal revoked all the same
+                log.warning("  %s: its process didn't stop (%s)", name, type(e).__name__)
+        reason = None
+        try:
+            # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
+            await asyncio.to_thread(remove_docked, name)
+        except (ValueError, DockedListRefused, OSError) as e:
+            log.warning("  %s: undocked, but docked.json wasn't written (%s)", name, type(e).__name__)
+            reason = "docked_list_not_written"
+        log.info("  %s: %d tools undocked while running", name, removed)
+        await _tell_the_client(session)
+        return _undock_result(reason, undocked=True, tools=removed)
+
+
+async def _undock_by_name(plugin_name: str, session, by: str) -> dict:
+    """Undock a product by its name while the gateway runs, the one way the menu's Undock (``by`` "menu", through
+    undock_installed_product) and the agent's coreforged_undock ("agent") both take, on the event loop: the gate
+    (_product_refusal: a product-table name, never the KeyRing's, never joined into a path), then _undock_on_the_loop,
+    which revokes the product's principal first. Answers as undock_installed_product does."""
+    reason = _product_refusal(plugin_name)
+    if reason is not None:
+        return _undock_result(reason)
+    return await _undock_on_the_loop(plugin_name, session, by)
+
+
+def undock_installed_product(plugin_name: str) -> dict:
+    """Undock a product while the gateway runs, so its tools leave the agent's list at once, and tell the client its
+    tool list changed: dock_installed_product's twin, for the welcome page's Undock (_undock_by_name, as the menu). It
+    runs on the event loop the last coreforged_welcome call ran on, never on the caller's thread, so calling it on the
+    loop's own thread raises RuntimeError.
+
+    On the loop, in this order: the KeyRing stops serving the product's principal (_undock_principal), so a task or
+    anything else the product left running is refused its keys from that moment; each tool it added leaves the gateway
+    (_docked_tools); its process stops if it is proxied; it leaves ~/.coreforged/docked.json; and the client is told.
+    Nothing else changes: its install in ~/.coreforged/plugins, its guides, its claim and anything the buyer made with
+    it stay, so docking it again brings its tools back. Its modules stay loaded, since Python can't unload one, and a
+    dock imports the product afresh.
+
+    Returns {"undocked", "reason", "tools"}, where tools is how many tools left the gateway and reason is None once
+    undocked, else one of:
+
+    - keyring: the KeyRing never undocks.
+    - unknown_product: no product in the product table has that plugin name.
+    - not_docked: it isn't docked in this gateway.
+    - busy: another dock or undock was changing the tool list, and nothing changed.
+    - no_session: no coreforged_welcome call has recorded the event loop, as on the command line.
+    - timeout: the event loop didn't get to it within _DOCK_TIMEOUT_S, and nothing changed.
+    - docked_list_not_written: undocked is True, but docked.json couldn't be written. Nothing reads it at start, so
+      the undock stands.
+
+    Nothing here logs or returns a path or an exception's text."""
+    reason = _product_refusal(plugin_name)
+    if reason is None and not _docked_now(plugin_name):
+        reason = "not_docked"
+    if reason is not None:
+        return _undock_result(reason)
+    return _from_the_page(plugin_name, "undock", lambda session: _undock_by_name(plugin_name, session, "menu"),
+                          _undock_result("no_session"), _undock_result("timeout"))
+
+
+def _docked_now(plugin_name: str) -> bool:
+    return _plugin_status.get(plugin_name, {}).get("status") == "docked"
+
+
+def _dock_from_the_menu(plugin_name: str) -> dict:
+    """The welcome page's Dock: _dock_by_name on the event loop, as the menu, through the gate coreforged_dock passes
+    too, so only a product claimed here and installed as the buyer's own copy docks, and never the KeyRing.
+
+    Answers the page's {"docked", "code", "restart_needed"}: docked is whether it is docked now, and code is
+    _dock_by_name's, or no_session or timeout when the dock couldn't reach the event loop (_from_the_page).
+    restart_needed is False: a product docks when a task needs it, and one docked already has its tools. Pressing it is
+    the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no)."""
+    forget_the_no(plugin_name)
+    answer = _from_the_page(plugin_name, "dock", lambda session: _dock_by_name(plugin_name, session, "menu"),
+                            {"code": "no_session"}, {"code": "timeout"})
+    return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+
+
+def _undock_from_the_menu(plugin_name: str) -> dict:
+    """The welcome page's Undock (undock_installed_product), answering as _dock_from_the_menu does, and like it, the
+    end of a no the user gave the agent for the product (forget_the_no)."""
+    forget_the_no(plugin_name)
+    result = undock_installed_product(plugin_name)
+    return {"docked": _docked_now(plugin_name), "code": result["reason"], "restart_needed": False}
+
+
+def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
+    """The welcome page's switch for the user's standing yes (bullet 14b; CipherWard's ruling (a), with its five
+    conditions): cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
+    since each can wait for the file's lock; on the event loop's thread it raises RuntimeError. Only the gateway's page
+    has it: the KeyRing docked here writes the ledger's line for each change, naming the product and how it was set, so
+    a standing yes with no line behind it was written past the gateway, which is what CipherWard's KILL watches for.
+
+    The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
+    the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
+    only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
+    it no longer stands (forget_the_no).
+
+    Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
+    keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
+    not_the_users, and no_ledger when allow couldn't write the ledger's line first, so it gave no yes), or write_failed
+    when the file couldn't be written. on, since and by are the standing yes once this answers, read afresh
+    (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
+    and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # no event loop runs on this thread, as in the page's
+        pass
+    else:
+        raise RuntimeError("the menu's switch waits for the standing yes's lock, so it can't run on the event loop")
+    code = _product_refusal(plugin_name)
+    if code is None:
+        forget_the_no(plugin_name)
+        if on:
+            claimed = _claimed_plugins()
+            if claimed is None:
+                code = "claims_unreadable"
+            elif plugin_name not in claimed:
+                code = "not_claimed"
+    if code is None:
+        try:
+            (allow if on else disallow)(plugin_name, by="menu")
+        except StandingYesRefused as refused:
+            code = refused.code
+        except ValueError:  # not a product's plugin name; _product_refusal says so first
+            code = "unknown_product"
+        except OSError as e:
+            log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
+            code = "write_failed"
+    if code is None and not on:
+        return {**_standing_state(None), "code": None}
+    records, problem = read_standing_records()
+    if code is None and plugin_name not in records:  # given, but its record couldn't be read back just now
+        return {"on": True, "since": None, "by": None, "code": None}
+    if problem is not None:  # refused, and the yes as it stands couldn't be read
+        return {"on": None, "since": None, "by": None, "code": code}
+    return {**_standing_state(records.get(plugin_name)), "code": code}
+
+
+# --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------
+
+# DRAFT: the two tools' descriptions and what they answer wait for the wording pass, and they are new surface an agent
+# reads, for CipherWard's final review (X-8). Each changes the tool list and nothing of the buyer's, and doing it twice
+# changes nothing more.
+_DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+
+@gateway.tool(annotations=_DOCKING)
+async def coreforged_dock(ctx: Context, name: str) -> dict:
+    """Dock one of the buyer's products, by its name, so its tools join yours. Dock a product only when a task needs
+    it, and undock it with coreforged_undock once the task is done. Its guides, its dashboards and the buyer's work
+    stay as they are whether it is docked or not. ready_to_dock, in coreforged_status's docked_list, lists the products
+    this takes: each one claimed on this computer, installed as the buyer's own copy and not docked yet.
+
+    It docks a product only on the user's own yes: one they gave for it from now on, or the one it asks them for in a
+    dialog their client shows, when the client can show one, one question at a time. Nothing you pass gives that yes,
+    and a yes in the conversation doesn't either.
+
+    Returns name, docked (whether it is docked now), code (null once it has docked, else why not; busy means another
+    dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked). The code
+    needs_your_yes means it isn't docked because the user's yes is missing, and comes with why and note, what to tell
+    the user and what not to do. why is cannot_ask (the client can't show the dialog), declined (the user said no, and
+    they aren't asked about it again until they act on it on their CoreForged menu), cancelled (they closed the
+    dialog), not_yes (they sent it without the yes), no_answer (no answer came in time), already_asking (another
+    question to them is still open) or error (the answer couldn't be read)."""
+    answer = await _dock_by_name(name, ctx.session, "agent", ask=functools.partial(_ask_the_user, ctx))
+    return _the_agents_answer(name, answer)
+
+
+def _the_agents_answer(name: str, answer: dict) -> dict:
+    """What coreforged_dock answers, and the terminal's dock as well (dock_for_the_terminal), from _dock_by_name's
+    answer for ``name``."""
+    if answer["code"] == "unknown_product":  # no product has that name, so none of it comes back
+        return {"name": None, "docked": None, "code": "unknown_product", "tools": []}
+    said = {"name": name, "docked": answer["docked"], "code": answer["code"],
+            "tools": list(_docked_tools.get(name, [])) if answer["docked"] else []}
+    if answer["code"] == "needs_your_yes":
+        said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
+    return said
+
+
+async def dock_for_the_terminal(plugin_name: str, ask=None) -> dict:
+    """The terminal route's dock of a product (cfmcp_terminal.dock_ready): a function the command line calls in its own
+    process, never an MCP tool, so a question at the terminal never goes through an MCP session (CipherWard's check 3).
+    It is the agent's dock, by "agent" in the ledger, with coreforged_dock's gate and steps (_the_agents_dock): the
+    standing yes, read inside the lock, or else ``ask``, an async function of the plugin name that answers as
+    _ask_the_user does, asks the person at the terminal, outside the lock, within the gateway's own wait
+    (_CONSENT_TIMEOUT_S, no_answer after it), and their yes docks on consent "tty", for this one dock. It never gives
+    the standing yes.
+
+    ``ask`` is used only when this process has a person at its terminal (cfmcp_terminal._at_a_terminal: stdin and
+    stdout both its own and a terminal's) and no product's code is running this (cfmcp_docked._a_products_own_call), so
+    a "tty" in the ledger is a terminal's; without one, the answer is needs_your_yes, why cannot_ask, unless the
+    standing yes covers the product. Answers as coreforged_dock does."""
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    if ask is not None and (_a_products_own_call() or not cfmcp_terminal._at_a_terminal()):
+        ask = None
+    in_time = None if ask is None else functools.partial(_in_time, ask)
+    answer = await _dock_by_name(plugin_name, None, "agent", ask=in_time, consent="tty")
+    return _the_agents_answer(plugin_name, answer)
+
+
+async def _in_time(ask, plugin_name: str) -> str | None:
+    """The terminal's ``ask(plugin_name)`` within the gateway's own wait for an answer, as long as the dialog's: past
+    it, no_answer, and the question is given up."""
+    try:
+        return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+        return "no_answer"
+
+
+@gateway.tool(annotations=_DOCKING)
+async def coreforged_undock(ctx: Context, name: str) -> dict:
+    """Undock one of the buyer's products, by its name, once the task that needed it is done: its tools leave yours at
+    once, and its keys stop working for anything it left running. Its guides, its dashboards, its install and the
+    buyer's work stay as they are, and coreforged_dock brings its tools back. Dock a product only when a task needs it.
+    The KeyRing never undocks.
+
+    Returns name, undocked (whether it is undocked now) and code (null once it has undocked, else why not; busy means
+    another dock or undock is running, so try again in a moment)."""
+    answer = await _undock_by_name(name, ctx.session, "agent")
+    if answer["reason"] == "unknown_product":  # no product has that name, so none of it comes back
+        return {"name": None, "undocked": None, "code": "unknown_product"}
+    return {"name": name, "undocked": not _docked_now(name), "code": answer["reason"]}
 
 
 # `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway

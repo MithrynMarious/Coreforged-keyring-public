@@ -1,0 +1,359 @@
+"""A product claimed on the menu page: its shard checked and kept, then the product downloaded, installed and docked.
+
+run_claim is the page's pipeline (cfmcp_welcome_page.open_page's ``pipeline``). It runs on the page's claim thread and
+reports through the page's Steps:
+
+1. The shard is checked and kept as the `claim` command keeps it: the licence service checks it, and it goes in
+   identity.json and on the KeyRing. The answer names the licence's product and its email, masked.
+2. The KeyRing comes with the gateway and is free, so it needs nothing more. Any other product is downloaded with the
+   buyer's email: the one the page sent, or else the one on file. A typed email whose masked form isn't the licence's
+   is questioned once, since it is most likely a typo, and sending it again confirms it. A typed email is kept on file
+   once the download service has taken it.
+3. The package is fetched into a temporary folder and installed in ~/.coreforged/plugins/<plugin>, and its file and
+   folder are removed whatever happens.
+4. The guides are opened in place. If they can't be, the product is installed all the same.
+5. The product joins the docked list, ~/.coreforged/docked.json, which no gateway docks from at start any more, and
+   the product docks at once in the gateway, which passes its dock in. A claim adds to the list, so the products
+   already on it stay.
+
+A refusal ends the claim in the page's stop for it, and any other failure in server_error. A claim whose page has gone
+(Steps.stopped) stops before the next step that would change this computer or use one of the licence's downloads, and
+says nothing more to the page. Two claims of one product never run at once.
+
+email_status and update_email are the page's hooks for the email on file. The page lists every product it is given,
+and mark_owned marks each one as the buyer's or not (owned_products), so the page can grey out the rest.
+
+The shard, the email, its masked form and the download link never reach the log, the console or an exception's
+message; the masked form goes to the page alone. The log holds codes and counts. Nothing here imports the gateway,
+which docks every plugin as it is imported, so the gateway passes its dock in.
+"""
+import contextlib
+import http.client
+import logging
+import os
+import re
+import shutil
+import tempfile
+import threading
+import urllib.error
+from typing import Callable
+
+from coreforged_mcp import cfmcp_docked as docked
+from coreforged_mcp import cfmcp_email_on_file as email_on_file
+from coreforged_mcp import cfmcp_identity as identity
+from coreforged_mcp import cfmcp_product_download as download
+from coreforged_mcp import cfmcp_product_install as products
+from coreforged_mcp.cfmcp_welcome_page import ClaimRequest, Steps
+
+log = logging.getLogger("coreforged.products")
+
+Dock = Callable[[str], dict]  # a plugin's name -> {"docked", "reason", "restart_needed", "tools"}
+
+CLAIM_WAIT_S = 30  # how long a claim waits for a claim of the same product that is still running
+_KEYRING = "keyring"  # the KeyRing's plugin, which comes with the gateway
+# What docking answers when no dock is passed in, as on the command line: nothing docks there, and the page says
+# Claude docks the product when a task needs it (its "restart" notice, which asks for no restart).
+_NO_DOCK = {"docked": False, "reason": "no_session", "restart_needed": True, "tools": 0}
+# verify-shard's refusals by status. Any other status is server_error.
+_VERIFY_STOPS = {400: "wrong_shard", 403: "revoked", 404: "not_found"}
+# The download refusals the page has a stop of the same name for. Every other is server_error.
+_DOWNLOAD_STOPS = ("email_mismatch", "not_found", "revoked", "download_limit", "network_error")
+_CODE = re.compile(r"[a-z][a-z_]{0,47}")
+
+_locks = threading.Lock()
+_claim_locks: dict[str, threading.Lock] = {}  # by plugin: held while a claim of that product runs
+
+
+class _Stop(Exception):
+    """A claim that ends in the page's stop ``state``. ``why`` is a code or a status for the log, never a secret."""
+
+    def __init__(self, state: str, why: str | None = None):
+        super().__init__(state)
+        self.state, self.why = state, why
+
+
+class _Abandoned(Exception):
+    """A claim whose page has gone, stopped before ``step``."""
+
+    def __init__(self, step: str):
+        super().__init__(step)
+        self.step = step
+
+
+def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) -> None:
+    """The page's pipeline: claim the product that ``request``'s shard is for, reporting through ``steps``.
+
+    ``dock`` docks an installed product by its plugin's name and answers as cfmcp_gateway.dock_installed_product does.
+    None, as on the command line, means nothing docks in this process, and the page says Claude docks the product when
+    a task needs it. A refusal ends the claim in the page's stop for it, and any other failure in server_error. Either
+    way the step it stopped at is marked failed, and the log says why by codes alone.
+    """
+    masked, step = None, "identity"
+    try:
+        steps.step(step, "running")
+        claimed = _claim_the_shard(request.shard)
+        slug, masked = claimed.get("product"), claimed.get("email_masked")
+        steps.step(step, "done")
+        step = None
+        product = products.product_for(slug)
+        if product is None:
+            log.warning("No product has the licence's slug %r", slug)
+            raise _Stop("server_error")
+        if product.bundled:
+            steps.step("download", "skipped")
+            steps.step("guides", "skipped")
+            steps.step("tools", "done")
+        else:
+            with _one_claim_at_a_time(product):
+                email = _email_for(request, masked)
+                step = "download"
+                installed = _download_and_install(request, slug, email, product, steps)
+                step = "guides"
+                _open_guides(installed, steps)
+                step = "tools"
+                _make_ready(product, steps, dock)
+        steps.finish(product.name)
+    except _Abandoned as abandoned:
+        log.info("Claim abandoned before %s", abandoned.step)
+    except _Stop as stop:
+        level = logging.WARNING if stop.state in ("server_error", "network_error") else logging.INFO
+        log.log(level, "Claim stopped: %s%s", stop.state, f" ({stop.why})" if stop.why else "")
+        if step:
+            steps.step(step, "failed")
+        steps.fail(stop.state, masked_email=masked if stop.state == "email_check" else None)
+    except Exception as error:  # its message can quote what it was handed, so only its type and code are logged
+        log.warning("Claim stopped: server_error (%s)", _kind(error))
+        if step:
+            steps.step(step, "failed")
+        steps.fail("server_error")
+
+
+def _claim_the_shard(shard: str) -> dict:
+    """cfmcp_identity.claim, whose refusal becomes the page's stop. claim raises ValueError for verify-shard's refusal
+    and for a service it couldn't reach, from inside the handler for the error it met, so that error says which. Any
+    other refusal is identity.json's or the KeyRing store's, and server_error."""
+    try:
+        return identity.claim(shard)
+    except ValueError as refused:
+        met = refused.__context__
+        if isinstance(met, urllib.error.HTTPError):
+            raise _Stop(_VERIFY_STOPS.get(met.code, "server_error"), f"HTTP {met.code}") from None
+        if isinstance(met, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)):
+            raise _Stop("network_error", type(met).__name__) from None
+        raise _Stop("server_error", type(met or refused).__name__) from None
+
+
+@contextlib.contextmanager
+def _one_claim_at_a_time(product: products.Product):
+    """Hold ``product``'s claim lock. A claim of it that is still running, such as one whose page has gone and which
+    stops at its next check, is waited for up to CLAIM_WAIT_S, and then this claim is refused."""
+    with _locks:
+        lock = _claim_locks.setdefault(product.plugin, threading.Lock())
+    if not lock.acquire(timeout=CLAIM_WAIT_S):
+        raise _Stop("server_error", "claim_in_progress")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _email_for(request: ClaimRequest, licence_masked) -> str:
+    """The email to download with, normalised: the one the page sent, or else the one on file. Unless the buyer has
+    confirmed it, a typed email whose masked form isn't the licence's is questioned with email_check. One on file isn't
+    questioned: it was kept only after the download service took it."""
+    email = request.email if request.email is not None else _email_on_file()
+    if email is None:
+        raise _Stop("email_needed")
+    try:
+        email = email_on_file.normalise_email(email)
+    except ValueError:
+        raise _Stop("wrong_email") from None
+    if (request.email is not None and not request.confirm_email and _is_mask(licence_masked)
+            and not email_on_file.looks_like(email, licence_masked)):
+        raise _Stop("email_check")
+    return email
+
+
+def _is_mask(masked) -> bool:
+    """Is ``masked`` an email masked as the licence service masks one? A licence whose email the service doesn't give
+    back that way (an empty field, or a word in its place) leaves nothing to check a typed email against."""
+    return isinstance(masked, str) and "@" in masked
+
+
+def _email_on_file() -> str | None:
+    """The email on file, or None when there is none or this computer can't read it, so the buyer is asked."""
+    try:
+        return email_on_file.load_email()
+    except email_on_file.EmailStoreUnavailable:
+        return None
+
+
+def _download_and_install(request: ClaimRequest, slug: str, email: str, product: products.Product,
+                          steps: Steps) -> products.Installed:
+    """Ask the download service for the package and keep a typed email it took, then fetch the package into a
+    temporary folder and install it. The folder and the file in it are removed whatever happens."""
+    steps.step("download", "running")
+    _go_on(steps, "request_download")
+    try:
+        ticket = download.request_download(request.shard, slug, email)
+    except download.DownloadRefused as refused:
+        raise _download_stop(refused) from None
+    if request.email is not None and email != _email_on_file():
+        _go_on(steps, "save_email")
+        try:
+            email_on_file.save_email(email)
+        except email_on_file.EmailStoreUnavailable:  # logged by its reason where it was raised
+            steps.notice("email_not_saved")
+    folder = tempfile.mkdtemp(prefix="coreforged-download-")
+    try:
+        try:
+            package = str(download.fetch_package(ticket, folder, should_stop=lambda: steps.stopped))
+        except download.DownloadRefused as refused:
+            if refused.detail == "stopped":
+                raise _Abandoned("fetch_package") from None
+            raise _download_stop(refused) from None
+        _check_package_signature(package, product)
+        steps.phase("installing")
+        _go_on(steps, "install_package")
+        try:
+            installed = products.install_package(package, product)
+        except products.PackageRefused as refused:
+            raise _Stop("server_error", f"package {refused.code}") from None
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        if os.path.lexists(folder):
+            log.warning("The download's temporary folder could not be removed")
+    steps.step("download", "done")
+    return installed
+
+
+def _download_stop(refused: download.DownloadRefused) -> _Stop:
+    """The page's stop for a download refusal: its own stop for one the buyer can act on or wait out, and server_error
+    for the rest (a request the service refused, a link that isn't its own, a package over the cap, a fault)."""
+    state = refused.code if refused.code in _DOWNLOAD_STOPS else "server_error"
+    return _Stop(state, " ".join(part for part in (refused.code, refused.detail) if part))
+
+
+def _check_package_signature(path: str, product: products.Product) -> None:
+    """Refuse a downloaded package that the download service didn't sign, before it is installed. The service doesn't
+    sign its packages yet, so nothing is checked."""
+    # debt: the downloaded package's signature is not checked | revisit: when the download service signs its packages
+
+
+def _open_guides(installed: products.Installed, steps: Steps) -> None:
+    """Open the installed guides in place. The product is installed either way, so a failure marks the step failed and
+    the claim goes on, and guides left locked are noted beside the step."""
+    from coreforged_mcp.cfmcp_guidebook_decode import ScanRefused  # where decode_guides finds the decoder, when it runs
+
+    steps.step("guides", "running")
+    _go_on(steps, "decode_guides")
+    try:
+        counts = products.decode_guides(installed.guide_path)
+    except (ValueError, ScanRefused, OSError) as error:
+        log.warning("The guides weren't opened: %s", _kind(error))
+        steps.step("guides", "failed", "guides_failed")
+        return
+    steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
+
+
+def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> None:
+    """Add the product to the docked list, then dock it, or, where nothing docks in this process, have the page say
+    Claude docks it when a task needs it."""
+    steps.step("tools", "running")
+    _go_on(steps, "docked.json")
+    # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
+    docked.add_docked(product.plugin)
+    _go_on(steps, "dock")
+    answer = _NO_DOCK if dock is None else dock(product.plugin)
+    if answer.get("restart_needed"):
+        steps.notice("restart")
+    elif not answer.get("docked"):
+        reason = answer.get("reason")
+        log.warning("%s wasn't docked: %s", product.plugin, reason if _is_code(reason) else "no reason given")
+        steps.step("tools", "failed", "tools_failed")
+        return
+    steps.step("tools", "done")
+
+
+def _go_on(steps: Steps, step: str) -> None:
+    """Stop the claim before ``step`` once its page has gone: no page is left to show what the step does."""
+    if steps.stopped:
+        raise _Abandoned(step)
+
+
+def _kind(error: BaseException) -> str:
+    """``error`` as the log may name it: its type, and its code where it has one, never its message."""
+    for name in ("code", "reason", "errno"):
+        value = getattr(error, name, None)
+        if _is_code(value):
+            return f"{type(error).__name__} {value}"
+    return type(error).__name__
+
+
+def _is_code(value) -> bool:
+    """Is ``value`` a status number or a code such as "write_failed", which the log may hold, unlike a message?"""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, str) and bool(_CODE.fullmatch(value)))
+
+
+# --- The email on file, as the page shows and updates it ------------------------------------------------------------
+
+def email_status() -> dict:
+    """The page's status hook for the email on file: cfmcp_email_on_file.status(), which gives the masked form only."""
+    return email_on_file.status()
+
+
+def update_email(email: str, confirm: bool) -> dict:
+    """The page's update hook: keep ``email`` as the email on file, and answer {"state", "masked"} for the page.
+
+    An email that isn't one is wrong_email. Unless ``confirm``, an email that looks like none of the masked emails of
+    the licences claimed here is email_check, with the masked email of the one claimed last. With no licence claimed
+    there is nothing to check it against, so it is kept, and the first download checks it. A store that can't keep it
+    is not_saved, and any other failure server_error.
+    """
+    try:
+        email = email_on_file.normalise_email(email)
+    except ValueError:
+        return {"state": "wrong_email"}
+    try:
+        masks = [mask for mask in _licence_masks() if _is_mask(mask)]
+        if masks and not confirm and not any(email_on_file.looks_like(email, mask) for mask in masks):
+            return {"state": "email_check", "masked": masks[-1]}
+        return {"state": "saved", "masked": email_on_file.save_email(email)}
+    except email_on_file.EmailStoreUnavailable:
+        return {"state": "not_saved"}
+    except Exception as error:
+        log.warning("The email on file wasn't updated: %s", _kind(error))
+        return {"state": "server_error"}
+
+
+def _licence_masks() -> list:
+    """The masked email of each licence claimed here, in the order identity.json keeps them, which is the order they
+    were claimed in."""
+    return [entry.get("email_masked") for entry in identity.load_all_identities(write_back=False).values()
+            if isinstance(entry, dict)]
+
+
+# --- The products the page lists ------------------------------------------------------------------------------------
+
+def owned_products(found: list) -> list:
+    """``found``, a products list as the page gets it, cut to what the buyer has: the KeyRing, anything installed on
+    this computer (source "user"), and each product a licence claimed here is for. The gateway carries copies of the
+    paid products, and a copy the buyer hasn't bought isn't theirs. Claims that can't be read count as none: the list
+    then holds the KeyRing and what is installed."""
+    claimed = identity.claimed_plugins(report=_claims_unreadable) or set()
+    return [item for item in found if isinstance(item, dict)
+            and (item.get("name") == _KEYRING or item.get("source") == "user" or item.get("name") in claimed)]
+
+
+def mark_owned(found: list) -> list:
+    """``found``, a products list as the page gets it, with each product marked: every entry that is a dict, in its
+    order, as a new dict with "owned" True when owned_products keeps it and False when it doesn't. An entry that
+    isn't a dict is left out, as owned_products leaves it out. The page lists them all and greys out the unowned."""
+    kept = {id(item) for item in owned_products(found)}  # owned_products keeps the entries themselves, not copies
+    return [{**item, "owned": id(item) in kept} for item in found if isinstance(item, dict)]
+
+
+def _claims_unreadable(error: BaseException) -> None:
+    log.warning("The claimed licences couldn't be read: %s", _kind(error))

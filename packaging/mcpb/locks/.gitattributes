@@ -1,0 +1,2 @@
+# Kept locks stay byte for byte as uv wrote them, with LF endings, on every checkout.
+*.uv.lock text eol=lf

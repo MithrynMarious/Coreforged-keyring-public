@@ -6,6 +6,8 @@ from .plugins.keyring import cfkr_old_names as _old_names
 
 __version__ = "1.4.1"
 
+_route: str = "mcp"
+
 # Each top-level module's name before it took the cfmcp_ prefix, and the name that
 # replaced it. Code written against the old names keeps working (Invariant 2): `import coreforged_mcp.gateway`,
 # `from coreforged_mcp.gateway import gateway`, `from coreforged_mcp import gateway`, `python -m coreforged_mcp.gateway`, and

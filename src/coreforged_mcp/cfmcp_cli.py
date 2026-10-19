@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 
 # The bundled loadouts, read directly by init: importing cfmcp_gateway.py docks every plugin. The buyer's own file,
 # ~/.coreforged/loadouts.json, keeps its name; the gateway's carries the cfmcp_ prefix.
@@ -16,16 +17,38 @@ _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plu
 # (the keyring's intake refuses the same ones).
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
+# Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
+# as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
+# init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
+_KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
 
 
 def cmd_run(args):
     """Start the gateway server."""
+    rc = _apply_loadout_flag(args)
+    if rc:
+        return rc
     from coreforged_mcp.cfmcp_gateway import gateway
     gateway.run()
 
 
 def cmd_status(args):
     """Show gateway status without starting the server."""
+    loadout_flag = getattr(args, "loadout", None)
+    if loadout_flag:
+        profiles = _load_all_loadouts()
+        if loadout_flag not in profiles:
+            available = ", ".join(sorted(profiles)) if profiles else "(none)"
+            print(UNKNOWN_LOADOUT.format(name=loadout_flag, available=available), file=sys.stderr)
+            return 1
+        profile = profiles[loadout_flag]
+        plugins = profile.get("plugins", []) if isinstance(profile, dict) else []
+        caller = _loadout_caller(loadout_flag)
+        print(f"CoreforgedMCP v{_get_version()}")
+        print(f"Loadout '{loadout_flag}': {profile.get('description', '')}")
+        print(f"Caller: {caller or '(none declared)'}")
+        print(f"Plugins: {', '.join(plugins) if plugins else '(defaults)'}")
+        return
     from coreforged_mcp.cfmcp_gateway import _discover_plugins, _loadouts, _load_loadouts, _out_of_date
     from coreforged_mcp.cfmcp_identity import format_all_identities_line
     _load_loadouts()
@@ -49,8 +72,59 @@ def cmd_status(args):
             print(f"  {name}: {profile.get('description', '')}")
 
 
+def cmd_tools(args):
+    """List the tools the project's coreforged entry docks, one line each (cfmcp_terminal.py)."""
+    from coreforged_mcp.cfmcp_terminal import run_tools
+    with _replace_unencodable_output():
+        return run_tools()
+
+
+def cmd_call(args):
+    """Run one tool as the MCP route would and print its result (cfmcp_terminal.py)."""
+    from coreforged_mcp.cfmcp_terminal import run_call
+    with _replace_unencodable_output():
+        return run_call(args.tool, args.arguments)
+
+
 def cmd_init(args):
-    """Initialize CoreforgedMCP config for this project."""
+    """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
+    can write for. With --client or --print, the entry goes where that client reads it (_init_client).
+
+    --caller is checked first. It must be a name a grant can go to, by the rule the KeyRing's intake grants under; not a
+    product's principal, which only that product's tools run as; and not beside a loadout that declares its own caller,
+    the only one an entry naming that loadout may have (cfmcp_terminal.check_identity). A refused one stops init before
+    anything is written. Where the file already has a coreforged entry, --caller sets the caller in that entry's env
+    for every client, and the entry's own loadout is held to the last rule too (_caller_into_existing)."""
+    caller = getattr(args, "caller", None)
+    if caller is not None:
+        caller = args.caller = caller.strip()
+        if not _CALLER_NAME.match(caller) or caller.lower() in _NOT_A_CALLER:
+            print(INIT_CALLER_NOT_A_NAME, file=sys.stderr)
+            return 1
+        # The product table, which imports nothing of the gateway's: importing cfmcp_gateway.py docks every plugin.
+        from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+        if caller.lower() in {product.principal for product in _PRODUCTS.values() if product.principal}:
+            print(INIT_CALLER_A_PRODUCTS, file=sys.stderr)
+            return 1
+        loadout = getattr(args, "loadout", None)
+        profile = _load_all_loadouts().get(loadout) if loadout else None
+        declared = profile.get("caller") if isinstance(profile, dict) else None
+        if isinstance(declared, str) and declared.strip():
+            print(INIT_CALLER_LOADOUT_HAS_ONE.format(loadout=loadout), file=sys.stderr)
+            return 1
+    client = getattr(args, "client", None)
+    if client or getattr(args, "print_only", False):
+        return _init_client(client or "claude-code", args)
+    status = _init_mcp_json(args)
+    if status:
+        return status
+    print(INIT_CLIENTS)
+
+
+def _init_mcp_json(args):
+    """Add the coreforged entry to .mcp.json in the current folder, the way init always has. Where the file has one
+    already, init leaves it as it is, unless --caller names the caller: then that entry's env gets it
+    (_caller_into_existing), and the exit status is returned."""
     mcp_json_path = os.path.join(os.getcwd(), ".mcp.json")
 
     if os.path.exists(mcp_json_path):
@@ -61,6 +135,8 @@ def cmd_init(args):
 
     servers = config.setdefault("mcpServers", {})
     if "coreforged" in servers:
+        if getattr(args, "caller", None):  # the entry that's there gets the caller (_caller_into_existing)
+            return _init_client("claude-code", args)
         print("CoreforgedMCP already configured in .mcp.json")
         return
 
@@ -69,12 +145,15 @@ def cmd_init(args):
         "args": ["run"],
     }
     loadout = getattr(args, "loadout", None)
+    named = getattr(args, "caller", None)
     caller = None
     if loadout:
         entry["env"] = {"COREFORGED_LOADOUT": loadout}
-        caller = _loadout_caller(loadout)
+        caller = None if named else _loadout_caller(loadout)
         if caller:
             entry["env"]["COREFORGED_CALLER"] = caller
+    if named:
+        entry.setdefault("env", {})["COREFORGED_CALLER"] = named
     servers["coreforged"] = entry
 
     with open(mcp_json_path, "w", encoding="utf-8") as f:
@@ -85,17 +164,591 @@ def cmd_init(args):
         print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
     if caller:
         print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
+    if named:
+        print(INIT_CALLER_SET.format(caller=named))
     print("Restart Claude Code to load the gateway.")
 
 
-def _loadout_caller(loadout: str) -> str | None:
-    """The `caller` the named loadout declares, or None.
+# --- init --client: the entry where each client reads it -----------------------------------------------------------
+# Each client's file, and the shape it reads its MCP servers in, from the documentation linked with it. All six were
+# read on 2026-10-13, Claude Desktop's in the 2026-07-28 version of MCP's page on connecting local servers.
+#   claude-code     <project>/.mcp.json, "mcpServers"                 https://code.claude.com/docs/en/mcp
+#   claude-desktop  claude_desktop_config.json in Claude's app data, "mcpServers"
+#                   https://modelcontextprotocol.io/docs/develop/connect-local-servers
+#   zed             <project>/.zed/settings.json, "context_servers"   https://zed.dev/docs/ai/mcp
+#                   (started once the folder is trusted: https://zed.dev/blog/secure-by-default)
+#   cursor          <project>/.cursor/mcp.json, "mcpServers"          https://cursor.com/docs/mcp
+#   vscode          <project>/.vscode/mcp.json, "servers", each with "type": "stdio"
+#                   https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+#   codex           config.toml in CODEX_HOME (~/.codex by default), a [mcp_servers.<name>] table
+#                   https://developers.openai.com/codex/mcp, https://developers.openai.com/codex/environment-variables
+CLIENTS = ("claude-code", "claude-desktop", "zed", "cursor", "vscode", "codex")
+_PROJECT_FILES = {"claude-code": (".mcp.json",), "zed": (".zed", "settings.json"), "cursor": (".cursor", "mcp.json"),
+                  "vscode": (".vscode", "mcp.json")}
+_SERVERS_KEY = {"vscode": "servers", "zed": "context_servers"}  # the others use "mcpServers"
+_MACHINE_WIDE = ("claude-desktop", "codex")
+_CLIENT_NAMES = {"claude-code": "Claude Code", "cursor": "Cursor", "vscode": "VS Code", "codex": "Codex"}
+_STORE_PACKAGE = "Claude_pzs8sxrjxfjjc"  # the Microsoft Store build of Claude Desktop
 
-    Reads the loadouts the way the gateway merges them (the bundled cfmcp_loadouts.json, then the
-    buyer's ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
-    without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
-    a name a grant can go to is reported and skipped, never written.
-    """
+# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
+                "<name> is " + ", ".join(CLIENTS[:-1]) + " or " + CLIENTS[-1] + ". The terminal commands, tools and "
+                "call, read .mcp.json, which plain init writes.")
+INIT_PRINT = "Add this to {path}:"
+INIT_NOT_PLAIN_JSON = ("{path} isn't plain JSON (it may have comments), so init left it as it is. Add this inside "
+                       "its \"{key}\" object, and add that object if the file has none:")
+INIT_NOT_TOML = "{path} can't be read as TOML here, so init left it as it is. Add this table to it:"
+INIT_NOT_OPENED = ("{path} couldn't be opened, so init left it as it is. Once you can open it, add this inside its "
+                   "\"{key}\" object:")
+INIT_NOT_OPENED_TOML = ("{path} couldn't be opened, so init left it as it is. Once you can open it, add this table "
+                        "to it:")
+INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
+                    "inside its \"{key}\" object:")
+INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
+                         "table to it:")
+INIT_BACKUP = "The file as it was is kept at {path}."
+INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
+INIT_RELOAD = "Restart {name} to load the gateway."
+INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
+INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
+                   "Mode, click it.")
+
+# --- init --caller's words, DRAFT until the wording pass. A refusal never repeats the name it refused. --
+INIT_CALLER_HELP = ("Set COREFORGED_CALLER in the generated entry: the name your keys are granted to (keyring add "
+                    "--grant)")
+INIT_CALLER_SET = "Caller set to '{caller}' (COREFORGED_CALLER)."
+INIT_CALLER_NOT_A_NAME = ("--caller takes a name keys can be granted to: letters, digits and . _ @ + -, starting "
+                          "with a letter or digit, up to 128 characters, and not default or admin. Nothing was "
+                          "written.")
+INIT_CALLER_A_PRODUCTS = ("--caller can't name a product: a product's own tools run under its name, and the KeyRing's "
+                          "tools never do. Give the name your own keys are granted to. Nothing was written.")
+INIT_CALLER_LOADOUT_HAS_ONE = ("The '{loadout}' loadout names its own caller, so --caller can't be used with it. "
+                               "Nothing was written.")
+# --caller where the file already has a coreforged entry: init sets the caller in that entry, and in nothing else.
+INIT_CALLER_ADDED = ("Added COREFORGED_CALLER ('{caller}') to the coreforged entry in {path}. Nothing else in the "
+                     "entry changed.")
+INIT_CALLER_CHANGED = ("Changed COREFORGED_CALLER in the coreforged entry in {path} from '{was}' to '{caller}'. "
+                       "Nothing else in the entry changed.")
+INIT_CALLER_ALREADY = ("The coreforged entry in {path} already has COREFORGED_CALLER set to '{caller}', so nothing was "
+                       "changed.")
+INIT_PRINT_EXISTING = "{path} already has a coreforged entry. With --caller, it would be:"
+INIT_CALLER_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as it "
+                         "is. Add this line to the entry's env yourself:")
+INIT_CALLER_CANT_EDIT_TOML = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as "
+                              "it is. Add this line to its [mcp_servers.coreforged.env] table yourself:")
+INIT_CALLER_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add "
+                           "this line to the coreforged entry's env:")
+INIT_CALLER_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, "
+                                "add this line to its [mcp_servers.coreforged.env] table:")
+
+
+class _CannotMerge(Exception):
+    """The client's file can't be merged into safely, so it's left as it is."""
+
+
+def _client_config_path(client: str) -> str:
+    if client in _PROJECT_FILES:
+        return os.path.join(os.getcwd(), *_PROJECT_FILES[client])
+    if client == "codex":
+        home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+        return os.path.join(home, "config.toml")
+    return _claude_desktop_config()
+
+
+def _claude_desktop_config() -> str:
+    """Claude Desktop's config file. On Windows the Microsoft Store build keeps its app data in its package's folder,
+    which is used when the usual file is missing and that folder exists."""
+    if sys.platform == "win32":
+        roaming = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        usual = os.path.join(roaming, "Claude", "claude_desktop_config.json")
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        store = os.path.join(local, "Packages", _STORE_PACKAGE, "LocalCache", "Roaming", "Claude")
+        if not os.path.isfile(usual) and os.path.isdir(store):
+            return os.path.join(store, "claude_desktop_config.json")
+        return usual
+    if sys.platform == "darwin":
+        return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude",
+                            "claude_desktop_config.json")
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(config, "Claude", "claude_desktop_config.json")
+
+
+def _client_command(client: str) -> str:
+    """coreforged-mcp, by its absolute path for Claude Desktop: an app may not have the folder it's in on its PATH. The
+    path is the launcher that's running when it is one (such as the one pipx installs, which an upgrade keeps), else the
+    one PATH finds."""
+    if client != "claude-desktop":
+        return "coreforged-mcp"
+    import shutil
+    running = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if os.path.splitext(os.path.basename(running))[0].lower() == "coreforged-mcp" and os.path.isfile(running):
+        return running
+    found = shutil.which("coreforged-mcp")
+    return os.path.abspath(found) if found else "coreforged-mcp"
+
+
+def _client_entry(client: str, env: dict) -> dict:
+    entry = {"command": _client_command(client), "args": ["run"]}
+    if env:
+        entry["env"] = env
+    return {"type": "stdio", **entry} if client == "vscode" else entry
+
+
+def _toml_table(entry: dict) -> str:
+    """The [mcp_servers.coreforged] table, with its env as a sub-table, as Codex's documentation shows one. Each value
+    is written as a TOML basic string, which takes JSON's escapes for every character json.dumps escapes."""
+    lines = ["[mcp_servers.coreforged]", f"command = {json.dumps(entry['command'])}",
+             "args = [" + ", ".join(json.dumps(arg) for arg in entry["args"]) + "]"]
+    if entry.get("env"):
+        lines += ["", "[mcp_servers.coreforged.env]"]
+        lines += [f"{key} = {json.dumps(value)}" for key, value in entry["env"].items()]
+    return "\n".join(lines) + "\n"
+
+
+def _shown(client: str, entry: dict) -> str:
+    """The entry as the client's file would hold it: Codex's table, or a whole JSON file."""
+    if client == "codex":
+        return _toml_table(entry)
+    return json.dumps({_SERVERS_KEY.get(client, "mcpServers"): {"coreforged": entry}}, indent=2)
+
+
+def _merged(client: str, text: str | None, entry: dict) -> str | None:
+    """The file's new text with the entry in it, or None when it already has a coreforged entry. ``text`` is the file
+    as it is ("" when there's none, None when it can't be read). Raises _CannotMerge for a file that can't be merged
+    into safely: one that isn't plain JSON, comments included, or a Codex config that isn't TOML."""
+    if text is None:
+        raise _CannotMerge
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if client == "codex":
+        return _merged_toml(text, entry, newline)
+    key = _SERVERS_KEY.get(client, "mcpServers")
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise _CannotMerge from None
+    if not isinstance(data, dict) or not isinstance(data.setdefault(key, {}), dict):
+        raise _CannotMerge
+    if "coreforged" in data[key]:
+        return None
+    data[key]["coreforged"] = entry
+    return _dumped(data, text)
+
+
+def _dumped(data: dict, text: str) -> str:
+    """``data`` as the JSON file ``text`` is: the rest of the file reads as it did, with its indent, its characters as
+    themselves, its final newline and its line endings. A lone surrogate stays an escape, as UTF-8 can't hold one."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    dumped = json.dumps(data, indent=_indent_of(text), ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+    dumped = "".join(json.dumps(c)[1:-1] if 0xD800 <= ord(c) <= 0xDFFF else c for c in dumped)
+    return dumped.replace("\n", newline)
+
+
+def _indent_of(text: str):
+    """The indent a JSON file uses, as json.dumps takes it: the leading whitespace of its first indented line, when that
+    is all spaces or all tabs, and 2 when the file shows none."""
+    for line in text.splitlines():
+        body = line.lstrip(" \t")
+        if body and body != line:
+            unit = line[:len(line) - len(body)]
+            if set(unit) == {" "}:
+                return len(unit)
+            if set(unit) == {"\t"}:
+                return unit
+            break
+    return 2
+
+
+def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
+    """Codex's config with the table appended, so what was there stays as it was. The result must parse."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10 has no TOML reader, so a file that's there can't be checked
+        if text.strip():
+            raise _CannotMerge from None
+        return _toml_table(entry).replace("\n", newline)
+    try:
+        servers = tomllib.loads(text).get("mcp_servers")
+    except tomllib.TOMLDecodeError:
+        raise _CannotMerge from None
+    if isinstance(servers, dict) and "coreforged" in servers:
+        return None
+    ended = text if not text or text.endswith("\n") else text + newline
+    merged = ended + (newline if ended.strip() else "") + _toml_table(entry).replace("\n", newline)
+    try:
+        tomllib.loads(merged)
+    except tomllib.TOMLDecodeError:
+        raise _CannotMerge from None
+    return merged
+
+
+def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
+    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
+    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file. A
+    write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
+    import codecs
+    import datetime
+    import shutil
+    import tempfile
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    backup = temporary = None
+    try:
+        if os.path.exists(path):
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup, n = f"{path}.coreforged-{stamp}.bak", 1
+            while os.path.exists(backup):
+                backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
+            shutil.copy2(path, backup)
+        handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
+        with os.fdopen(handle, "wb") as f:
+            f.write((codecs.BOM_UTF8 if bom else b"") + text.encode("utf-8"))
+        if backup:
+            shutil.copymode(backup, temporary)
+        os.replace(temporary, path)
+    except OSError:
+        _discard(temporary, backup)  # os.replace comes last and is atomic, so the file is still the one copied
+        raise
+    except BaseException:
+        _discard(temporary)
+        raise
+    return backup
+
+
+def _discard(*paths: str | None) -> None:
+    """Remove each of ``paths`` that is there, making it writable first: Windows won't remove a read-only file, and a
+    read-only original makes both its copy (copy2) and the temporary file (copymode) read-only."""
+    import stat
+    for path in paths:
+        if path:
+            with contextlib.suppress(OSError):
+                os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _left_as_it_is(client: str, path: str, entry: dict, why: str, why_toml: str) -> int:
+    """init's answer for a client's file it left as it is: why, then the entry for the buyer to add. Returns the exit
+    status."""
+    if client == "codex":
+        print(why_toml.format(path=path))
+        print(_toml_table(entry))
+    else:
+        print(why.format(path=path, key=_SERVERS_KEY.get(client, "mcpServers")))
+        print('"coreforged": ' + json.dumps(entry, indent=2))
+    return 1
+
+
+def _init_client(client: str, args) -> int:
+    """`init --client <name>`: the entry in that client's own file and shape, merged into what's there, with a copy of
+    the file it changes kept beside it. With --print, the entry and where it goes, and nothing written. A file that
+    can't be opened, merged into safely or written is left as it is, and the entry is printed for the buyer to add."""
+    loadout = getattr(args, "loadout", None)
+    named = getattr(args, "caller", None)
+    env = {}
+    if loadout:
+        env["COREFORGED_LOADOUT"] = loadout
+        caller = None if named else _loadout_caller(loadout)
+        if caller:
+            env["COREFORGED_CALLER"] = caller
+    if named:
+        env["COREFORGED_CALLER"] = named
+    entry = _client_entry(client, env)
+    path = _client_config_path(client)
+    if getattr(args, "print_only", False):
+        status = _print_existing(client, path, named) if named else None
+        if status is not None:
+            return status
+        print(INIT_PRINT.format(path=path))
+        print(_shown(client, entry))
+        return 0
+    import codecs
+    bom = unopened = False
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        bom = raw.startswith(codecs.BOM_UTF8)
+        text = raw[len(codecs.BOM_UTF8) if bom else 0:].decode("utf-8")
+    except FileNotFoundError:
+        text = ""
+    except OSError:  # no permission, or a folder in the file's place
+        text, unopened = None, True
+    except UnicodeDecodeError:
+        text = None
+    try:
+        merged = _merged(client, text, entry)
+    except _CannotMerge:
+        if unopened:
+            return _left_as_it_is(client, path, entry, INIT_NOT_OPENED, INIT_NOT_OPENED_TOML)
+        return _left_as_it_is(client, path, entry, INIT_NOT_PLAIN_JSON, INIT_NOT_TOML)
+    if merged is None:
+        if named:
+            return _caller_into_existing(client, path, text, bom, named)
+        print(f"CoreforgedMCP already configured in {path}")
+        return 0
+    try:
+        backup = _write_with_backup(path, merged, bom=bom)
+    except OSError:  # such as a read-only file, which Windows won't replace
+        return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
+    print(f"Added CoreforgedMCP to {path}")
+    if backup:
+        print(INIT_BACKUP.format(path=backup))
+    if loadout:
+        print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
+    if named:
+        print(INIT_CALLER_SET.format(caller=named))
+    elif env.get("COREFORGED_CALLER"):
+        print(f"Caller set to '{env['COREFORGED_CALLER']}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
+    _say_reload(client)
+    return 0
+
+
+def _say_reload(client: str) -> None:
+    """What init says last after it changes a client's file: whether the file is the whole machine's, and how that
+    client takes the change."""
+    if client in _MACHINE_WIDE:
+        print(INIT_MACHINE_WIDE)
+    if client == "claude-desktop":
+        print(INIT_RELOAD_DESKTOP)
+    elif client == "zed":
+        print(INIT_RELOAD_ZED)
+    else:
+        print(INIT_RELOAD.format(name=_CLIENT_NAMES[client]))
+
+
+# --- init --caller where the client's file already has a coreforged entry --------------------------------------------
+# The entry is the buyer's: init sets COREFORGED_CALLER in its env and changes nothing else in it. A JSON file is
+# written back as _dumped writes it. A Codex config has no writer here, so its text is edited in place and the result is
+# kept only if it reads back as the same entry with the caller set.
+_CALLER_ENV = "COREFORGED_CALLER"
+_TOML_ENV_HEADER = re.compile(r"[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:coreforged|\"coreforged\")[ \t]*\.[ \t]*env"
+                              r"[ \t]*\][ \t]*(?:#.*)?\r?")
+_TOML_CALLER_LINE = re.compile(r"[ \t]*(?:COREFORGED_CALLER|\"COREFORGED_CALLER\"|'COREFORGED_CALLER')[ \t]*=")
+_TOML_A_HEADER = re.compile(r"[ \t]*\[")
+
+
+class _CannotEdit(_CannotMerge):
+    """The file has a coreforged entry that can't be edited safely: it isn't a table, its env isn't one, or the env has
+    no line of its own to edit."""
+
+
+def _with_caller(client: str, text: str, caller: str):
+    """The client's file ``text`` with ``caller`` set in its existing coreforged entry's env, as (the new text, the
+    entry as it will be, the caller it had): the new text is None when the entry already has ``caller``, and the caller
+    it had is None unless it was a string. None when the file has no coreforged entry. Raises _CannotEdit for an entry
+    that can't be edited safely, and _CannotMerge for a file that can't be read as plain JSON or as TOML."""
+    return _toml_with_caller(text, caller) if client == "codex" else _json_with_caller(client, text, caller)
+
+
+def _json_with_caller(client: str, text: str, caller: str):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise _CannotMerge from None
+    servers = data.get(_SERVERS_KEY.get(client, "mcpServers")) if isinstance(data, dict) else None
+    if not isinstance(servers, dict) or "coreforged" not in servers:
+        return None
+    entry = servers["coreforged"]
+    env = entry.setdefault("env", {}) if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        raise _CannotEdit
+    was = env.get(_CALLER_ENV) if isinstance(env.get(_CALLER_ENV), str) else None
+    if was == caller:
+        return None, entry, was
+    env[_CALLER_ENV] = caller
+    return _dumped(data, text), entry, was
+
+
+def _toml_with_caller(text: str, caller: str):
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10 has no TOML reader, so an edit can't be checked
+        raise _CannotMerge from None
+    import copy
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise _CannotMerge from None
+    servers = data.get("mcp_servers")
+    if not isinstance(servers, dict) or "coreforged" not in servers:
+        return None
+    entry = servers["coreforged"]
+    env = entry.get("env", {}) if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        raise _CannotEdit
+    was = env.get(_CALLER_ENV) if isinstance(env.get(_CALLER_ENV), str) else None
+    if was == caller:
+        return None, entry, was
+    expected = copy.deepcopy(data)
+    expected["mcp_servers"]["coreforged"].setdefault("env", {})[_CALLER_ENV] = caller
+    edited = _toml_text_with_caller(text, caller, "env" in entry)
+    try:
+        if tomllib.loads(edited) != expected:
+            raise _CannotEdit
+    except tomllib.TOMLDecodeError:
+        raise _CannotEdit from None
+    return edited, expected["mcp_servers"]["coreforged"], was
+
+
+def _toml_text_with_caller(text: str, caller: str, has_env: bool) -> str:
+    """``text``, a Codex config, with the caller in the coreforged entry's env table: the table added at the end when
+    the entry has none, else the caller's line replaced, or put under the table's header when it has no line. Nothing
+    else is touched. Raises _CannotEdit when the env has no header of its own, as an inline table has not."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    line = f"{_CALLER_ENV} = {json.dumps(caller)}"
+    if not has_env:
+        ended = text if not text or text.endswith("\n") else text + newline
+        return ended + (newline if ended.strip() else "") + "[mcp_servers.coreforged.env]" + newline + line + newline
+    lines = text.split("\n")  # a CRLF file's lines keep their "\r"
+    header = next((i for i, each in enumerate(lines) if _TOML_ENV_HEADER.fullmatch(each)), None)
+    if header is None:
+        raise _CannotEdit
+    end = next((i for i in range(header + 1, len(lines)) if _TOML_A_HEADER.match(lines[i])), len(lines))
+    here = next((i for i in range(header + 1, end) if _TOML_CALLER_LINE.match(lines[i])), None)
+    line += "\r" if lines[header].endswith("\r") else ""
+    if here is None:
+        lines.insert(header + 1, line)
+    else:
+        lines[here] = line
+    return "\n".join(lines)
+
+
+def _loadout_that_declares_a_caller(entry: dict) -> str | None:
+    """The loadout the existing coreforged ``entry`` starts the gateway with, when that loadout declares its own caller,
+    which is then the only one the entry may name; else None. A `--loadout` in the entry's args beats COREFORGED_LOADOUT
+    in its env, as `run` reads them (launch_values)."""
+    env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+    try:
+        loadout = loadout_flag_of(entry.get("args"))
+    except argparse.ArgumentError:
+        loadout = None
+    loadout = loadout or env.get("COREFORGED_LOADOUT")
+    profile = _load_all_loadouts().get(loadout.strip()) if isinstance(loadout, str) else None
+    declared = profile.get("caller") if isinstance(profile, dict) else None
+    return loadout.strip() if isinstance(declared, str) and declared.strip() else None
+
+
+def _left_with_caller(client: str, path: str, caller: str, why: str, why_toml: str) -> int:
+    """init's answer for an existing coreforged entry it left as it is: why, then the line for the buyer to add to its
+    env. Returns the exit status."""
+    if client == "codex":
+        print(why_toml.format(path=path))
+        print(f"{_CALLER_ENV} = {json.dumps(caller)}")
+    else:
+        print(why.format(path=path))
+        print(f"{json.dumps(_CALLER_ENV)}: {json.dumps(caller)}")
+    return 1
+
+
+def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: str) -> int:
+    """`init --caller` where ``path`` (a client's file, read as ``text``) has a coreforged entry: set the caller in that
+    entry's env and say what changed, keeping a copy of the file as it was. It is refused, and nothing is written, for
+    the caller the rule refuses and for a loadout that declares its own, as for a new entry; the entry's own loadout
+    counts as well as --loadout. An entry or file that can't be edited safely is left as it is, with the line to add.
+    Returns the exit status."""
+    try:
+        done = _with_caller(client, text, caller)
+    except _CannotMerge:
+        done = None
+    if done is None:
+        return _left_with_caller(client, path, caller, INIT_CALLER_CANT_EDIT, INIT_CALLER_CANT_EDIT_TOML)
+    edited, entry, was = done
+    declared = _loadout_that_declares_a_caller(entry)
+    if declared:
+        print(INIT_CALLER_LOADOUT_HAS_ONE.format(loadout=declared), file=sys.stderr)
+        return 1
+    if edited is None:
+        print(INIT_CALLER_ALREADY.format(path=path, caller=caller))
+        return 0
+    try:
+        backup = _write_with_backup(path, edited, bom=bom)
+    except OSError:
+        return _left_with_caller(client, path, caller, INIT_CALLER_NOT_WRITTEN, INIT_CALLER_NOT_WRITTEN_TOML)
+    print((INIT_CALLER_CHANGED if was else INIT_CALLER_ADDED).format(path=path, caller=caller, was=was))
+    if backup:
+        print(INIT_BACKUP.format(path=backup))
+    _say_reload(client)
+    return 0
+
+
+def _print_existing(client: str, path: str, caller: str) -> int | None:
+    """`init --print --caller` where the client's file has a coreforged entry: the entry as it would be, and nothing
+    written; the same refusals and answers as _caller_into_existing gives. None when there is no entry to show because
+    the file is missing, can't be read or has none, and --print shows a new entry as it always has."""
+    import codecs
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        text = raw[len(codecs.BOM_UTF8) if raw.startswith(codecs.BOM_UTF8) else 0:].decode("utf-8")
+        done = _with_caller(client, text, caller)
+    except _CannotEdit:
+        return _left_with_caller(client, path, caller, INIT_CALLER_CANT_EDIT, INIT_CALLER_CANT_EDIT_TOML)
+    except (OSError, UnicodeDecodeError, _CannotMerge):
+        return None
+    if done is None:
+        return None
+    entry = done[1]
+    declared = _loadout_that_declares_a_caller(entry)
+    if declared:
+        print(INIT_CALLER_LOADOUT_HAS_ONE.format(loadout=declared), file=sys.stderr)
+        return 1
+    print(INIT_PRINT_EXISTING.format(path=path))
+    print(_toml_entry(entry) if client == "codex" else _shown(client, entry))
+    return 0
+
+
+def _toml_entry(entry: dict) -> str:
+    """The [mcp_servers.coreforged] table for ``entry``, a Codex entry as it is: its own keys, then each of its tables
+    (such as env) under its own header. A value that is no string, number, boolean, list or table is shown as text."""
+    def key(name: str) -> str:
+        return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
+
+    def value(item) -> str:
+        if isinstance(item, bool):
+            return "true" if item else "false"
+        if isinstance(item, (int, float)):
+            return repr(item)
+        if isinstance(item, list):
+            return "[" + ", ".join(map(value, item)) + "]"
+        if isinstance(item, dict):
+            return "{ " + ", ".join(f"{key(k)} = {value(v)}" for k, v in item.items()) + " }"
+        return json.dumps(str(item), ensure_ascii=False)
+
+    lines = ["[mcp_servers.coreforged]"]
+    lines += [f"{key(k)} = {value(v)}" for k, v in entry.items() if not isinstance(v, dict)]
+    for name, table in ((k, v) for k, v in entry.items() if isinstance(v, dict)):
+        lines += ["", f"[mcp_servers.coreforged.{key(name)}]"] + [f"{key(k)} = {value(v)}" for k, v in table.items()]
+    return "\n".join(lines) + "\n"
+
+
+# The line that names a loadout profile skipped for not being an object. The wording was approved on 2026-10-13.
+LOADOUT_SKIPPED = "The loadout '{name}' in {path} isn't a JSON object, so it was skipped."
+
+# Each profile skipped for not being an object, by (file, name), so it's named once per process however many loaders
+# read the file: this module's and the gateway's (cfmcp_gateway._load_loadouts) can both run in one command.
+_SKIPPED_PROFILES: set = set()
+
+
+def _object_profiles(found: dict, path: str, report=None) -> dict:
+    """The profiles of one file's "loadouts" that are objects. A profile that isn't one is skipped and named once, with
+    its file, through ``report`` (stderr by default). The skip mustn't be silent: the name then reads as unknown, or,
+    when a bundled profile has the same name, as that bundled profile."""
+    kept = {}
+    for name, profile in found.items():
+        if isinstance(profile, dict):
+            kept[name] = profile
+        elif (path, name) not in _SKIPPED_PROFILES:
+            _SKIPPED_PROFILES.add((path, name))
+            line = LOADOUT_SKIPPED.format(name=name, path=path)
+            if report:
+                report(line)
+            else:
+                print(line, file=sys.stderr)
+    return kept
+
+
+def _load_all_loadouts() -> dict:
+    """The merged loadout profiles (bundled, then buyer's), without importing cfmcp_gateway.py. A profile that isn't an
+    object is skipped and named, as the gateway's loader does (_object_profiles)."""
     profiles = {}
     for path in (_BUNDLED_LOADOUTS, os.path.join(os.path.expanduser("~"), ".coreforged", "loadouts.json")):
         if not os.path.isfile(path):
@@ -107,8 +760,19 @@ def _loadout_caller(loadout: str) -> str | None:
             continue
         found = data.get("loadouts") if isinstance(data, dict) else None
         if isinstance(found, dict):
-            profiles.update(found)
-    profile = profiles.get(loadout)
+            profiles.update(_object_profiles(found, path))
+    return profiles
+
+
+def _loadout_caller(loadout: str) -> str | None:
+    """The `caller` the named loadout declares, or None.
+
+    Reads the loadouts the way the gateway merges them (the bundled cfmcp_loadouts.json, then the
+    buyer's ~/.coreforged/loadouts.json, a later profile replacing an earlier one of the same name)
+    without importing cfmcp_gateway.py, which docks every plugin on import. A caller that is not
+    a name a grant can go to is reported and skipped, never written.
+    """
+    profile = _load_all_loadouts().get(loadout)
     caller = profile.get("caller") if isinstance(profile, dict) else None
     if caller is None:
         return None
@@ -118,6 +782,81 @@ def _loadout_caller(loadout: str) -> str | None:
               "COREFORGED_CALLER was not set.", file=sys.stderr)
         return None
     return caller
+
+
+# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
+
+
+def _add_run_arguments(parser) -> None:
+    """`run`'s arguments, defined once: main() gives them to the run command, and loadout_flag_of reads a client entry's
+    args with them."""
+    parser.add_argument("--loadout", help="Use this loadout (sets COREFORGED_LOADOUT and its declared caller)")
+
+
+def loadout_flag_of(args) -> str | None:
+    """The --loadout a client entry's args give `run`, or None. The words after the entry's last "run" are read with
+    run's own arguments, so `--loadout x`, `--loadout=x` and an abbreviation such as `--load x` read as run reads them,
+    and an entry with no "run" names none. Raises argparse.ArgumentError for a flag run would refuse, such as one with
+    no value."""
+    words = [word for word in args if isinstance(word, str)] if isinstance(args, list) else []
+    if "run" not in words:
+        return None
+    after = words[len(words) - words[::-1].index("run"):]
+    parser = argparse.ArgumentParser(prog="coreforged-mcp run", add_help=False, exit_on_error=False)
+    _add_run_arguments(parser)
+    return parser.parse_known_args(after)[0].loadout
+
+
+class UnknownLoadout(Exception):
+    """A --loadout that no installed loadout answers to. The message is UNKNOWN_LOADOUT's words, filled in."""
+
+
+def launch_values(flag: str | None, values) -> dict:
+    """The variables a gateway starts with once `run --loadout` has had its say, from ``values``: the environment `run`
+    was started with, or a client entry's env. The flag beats the environment, so a known loadout sets
+    COREFORGED_LOADOUT and the caller it declares, and decides the plugins: COREFORGED_PLUGINS, which the gateway ranks
+    above a loadout, is dropped, as `status --loadout` assumes. `run` puts the result in its own environment
+    (_apply_loadout_flag), and the terminal route builds the gateway's environment from it
+    (cfmcp_terminal.launch_values_of), so an entry resolves alike on both routes. Raises UnknownLoadout for a flag that
+    no loadout answers to."""
+    resolved = dict(values)
+    if not flag:
+        return resolved
+    profiles = _load_all_loadouts()
+    if flag not in profiles:
+        available = ", ".join(sorted(profiles)) if profiles else "(none)"
+        raise UnknownLoadout(UNKNOWN_LOADOUT.format(name=flag, available=available))
+    resolved["COREFORGED_LOADOUT"] = flag
+    resolved.pop("COREFORGED_PLUGINS", None)
+    caller = _loadout_caller(flag)
+    if caller:
+        resolved["COREFORGED_CALLER"] = caller
+    return resolved
+
+
+def _apply_loadout_flag(args) -> int | None:
+    """Set the environment from ``--loadout`` before the gateway is imported (launch_values). Returns a non-zero
+    exit code when the loadout is unknown; None on success or when no flag was given."""
+    loadout = getattr(args, "loadout", None)
+    if not loadout:
+        return None
+    try:
+        resolved = launch_values(loadout, os.environ)
+    except UnknownLoadout as e:
+        print(e, file=sys.stderr)
+        return 1
+    for key in os.environ.keys() - resolved.keys():
+        del os.environ[key]
+    os.environ.update({key: value for key, value in resolved.items() if os.environ.get(key) != value})
+    return None
+
+
+# DRAFT: what `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
+# other plugin docks only when the launch names it.
+INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your CoreForged menu or when your agent "
+                       "asks. Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you restart "
+                       "Claude Code.")
 
 
 def cmd_install_plugin(args):
@@ -220,7 +959,7 @@ def cmd_install_plugin(args):
     print(f"Installed plugin '{plugin_name}' to {dest}")
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
-    print("Restart Claude Code to load the new plugin.")
+    print(INSTALL_PLUGIN_NEXT)
 
 
 def _skill_name_from_frontmatter(text: str) -> str | None:
@@ -245,7 +984,9 @@ def _skill_name_from_frontmatter(text: str) -> str | None:
 
 
 def cmd_claim(args):
-    """Claim an identity shard from the activation page."""
+    """Claim an identity shard from the activation page. With no shard, open the welcome page, where it is pasted."""
+    if args.shard is None:
+        return _run_welcome_page()
     from coreforged_mcp.cfmcp_identity import claim, load_all_identities, _friendly_product
 
     try:
@@ -317,8 +1058,12 @@ def cmd_claim(args):
     except ScanRefused as e:
         refused, tree_results = e, None
     # The advice to download a .gbk waits for the folder scan: a buyer whose guide was just decrypted in place doesn't
-    # need it. It comes before the refusal, as it did when deploy_guides printed it.
-    if not deployed and not any(r["status"] == "decoded" for r in tree_results or ()):
+    # need it, and neither does one whose guide a scan skipped for not matching this shard or product, who has the
+    # file and needs the shard that came with it. The advice comes before the refusal, as it did when deploy_guides
+    # printed it.
+    tree_skipped = [r for r in tree_results or () if r["status"] not in ("decoded", "not_encrypted", "damaged")]
+    if not deployed and not skipped_files and not tree_skipped and not any(
+            r["status"] == "decoded" for r in tree_results or ()):
         print(no_guidebooks_message())
     if refused is not None:
         print(f"\n{refused}")
@@ -371,6 +1116,200 @@ def cmd_unclaim(args):
             print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
     else:
         print("No identity to remove.")
+
+
+# --- welcome, email, and claim with no shard: the CoreForged welcome page, opened from this command -----------------
+# The page is a small site on this computer (cfmcp_welcome_page.py) where the buyer pastes the shard from their email
+# and sees the email on file. It runs in threads of the process that opens it, so the command waits until it closes.
+# Neither a shard nor an email reaches this file: the browser posts them to the page, and the command prints only the
+# page's address and the email on file in its masked form. The gateway is not imported (that docks every plugin), so
+# the products the page lists are read from the plugin folders.
+# The command names and every sentence below are drafts until the wording pass. The proposed new name for `welcome` is
+# `menu`: a name added to its tuple, as ("welcome", "menu"), is added to the parser and to the command table in main().
+_WELCOME_NAMES = ("welcome",)
+_EMAIL_NAMES = ("email",)
+_PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
+PAGE_OPENED = ("Your CoreForged welcome page is open in your browser. If you don't see it, open the address above. "
+               "This command waits until the page closes; press Ctrl+C to close it now.")
+PAGE_READY = ("Your CoreForged welcome page is ready. Open the address above in your browser. This command waits until "
+              "the page closes; press Ctrl+C to close it now.")
+PAGE_REFRESHED = ("Your CoreForged welcome page was already open in your browser, so CoreForged refreshed it there "
+                  "instead of opening another window. If you don't see it, open the address above. This command waits "
+                  "until the page closes; press Ctrl+C to close it now.")
+PAGE_NOT_STARTED = "CoreForged couldn't start its welcome page on this computer."
+WELCOME_HELP = "Open the CoreForged welcome page in your browser, where you add a product with the shard from your email"
+EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open the welcome page at its email form "
+              "to replace it")
+NO_BROWSER_HELP = "don't open a browser; open the address this command prints yourself"
+# How the page's last state reads once it has closed; a state not named here reads PAGE_CLOSED_OTHER.
+PAGE_CLOSED = {"done": "The welcome page has closed. You're all set.",
+               "too_many_tries": "The welcome page has closed after too many tries.",
+               "expired": "The welcome page has closed because its time was up."}
+PAGE_CLOSED_OTHER = "The welcome page has closed. Its last state was: {state}."
+# The names the page gives the products the gateway knows (cfmcp_gateway._DISPLAY_NAMES); any other plugin goes by its
+# plugin.json description, and then by its name.
+# debt: the gateway holds this table too, and a test keeps the two equal | revisit: when a module both can import holds the products' names
+_PRODUCT_NAMES = {"keyring": "KeyRing", "digital-analytics": "Digital Analytics Manager",
+                  "paid-media": "Paid Media Manager"}
+_KEYRING_PLUGIN = "keyring"
+
+
+def _welcome_hooks_for_cli() -> dict:
+    """What the page runs for a claim and for the email on file, by open_page's names: pipeline, email_status and
+    update_email (cfmcp_product_pipeline). The pipeline gets no dock, since nothing docks in this process: a product it
+    installs docks when the gateway next starts."""
+    from coreforged_mcp import cfmcp_product_pipeline as pipeline
+    return {"pipeline": pipeline.run_claim, "email_status": pipeline.email_status,
+            "update_email": pipeline.update_email}
+
+
+def _plugin_manifests(search_dir: str) -> dict[str, dict]:
+    """The plugin.json of each plugin in one folder, by the plugin's name, found as the gateway's scan finds them: every
+    folder that doesn't start with '_' and holds a plugin.json, known by the name the manifest gives or else the
+    folder's. A manifest that can't be read, or isn't a JSON object, is left out."""
+    found = {}
+    try:
+        entries = sorted(os.listdir(search_dir))
+    except OSError:
+        return found
+    for entry in entries:
+        manifest_path = os.path.join(search_dir, entry, "plugin.json")
+        if entry.startswith("_") or not os.path.isfile(manifest_path):
+            continue
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(manifest, dict):
+            name = manifest.get("name")
+            found[name if isinstance(name, str) and name else entry] = manifest
+    return found
+
+
+def _product_row(name: str, manifest: dict, source: str) -> dict:
+    """One product as the page lists it: the five fields of cfmcp_gateway.menu_products, and no path. Nothing is docked
+    in this process, so each product is installed."""
+    description, version = manifest.get("description"), manifest.get("version")
+    shown = description.strip() if isinstance(description, str) and description.strip() else name
+    return {"name": name, "display_name": _PRODUCT_NAMES.get(name, shown),
+            "version": version if isinstance(version, str) else None, "status": "installed", "source": source}
+
+
+def _installed_products() -> list[dict]:
+    """The products the page lists when this command opens it: the KeyRing that ships with the gateway, then each plugin
+    in ~/.coreforged/plugins. The KeyRing is always the bundled one, as it is at docking."""
+    products = []
+    bundled = _plugin_manifests(_BUNDLED_PLUGINS)
+    if _KEYRING_PLUGIN in bundled:
+        products.append(_product_row(_KEYRING_PLUGIN, bundled[_KEYRING_PLUGIN], "bundled"))
+    installed = _plugin_manifests(os.path.join(os.path.expanduser("~"), ".coreforged", "plugins"))
+    products += [_product_row(name, manifest, "user") for name, manifest in installed.items()
+                 if name != _KEYRING_PLUGIN]
+    return products
+
+
+def _catalog_products() -> list[dict]:
+    """The product table's catalog (cfmcp_product_install.catalog) as the page lists it, whether or not a copy is
+    installed: the row _installed_products gives where there is a copy, else one with no version, the source none and
+    the status not_installed. A plugin the table doesn't name is not a product, so it isn't listed, installed or not."""
+    from coreforged_mcp.cfmcp_product_install import catalog
+    installed = {row["name"]: row for row in _installed_products()}
+    return [installed.get(product.plugin) or {
+        "name": product.plugin, "display_name": _PRODUCT_NAMES.get(product.plugin, product.name), "version": "",
+        "status": "not_installed", "source": "none"} for product in catalog()]
+
+
+def _installed_products_for_page() -> list[dict]:
+    """What the page lists: every product in the catalog (_catalog_products), each marked as the buyer's or not
+    (cfmcp_product_pipeline.mark_owned)."""
+    from coreforged_mcp.cfmcp_product_pipeline import mark_owned
+    return mark_owned(_catalog_products())
+
+
+# debt: cfmcp_gateway has the same reader, and a test keeps the two equal | revisit: with _PRODUCT_NAMES' debt
+def _standing_yes_for_page() -> dict:
+    """What the page shows of the user's standing yes, read-only, each time it lists its products: for each product in
+    the catalog but the KeyRing that a licence claimed here is for, {"on", "since", "by"}, read afresh. This page has
+    no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
+    line behind it is what CipherWard's KILL watches for, so the page says the switch is on the menu Claude opens
+    (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    from coreforged_mcp.cfmcp_identity import claimed_plugins
+    from coreforged_mcp.cfmcp_product_install import catalog
+    claimed = claimed_plugins() or set()
+    records = read_standing_records()[0]
+    off = {"on": False, "since": None, "by": None}
+    return {product.plugin: {"on": True, **records[product.plugin]} if product.plugin in records else dict(off)
+            for product in catalog() if not product.bundled and product.plugin in claimed}
+
+
+def _past(expires_at) -> bool:
+    """True when the time the page said it would close, as current_page gives it (ISO, UTC, to the second), has come
+    or is less than a second away."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        closes = datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc) + timedelta(seconds=1) >= closes
+
+
+def _run_welcome_page(open_browser: bool = True, fragment: str | None = None) -> int:
+    """Open the welcome page, print its address, and wait until it closes: when its time is up, when the tries have run
+    out or a claim has finished (the page stays up a short while after either, to show the outcome), or at Ctrl+C, which
+    closes it now. Then print the page's last state in one line. Returns 0 when that state is done, else 1."""
+    from coreforged_mcp import cfmcp_welcome_page as welcome_page
+    last, expires_at, interrupted = "ready", None, False
+    try:
+        try:
+            opened = welcome_page.open_page(**_welcome_hooks_for_cli(), list_products=_installed_products_for_page,
+                                            standing_yes=_standing_yes_for_page, fragment=fragment,
+                                            open_browser=open_browser)
+        except OSError:
+            print(PAGE_NOT_STARTED, file=sys.stderr)
+            return 1
+        last, expires_at, said = opened["state"], opened["expires_at"], opened["browser_opened"]
+        print(opened["url"], flush=True)
+        # REFRESHED and OPENING come only from a page this process had open already, whose tab was refreshed or opens.
+        print(PAGE_REFRESHED if said == welcome_page.REFRESHED else
+              PAGE_OPENED if said is True or said == welcome_page.OPENING else PAGE_READY, flush=True)
+        while True:
+            current = welcome_page.current_page()
+            if current is None:
+                break
+            last, expires_at = current["state"], current["expires_at"]
+            time.sleep(_PAGE_POLL_S)
+    except KeyboardInterrupt:
+        interrupted = True
+        print()  # the ^C leaves the cursor in the middle of a line
+    finally:
+        welcome_page.stop_page("the command ended")
+    # A page whose time runs out goes from ready to stopped between two of our looks, so it is told by the clock.
+    if last not in PAGE_CLOSED and not interrupted and _past(expires_at):
+        last = "expired"
+    print(PAGE_CLOSED.get(last) or PAGE_CLOSED_OTHER.format(state=last))
+    return 0 if last == "done" else 1
+
+
+def cmd_welcome(args):
+    """Open the welcome page, where the buyer adds a product with the shard from their email, and wait for it."""
+    return _run_welcome_page(open_browser=not getattr(args, "no_browser", False))
+
+
+def cmd_email(args):
+    """Say what email is on file, in its masked form only, and open the welcome page at its email form, where the buyer
+    replaces it. The command takes no email and prints none: the buyer types it into the page."""
+    from coreforged_mcp import cfmcp_email_on_file as email_on_file
+    from coreforged_mcp.cfmcp_welcome_page import WORDS
+    status = email_on_file.status()
+    masked = status.get("masked")
+    with _replace_unencodable_output():  # the masked form starts with the email's own first character
+        if status.get("present") is True and isinstance(masked, str) and masked:
+            print(WORDS["email_on_file"].replace("{masked}", masked), flush=True)
+        else:
+            print(WORDS["no_email_on_file"], flush=True)
+    return _run_welcome_page(open_browser=not getattr(args, "no_browser", False), fragment="email")
 
 
 def cmd_allow_domain(args):
@@ -537,6 +1476,11 @@ def _cmd_keyring_add(args):
     ))
 
 
+# DRAFT: what `setup --plugin` says for a product that isn't installed waits for the wording pass.
+SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
+                       "CoreForged menu (coreforged-mcp welcome), then run this again.")
+
+
 def cmd_setup(args):
     """Run the setup wizard."""
     plugin_name = getattr(args, "plugin", None)
@@ -560,6 +1504,7 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
     loaded by path. Either runs with a character the console can't encode printed as '?' (_replace_unencodable_output).
+    The wheel carries no product, so a product with no copy in either place is said to be not installed.
     """
     from coreforged_mcp.cfmcp_plugin_copy import choose_copy, setup_note
     bundled = _copy_in(_BUNDLED_PLUGINS, plugin_name, "bundled")
@@ -575,7 +1520,13 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
         elif used is not None:
             mod = _load_setup_at(used["_plugin_dir"], plugin_name)
         if mod is None:
-            print(f"Plugin '{plugin_name}' does not have a setup module.")
+            # The wheel carries no product, so a product with no copy anywhere is one the buyer hasn't installed.
+            from coreforged_mcp.cfmcp_product_install import catalog
+            product = next((p for p in catalog() if p.plugin == plugin_name and not p.bundled), None)
+            if used is None and product is not None:
+                print(SETUP_NOT_INSTALLED.format(name=product.name))
+            else:
+                print(f"Plugin '{plugin_name}' does not have a setup module.")
             return
         mod.run_setup(auto=auto)
 
@@ -933,10 +1884,23 @@ def main():
     parser.add_argument("--quiet", action="store_true", help="Suppress first-run welcome")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("run", help="Start the gateway server")
-    sub.add_parser("status", help="Show discovered plugins and loadouts")
-    init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory")
+    run_parser = sub.add_parser("run", help="Start the gateway server")
+    _add_run_arguments(run_parser)
+    status_parser = sub.add_parser("status", help="Show discovered plugins and loadouts")
+    status_parser.add_argument("--loadout", help="Show what this loadout would dock and the caller it declares")
+    sub.add_parser("tools", help="List the tools this project's loadout docks, one line each")
+    call_parser = sub.add_parser("call", help="Run one tool the way the MCP server would, and print its result")
+    call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
+    call_parser.add_argument("arguments", nargs="?", default=None,
+                             help="the tool's arguments as one JSON object (none, if left out)")
+    init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
+                                              "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
+    init_parser.add_argument("--caller", help=INIT_CALLER_HELP)
+    init_parser.add_argument("--client", choices=CLIENTS,
+                             help="write the entry into this client's own config file, in its own format")
+    init_parser.add_argument("--print", dest="print_only", action="store_true",
+                             help="print the entry and the file it belongs in, and write nothing")
 
     setup_parser = sub.add_parser("setup", help="Guided first-time setup wizard")
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
@@ -950,8 +1914,11 @@ def main():
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
     )
 
-    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page")
-    claim_parser.add_argument("shard", help="Identity shard (64-char hex from your activation page)")
+    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
+                                                "open the welcome page")
+    claim_parser.add_argument("shard", nargs="?",
+                              help="Identity shard (64-char hex from your activation page). Optional: without one, "
+                                   "the welcome page opens, where you paste it")
     claim_parser.add_argument(
         "--force",
         action="store_true",
@@ -965,6 +1932,12 @@ def main():
 
     unclaim_parser = sub.add_parser("unclaim", help="Remove identity (factory reset)")
     unclaim_parser.add_argument("--product", help="Remove only this product's identity (e.g. digital-analytics-manager)")
+
+    welcome_parser = sub.add_parser(_WELCOME_NAMES[0], aliases=_WELCOME_NAMES[1:], help=WELCOME_HELP,
+                                    description=WELCOME_HELP)
+    welcome_parser.add_argument("--no-browser", action="store_true", help=NO_BROWSER_HELP)
+    email_parser = sub.add_parser(_EMAIL_NAMES[0], aliases=_EMAIL_NAMES[1:], help=EMAIL_HELP, description=EMAIL_HELP)
+    email_parser.add_argument("--no-browser", action="store_true", help=NO_BROWSER_HELP)
 
     allow_domain = sub.add_parser("allow-domain", help="Add a domain to the KeyRing allowlist")
     allow_domain.add_argument("domain", help="Domain to allow (e.g. api.example.com)")
@@ -1042,17 +2015,26 @@ def main():
 
     args = parser.parse_args()
 
+    if args.command != "run":
+        import coreforged_mcp
+        coreforged_mcp._route = "cli"
+
     from coreforged_mcp.cfmcp_welcome import show_welcome
-    show_welcome(quiet=args.quiet)
+    if args.command not in _KEEPS_STDOUT_CLEAN and not getattr(args, "print_only", False):
+        show_welcome(quiet=args.quiet)
 
     commands = {
         "run": cmd_run,
         "status": cmd_status,
+        "tools": cmd_tools,
+        "call": cmd_call,
         "init": cmd_init,
         "setup": cmd_setup,
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
+        **dict.fromkeys(_WELCOME_NAMES, cmd_welcome),
+        **dict.fromkeys(_EMAIL_NAMES, cmd_email),
         "allow-domain": cmd_allow_domain,
         "remove-domain": cmd_remove_domain,
         "list-domains": cmd_list_domains,
