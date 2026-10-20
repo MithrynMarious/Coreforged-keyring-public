@@ -60,10 +60,10 @@ MACHINES = {
 # build of a release keeps the lock it made here and prints what it changes from the previous release's, so a
 # dependency change is reviewed before the release is signed and shipped. Walk builds keep nothing.
 LOCKS = HERE / "locks"
-# The machines a release must serve, beyond one machine for each platform the manifest lists. Whether Intel Macs and
-# Windows on ARM are supported is the Magistrate's call (CipherWard's review of S-17, V-2). Until he makes it, the build
-# requires neither and reports both.
-REQUIRED_MACHINES: tuple[str, ...] = ()
+# The machines a release must serve, beyond one machine for each platform the manifest lists. Settled on 2026-10-20:
+# the extension is tested and verified on Windows x64 and Apple Silicon Macs, so a release must serve both. Intel Macs
+# and Windows on ARM are untested, and the build reports what they lack.
+REQUIRED_MACHINES: tuple[str, ...] = ("win32 x64", "darwin arm64")
 
 
 class BuildError(Exception):
