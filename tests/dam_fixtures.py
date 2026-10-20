@@ -42,7 +42,7 @@ def load_credentials(name="_dam_credentials_test"):
     return load_module(name, DAM_DIR / "credentials.py")
 
 
-GATEWAY_VERSION = "1.3.0"   # DAM 0.2.0's floor: what a gateway that can host it says it is
+GATEWAY_VERSION = "1.4.0"   # DAM's floor (it opens DAM_RefinedWisdom1.md): what a gateway that can host it says it is
 
 
 @contextlib.contextmanager

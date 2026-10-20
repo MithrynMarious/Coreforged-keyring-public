@@ -91,7 +91,7 @@ KeyRing ships with four layers. See `INTENT.md` for the product model.
 ### Intelligence (the gUIdebook)
 | Content | Location |
 |---------|----------|
-| Setup guide (encrypted, shard-gated) | `guides/keyring/GUIDE.md` |
+| Setup guide (encrypted, shard-gated) | `src/coreforged_mcp/guides/keyring/CFKR_RefinedWisdom1.md` |
 | Quick reference card | `guides/keyring/QUICK_REFERENCE.md` |
 | Decision trees (GCP vs GitHub vs standalone) | `guides/keyring/AGENT_INSTRUCTIONS.md` |
 | Recommended paths beyond KeyRing | Embedded in gUIdebook |

@@ -380,7 +380,7 @@ def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     notice = {
         "notice": f"{copy} is out of date. {_DOWNLOAD}",
         "install": ("Download the current version's .zip from that page, run coreforged-mcp "
-                    "install-plugin <the .zip>, then restart Claude Code."),
+                    "install-plugin <the .zip>, then restart Claude."),
     }
     if name == "digital-analytics":
         notice["why"] = _DAM_KEY_SAFETY
@@ -510,10 +510,10 @@ def _not_installed_now(registry: dict) -> dict[str, dict]:
 def _requirement_fix(requirement: str, installed: bool) -> str:
     if installed:
         return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
-                "why it didn't dock. Then restart Claude Code.")
+                "why it didn't dock. Then restart Claude.")
     return ("The KeyRing comes free with the gateway, so reinstalling the gateway restores it: "
             "pipx install --force coreforged-mcp (or pip install --force-reinstall "
-            "coreforged-mcp). Then restart Claude Code.")
+            "coreforged-mcp). Then restart Claude.")
 
 
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
@@ -570,7 +570,7 @@ def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dic
     else:
         error = f"{name} has {named}, which this gateway has already, so {name} was not docked."
     return _not_docked(manifest, refused.status, error,
-                       f"Install a version of {name} whose tools have names of their own, then restart Claude Code.",
+                       f"Install a version of {name} whose tools have names of their own, then restart Claude.",
                        tool_names=refused.names)
 
 
@@ -617,7 +617,7 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
                     f"plugin installed at {registry[requirement].get('_plugin_dir')} has replaced "
                     f"it, so {name} was not docked.",
                     "Remove that folder, or reinstall the gateway (pipx install --force "
-                    "coreforged-mcp). Then restart Claude Code.",
+                    "coreforged-mcp). Then restart Claude.",
                     requires=requires, missing=requirement)
                 break
             visit(requirement)
@@ -1462,7 +1462,8 @@ def _standing_state(record: dict | None) -> dict:
     return {"on": True, "since": record["since"], "by": record["by"]}
 
 
-# DRAFT: the tool's name, its description and the sentence it gives the agent wait for the wording pass.
+# DRAFT: the tool's name and its description wait for the wording pass. The sentence it gives the agent, from WORDS,
+# was approved on 2026-10-19.
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
     """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
@@ -1844,8 +1845,8 @@ def forget_the_no(plugin_name: str) -> None:
         _said_no.discard(plugin_name)
 
 
-# DRAFT: what coreforged_dock asks the user, and what it tells the agent when it doesn't dock, wait for the wording
-# pass. The question names the product by its name in the product table and says what docking does, never with
+# What coreforged_dock asks the user, and what it tells the agent when it doesn't dock. The wording was approved on
+# 2026-10-19. The question names the product by its name in the product table and says what docking does, never with
 # anything the agent passed, and the notes hold no colon, slash, path or address.
 _ASK = "Dock {product}? Its tools join Claude's until it is undocked."
 _YES_TITLE = "Let Claude dock this product"
@@ -2146,7 +2147,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 
 # DRAFT: the two tools' descriptions and what they answer wait for the wording pass, and they are new surface an agent
 # reads, for CipherWard's final review (X-8). Each changes the tool list and nothing of the buyer's, and doing it twice
-# changes nothing more.
+# changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
+# before each tool's first use, was approved on 2026-10-19.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -2167,7 +2169,10 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
     the user and what not to do. why is cannot_ask (the client can't show the dialog), declined (the user said no, and
     they aren't asked about it again until they act on it on their CoreForged menu), cancelled (they closed the
     dialog), not_yes (they sent it without the yes), no_answer (no answer came in time), already_asking (another
-    question to them is still open) or error (the answer couldn't be read)."""
+    question to them is still open) or error (the answer couldn't be read).
+
+    If the user's app asks before each tool's first use, as Claude Desktop does, tell them it asks once per tool, and
+    that Always allow stops the question for that tool."""
     answer = await _dock_by_name(name, ctx.session, "agent", ask=functools.partial(_ask_the_user, ctx))
     return _the_agents_answer(name, answer)
 

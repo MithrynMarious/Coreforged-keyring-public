@@ -1,7 +1,8 @@
 // The CoreForged page's script. The server sends one line before this file, `const WORDS = {...};`: every sentence the
-// page shows, from the gateway's one dictionary of drafts. Nothing here keeps anything in the browser's storage, in a
-// cookie or in the address, and the shard never goes into the page: after a send it is held in a variable only while
-// the claim may still need it, so the buyer can add or correct the email without pasting the shard again.
+// page shows, from the gateway's one dictionary of words, approved on 2026-10-19. Nothing here keeps anything in the
+// browser's storage, in a cookie or in the address, and the shard never goes into the page: after a send it is held in
+// a variable only while the claim may still need it, so the buyer can add or correct the email without pasting the
+// shard again.
 (() => {
   "use strict";
 
@@ -35,6 +36,7 @@
   const expires = byId("expires");
   const products = byId("products");
   const standingNote = byId("standing-note");
+  const desktopNote = byId("desktop-note");
   const emailOnFile = byId("email-on-file");
   const emailMasked = byId("email-masked");
   const updateButton = byId("update-email");
@@ -221,7 +223,8 @@
   // A 500 is the server's own answer when it can't read the products, and leaves the list as it is. The products the
   // buyer owns list first, each group in the order the server gave. Only this rebuilds the list, never a Dock, Undock
   // or switch click, and focus on a product's button moves to that product's new button. The line saying where the
-  // switches are shows where the list shows a standing yes it can't change (the command line's page).
+  // switches are shows where the list shows a standing yes it can't change (the command line's page). The line on
+  // Claude Desktop's question for each tool shows where the list has a Dock or Undock button, until the page ends.
   async function loadProducts() {
     const answer = await ask("/products", [200, 500], (body, status) => status === 500 || isProducts(body.products));
     const found = answer && answer.products;
@@ -236,6 +239,7 @@
     switches = [];
     products.replaceChildren(...(ordered.length ? ordered.map(productItem) : [listItem(WORDS.no_products)]));
     standingNote.hidden = canSwitch || switches.length === 0;
+    desktopNote.hidden = actions.length === 0 || pageEnded();
     const again = focusedOn && actions.find((row) => row.product.name === focusedOn.product.name);
     if (again) again.button.focus();
   }
@@ -398,6 +402,7 @@
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
     if (answer.code === "busy") return [WORDS.product_busy, true];
     if (answer.code === "newer") return [WORDS.standing_newer, true];
+    if (answer.code === "no_ledger") return [WORDS.standing_no_ledger, true];
     return [WORDS.standing_not_changed, true];
   }
 
@@ -413,9 +418,11 @@
 
   // Once the page has ended its server takes no more docks, so the list is marked and the stylesheet hides every Dock
   // and Undock button in it, rows the list is rebuilt with later included. The lines under the names stay. Each
-  // standing yes's checkbox is hidden too (addSwitch hides those of rows built later), its words and lines left.
+  // standing yes's checkbox is hidden too (addSwitch hides those of rows built later), its words and lines left,
+  // and the line on Claude Desktop's question goes with the buttons.
   function quietActions() {
     products.dataset.ended = "true";
+    desktopNote.hidden = true;
     for (const row of switches) if (row.input !== null) row.input.hidden = true;
   }
 
