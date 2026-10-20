@@ -3,6 +3,108 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.5.0] — Unreleased
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Digital
+Analytics Manager 0.2.1 and Paid Media Manager 0.3.0 work with this version,
+and each needs gateway 1.4.0 or later. Your keys, your claimed products and the
+products you have installed keep working, and the files in `~/.coreforged/`
+keep their names. If you use the `full` loadout, rely on the copy of Digital
+Analytics Manager that earlier wheels carried, or reach a product's key through
+a `*` or default grant, read Changed first.
+
+### Added
+
+- **Products dock when a task needs them.** With no loadout the gateway starts
+  with the KeyRing alone, and Claude docks a product you have claimed and
+  installed when a task needs it, with no restart, through the new
+  `coreforged_dock` and `coreforged_undock` tools. It docks one only with your
+  yes, given when it asks or on your CoreForged menu, and once you tick "Don't
+  ask again for this product" it docks that product without asking until you
+  turn that off on the menu.
+- **The CoreForged menu, which Claude opens for you.** It is a page on your own
+  computer, behind a one-time link, where you paste the shard from your email
+  and the product is claimed, downloaded and installed. It lists every product,
+  the ones you don't own greyed out, docks and undocks your own, and keeps your
+  email on file, encrypted and never on the KeyRing; `coreforged-mcp welcome`,
+  `coreforged-mcp email` and `claim` with no shard open it too.
+- **`init` asks which app.** At a terminal, `coreforged-mcp init` with neither
+  `--client` nor `--print` asks whether to set the gateway up for Claude Code
+  (this project), Claude Desktop or both. Scripts and agents are never asked
+  and get what `init` has always done, and the first-run welcome names both
+  apps' commands.
+- **A Claude Desktop extension for Windows (x64) and Apple Silicon Macs.**
+  `coreforged-1.5.0.mcpb` installs CoreForged in Claude Desktop with no
+  terminal, and its gateway starts with no loadout, so your products dock when
+  a task needs them. On any other machine, `pipx install coreforged-mcp` and
+  then `coreforged-mcp init --client claude-desktop` set CoreForged up in
+  Claude Desktop.
+- **Run the gateway's tools from a terminal.** For an agent with a shell and no
+  MCP connection, `coreforged-mcp tools` lists them and
+  `coreforged-mcp call <tool> '<json>'` runs one, as the `coreforged` entry in
+  your project's `.mcp.json` sets the gateway up. Every ledger line now says
+  whether its call came over MCP or from the command line (`route`).
+- **`run` and `status` take `--loadout`.** `run --loadout <name>` starts the
+  gateway with that loadout and the caller it declares, and
+  `status --loadout <name>` shows what that loadout would dock.
+- **`init --client` writes into your app's own config.** It takes
+  `claude-code`, `claude-desktop`, `zed`, `cursor`, `vscode` or `codex`, merges
+  the `coreforged` entry into that app's file in its own format and keeps a
+  backup, and `--print` shows the entry and where it belongs without writing
+  anything.
+- **`init --caller` names the caller your keys are granted to.** It sets that
+  name in the `coreforged` entry, a new one or one already there, and the
+  Desktop extension has an optional Agent name setting for it.
+- **Each product uses only its own keys.** The gateway runs each docked
+  product's tools as that product's own KeyRing caller, `dam` or `pmm`, and
+  only while it is docked, so a product reaches only the keys granted to it.
+  `guides/keyring/PRODUCT_KEYS.md` sets out the rules.
+
+### Changed
+
+- **The guides take their RefinedWisdom names.** The KeyRing guide in the wheel
+  is `guides/keyring/CFKR_RefinedWisdom1.md`, Digital Analytics Manager's is
+  `DAM_RefinedWisdom1.md` and Paid Media Manager's is `PMM_RefinedWisdom1.md`,
+  each opening with its RefinedWisdom™ title. `claim` and `decode` open these
+  names, as every gateway from 1.4.0 on does, and the older names still open.
+- **The wheel carries the KeyRing and the gateway alone.** Digital Analytics
+  Manager's files are no longer in it, so each product comes from your
+  CoreForged menu or its download. A loadout that names a product you haven't
+  installed starts without it, and `coreforged_status` and `setup --plugin` say
+  so.
+- **The `full` loadout is gone.** A gateway started with it starts as one with
+  no loadout does, and `coreforged_status` names the loadout it couldn't find.
+- **A `*` or default grant no longer reaches a product's key.** A product's key
+  serves that product's own tools and a caller granted it by its exact name,
+  and a product with no grants of its own gets none of `_default`'s.
+- **A plugin docks all of its tools or none.** If one of its tool names is
+  taken, or begins `keyring_` or `coreforged_`, none of them docks, and
+  `coreforged_status` says why. Each product now loads as a package of its own,
+  and docked tools keep their MCP annotations, such as read-only hints.
+- **The gateway needs `mcp` 1.19.0 or later.** It now requires
+  `mcp[cli]>=1.19.0`, the first release of the MCP SDK with the tool metadata
+  it reads.
+- **"Restart Claude", for Claude Desktop too.** The KeyRing guide, the README
+  and the gateway's own lines say "restart Claude" where a step isn't Claude
+  Code's alone, and the guide says Claude Desktop asks once for each tool, the
+  first time Claude uses it.
+
+### Fixed
+
+- **`identity.json` is readable by its owner alone.** On macOS and Linux the
+  gateway writes `~/.coreforged/identity.json` owner-only, and makes an older
+  copy that other accounts could read owner-only the first time it reads it.
+- **`claim` no longer sends you for a `.gbk` you don't need.** When the folder
+  holds a guide locked for another purchase, `claim` names it as skipped and
+  gives no download advice.
+- **A loadout profile that isn't an object is skipped.** A profile in
+  `~/.coreforged/loadouts.json` that isn't an object is named once on stderr;
+  it made `status` and the loadout list fail, and stopped a gateway started
+  with it.
+- **A first-run welcome that can't be noted no longer stops a command.** Where
+  the home folder can't be written, as for an agent kept to its project, the
+  command goes on and the welcome shows again next time.
+
 ## [1.4.1] — 2026-10-12
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Nothing
