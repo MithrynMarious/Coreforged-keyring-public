@@ -2,6 +2,9 @@
 
 This folder builds `coreforged-<version>.mcpb`. It's a Claude Desktop extension: the buyer double-clicks it, Desktop installs it, and CoreForged's tools reach a new conversation with no terminal. It was built for UNBOXING-228 S-17.
 
+The extension runs on Windows (x64) and Apple Silicon Macs; on any other machine, the way in is
+`pipx install coreforged-mcp`, then `coreforged-mcp init --client claude-desktop`.
+
 ## What the bundle is
 
 The bundle is a launcher, not a copy of the gateway. It holds five files:
@@ -63,10 +66,8 @@ Each start with an empty cache downloads about 90 MB.
 
 ## Waiting on others
 
-- **The extension's words are DRAFT** until the Magistrate's wording pass. That's `display_name` ("CoreForged") and `description` ("Your CoreForged products and KeyRing, inside Claude.") in `manifest.template.json`.
 - **The icon** is a placeholder until Glasswright's mark replaces it.
-- **The privacy policy URL** (`privacy_policies`) is added when the Magistrate confirms it.
-- **Which machines a release must serve** is the Magistrate's call. MCPB's `platforms` can name only `win32` and `darwin`, and Intel Macs and Windows on ARM have no cryptography wheel today. His answer goes into `REQUIRED_MACHINES` in `build.py`, and the build then fails if any machine listed there lacks a wheel.
+- **The privacy policy URL** (`privacy_policies`) is added once there is a policy page to link to.
 
 ## The schema
 

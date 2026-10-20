@@ -60,9 +60,10 @@ MACHINES = {
 # build of a release keeps the lock it made here and prints what it changes from the previous release's, so a
 # dependency change is reviewed before the release is signed and shipped. Walk builds keep nothing.
 LOCKS = HERE / "locks"
-# The machines a release must serve, beyond one machine for each platform the manifest lists. Whether Intel Macs and
-# Windows on ARM are supported is the Magistrate's call (CipherWard's review of S-17, V-2). Until he makes it, the build
-# requires neither and reports both.
+# The machines a release must serve, beyond one machine for each platform the manifest lists. Settled on 2026-10-20:
+# the extension supports Windows x64 and Apple Silicon Macs, and not Intel Macs or Windows on ARM, where a buyer sets
+# CoreForged up with pipx and `coreforged-mcp init --client claude-desktop` instead. So this stays empty: the build
+# requires one machine for each platform and reports Intel Macs and Windows on ARM.
 REQUIRED_MACHINES: tuple[str, ...] = ()
 
 
