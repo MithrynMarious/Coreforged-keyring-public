@@ -1045,7 +1045,7 @@ def cmd_claim(args):
                     print(f"    (the {r['output']} already there differed; it is kept as {r['backup']})")
         skipped_files.extend(r["file"] for r in skip)
 
-    # Some products (e.g. Digital Analytics Manager) ship GUIDE.md/journey/*.md
+    # Some products (e.g. Digital Analytics Manager) ship DAM_RefinedWisdom1.md/journey/*.md
     # whole-file-encrypted directly in the product zip, not as ~/.coreforged/guides/*.gbk
     # files. --path points at that unzipped folder (or the zip itself) explicitly; with
     # no --path, scan the current directory too — the common case of "cd into the
@@ -1726,7 +1726,7 @@ def cmd_decode(args):
         print(f"Shard must be 64 hex characters, got {len(shard)}")
         _sys.exit(1)
 
-    # A directory or .zip holds many guide files (GUIDE.md + journey/*.md) — decrypt
+    # A directory or .zip holds many guide files (its guide + journey/*.md) — decrypt
     # every encrypted one in place and report a summary. A single file keeps the
     # original behavior: decrypted text goes to stdout, nothing is written to disk.
     if os.path.isdir(args.guidebook) or args.guidebook.endswith(".zip"):

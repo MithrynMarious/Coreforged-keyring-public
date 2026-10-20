@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""g{UI}debook decoder — decrypts Layer 3 sections using a customer's identity shard.
+"""Guidebook decoder — decrypts Layer 3 sections using a customer's identity shard.
 
 This tool ships alongside .guidebook files. Any AI agent (Claude, Codex, Gemini) can
 call it with the customer's shard to read the encrypted AI-Assisted sections.
@@ -40,7 +40,7 @@ ENCRYPT_OPEN = re.compile(r"<!--\s*ENCRYPTED:\s*shard-required\s*-->")
 ENCRYPT_CLOSE = re.compile(r"<!--\s*/ENCRYPTED\s*-->")
 
 # Whole-file envelope the product download's per-buyer encoder emits
-# for GUIDE.md (when it has no inline ENCRYPTED markers) and every journey/*.md file:
+# for a product's guide (when it has no inline ENCRYPTED markers) and every journey/*.md file:
 # the ENTIRE source is the one ciphertext section, wrapped in a fixed preamble/postamble.
 # Matching this exactly lets decode_guide() return pure original bytes instead of the
 # generic per-line pass leaving the wrapper comments behind as residue.
@@ -86,9 +86,11 @@ _V3_FAILED = "Decryption failed — wrong shard or corrupted file."
 # The guide files the per-buyer encoder targets: a guide name at the tree root, or
 # anything under journey/. A guide name, compared without regard to case, is GUIDE.md,
 # a product's <Product>_Guide.md, or one of the stage family RefinedWisdom<N>.md, which
-# may carry a <Product>_ in front and may leave out the number. Every accepted name is
-# in these two, so a rename is a change here and in its tests; the download's encoder
-# has to encrypt a name before a guide ships under it.
+# may carry a <Product>_ in front and may leave out the number. The products ship
+# DAM_RefinedWisdom1.md, PMM_RefinedWisdom1.md and CFKR_RefinedWisdom1.md (stage 1 of
+# each guide's path); the other names are the ones earlier downloads carry, and they
+# still open. Every accepted name is in these two, so a rename is a change here and in
+# its tests; the download's encoder has to encrypt a name before a guide ships under it.
 # Used by decode_path() to decide which files in an unzipped product directory are
 # candidates for decryption, without having to hardcode a product's exact file list.
 GUIDE_FILE_NAMES = frozenset({"guide.md", "keyring_guide.md", "dam_guide.md", "pmm_guide.md"})  # lowercase
@@ -111,7 +113,7 @@ class ScanRefused(Exception):
 
 
 # Bounds for the directory walk in _decode_dir_in_place. A legitimate unzipped
-# product folder (GUIDE.md + a shallow journey/ directory) never comes close to
+# product folder (its guide + a shallow journey/ directory) never comes close to
 # either limit; a home directory or repo root does almost immediately.
 _MAX_SCAN_DEPTH = 3
 _MAX_SCAN_ENTRIES = 2000
@@ -472,7 +474,7 @@ def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str,
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
     """Decrypt all Layer 3 sections in a .guidebook string.
 
-    Tries the whole-file envelope first (GUIDE.md/journey/*.md as the per-buyer
+    Tries the whole-file envelope first (a product's guide and journey/*.md as the per-buyer
     zip ships them — the entire file is one CIPHERTEXT block), v3 before v2. On a
     match this returns the pure original bytes with none of the wrapper comments
     left in. Anything else falls through to the generic per-line pass below, which
@@ -688,7 +690,7 @@ def deploy_guides(shard: str, product_slug: str, force: bool = False) -> int:
     knows it decrypted nothing in place either.
     The .gbk file must be downloaded from coreforged.com/download —
     it is encrypted server-side with the customer's shard. The bundled
-    GUIDE.md in the package is redacted (encrypted sections stripped).
+    guides/keyring/CFKR_RefinedWisdom1.md in the package is redacted (encrypted sections stripped).
     """
     os.makedirs(GUIDES_DIR, exist_ok=True)
     ready = 0
@@ -770,7 +772,7 @@ def _looks_encrypted(text: str) -> bool:
     """Content-based check: does this file have a shard-encrypted section at all?
 
     Checked by content, not filename, so this works for any product's guide
-    layout (not just GUIDE.md + journey/) and never touches a file that's
+    layout (not just one guide name + journey/) and never touches a file that's
     already plaintext (LEXICON.md, AGENTS.md, success.html, ...).
     """
     return "ENCRYPTED: shard-required" in text or "CIPHERTEXT:" in text
@@ -943,7 +945,7 @@ def _guide_candidates(root_dir: str) -> list[tuple[str, str]]:
 
     Bounded to _MAX_SCAN_DEPTH directories deep and _MAX_SCAN_ENTRIES total
     filesystem entries visited, restricted to the known guide filename shape
-    (a guide name such as GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
+    (a guide name such as DAM_RefinedWisdom1.md or GUIDE.md, journey/*.md, *.gbk/.guidebook/.seidrbook — see
     _is_guide_candidate), and skips any site-packages/dist-packages subtree and
     any symlink. Raises ScanRefused if the entry cap is exceeded. This only looks:
     nothing is opened for writing, so a refusal leaves every file as it was.
@@ -1066,8 +1068,8 @@ def decode_path(path: str, shard: str, product_slug: str,
     `path` may be:
       - a directory (e.g. where the buyer unzipped the product download) —
         every .md file under it with a shard-encrypted section is decrypted
-        in place, recursively (covers GUIDE.md + journey/*.md without
-        hardcoding either name);
+        in place, recursively (covers a guide such as PMM_RefinedWisdom1.md + journey/*.md
+        without hardcoding either name);
       - a .zip file (e.g. the downloaded product zip, not yet extracted) —
         matching entries are decrypted and the archive is rewritten in place;
       - a single file — decrypted in place if it has an encrypted section.
@@ -1133,8 +1135,9 @@ def peek_plugin_name(path: str) -> str | None:
 
 
 def main():
+    # DRAFT: decode --help's description waits for the wording pass.
     parser = argparse.ArgumentParser(
-        description="Decrypt g{UI}debook Layer 3 sections",
+        description="Decrypt the locked sections of a RefinedWisdom™ guide",
         epilog="Output goes to stdout. Pipe or redirect as needed.",
     )
     parser.add_argument("guidebook", help="Path to .guidebook file")
