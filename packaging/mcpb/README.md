@@ -2,8 +2,10 @@
 
 This folder builds `coreforged-<version>.mcpb`. It's a Claude Desktop extension: the buyer double-clicks it, Desktop installs it, and CoreForged's tools reach a new conversation with no terminal. It was built for UNBOXING-228 S-17.
 
-The extension runs on Windows (x64) and Apple Silicon Macs; on any other machine, the way in is
-`pipx install coreforged-mcp`, then `coreforged-mcp init --client claude-desktop`.
+CoreForged is made for AI-capable computers, and it is tested and verified on Apple Silicon Macs and 64-bit Windows
+PCs. On other machines, such as Intel Macs and Windows on ARM, results are unpredictable, because the encryption
+library publishes no ready-made build for them, so an install there has to compile it. Your agent may well find its
+way around what comes up, but those machines aren't tested.
 
 ## What the bundle is
 
@@ -15,7 +17,7 @@ The bundle is a launcher, not a copy of the gateway. It holds five files:
 | `pyproject.toml`           | Made from `pyproject.template.toml`. Its one dependency is `coreforged-mcp==<version>`, under Python 3.12                                                                         |
 | `uv.lock`                  | Pins the gateway and every package under it by sha256                                                                                                                            |
 | `src/coreforged_launch.py` | Starts `coreforged-mcp run` with no loadout, so the gateway docks the KeyRing alone, and each product claimed and installed here docks when a task needs it                     |
-| `icon.png`                 | **A placeholder** (a gold diamond) until Glasswright's mark replaces it                                                                                                           |
+| `icon.png`                 | The CoreForged mark, a 512 x 512 PNG                                                                                                                                              |
 
 Desktop starts it with `uv run --frozen --no-build --directory <extension folder> <extension folder>/src/coreforged_launch.py`.
 
@@ -39,7 +41,8 @@ The `.mcpb` goes to `packaging/mcpb/dist/`. Pass `--out` to put it somewhere els
   - The lock pins the gateway at the manifest's version, from PyPI or from the carried wheel by its sha256.
   - Every package in the lock is pinned by hash.
   - The manifest meets the MCPB v0.4 schema and the build's rules: `uv run --frozen --no-build`, never `--with`, and the name `coreforged`.
-  - The lock's wheels serve at least one machine of each platform the manifest lists (`check_wheels`). The build prints which machines every package has a wheel for, and which packages each other machine lacks.
+  - The lock's wheels serve Windows x64 and Apple Silicon Macs (`REQUIRED_MACHINES`), and at least one machine of each
+    platform the manifest lists (`check_wheels`). The build prints which machines every package has a wheel for, and which packages each other machine lacks.
   - The zip holds the five files above, plus the wheel in a walk build, and nothing else.
 - **Reproducing a build.** The build prints the time it locked as of. `--exclude-newer <that time>` with the same inputs gives the same bytes.
 - **Each release keeps its lock** in `locks/<version>.uv.lock`.
@@ -66,7 +69,6 @@ Each start with an empty cache downloads about 90 MB.
 
 ## Waiting on others
 
-- **The icon** is a placeholder until Glasswright's mark replaces it.
 - **The privacy policy URL** (`privacy_policies`) is added once there is a policy page to link to.
 
 ## The schema

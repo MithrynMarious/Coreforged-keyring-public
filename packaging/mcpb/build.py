@@ -61,10 +61,9 @@ MACHINES = {
 # dependency change is reviewed before the release is signed and shipped. Walk builds keep nothing.
 LOCKS = HERE / "locks"
 # The machines a release must serve, beyond one machine for each platform the manifest lists. Settled on 2026-10-20:
-# the extension supports Windows x64 and Apple Silicon Macs, and not Intel Macs or Windows on ARM, where a buyer sets
-# CoreForged up with pipx and `coreforged-mcp init --client claude-desktop` instead. So this stays empty: the build
-# requires one machine for each platform and reports Intel Macs and Windows on ARM.
-REQUIRED_MACHINES: tuple[str, ...] = ()
+# the extension is tested and verified on Windows x64 and Apple Silicon Macs, so a release must serve both. Intel Macs
+# and Windows on ARM are untested, and the build reports what they lack.
+REQUIRED_MACHINES: tuple[str, ...] = ("win32 x64", "darwin arm64")
 
 
 class BuildError(Exception):

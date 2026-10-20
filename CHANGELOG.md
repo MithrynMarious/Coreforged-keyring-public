@@ -36,9 +36,11 @@ a `*` or default grant, read Changed first.
 - **A Claude Desktop extension for Windows (x64) and Apple Silicon Macs.**
   `coreforged-1.5.0.mcpb` installs CoreForged in Claude Desktop with no
   terminal, and its gateway starts with no loadout, so your products dock when
-  a task needs them. On any other machine, `pipx install coreforged-mcp` and
-  then `coreforged-mcp init --client claude-desktop` set CoreForged up in
-  Claude Desktop.
+  a task needs them. CoreForged is made for AI-capable computers, and it is
+  tested and verified on Apple Silicon Macs and 64-bit Windows PCs. On other
+  machines, such as Intel Macs and Windows on ARM, results are unpredictable.
+  Your agent may well find its way around what comes up, but those machines
+  aren't tested.
 - **Run the gateway's tools from a terminal.** For an agent with a shell and no
   MCP connection, `coreforged-mcp tools` lists them and
   `coreforged-mcp call <tool> '<json>'` runs one, as the `coreforged` entry in
