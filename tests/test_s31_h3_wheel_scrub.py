@@ -156,7 +156,8 @@ def test_the_scan_covers_the_wheel_it_claims_to(wheel_text):
     for member in ("coreforged_mcp/cfmcp_cli.py", "coreforged_mcp/cfmcp_consolidate.py", "coreforged_mcp/cfmcp_guidebook_decode.py",
                    "coreforged_mcp/cfmcp_identity.py", "coreforged_mcp/plugins/keyring/cfkr_server.py",
                    "coreforged_mcp/plugins/keyring/cfkr_cli_bridge.py", "coreforged_mcp/plugins/keyring/cfkr_crypto.py",
-                   "coreforged_mcp/guides/keyring/GUIDE.md", "coreforged_mcp/templates/cfkr_keyring-dashboard.html"):
+                   "coreforged_mcp/guides/keyring/CFKR_RefinedWisdom1.md",
+                   "coreforged_mcp/templates/cfkr_keyring-dashboard.html"):
         assert member in wheel_text, member
     assert not any("/paid-media/" in m or "/digital-analytics/" in m for m in wheel_text), "no product ships"
 
