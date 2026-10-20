@@ -167,8 +167,13 @@ def _build_welcome(use_color: bool) -> str:
     lines.append(line())
     lines.append(f"  {bot}")
     lines.append("")
-    lines.append(f"  {WHITE}Next:{RESET} run {CYAN}coreforged-mcp init{RESET} to add the gateway")
-    lines.append(f"  to your project, then restart Claude Code.")
+    # Both paths, one for each Claude app, each command whole on its line. Claude Desktop's ends as init --client
+    # claude-desktop does (INIT_RELOAD_DESKTOP), and init's line for a person who chose no app names the same two.
+    lines.append(f"  {WHITE}Next:{RESET} in {WHITE}Claude Code{RESET}, run {CYAN}coreforged-mcp init{RESET} to add the")
+    lines.append("  gateway to your project, then restart Claude Code.")
+    lines.append(f"  In {WHITE}Claude Desktop{RESET}, run")
+    lines.append(f"  {CYAN}coreforged-mcp init --client claude-desktop{RESET}, then quit")
+    lines.append("  Claude Desktop completely and open it again.")
     lines.append("")
 
     return "\n".join(lines)

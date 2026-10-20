@@ -90,11 +90,16 @@ def cmd_init(args):
     """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
     can write for. With --client or --print, the entry goes where that client reads it (_init_client).
 
+    With neither, a person at a terminal is asked first which app to set up (_which_app): 1, or Enter, does what init
+    has always done; 2 does what --client claude-desktop does; 3 does both, Claude Code's first. With no person at a
+    terminal (cfmcp_terminal._at_a_terminal: piped input, an agent's shell, a test runner), nothing is asked and init
+    does what it always has.
+
     --caller is checked first. It must be a name a grant can go to, by the rule the KeyRing's intake grants under; not a
     product's principal, which only that product's tools run as; and not beside a loadout that declares its own caller,
     the only one an entry naming that loadout may have (cfmcp_terminal.check_identity). A refused one stops init before
-    anything is written. Where the file already has a coreforged entry, --caller sets the caller in that entry's env
-    for every client, and the entry's own loadout is held to the last rule too (_caller_into_existing)."""
+    anything is asked or written. Where the file already has a coreforged entry, --caller sets the caller in that
+    entry's env for every client, and the entry's own loadout is held to the last rule too (_caller_into_existing)."""
     caller = getattr(args, "caller", None)
     if caller is not None:
         caller = args.caller = caller.strip()
@@ -115,10 +120,39 @@ def cmd_init(args):
     client = getattr(args, "client", None)
     if client or getattr(args, "print_only", False):
         return _init_client(client or "claude-code", args)
-    status = _init_mcp_json(args)
-    if status:
-        return status
-    print(INIT_CLIENTS)
+    from coreforged_mcp import cfmcp_terminal as terminal
+    app = _which_app() if terminal._at_a_terminal() else "1"
+    if app is None:
+        print(INIT_WHICH_APP_GAVE_UP, file=sys.stderr)
+        return 1
+    status = None
+    if app in ("1", "3"):
+        status = _init_mcp_json(args)
+        if not status:
+            print(INIT_CLIENTS)
+    if app in ("2", "3"):
+        status = _init_client("claude-desktop", args) or status
+    return status
+
+
+def _which_app() -> str | None:
+    """The app the person at the terminal sets the gateway up for: "1" for Claude Code (Enter too), "2" for Claude
+    Desktop or "3" for both. The question is asked as the consent gate asks its own (cfmcp_terminal._ask_the_terminal):
+    on stderr, with its line read in a thread of its own for _INIT_WAIT_S at most. An answer that isn't one of the three
+    is asked once more (INIT_WHICH_APP_AGAIN). None after a second such answer, or when no line comes in time or the
+    input ends."""
+    import asyncio
+    from coreforged_mcp import cfmcp_terminal as terminal
+    for asked in range(2):
+        if asked:
+            print(INIT_WHICH_APP_AGAIN, file=sys.stderr)
+        said = asyncio.run(terminal._ask_the_terminal(INIT_WHICH_APP, _INIT_WAIT_S))
+        if not said:  # None: no line within the wait; "": the end of input. No Enter ended the question's line.
+            print(file=sys.stderr)
+            return None
+        if said.strip() in ("", "1", "2", "3"):
+            return said.strip() or "1"
+    return None
 
 
 def _init_mcp_json(args):
@@ -212,6 +246,21 @@ INIT_RELOAD = "Restart {name} to load the gateway."
 INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
+
+# --- init's question of which app, asked only at a terminal (_which_app); each line DRAFT until the wording pass. --
+# DRAFT: the question. Enter answers 1.
+INIT_WHICH_APP = "Set up the gateway for which app? 1. Claude Code (this project), 2. Claude Desktop, 3. Both [1]: "
+# DRAFT: said once, before the question is asked again, after an answer that isn't 1, 2 or 3.
+INIT_WHICH_APP_AGAIN = "Type 1, 2 or 3, or press Enter for 1."
+# DRAFT: after a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
+# with (cfmcp_welcome).
+INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude Code, run coreforged-mcp init to add "
+                          "the gateway to your project, then restart Claude Code. In Claude Desktop, run "
+                          "coreforged-mcp init --client claude-desktop, then quit Claude Desktop completely and open "
+                          "it again.")
+# How long init waits for each answer, in seconds: as long as the gateway waits for the answer to its own question
+# (cfmcp_gateway._CONSENT_TIMEOUT_S).
+_INIT_WAIT_S = 180
 
 # --- init --caller's words, DRAFT until the wording pass. A refusal never repeats the name it refused. --
 INIT_CALLER_HELP = ("Set COREFORGED_CALLER in the generated entry: the name your keys are granted to (keyring add "
