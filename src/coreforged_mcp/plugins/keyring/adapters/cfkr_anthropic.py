@@ -6,10 +6,12 @@ must pass before it is stored. Intake binds the name by this table, never by how
 
 The key goes only by the KeyRing's Anthropic proxy, which runs as its own principal (PROXY_PRINCIPAL),
 builds each request to HOST itself and puts the key in that request's x-api-key header. No other route
-sends it: keyring_authenticated_request refuses it whatever the service, and no CLI adapter may receive
-it (cfkr_declarations.py). A ring that already holds a value under this name, as consolidate stores
-ANTHROPIC_API_KEY, is taken over as it stands: the generic route stops sending it, and nothing else about
-the stored value changes.
+sends it: keyring_authenticated_request and keyring_run_cli refuse it whoever asks, no CLI adapter may
+receive it (cfkr_declarations.py), and no principal but the proxy's may use it, whatever it is granted
+(cfkr_server._may_use). A ring that already holds a value under this name, as consolidate stores
+ANTHROPIC_API_KEY, is taken over as it stands: no grant but the proxy principal's own reaches it from then
+on, a "*" included, and the generic route stops sending it; the stored value, its manifest entry and its
+grants are left as they are.
 
 This module holds the name, the host and the check. It never reads, prints or sends a value, and a
 check's refusal says what was expected, never what was received.

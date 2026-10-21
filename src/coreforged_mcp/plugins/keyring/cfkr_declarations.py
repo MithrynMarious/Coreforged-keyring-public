@@ -29,7 +29,7 @@ _ANTHROPIC_MODULE = "_coreforged_keyring_adapters_anthropic"
 # Digital Analytics Manager's GA4, Search Console and PageSpeed names. Each is that product's key, which a "*" grant
 # reaches only for the product itself (cfkr_server._may_use). The gateway's product table gives each product the same.
 # The Anthropic API key goes by the KeyRing's Anthropic proxy, which is no product: its principal is the one the proxy
-# runs as, and a "*" grant reaches the key only for it.
+# runs as, and no grant but that principal's own reaches the key, in a gateway or not (cfkr_server._may_use).
 _ROUTE_PRINCIPALS = {_MODULE: "pmm", _ANALYTICS_MODULE: "dam", _ANTHROPIC_MODULE: "anthropic-proxy"}
 
 

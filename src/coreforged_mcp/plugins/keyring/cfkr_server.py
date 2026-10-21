@@ -183,10 +183,14 @@ def _owners(secret_name, perms: dict) -> list[str]:
 def _may_use(caller_id: str | None, secret_name, perms: dict) -> bool:
     """Whether the grants in ``perms`` let ``caller_id`` use ``secret_name``: a "*", or that name. In a gateway that
     manages principals a product's key (_owners) is kept from every other caller: a "*" reaches only the holder's own,
-    a grant of the key by its exact name keeps it, and default's and _default's grants never reach it at all."""
+    a grant of the key by its exact name keeps it, and default's and _default's grants never reach it at all. The
+    Anthropic API key is kept tighter, in a gateway or not: only the principal of the KeyRing's Anthropic proxy may use
+    it, by a grant of its own, and no other caller's grant reaches it, a "*" or the key's own name."""
     allowed, defaults = _granted(caller_id, perms)
     if not ("*" in allowed or secret_name in allowed):
         return False
+    if declarations.is_anthropic_name(secret_name):
+        return caller_id == declarations.route_principal(secret_name) and not defaults
     if not _managed():
         return True
     owners = _owners(secret_name, perms)
@@ -1665,6 +1669,10 @@ def keyring_run_cli(
         return refuse("admin_caller", "keyring_run_cli does not serve the admin principal; grant "
                       "the secret to a named caller and launch with COREFORGED_CALLER set to it.",
                       secret_name)
+    # The Anthropic API key goes to no CLI adapter, whoever asks. As on keyring_authenticated_request, it is
+    # refused before a grant is read, so every caller gets the same answer, and its value is never read here.
+    if declarations.is_anthropic_name(secret_name):
+        return refuse("declared_secret", declarations.protected(secret_name), secret_name)
     if not _check_permission(caller, secret_name):
         return refuse("permission_denied", _permission_refusal(caller, secret_name), secret_name)
     # A signing key never leaves the keyring on any path (S-64).
