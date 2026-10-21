@@ -88,6 +88,38 @@ def srv(ring, monkeypatch):
     return server
 
 
+def load_server(monkeypatch):
+    """The server as srv loads it, for a test that needs no ring of these: one whose grants it is handed."""
+    fx.guard_network(monkeypatch)
+    spec = importlib.util.spec_from_file_location("_kr_s116_route_only_srv", fx.PLUGIN / "cfkr_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    server._host = Host()
+    monkeypatch.setattr(server, "safe_urlopen", server._host)
+    monkeypatch.setattr(server, "_resolve_ips", lambda host: ["93.184.216.34"])
+    verified(monkeypatch, server)
+    return server
+
+
+@pytest.fixture
+def lone_srv(monkeypatch, tmp_path):
+    """The server on an empty scratch ring, for the checks that are handed their grants."""
+    fx.scratch_ring(monkeypatch, tmp_path / "home", caller="claude")
+    return load_server(monkeypatch)
+
+
+MODES = ("a KeyRing on its own", "a gateway that manages principals")
+
+
+def set_mode(monkeypatch, server, managed: bool) -> None:
+    """A KeyRing on its own, or one docked by a gateway that manages principals, whose product table is stood in for
+    by its two products' principals, both docked."""
+    if managed:
+        monkeypatch.setattr(server, "GATEWAY_PRINCIPALS", frozenset({"pmm", "dam"}))
+        monkeypatch.setattr(cfmcp_principal, "_docked", {"pmm", "dam"})
+    assert server._managed() is managed
+
+
 def no_reads(monkeypatch, server) -> None:
     """Fail the test should a grant be read, the store opened or a value read."""
     monkeypatch.setattr(server, "_check_permission", lambda *a: pytest.fail("a grant was read"))
@@ -149,6 +181,33 @@ def test_keyring_run_cli_refuses_the_key_for_every_adapter_and_principal(srv, ri
 
 
 # --- _may_use ---------------------------------------------------------------------------------------------------------
+
+# Each grant that must not reach the key, with the caller it is asked for: every grant but the proxy's own.
+NOT_THE_PROXYS_OWN = {
+    "a caller with a star": ("s116-star", {"s116-star": ["*"]}),
+    "a caller _default's star covers": ("s116-unlisted", {"_default": ["*"]}),
+    "a caller granted the key by name": ("claude", {"claude": [KEY_NAME]}),
+    "admin with a star": ("_admin", {"_admin": ["*"]}),
+    "default with a star": ("default", {"default": ["*"]}),
+    "a product with a star": ("pmm", {"pmm": ["*"]}),
+    "the proxy's principal through _default's star": (PROXY, {"_default": ["*"]}),
+    "the proxy's principal granted other keys": (PROXY, {PROXY: ["s116-other-key"]}),
+}
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=MODES)
+def test_may_use_lets_the_proxy_alone_use_the_key_and_only_by_a_grant_of_its_own(lone_srv, monkeypatch, managed):
+    """The order in _may_use is load-bearing: were the Anthropic check below the early return for a KeyRing on its
+    own, every grant in NOT_THE_PROXYS_OWN would reach the key there."""
+    set_mode(monkeypatch, lone_srv, managed)
+    for what, (who, perms) in NOT_THE_PROXYS_OWN.items():
+        assert lone_srv._may_use(who, KEY_NAME, perms) is False, what
+    for own in (["*"], [KEY_NAME]):
+        perms = {PROXY: own, "s116-star": ["*"], "claude": [KEY_NAME], "_default": ["*"]}
+        reached = {who for who in (PROXY, "s116-star", "claude", "s116-unlisted")
+                   if lone_srv._may_use(who, KEY_NAME, perms)}
+        assert reached == {PROXY}, own
+
 
 @pytest.mark.parametrize("managed", [False, True], ids=["a KeyRing on its own", "a gateway that manages principals"])
 def test_only_the_proxys_principal_may_use_the_key(srv, ring, monkeypatch, managed):
