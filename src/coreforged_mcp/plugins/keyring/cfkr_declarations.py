@@ -1,13 +1,17 @@
 """Secret names whose destination is declared, and names retired from the ring (S-67, S-72, S-45).
 
-A declared name (adapters/cfkr_google_ads.py, adapters/cfkr_google_analytics.py) travels only where its
-declaration says: a header, a path, a query parameter, a token endpoint's form body, on one host.
-A CLI adapter is none of those, so no adapter, built in or yours, may receive a declared or a
+A declared name (adapters/cfkr_google_ads.py, adapters/cfkr_google_analytics.py, adapters/cfkr_anthropic.py)
+travels only where its declaration says: a header, a path, a query parameter, a token endpoint's form body,
+on one host. A CLI adapter is none of those, so no adapter, built in or yours, may receive a declared or a
 retired name. The registry refuses such an adapter when it loads, and keyring_run_cli refuses the
 secret again before it is read. keyring_authenticated_request's generic path is none of those
 either: a declared name goes only by its own route, the google-ads route (S-72) or the DAM route
 (BIAB-261 S-45), each of which builds the request itself. Each route is one product's, and the names
 that go by it are that product's keys (route_principal).
+
+The Anthropic API key is the one declared name whose route is no product's: it goes only by the
+KeyRing's Anthropic proxy, which builds the request itself, and it is the key of the principal the
+proxy runs as.
 """
 from __future__ import annotations
 
@@ -20,10 +24,13 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 # a name of its own, so another 'adapters' package on sys.path can never stand in for it.
 _MODULE = "_coreforged_keyring_adapters_google_ads"
 _ANALYTICS_MODULE = "_coreforged_keyring_adapters_google_analytics"
+_ANTHROPIC_MODULE = "_coreforged_keyring_adapters_anthropic"
 # Whose route each adapter's names go by, as that product's KeyRing principal: Paid Media Manager's Google Ads names and
 # Digital Analytics Manager's GA4, Search Console and PageSpeed names. Each is that product's key, which a "*" grant
 # reaches only for the product itself (cfkr_server._may_use). The gateway's product table gives each product the same.
-_ROUTE_PRINCIPALS = {_MODULE: "pmm", _ANALYTICS_MODULE: "dam"}
+# The Anthropic API key goes by the KeyRing's Anthropic proxy, which is no product: its principal is the one the proxy
+# runs as, and a "*" grant reaches the key only for it.
+_ROUTE_PRINCIPALS = {_MODULE: "pmm", _ANALYTICS_MODULE: "dam", _ANTHROPIC_MODULE: "anthropic-proxy"}
 
 
 def _load(module_name: str, filename: str):
@@ -52,8 +59,13 @@ def google_analytics():
     return _load(_ANALYTICS_MODULE, "cfkr_google_analytics.py")
 
 
+def anthropic():
+    """adapters/cfkr_anthropic.py (the Anthropic API key), loaded by its path under a name of its own."""
+    return _load(_ANTHROPIC_MODULE, "cfkr_anthropic.py")
+
+
 def _adapters():
-    return (google_ads(), google_analytics())
+    return (google_ads(), google_analytics(), anthropic())
 
 
 def _match(name):
@@ -93,6 +105,12 @@ def is_analytics_name(name) -> bool:
     return decl is not None and adapter is google_analytics()
 
 
+def is_anthropic_name(name) -> bool:
+    """True for the Anthropic API key's name (adapters/cfkr_anthropic.py), in any case."""
+    _found, decl, _why, adapter = _match(name)
+    return decl is not None and adapter is anthropic()
+
+
 def protected(name) -> str | None:
     """Why no CLI adapter may receive ``name`` (a declared or retired name, in any case);
     None for any other name."""
@@ -116,6 +134,9 @@ def off_route(name) -> str | None:
             return (f"'{found}' is declared for {decl.destination} on {decl.host}, so it goes only "
                     f"by a request with service {services} and secret_name '{found}', which the "
                     "KeyRing builds itself")
+        if adapter is anthropic():
+            return (f"'{found}' is declared for {decl.destination} on {decl.host}, so it goes only "
+                    "by the KeyRing's Anthropic proxy, which builds the request itself")
         gads = google_ads()
         return (f"'{found}' is declared for {decl.destination} on {decl.host}, so it goes only "
                 f"by a request with service '{gads.SERVICE_ADS}' and secret_name "

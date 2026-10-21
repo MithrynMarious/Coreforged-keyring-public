@@ -1430,6 +1430,13 @@ def keyring_authenticated_request(
     if service in ga.SERVICES and secret_name in ga.DECLARED:
         return _dam_request(caller, service, secret_name, method, endpoint, params, body, purpose)
 
+    # The Anthropic API key goes by no request this tool makes, whatever the service: only the KeyRing's
+    # Anthropic proxy sends it, and it builds the request itself. It is refused before a grant is read, so
+    # every caller gets the same answer, and its value is never read here.
+    if declarations.is_anthropic_name(secret_name):
+        _log_denial(caller, secret_name, service, "anthropic_route")
+        return {"error": declarations.off_route(secret_name)}
+
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
         return {"error": _permission_refusal(caller, secret_name)}
