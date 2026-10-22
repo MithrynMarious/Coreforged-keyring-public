@@ -590,16 +590,25 @@ def run_call(tool: str, arguments_text: str | None) -> int:
     return 1 if is_error else 0
 
 
+_PRODUCT_DISPLAY = {
+    "dam": "Digital Analytics", "digital-analytics": "Digital Analytics",
+    "pmm": "Paid Media", "paid-media": "Paid Media",
+}
+
+
 def run_gate(product: str, gate_name: str, path_name: str) -> int:
-    """`coreforged-mcp gate <product> <gate> [path]`: ask the buyer a gate question at the terminal.
+    """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
 
     Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
     and prints the verdict. Returns 0 on pass, 1 otherwise."""
     if not _at_a_terminal():
-        print("error: gate questions need a real terminal (not piped or redirected).", file=sys.stderr)
+        print("This step is yours to answer. Open your own terminal or PowerShell "
+              "and run the same command there.", file=sys.stderr)
         return 1
 
     from coreforged_mcp.cfmcp_gate import gate_wait, read_answer
+
+    display = _PRODUCT_DISPLAY.get(product, product)
 
     try:
         gates = _load_product_gates(product)
@@ -608,13 +617,15 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         return 1
 
     if gate_name not in gates:
-        print(f"error: no gate {gate_name!r} in {product}. Gates: {', '.join(gates)}",
+        print(f'{display} has no step called "{gate_name}". '
+              f"Its steps are: {", ".join(gates)}.",
               file=sys.stderr)
         return 1
 
     gate = gates[gate_name]
     if path_name not in gate.paths:
-        print(f"error: no path {path_name!r} on gate {gate_name!r}. Paths: {', '.join(gate.paths)}",
+        print(f'Step "{gate_name}" has no way called "{path_name}". '
+              f"Its ways are: {", ".join(gate.paths)}.",
               file=sys.stderr)
         return 1
 
@@ -630,14 +641,27 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
             return None
         return answer
 
-    project = open_project()
     journey_state = _read_product_journey(product)
     result = gate_wait(gate, path_name, journey_state, ask_buyer=ask_at_tty)
 
-    print(f"\nVerdict: {result['verdict']}")
-    if result.get("assumption"):
-        print(f"  {result['assumption']}")
-    return 0 if result["verdict"] == "pass" else 1
+    verdict = result["verdict"]
+    assumption = result.get("assumption", "")
+
+    if verdict == "pass":
+        print('\nThat counts. Now go back to your AI chat and say "carry on".')
+    elif verdict == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    elif verdict == "refuse":
+        print("\nGot it. We'll take another way.")
+    elif verdict == "error":
+        reason = assumption or "unknown error"
+        print(f"\nThat didn't work: {reason}")
+    elif verdict == "unclear":
+        print(f"\n{assumption}")
+    else:
+        print(f"\n{assumption}")
+
+    return 0 if verdict == "pass" else 1
 
 
 def _load_product_gates(product: str) -> dict:

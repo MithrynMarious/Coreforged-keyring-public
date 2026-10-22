@@ -1992,10 +1992,11 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
-    gate_parser = sub.add_parser("gate", help="Ask a gate question at the terminal (needs a real terminal)")
-    gate_parser.add_argument("product", help="product slug: dam or pmm")
-    gate_parser.add_argument("gate", help="gate name, as declared in the product's GATES")
-    gate_parser.add_argument("path", nargs="?", default=None, help="path name (default: 'default')")
+    gate_parser = sub.add_parser("gate", help="Answer a step that's yours, in your own terminal")
+    gate_parser.add_argument("product", help="Which product: dam (Digital Analytics) or pmm (Paid Media)")
+    gate_parser.add_argument("gate", help='Which step: the name on your "Your turn" card')
+    gate_parser.add_argument("path", nargs="?", default=None,
+                             help="Which way, if the step has more than one. Leave it out if you're not sure.")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
