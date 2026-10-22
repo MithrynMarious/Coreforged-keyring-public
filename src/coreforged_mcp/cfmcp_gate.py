@@ -194,10 +194,9 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 
 # --- Gate wait (the tool the agent calls) ---
 
-def gate_wait(gate: Gate, path_name: str, journey_state: dict,
-              ask_buyer: Callable[..., str | None] | None = None) -> dict:
-    """The agent calls this. It runs the read, asks through the buyer's channel, or returns
-    'waiting on the buyer'. The agent never passes the answer.
+def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
+    """The agent calls this. It runs the read check and returns the verdict or 'waiting on the
+    buyer'. The agent never passes the buyer's answer — that comes through answer_from_buyer.
 
     Returns {"verdict": Verdict, "assumption": str, "source": Source | None, "waiting": bool}.
     """
@@ -218,14 +217,6 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict,
                     assumption = "The product found an error." if verdict == "error" else "The product says no."
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
-                # not_yet falls through to the next source
-
-        if source in ("elicit", "page", "tty"):
-            if ask_buyer is not None:
-                answer = ask_buyer(source, check.buyer_does, check.expects)
-                if answer is not None:
-                    verdict, assumption = read_answer(answer, check.expects)
-                    return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False}
 
     return {"verdict": "not_yet", "assumption": "Waiting on the buyer.",
             "source": None, "waiting": True}
@@ -378,18 +369,30 @@ def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
 
 # --- answer_from_buyer: shared by docks and gates ---
 
+def _record_verdict(journey_path: str, step: str, verdict: str, source: str | None) -> None:
+    """Write a gate verdict to the journey file. Only final verdicts (pass, refuse, error)
+    should be recorded — not_yet is transient."""
+    if verdict not in ("pass", "refuse", "error"):
+        return
+    def _updater(state: dict) -> dict:
+        vd = state.setdefault("gate_verdicts", {})
+        vd[step] = {"verdict": verdict, "source": source}
+        return state
+    update_journey(journey_path, _updater)
+
+
 async def answer_from_buyer(
     ctx,
     gate: Gate,
     path_name: str,
-    journey_state: dict,
+    journey_path: str,
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
     Tries sources in order: ``read`` runs the check function against journey state,
     ``elicit`` uses MCP elicitation if the client supports it, ``page`` posts through
     the welcome page's gate route, ``tty`` prompts at the terminal behind
-    ``_at_a_terminal()``. Returns the same dict as ``gate_wait``.
+    ``_at_a_terminal()``. Records the verdict in the journey file on pass, refuse, or error.
 
     This is the single entry point for both the gateway's gate tool and the
     welcome page's POST handler. The agent never passes the buyer's answer text.
@@ -400,16 +403,19 @@ async def answer_from_buyer(
                 "source": None, "waiting": False}
 
     check = gate.paths[path_name]
+    journey_state = read_journey(journey_path)
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = check.passes(journey_state)
             if isinstance(verdict, str):
                 if verdict == "pass":
+                    _record_verdict(journey_path, gate.step, "pass", "read")
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
                             "source": "read", "waiting": False}
                 if verdict in ("error", "refuse"):
                     assumption = "The product found an error." if verdict == "error" else "The product says no."
+                    _record_verdict(journey_path, gate.step, verdict, "read")
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
                 # not_yet falls through to the next source
@@ -418,6 +424,7 @@ async def answer_from_buyer(
             answer = await _try_elicit(ctx, check)
             if answer is not None:
                 verdict, assumption = read_answer(answer, check.expects)
+                _record_verdict(journey_path, gate.step, verdict, "elicit")
                 return {"verdict": verdict, "assumption": assumption,
                         "source": "elicit", "waiting": False}
 

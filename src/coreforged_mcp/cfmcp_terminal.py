@@ -631,18 +631,24 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     check = gate.paths[path_name]
 
-    def ask_at_tty(source, buyer_does, expects):
-        if source != "tty":
-            return None
-        print(f"\n  {buyer_does}\n")
+    journey_state = _read_product_journey(product)
+    result = gate_wait(gate, path_name, journey_state)
+
+    if result["waiting"]:
+        print(f"\n  {check.buyer_does}\n")
         try:
             answer = input("  Your answer: ")
         except (EOFError, KeyboardInterrupt):
-            return None
-        return answer
+            answer = None
+        if answer is not None:
+            verdict, assumption = read_answer(answer, check.expects)
+            result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
 
-    journey_state = _read_product_journey(product)
-    result = gate_wait(gate, path_name, journey_state, ask_buyer=ask_at_tty)
+    if result["verdict"] in ("pass", "refuse", "error"):
+        from coreforged_mcp.cfmcp_gate import _record_verdict
+        journey_path = _get_product_journey_path(product)
+        if journey_path:
+            _record_verdict(journey_path, gate.step, result["verdict"], result.get("source"))
 
     verdict = result["verdict"]
     assumption = result.get("assumption", "")
@@ -679,14 +685,20 @@ def _load_product_gates(product: str) -> dict:
     return gates
 
 
+def _get_product_journey_path(product: str) -> str | None:
+    """Return the path to a product's journey file, or None for unknown products."""
+    import os
+    if product in ("dam", "digital-analytics"):
+        return os.path.join(os.path.expanduser("~"), ".coreforged", "dam", "journey.json")
+    if product in ("pmm", "paid-media"):
+        return os.path.join(os.path.expanduser("~"), ".coreforged", "paid-media", "journey.json")
+    return None
+
+
 def _read_product_journey(product: str) -> dict:
     """Read a product's journey state from disk."""
     from coreforged_mcp.cfmcp_gate import read_journey
-    import os
-    if product in ("dam", "digital-analytics"):
-        path = os.path.join(os.path.expanduser("~"), ".coreforged", "dam", "journey.json")
-    elif product in ("pmm", "paid-media"):
-        path = os.path.join(os.path.expanduser("~"), ".coreforged", "paid-media", "journey.json")
-    else:
+    path = _get_product_journey_path(product)
+    if path is None:
         return {}
     return read_journey(path)
