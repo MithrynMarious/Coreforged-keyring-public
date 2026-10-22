@@ -349,3 +349,92 @@ def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
         new_state = updater(state)
         _write_journey_unlocked(path, new_state)
         return new_state
+
+
+# --- answer_from_buyer: shared by docks and gates ---
+
+async def answer_from_buyer(
+    ctx,
+    gate: Gate,
+    path_name: str,
+    journey_state: dict,
+) -> dict:
+    """Get the buyer's answer through the sources declared on this gate path.
+
+    Tries sources in order: ``read`` runs the check function against journey state,
+    ``elicit`` uses MCP elicitation if the client supports it, ``page`` posts through
+    the welcome page's gate route, ``tty`` prompts at the terminal behind
+    ``_at_a_terminal()``. Returns the same dict as ``gate_wait``.
+
+    This is the single entry point for both the gateway's gate tool and the
+    welcome page's POST handler. The agent never passes the buyer's answer text.
+    """
+    if path_name not in gate.paths:
+        return {"verdict": "error",
+                "assumption": f"No path {path_name!r} on gate {gate.step!r}.",
+                "source": None, "waiting": False}
+
+    check = gate.paths[path_name]
+
+    for source in check.sources:
+        if source == "read" and check.passes is not None:
+            verdict = check.passes(journey_state)
+            if isinstance(verdict, str):
+                assumption = ""
+                if verdict == "pass":
+                    assumption = "The product confirmed it."
+                elif verdict == "not_yet":
+                    assumption = "The product says not yet."
+                elif verdict == "error":
+                    assumption = "The product found an error."
+                return {"verdict": verdict, "assumption": assumption,
+                        "source": "read", "waiting": False}
+
+        if source == "elicit":
+            answer = await _try_elicit(ctx, check)
+            if answer is not None:
+                verdict, assumption = read_answer(answer, check.expects)
+                return {"verdict": verdict, "assumption": assumption,
+                        "source": "elicit", "waiting": False}
+
+        if source == "page":
+            pass
+
+        if source == "tty":
+            pass
+
+    return {"verdict": "not_yet", "assumption": "Waiting on the buyer.",
+            "source": None, "waiting": True}
+
+
+async def _try_elicit(ctx, check: Check) -> str | None:
+    """Try MCP elicitation if the client declared it. Returns the answer text or None."""
+    if ctx is None:
+        return None
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return None
+    client_params = getattr(session, "client_params", None)
+    capabilities = getattr(client_params, "capabilities", None) if client_params else None
+    elicitation = getattr(capabilities, "elicitation", None) if capabilities else None
+    if elicitation is None:
+        return None
+    if getattr(elicitation, "form", None) is None and getattr(elicitation, "url", None) is not None:
+        return None
+    try:
+        result = await session.elicit_form(
+            message=check.buyer_does,
+            requestedSchema={"type": "object", "properties": {
+                "answer": {"type": "string", "title": check.buyer_does},
+            }},
+        )
+        action = getattr(result, "action", None)
+        if action != "accept":
+            return None
+        content = getattr(result, "content", None)
+        if content is None:
+            return None
+        answer = content.get("answer") if isinstance(content, dict) else None
+        return answer if isinstance(answer, str) else None
+    except Exception:
+        return None

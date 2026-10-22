@@ -246,6 +246,7 @@ _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
 _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
 _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
+_GATE_ROUTE = "/gate"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 # A standing yes's since, in UTC to the second, and its by, the menu's switch or Claude's dialog, as cfmcp_docked keeps
@@ -455,6 +456,26 @@ def _dock_outcome(name: str, answer: object) -> dict:
                 and (code is None or isinstance(code, str) and _CODE.fullmatch(code))):
             return _dock_answer(name, docked, code, restart_needed)
     return _dock_answer(name, None, "server_error", False)
+
+
+def _gate_answer(payload: dict | None) -> tuple[int, dict]:
+    """POST /<token>/gate: the buyer's answer to a gate question from the page.
+
+    The page cards themselves are S-08. This stub accepts the POST, reads the answer loosely,
+    and returns the verdict. The payload is {"gate": str, "path": str, "answer": str}.
+    """
+    if payload is None:
+        return 400, {"error": "bad_request"}
+    gate_name = payload.get("gate")
+    path_name = payload.get("path", "default")
+    answer = payload.get("answer")
+    if not isinstance(gate_name, str) or not isinstance(path_name, str):
+        return 400, {"error": "bad_request"}
+    if not isinstance(answer, str) or not answer.strip():
+        return 400, {"error": "bad_request"}
+    from coreforged_mcp.cfmcp_gate import read_answer
+    verdict, assumption = read_answer(answer, ("yes", "number", "id"))
+    return 200, {"verdict": verdict, "assumption": assumption, "source": "page"}
 
 
 def _standing_fields(payload: dict | None) -> tuple[str, bool] | None:
@@ -967,7 +988,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status(self.headers.get_all(TAB_HEADER) == ["1"]))
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -992,6 +1013,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if route == _STANDING_ROUTE:
             switch = _standing_fields(payload)
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
+        if route == _GATE_ROUTE:
+            return self._json(*_gate_answer(payload))
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 

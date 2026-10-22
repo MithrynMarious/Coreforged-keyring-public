@@ -588,3 +588,81 @@ def run_call(tool: str, arguments_text: str | None) -> int:
         return 1
     print(text, file=sys.stderr if is_error else sys.stdout)
     return 1 if is_error else 0
+
+
+def run_gate(product: str, gate_name: str, path_name: str) -> int:
+    """`coreforged-mcp gate <product> <gate> [path]`: ask the buyer a gate question at the terminal.
+
+    Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
+    and prints the verdict. Returns 0 on pass, 1 otherwise."""
+    if not _at_a_terminal():
+        print("error: gate questions need a real terminal (not piped or redirected).", file=sys.stderr)
+        return 1
+
+    from coreforged_mcp.cfmcp_gate import gate_wait, read_answer
+
+    try:
+        gates = _load_product_gates(product)
+    except (ImportError, AttributeError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    if gate_name not in gates:
+        print(f"error: no gate {gate_name!r} in {product}. Gates: {', '.join(gates)}",
+              file=sys.stderr)
+        return 1
+
+    gate = gates[gate_name]
+    if path_name not in gate.paths:
+        print(f"error: no path {path_name!r} on gate {gate_name!r}. Paths: {', '.join(gate.paths)}",
+              file=sys.stderr)
+        return 1
+
+    check = gate.paths[path_name]
+
+    def ask_at_tty(source, buyer_does, expects):
+        if source != "tty":
+            return None
+        print(f"\n  {buyer_does}\n")
+        try:
+            answer = input("  Your answer: ")
+        except (EOFError, KeyboardInterrupt):
+            return None
+        return answer
+
+    project = open_project()
+    journey_state = _read_product_journey(product)
+    result = gate_wait(gate, path_name, journey_state, ask_buyer=ask_at_tty)
+
+    print(f"\nVerdict: {result['verdict']}")
+    if result.get("assumption"):
+        print(f"  {result['assumption']}")
+    return 0 if result["verdict"] == "pass" else 1
+
+
+def _load_product_gates(product: str) -> dict:
+    """Load a product's GATES dict by its slug."""
+    import importlib
+    if product in ("dam", "digital-analytics"):
+        mod = importlib.import_module("coreforged_mcp.plugins.digital-analytics.journey")
+    elif product in ("pmm", "paid-media"):
+        mod = importlib.import_module("coreforged_mcp.plugins.paid-media.journey")
+    else:
+        raise KeyError(f"Unknown product {product!r}. Use 'dam' or 'pmm'.")
+    gates = getattr(mod, "GATES", None)
+    if gates is None:
+        raise AttributeError(f"Product {product!r} has no GATES declared.")
+    return gates
+
+
+def _read_product_journey(product: str) -> dict:
+    """Read a product's journey state from disk."""
+    from coreforged_mcp.cfmcp_gate import read_journey
+    import os
+    if product in ("dam", "digital-analytics"):
+        path = os.path.join(os.path.expanduser("~"), ".coreforged", "dam", "journey.json")
+    elif product in ("pmm", "paid-media"):
+        path = os.path.join(os.path.expanduser("~"), ".coreforged", "paid-media", "journey.json")
+    else:
+        return {}
+    return read_journey(path)

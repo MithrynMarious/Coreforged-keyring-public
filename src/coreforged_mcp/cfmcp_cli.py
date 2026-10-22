@@ -86,6 +86,12 @@ def cmd_call(args):
         return run_call(args.tool, args.arguments)
 
 
+def cmd_gate(args):
+    """Ask a gate question at the terminal, behind _at_a_terminal()."""
+    from coreforged_mcp.cfmcp_terminal import run_gate
+    return run_gate(args.product, args.gate, args.path or "default")
+
+
 def cmd_init(args):
     """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
     can write for. With --client or --print, the entry goes where that client reads it (_init_client).
@@ -1986,6 +1992,10 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
+    gate_parser = sub.add_parser("gate", help="Ask a gate question at the terminal (needs a real terminal)")
+    gate_parser.add_argument("product", help="product slug: dam or pmm")
+    gate_parser.add_argument("gate", help="gate name, as declared in the product's GATES")
+    gate_parser.add_argument("path", nargs="?", default=None, help="path name (default: 'default')")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
@@ -2151,6 +2161,7 @@ def main():
         "status": cmd_status,
         "tools": cmd_tools,
         "call": cmd_call,
+        "gate": cmd_gate,
         "init": cmd_init,
         "setup": cmd_setup,
         "install-plugin": cmd_install_plugin,
