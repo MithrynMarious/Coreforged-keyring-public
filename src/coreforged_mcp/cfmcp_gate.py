@@ -69,9 +69,15 @@ _OBSERVABLE_BY_SOURCE: dict[Source, frozenset[str]] = {
         "ua_id", "unpublished_container", "preview_only", "preview_bleed",
         "wrong_account", "no_events", "missing_permission",
     }),
-    "elicit": frozenset({"ua_id"}),
-    "page": frozenset({"ua_id"}),
-    "tty": frozenset({"ua_id"}),
+    "elicit": frozenset({
+        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
+    }),
+    "page": frozenset({
+        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
+    }),
+    "tty": frozenset({
+        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
+    }),
 }
 
 
@@ -205,14 +211,14 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict,
         if source == "read" and check.passes is not None:
             verdict = check.passes(journey_state)
             if isinstance(verdict, str):
-                assumption = ""
                 if verdict == "pass":
-                    assumption = "The product confirmed it."
-                elif verdict == "not_yet":
-                    assumption = "The product says not yet."
-                elif verdict == "error":
-                    assumption = "The product found an error."
-                return {"verdict": verdict, "assumption": assumption, "source": "read", "waiting": False}
+                    return {"verdict": "pass", "assumption": "The product confirmed it.",
+                            "source": "read", "waiting": False}
+                if verdict in ("error", "refuse"):
+                    assumption = "The product found an error." if verdict == "error" else "The product says no."
+                    return {"verdict": verdict, "assumption": assumption,
+                            "source": "read", "waiting": False}
+                # not_yet falls through to the next source
 
         if source in ("elicit", "page", "tty"):
             if ask_buyer is not None:
@@ -382,15 +388,14 @@ async def answer_from_buyer(
         if source == "read" and check.passes is not None:
             verdict = check.passes(journey_state)
             if isinstance(verdict, str):
-                assumption = ""
                 if verdict == "pass":
-                    assumption = "The product confirmed it."
-                elif verdict == "not_yet":
-                    assumption = "The product says not yet."
-                elif verdict == "error":
-                    assumption = "The product found an error."
-                return {"verdict": verdict, "assumption": assumption,
-                        "source": "read", "waiting": False}
+                    return {"verdict": "pass", "assumption": "The product confirmed it.",
+                            "source": "read", "waiting": False}
+                if verdict in ("error", "refuse"):
+                    assumption = "The product found an error." if verdict == "error" else "The product says no."
+                    return {"verdict": verdict, "assumption": assumption,
+                            "source": "read", "waiting": False}
+                # not_yet falls through to the next source
 
         if source == "elicit":
             answer = await _try_elicit(ctx, check)
