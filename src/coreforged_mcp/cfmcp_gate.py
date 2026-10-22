@@ -1,0 +1,351 @@
+"""Human gates — the pattern that keeps the buyer in the loop.
+
+A gate is soft on what the buyer says, strict on where it comes from, and checked on what happened.
+Only the gateway gives a verdict, and only from the buyer's side.
+
+Each product declares its gates in its journey.py, beside HUMAN_GATED_STEPS. A self-check at import
+refuses any gate that lacks a source or a check, or whose fails_on names a condition no source on
+that path can observe.
+
+The journey file has one writer: the gateway. Both page answers and advance() write through
+_write_journey(), which holds an OS file lock (the same pattern as docked.json's). The backup
+keeps the last good state, written before each replace.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Literal
+
+_LOCK_WAIT = 10.0
+_LOCK_POLL = 0.05
+
+Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
+Source = Literal["read", "elicit", "page", "tty"]
+Shape = Literal["yes", "number", "id", "choice", "text"]
+
+
+@dataclass(frozen=True)
+class Check:
+    """One path through a gate: what the buyer does, where the answer comes from, and what passes."""
+    buyer_does: str
+    sources: tuple[Source, ...]
+    expects: tuple[Shape, ...] = ("yes",)
+    passes: Callable[..., Verdict] | None = None
+    fails_on: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Gate:
+    """A gate on one step, with one or more paths the buyer can take."""
+    step: str
+    stage_after: int | None = None
+    on_refuse: Literal["next_path", "human_guide"] = "next_path"
+    paths: dict[str, Check] = field(default_factory=dict)
+
+
+class GateError(Exception):
+    """A gate that can't be built: missing source, missing check, or unobservable fails_on."""
+
+    def __init__(self, gate_step: str, path_name: str, reason: str):
+        self.gate_step = gate_step
+        self.path_name = path_name
+        super().__init__(f"gate {gate_step!r}, path {path_name!r}: {reason}")
+
+
+class JourneyLockBusy(Exception):
+    """Another process held the journey's lock for the full wait."""
+
+
+# --- Gate declaration self-check ---
+
+_OBSERVABLE_BY_SOURCE: dict[Source, frozenset[str]] = {
+    "read": frozenset({
+        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
+        "wrong_account", "no_events", "missing_permission",
+    }),
+    "elicit": frozenset({"ua_id"}),
+    "page": frozenset({"ua_id"}),
+    "tty": frozenset({"ua_id"}),
+}
+
+
+def register_observable(source: Source, *conditions: str) -> None:
+    """Let a product register conditions its source can observe, extending the defaults."""
+    current = _OBSERVABLE_BY_SOURCE.get(source, frozenset())
+    _OBSERVABLE_BY_SOURCE[source] = current | frozenset(conditions)
+
+
+def validate_gates(gates: dict[str, Gate]) -> None:
+    """Self-check at import: refuse any gate with a missing source, a missing check, or an
+    unobservable fails_on. Raises GateError on the first problem found."""
+    for step_name, gate in gates.items():
+        if not gate.paths:
+            raise GateError(step_name, "(none)", "gate has no paths")
+        for path_name, check in gate.paths.items():
+            if not check.sources:
+                raise GateError(step_name, path_name, "path has no sources")
+            if check.passes is None and "read" in check.sources:
+                raise GateError(step_name, path_name, "read source with no passes function")
+            observable = frozenset()
+            for src in check.sources:
+                observable = observable | _OBSERVABLE_BY_SOURCE.get(src, frozenset())
+            for condition in check.fails_on:
+                if condition not in observable:
+                    raise GateError(
+                        step_name, path_name,
+                        f"fails_on {condition!r} is not observable by sources {check.sources}",
+                    )
+
+
+# --- Answer reading (loose, no model) ---
+
+_YES_WORDS = frozenset({
+    "yes", "yep", "yeah", "y", "ok", "okay", "agreed", "done", "confirm",
+    "confirmed", "sure", "right", "correct", "affirmative",
+})
+_NO_WORDS = frozenset({"no", "nope", "n", "refuse", "refused", "decline", "declined"})
+_WAIT_WORDS = frozenset({"not yet", "wait", "waiting", "hold", "later", "not ready"})
+
+import re
+_GA_ID = re.compile(r"\b(G-[A-Z0-9]+)\b")
+_GTM_ID = re.compile(r"\b(GTM-[A-Z0-9]+)\b")
+_UA_ID = re.compile(r"\b(UA-\d+-\d+)\b")
+_NUMBER = re.compile(r"\b(\d+)\b")
+
+
+def read_yes(text: str) -> tuple[Verdict, str]:
+    """Read a yes-shaped answer. Returns (verdict, assumption)."""
+    lower = text.strip().lower()
+    if not lower:
+        return "not_yet", ""
+    if lower in _WAIT_WORDS or any(lower.startswith(w) for w in _WAIT_WORDS):
+        return "not_yet", f"You said \"{text.strip()}\", so I'm waiting."
+    if lower in _NO_WORDS:
+        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
+    if lower in _YES_WORDS or any(lower.startswith(w) for w in _YES_WORDS):
+        return "pass", f"You typed '{text.strip()}', so I'm taking that as Done. Tell me if that's wrong."
+    return "unclear", f"You typed '{text.strip()}'. Did you mean yes or no?"
+
+
+def read_id(text: str) -> tuple[Verdict, str]:
+    """Read an ID-shaped answer. A UA- ID fails with its reason."""
+    ua = _UA_ID.search(text)
+    if ua:
+        return "error", f"That's a Universal Analytics ID ({ua.group(1)}). It needs a GA4 property (G- or GTM-)."
+    ga = _GA_ID.search(text)
+    if ga:
+        return "pass", f"Found {ga.group(1)}."
+    gtm = _GTM_ID.search(text)
+    if gtm:
+        return "pass", f"Found {gtm.group(1)}."
+    return "unclear", f"I didn't find a G- or GTM- ID in what you typed. Could you paste it again?"
+
+
+def read_number(text: str) -> tuple[Verdict, str]:
+    """Read a number-shaped answer. 'none' counts as 0."""
+    lower = text.strip().lower()
+    if lower in ("none", "zero", "0"):
+        return "not_yet", "That's 0 — not yet."
+    m = _NUMBER.search(text)
+    if m:
+        n = int(m.group(1))
+        if n == 0:
+            return "not_yet", "That's 0 — not yet."
+        return "pass", f"You said {n}."
+    return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
+
+
+_READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
+    "yes": read_yes,
+    "id": read_id,
+    "number": read_number,
+}
+
+
+def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
+    """Read an answer against the declared shapes, trying each in order."""
+    for shape in shapes:
+        reader = _READERS.get(shape)
+        if reader is None:
+            continue
+        verdict, assumption = reader(text)
+        if verdict != "unclear":
+            return verdict, assumption
+    if shapes:
+        reader = _READERS.get(shapes[0])
+        if reader:
+            return reader(text)
+    return "unclear", f"I didn't understand '{text.strip()}'."
+
+
+# --- Gate wait (the tool the agent calls) ---
+
+def gate_wait(gate: Gate, path_name: str, journey_state: dict,
+              ask_buyer: Callable[..., str | None] | None = None) -> dict:
+    """The agent calls this. It runs the read, asks through the buyer's channel, or returns
+    'waiting on the buyer'. The agent never passes the answer.
+
+    Returns {"verdict": Verdict, "assumption": str, "source": Source | None, "waiting": bool}.
+    """
+    if path_name not in gate.paths:
+        return {"verdict": "error", "assumption": f"No path {path_name!r} on gate {gate.step!r}.",
+                "source": None, "waiting": False}
+
+    check = gate.paths[path_name]
+
+    for source in check.sources:
+        if source == "read" and check.passes is not None:
+            verdict = check.passes(journey_state)
+            if isinstance(verdict, str):
+                assumption = ""
+                if verdict == "pass":
+                    assumption = "The product confirmed it."
+                elif verdict == "not_yet":
+                    assumption = "The product says not yet."
+                elif verdict == "error":
+                    assumption = "The product found an error."
+                return {"verdict": verdict, "assumption": assumption, "source": "read", "waiting": False}
+
+        if source in ("elicit", "page", "tty"):
+            if ask_buyer is not None:
+                answer = ask_buyer(source, check.buyer_does, check.expects)
+                if answer is not None:
+                    verdict, assumption = read_answer(answer, check.expects)
+                    return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False}
+
+    return {"verdict": "not_yet", "assumption": "Waiting on the buyer.",
+            "source": None, "waiting": True}
+
+
+# --- Journey file lock (OS file lock, like docked.json's) ---
+
+@contextlib.contextmanager
+def _lock_beside(path: str):
+    """Hold the OS lock on the .lock file beside ``path``, waiting up to _LOCK_WAIT seconds.
+    Copied from cfmcp_docked.py's pattern: each holder opens the lock file for itself, so the lock
+    holds across processes and across threads, and it lets go if its holder dies."""
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise JourneyLockBusy()
+            time.sleep(_LOCK_POLL)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def _try_lock(fd: int) -> bool:
+    if os.name == "nt":
+        import msvcrt
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _replace(source: str, target: str) -> None:
+    """Atomic replace: os.replace on Unix, retried on Windows where another reader may hold it."""
+    if os.name != "nt":
+        os.replace(source, target)
+        return
+    for _ in range(20):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(_LOCK_POLL)
+    os.replace(source, target)
+
+
+def read_journey(path: str) -> dict:
+    """Read the journey file inside the lock. Returns {} on missing or corrupt, recovering from
+    backup if available."""
+    with _lock_beside(path):
+        return _read_journey_unlocked(path)
+
+
+def _read_journey_unlocked(path: str) -> dict:
+    """Read without acquiring the lock (caller already holds it)."""
+    if not os.path.isfile(path):
+        bak = path + ".bak"
+        if os.path.isfile(bak):
+            return _try_load(bak)
+        return {}
+    data = _try_load(path)
+    if data is not None:
+        return data
+    bak = path + ".bak"
+    if os.path.isfile(bak):
+        recovered = _try_load(bak)
+        if recovered is not None:
+            return recovered
+    return {}
+
+
+def _try_load(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (json.JSONDecodeError, OSError, ValueError):
+        return None
+
+
+def write_journey(path: str, data: dict) -> None:
+    """Write the journey file inside the lock. Backs up the current good state before replacing."""
+    with _lock_beside(path):
+        _write_journey_unlocked(path, data)
+
+
+def _write_journey_unlocked(path: str, data: dict) -> None:
+    """Write without acquiring the lock (caller already holds it)."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if os.path.isfile(path):
+        existing = _try_load(path)
+        if existing is not None:
+            shutil.copy2(path, path + ".bak")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _replace(tmp, path)
+
+
+def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
+    """Read-modify-write the journey file in one lock hold. Returns the new state."""
+    with _lock_beside(path):
+        state = _read_journey_unlocked(path)
+        new_state = updater(state)
+        _write_journey_unlocked(path, new_state)
+        return new_state
