@@ -438,8 +438,18 @@ async def answer_from_buyer(
             "source": None, "waiting": True}
 
 
+_ELICIT_TIMEOUT_S = 180.0
+_elicit_open = False
+
+
 async def _try_elicit(ctx, check: Check) -> str | None:
-    """Try MCP elicitation if the client declared it. Returns the answer text or None."""
+    """Try MCP elicitation if the client declared it. Returns the answer text or None.
+
+    Respects the dock's timeout and the one-open-question rule: only one elicitation
+    form at a time, so the buyer is never asked two questions at once."""
+    global _elicit_open
+    if _elicit_open:
+        return None
     if ctx is None:
         return None
     session = getattr(ctx, "session", None)
@@ -452,13 +462,15 @@ async def _try_elicit(ctx, check: Check) -> str | None:
         return None
     if getattr(elicitation, "form", None) is None and getattr(elicitation, "url", None) is not None:
         return None
+    _elicit_open = True
     try:
-        result = await session.elicit_form(
+        import asyncio
+        result = await asyncio.wait_for(session.elicit_form(
             message=check.buyer_does,
             requestedSchema={"type": "object", "properties": {
                 "answer": {"type": "string", "title": check.buyer_does},
             }},
-        )
+        ), timeout=_ELICIT_TIMEOUT_S)
         action = getattr(result, "action", None)
         if action != "accept":
             return None
@@ -467,5 +479,36 @@ async def _try_elicit(ctx, check: Check) -> str | None:
             return None
         answer = content.get("answer") if isinstance(content, dict) else None
         return answer if isinstance(answer, str) else None
-    except Exception:
+    except (TimeoutError, Exception):
         return None
+    finally:
+        _elicit_open = False
+
+
+async def walk_gate(ctx, gate: Gate, journey_path: str,
+                    start_path: str = "") -> dict:
+    """Try paths in order. On refuse + next_path, move to the next path. When all paths
+    refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
+
+    This is the function the MCP gate tools call — it handles the full walk including
+    on_refuse routing, stage_after (stub for S-04), and verdict recording.
+    """
+    paths = list(gate.paths)
+    start_idx = 0
+    if start_path and start_path in gate.paths:
+        start_idx = paths.index(start_path)
+
+    for i in range(start_idx, len(paths)):
+        path_name = paths[i]
+        result = await answer_from_buyer(ctx, gate, path_name, journey_path)
+        result["path"] = path_name
+        if result["verdict"] != "refuse":
+            if result["verdict"] == "pass" and gate.stage_after is not None:
+                result["stage_after"] = gate.stage_after
+            return result
+        if gate.on_refuse != "next_path":
+            result["routed_to"] = "human_guide"
+            return result
+
+    return {"verdict": "refuse", "assumption": "All paths refused.",
+            "source": None, "waiting": False, "routed_to": "human_guide"}

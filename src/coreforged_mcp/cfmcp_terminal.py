@@ -635,12 +635,13 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     result = gate_wait(gate, path_name, journey_state)
 
     if result["waiting"]:
-        print(f"\n  {check.buyer_does}\n")
-        try:
-            answer = input("  Your answer: ")
-        except (EOFError, KeyboardInterrupt):
-            answer = None
+        import asyncio
+        _GATE_TERMINAL_WAIT_S = 300.0
+        prompt = f"\n  {check.buyer_does}\n\n  Your answer: "
+        answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
+            answer = answer.strip()
+        if answer:
             verdict, assumption = read_answer(answer, check.expects)
             result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
 
