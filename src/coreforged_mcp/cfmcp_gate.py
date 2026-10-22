@@ -120,24 +120,25 @@ _NUMBER = re.compile(r"\b(\d+)\b")
 
 
 def read_yes(text: str) -> tuple[Verdict, str]:
-    """Read a yes-shaped answer. Returns (verdict, assumption)."""
+    """Read a yes-shaped answer. Exact whole-word match only — no prefix matching,
+    so 'yikes' doesn't match 'y' and 'correction: not done' doesn't match 'correct'."""
     lower = text.strip().lower()
     if not lower:
         return "not_yet", ""
-    if lower in _WAIT_WORDS or any(lower.startswith(w) for w in _WAIT_WORDS):
+    if lower in _WAIT_WORDS:
         return "not_yet", f"You said \"{text.strip()}\", so I'm waiting."
     if lower in _NO_WORDS:
         return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
-    if lower in _YES_WORDS or any(lower.startswith(w) for w in _YES_WORDS):
+    if lower in _YES_WORDS:
         return "pass", f"You typed '{text.strip()}', so I'm taking that as Done. Tell me if that's wrong."
     return "unclear", f"You typed '{text.strip()}'. Did you mean yes or no?"
 
 
 def read_id(text: str) -> tuple[Verdict, str]:
-    """Read an ID-shaped answer. A UA- ID fails with its reason."""
+    """Read an ID-shaped answer. A UA- ID is a refuse (wrong ID type, not a real error)."""
     ua = _UA_ID.search(text)
     if ua:
-        return "error", f"That's a Universal Analytics ID ({ua.group(1)}). It needs a GA4 property (G- or GTM-)."
+        return "refuse", f"That's a Universal Analytics ID ({ua.group(1)}). It needs a GA4 property (G- or GTM-)."
     ga = _GA_ID.search(text)
     if ga:
         return "pass", f"Found {ga.group(1)}."
@@ -148,13 +149,14 @@ def read_id(text: str) -> tuple[Verdict, str]:
 
 
 def read_number(text: str) -> tuple[Verdict, str]:
-    """Read a number-shaped answer. 'none' counts as 0."""
+    """Read a number-shaped answer. 'none' counts as 0. Takes the last number in the text,
+    so 'Last 5 minutes: 0' reads as 0, not 5."""
     lower = text.strip().lower()
     if lower in ("none", "zero", "0"):
         return "not_yet", "That's 0 — not yet."
-    m = _NUMBER.search(text)
-    if m:
-        n = int(m.group(1))
+    matches = _NUMBER.findall(text)
+    if matches:
+        n = int(matches[-1])
         if n == 0:
             return "not_yet", "That's 0 — not yet."
         return "pass", f"You said {n}."
