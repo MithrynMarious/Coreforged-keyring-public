@@ -238,6 +238,7 @@ def _lock_beside(path: str):
     """Hold the OS lock on the .lock file beside ``path``, waiting up to _LOCK_WAIT seconds.
     Copied from cfmcp_docked.py's pattern: each holder opens the lock file for itself, so the lock
     holds across processes and across threads, and it lets go if its holder dies."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + _LOCK_WAIT
@@ -295,6 +296,22 @@ def _replace(source: str, target: str) -> None:
         except PermissionError:
             time.sleep(_LOCK_POLL)
     os.replace(source, target)
+
+
+def journey_lock(path: str):
+    """Public context manager: hold the OS lock on the journey file. Callers that need
+    read-check-write atomicity hold this for the whole sequence."""
+    return _lock_beside(path)
+
+
+def read_journey_unlocked(path: str) -> dict:
+    """Read the journey file WITHOUT acquiring the lock — caller must already hold it."""
+    return _read_journey_unlocked(path)
+
+
+def write_journey_unlocked(path: str, data: dict) -> None:
+    """Write the journey file WITHOUT acquiring the lock — caller must already hold it."""
+    _write_journey_unlocked(path, data)
 
 
 def read_journey(path: str) -> dict:
