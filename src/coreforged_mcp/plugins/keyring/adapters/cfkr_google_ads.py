@@ -404,7 +404,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
             "period": Field("enum", ("DAILY",)),
             "explicitlyShared": Field("bool", (False,)),
         },
-        row=lambda c, named: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day',
+        row=lambda c, named: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day on average',
         title=lambda c, named: f'the budget "{c["name"]}"',
         result="campaignBudgetResult", gaql="campaign_budget",
         reads=("resource_name", "amount_micros", "status"), check=_budget_check,
