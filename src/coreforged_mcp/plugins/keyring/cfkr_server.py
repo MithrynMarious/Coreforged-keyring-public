@@ -40,6 +40,7 @@ import cfkr_cli_bridge as cli_bridge
 import cli_adapters
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
+import cfkr_ads_ledger as ads_ledger
 
 try:
     from coreforged_mcp import cfmcp_principal  # the variable the gateway's wrapper sets, by the name it uses too
@@ -813,6 +814,59 @@ def _ads_refusal(verb: str, endpoint) -> tuple[str, str] | None:
     return "read_only", f"endpoint is not one of the requests the KeyRing sends. {sends}"
 
 
+_ads_batches = ads_ledger.Batches()
+_NEEDS_APPROVAL = ("this change needs the buyer's approval first. Send it with validateOnly true: the "
+                   "KeyRing offers each batch Google passes, and the buyer approves it in Paid Media "
+                   "Manager.")
+
+
+class _AdsWrite:
+    """A Google Ads write as the KeyRing parsed it, before any grant is read."""
+
+    def __init__(self, operations, validate_only, digest, changes, approval):
+        self.operations, self.validate_only, self.digest = operations, validate_only, digest
+        self.changes, self.approval = changes, approval
+
+
+def _ads_write_route(verb: str, endpoint) -> bool:
+    """Whether this is the KeyRing's one Google Ads write: POST {v}/customers/{customer_id}/googleAds:mutate."""
+    gads = declarations.google_ads()
+    if not isinstance(endpoint, str) or _ads_endpoint_problem(endpoint) is not None:
+        return False
+    version, _, rest = endpoint.partition("/")
+    return bool(gads.ADS_VERSION.fullmatch(version)) and (verb, rest) == gads.ADS_WRITE
+
+
+def _ads_write_plan(caller: str, params, body):
+    """The write as the KeyRing parsed it, or (ledger reason, message) when it won't be sent. Every
+    check here comes before a grant is read: who is asking, the body against WRITE_KINDS, and for a
+    real write, the buyer's unused approval of exactly this batch."""
+    gads = declarations.google_ads()
+    if not isinstance(caller, str) or caller.lower() != declarations.route_principal(gads.REFRESH_TOKEN):
+        return "write_principal", ("only Paid Media Manager's own principal writes to Google Ads "
+                                   "through the KeyRing.")
+    if params:
+        return "write_shape", "a Google Ads write takes no query parameters."
+    try:
+        operations, validate_only = gads.parse_write(body)
+    except gads.WriteRefused as e:
+        return e.reason, str(e)
+    digest = gads.batch_hash(operations)
+    approval = None if validate_only else _ads_batches.approved(digest, _clock())
+    if not validate_only and approval is None:
+        return "needs_approval", _NEEDS_APPROVAL
+    return _AdsWrite(operations, validate_only, digest, gads.changes(operations), approval)
+
+
+def approve_ads_batch(batch_id, source: str) -> bool:
+    """The buyer's yes to a batch the KeyRing offered, given in this process: from Paid Media
+    Manager's approval form, or the buyer's own terminal. No tool calls this, and no tool takes an
+    approval. False when the batch wasn't offered, has gone stale or is approved already."""
+    if source not in ads_ledger.SOURCES:
+        return False
+    return _ads_batches.approve(batch_id, source, _clock())
+
+
 def _b64_embedded_forms(raw: bytes) -> set[str]:
     """Every base64 run that would reveal ``raw``: the whole value (standard and URL-safe, padded
     or not), and the interior fragment for each of the three byte alignments. A value encoded
@@ -917,12 +971,20 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
         _log_denial(caller, name, service, reason)
         return {"error": message}
 
-    # Only a request in ADS_READ_ONLY goes, and the check comes before any grant is read, any
-    # token minted or anything sent: an agent can call this tool directly (S-72 C1).
+    # Only a request in ADS_READ_ONLY, or the one write in ADS_WRITE, goes, and the checks come
+    # before any grant is read, any token minted or anything sent: an agent can call this tool
+    # directly (S-72 C1), and under Paid Media's loadout it runs as Paid Media's principal, so
+    # every check on a write, the buyer's approval included, lives here.
     verb = method.upper() if isinstance(method, str) else ""
-    refusal = _ads_refusal(verb, endpoint)
-    if refusal:
-        return deny(*refusal)
+    write = None
+    if _ads_write_route(verb, endpoint):
+        write = _ads_write_plan(caller, params, body)
+        if isinstance(write, tuple):
+            return deny(*write)
+    else:
+        refusal = _ads_refusal(verb, endpoint)
+        if refusal:
+            return deny(*refusal)
     # The caller names the request and the query; the host and the authorization are the KeyRing's.
     if params is not None and not isinstance(params, dict):
         return deny("bad_params", "params is an object of query parameters.")
@@ -989,6 +1051,16 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     login_id = ids.get("login_customer_id")
     path = _ADS_PLACEHOLDER.sub(lambda m: ids[m.group(1)], endpoint)
     url = gads.ADS_BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
+    if write is not None:
+        # An approval binds to the account it was given for, and it goes once.
+        account = hashlib.sha256(ids["customer_id"].encode("utf-8")).hexdigest()
+        if write.approval is not None:
+            if write.approval.account != account:
+                return deny("approval_account", "the buyer approved this batch for another Google Ads "
+                            "account, so nothing was sent. Validate it again for this one.")
+            if _ads_batches.take(write.digest, _clock()) is None:
+                return deny("needs_approval", _NEEDS_APPROVAL)
+        data = gads.write_body(write.operations, ids["customer_id"], write.validate_only)
 
     # One ledger line per call, on a ledger opened before anything is sent: the names, the
     # endpoint as the caller wrote it (never the IDs filled in) and the status. No values.
@@ -999,6 +1071,10 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
              "secrets": needed + [name for name in optional if name in values],
              "service": service, "purpose": purpose, "method": verb, "endpoint": endpoint,
              "minted": 0, **_call_fields()}
+    if write is not None:
+        entry["write"] = "validate" if write.validate_only else "apply"
+        if write.approval is not None:
+            entry["approved_by"] = write.approval.source
     provider = oauth_loopback.Provider(
         name=service, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
         token_host=gads.declared(gads.OAUTH_CLIENT).host, scope=gads.ADS_SCOPE)
@@ -1040,6 +1116,9 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
         except OSError:
             log.warning("Failed to write checkout ledger")
 
+    if write is not None and write.validate_only and status == 200 and "data" in result:
+        result["batch"] = {"id": _ads_batches.offer(write.digest, account, write.changes, _clock()),
+                           "changes": list(write.changes)}
     result = _scrubbed(result, _ads_needles(refresh, client["client_id"], client["client_secret"],
                                             values[gads.OAUTH_CLIENT], *bearers))
     if "status" in result and isinstance(result.get("error"), str):

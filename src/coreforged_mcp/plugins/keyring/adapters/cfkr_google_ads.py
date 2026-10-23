@@ -12,8 +12,10 @@ refused by intake with its reason, and no CLI adapter may receive it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -157,3 +159,192 @@ RETIRED = {
 def declared(name: str) -> Declared | None:
     """The declaration for ``name``, exactly as spelled; None for any other name."""
     return DECLARED.get(name)
+
+
+# --- Writes --------------------------------------------------------------------------------------
+# The one Google Ads write the KeyRing sends: this route, for Paid Media Manager's principal only,
+# with the buyer's approval for each real write (cfkr_server). The KeyRing parses the body against
+# WRITE_KINDS and sends bytes it builds itself, so a field this table doesn't hold never reaches
+# Google, under any spelling. The table grows one operation kind at a time, each with its tests.
+ADS_WRITE = ("POST", "customers/{customer_id}/googleAds:mutate")
+WRITE_MAX_OPERATIONS = 500
+WRITE_TEXT_MAX = 255
+# Double quotes of every kind: the approval list quotes each string the caller wrote, and a quote
+# inside one could close it early and make the rest read as a line of its own.
+_QUOTES = frozenset('"“”„‟″＂')
+_NEW_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/-([1-9][0-9]{0,8})")
+_INT64_MAX = 2 ** 63 - 1
+
+
+class WriteRefused(ValueError):
+    """A write outside WRITE_KINDS: the ledger's reason, and a message that names the problem."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Field:
+    """One field a create may set. kind: "text" (words the buyer reads in the approval list),
+    "micros", "enum" or "bool" (each only from ``allowed``), or "new" (this batch's temporary
+    resource name in the kind's own collection)."""
+    kind: str
+    allowed: tuple = ()
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class WriteKind:
+    collection: str  # customers/{customer_id}/<collection>/<id>
+    create: dict  # field name -> Field
+    row: Callable[[dict], str]  # the approval list's line for one create
+
+
+def _money(micros: str) -> str:
+    """Micros as an amount: 40000000 is 40.00, and 40005000 is 40.005."""
+    whole, frac = divmod(int(micros), 1_000_000)
+    return f"{whole}.{f'{frac:06d}'.rstrip('0').ljust(2, '0')}"
+
+
+# Each row is buyer text: a line of the approval list the buyer says yes to.
+WRITE_KINDS: dict[str, WriteKind] = {
+    "campaignBudgetOperation": WriteKind("campaignBudgets", {
+        "resourceName": Field("new"),
+        "name": Field("text", required=True),
+        "amountMicros": Field("micros", required=True),
+        "deliveryMethod": Field("enum", ("STANDARD",)),
+        "period": Field("enum", ("DAILY",)),
+        "explicitlyShared": Field("bool", (False,)),
+    }, lambda c: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day'),
+}
+
+
+def _text_problem(value: str) -> str | None:
+    if not 1 <= len(value) <= WRITE_TEXT_MAX:
+        return f"is 1 to {WRITE_TEXT_MAX} characters"
+    for ch in value:
+        if ch in _QUOTES:
+            return "holds a double quote, which the approval list can't show inside its own quotes"
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"):
+            return ("holds a line break, a control or formatting character (such as a direction mark "
+                    "or a zero-width space), or a character with no meaning")
+    return None
+
+
+def _micros(value) -> str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        n = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit():
+        n = int(value)
+    else:
+        return None
+    return str(n) if 0 < n <= _INT64_MAX else None
+
+
+def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
+    if spec.kind == "text":
+        if not isinstance(value, str):
+            raise WriteRefused("write_field", f"{where}: {name} is text.")
+        problem = _text_problem(value)
+        if problem:
+            raise WriteRefused("write_text", f"{where}: {name} {problem}.")
+        return value
+    if spec.kind == "micros":
+        micros = _micros(value)
+        if micros is None:
+            raise WriteRefused("write_field", f'{where}: {name} is a whole number of micros above 0, '
+                                              'such as "40000000" for 40.00.')
+        return micros
+    if spec.kind == "enum":
+        if not (isinstance(value, str) and value in spec.allowed):
+            raise WriteRefused("write_field", f"{where}: {name} is {' or '.join(spec.allowed)}.")
+        return value
+    if spec.kind == "bool":
+        if not (isinstance(value, bool) and value in spec.allowed):
+            raise WriteRefused("write_field", f"{where}: {name} may only be "
+                                              f"{' or '.join(str(v).lower() for v in spec.allowed)}.")
+        return value
+    # "new": this batch's temporary name for one of the kind's own collection.
+    match = _NEW_NAME.fullmatch(value) if isinstance(value, str) else None
+    if match is None or match.group(1) != kind.collection:
+        raise WriteRefused("write_field", f"{where}: {name} is customers/{{customer_id}}/"
+                                          f"{kind.collection}/-N, the new one's temporary ID.")
+    return value
+
+
+def _create(where: str, kind: WriteKind, fields) -> dict:
+    if not isinstance(fields, dict):
+        raise WriteRefused("write_field", f"{where}: create is an object.")
+    if any(name not in kind.create for name in fields):
+        raise WriteRefused("write_field", f"{where}: this create takes only {', '.join(sorted(kind.create))}.")
+    missing = [name for name, spec in kind.create.items() if spec.required and name not in fields]
+    if missing:
+        raise WriteRefused("write_field", f"{where}: this create needs {', '.join(missing)}.")
+    return {name: _field(where, kind, name, kind.create[name], value) for name, value in fields.items()}
+
+
+def _operation(i: int, op) -> dict:
+    where = f"operation {i + 1}"
+    if not (isinstance(op, dict) and len(op) == 1):
+        raise WriteRefused("write_operation", f"{where} holds exactly one operation, such as "
+                                              "campaignBudgetOperation.")
+    (key, inner), = op.items()
+    kind = WRITE_KINDS.get(key)
+    if kind is None:
+        raise WriteRefused("write_operation", f"{where}: the KeyRing writes only these operations: "
+                                              f"{', '.join(sorted(WRITE_KINDS))}.")
+    if not (isinstance(inner, dict) and set(inner) == {"create"}):
+        raise WriteRefused("write_operation", f"{where}: the KeyRing only creates (create); it makes "
+                                              "no updates.")
+    return {key: {"create": _create(where, kind, inner["create"])}}
+
+
+def parse_write(body) -> tuple[list[dict], bool]:
+    """(the operations as the KeyRing will send them, whether this is validate-only), or
+    WriteRefused. Every key, kind, field and value must be one that WRITE_KINDS names."""
+    if not isinstance(body, dict):
+        raise WriteRefused("bad_body", "body is a JSON object.")
+    if set(body) - {"mutateOperations", "validateOnly"}:
+        raise WriteRefused("write_shape", "a Google Ads write takes only mutateOperations and "
+                                          "validateOnly; the KeyRing sets everything else itself.")
+    validate_only = body.get("validateOnly", False)
+    if not isinstance(validate_only, bool):
+        raise WriteRefused("write_shape", "validateOnly is true or false.")
+    ops = body.get("mutateOperations")
+    if not (isinstance(ops, list) and 0 < len(ops) <= WRITE_MAX_OPERATIONS):
+        raise WriteRefused("write_shape", f"mutateOperations is a list of 1 to {WRITE_MAX_OPERATIONS} "
+                                          "operations.")
+    return [_operation(i, op) for i, op in enumerate(ops)], validate_only
+
+
+def canonical(obj) -> bytes:
+    """The one serialization for what is hashed and what is sent: sorted keys, no spaces, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def batch_hash(ops: list[dict]) -> str:
+    """The batch's hash, over its operations as parse_write gave them, before an ID is filled in."""
+    return hashlib.sha256(canonical({"mutateOperations": ops})).hexdigest()
+
+
+def _filled(op: dict, customer_id: str) -> dict:
+    (key, inner), = op.items()
+    kind = WRITE_KINDS[key]
+    create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind == "new" else value
+              for name, value in inner["create"].items()}
+    return {key: {"create": create}}
+
+
+def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
+    """The bytes the KeyRing sends: its own operations, the customer ID filled into resource names
+    only, partialFailure off so a batch goes whole or not at all, and validateOnly as given."""
+    return canonical({"mutateOperations": [_filled(op, customer_id) for op in ops],
+                      "partialFailure": False, "validateOnly": validate_only})
+
+
+def changes(ops: list[dict]) -> list[str]:
+    """The approval list: one line per operation, from the operations the KeyRing parsed."""
+    return [WRITE_KINDS[key].row(inner["create"]) for op in ops for key, inner in op.items()]
