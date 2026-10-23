@@ -1254,6 +1254,7 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
                            "changes": list(write.changes)}
         if daily is not None:
             result["batch"]["daily"] = daily
+        result["batch"]["footer"] = declarations.google_ads().footer(list(write.changes), daily)
         _ads_keep_pending(result["batch"]["id"], write, endpoint)
     if write is not None and not write.validate_only and status == 200 and "data" in result:
         result["ledger"] = _ads_record(write, result["data"], ids["customer_id"], account, read, settings)
@@ -2492,7 +2493,7 @@ def ads_set_daily_total(micros, source, version: str) -> dict:
         return {"error": 'the daily total is a whole number of micros above 0, such as "60000000" for 60.00.'}
     if not (isinstance(version, str) and gads.ADS_VERSION.fullmatch(version)):
         return {"error": "the Google Ads API version is a bare major one, such as v25."}
-    caller, endpoint = _caller(), f"{version}/customers/{{customer_id}}/googleAds:search"
+    caller, endpoint = _ads_principal(), f"{version}/customers/{{customer_id}}/googleAds:search"
 
     def read(query, page=None):
         answer = _google_ads_call(caller, "POST", endpoint, None,

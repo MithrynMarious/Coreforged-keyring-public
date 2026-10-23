@@ -763,6 +763,26 @@ def _named(ops: list[dict], titles: dict | None, shown: dict | None = None):
     return named, each
 
 
+def footer(rows: list, daily) -> list[str]:
+    """The approval list's footer, the same in Paid Media's tool, its form and the buyer's terminal: what goes
+    live, and the daily budgets after the batch (the design's section 7, with the approved label for Paid Media's
+    running total before a daily total is set). Each line is buyer text."""
+    now = sum(1 for row in rows if isinstance(row, str) and row.endswith(NOW))
+    lines = [f"{now} of these changes take effect as soon as you approve, marked 'takes effect now'. Removed items "
+             "can't be brought back." if now else
+             "Nothing in this batch goes live. Everything is created paused, and you switch campaigns on yourself in "
+             "Google Ads."]
+    if isinstance(daily, dict) and daily.get("after") is not None:
+        if daily.get("total") is None:
+            lines.append(f"Paid Media's budgets so far: {_money(str(daily['after']))} a day on average.")
+        else:
+            lines.append(f"Daily budgets in your account after this batch: {_money(str(daily['after']))} (your daily "
+                         f"total: {_money(str(daily['total']))}).")
+        lines.append("Google can spend up to twice a daily budget on a busy day, and no more than 30.4 times it in a "
+                     "month.")
+    return lines
+
+
 def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = None, now=()) -> list[str]:
     """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
     remove, the title the ledger gave what it made. A line whose operation's index is in ``now``
