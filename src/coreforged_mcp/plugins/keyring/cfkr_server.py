@@ -932,12 +932,13 @@ def _ads_daily(write, settings, account: str, read) -> dict | None:
 
 
 def _ads_write_route(verb: str, endpoint) -> bool:
-    """Whether this is the KeyRing's one Google Ads write: POST {v}/customers/{customer_id}/googleAds:mutate."""
+    """Whether this is the KeyRing's one Google Ads write: POST {v}/customers/{customer_id}/googleAds:mutate, with
+    {v} one of WRITE_VERSIONS."""
     gads = declarations.google_ads()
     if not isinstance(endpoint, str) or _ads_endpoint_problem(endpoint) is not None:
         return False
     version, _, rest = endpoint.partition("/")
-    return bool(gads.ADS_VERSION.fullmatch(version)) and (verb, rest) == gads.ADS_WRITE
+    return version in gads.WRITE_VERSIONS and (verb, rest) == gads.ADS_WRITE
 
 
 def _ads_write_plan(caller: str, params, body):

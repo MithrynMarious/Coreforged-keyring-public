@@ -168,6 +168,11 @@ def declared(name: str) -> Declared | None:
 # WRITE_KINDS and sends bytes it builds itself, so a field this table doesn't hold never reaches
 # Google, under any spelling. The table grows one operation kind at a time, each with its tests.
 ADS_WRITE = ("POST", "customers/{customer_id}/googleAds:mutate")
+# The API versions a write goes at: the one Paid Media pins (its plugin.json's api_version). A read takes any
+# major version (ADS_VERSION), but WRITE_KINDS is held for this one. A new version joins in a KeyRing release that
+# checks the table against that version's reference, and Paid Media's gateway floor rises with it. Until then a write
+# at any other version is refused before anything is read.
+WRITE_VERSIONS = frozenset({"v25"})
 WRITE_MAX_OPERATIONS = 500
 WRITE_TEXT_MAX = 255
 # Double quotes of every kind: the approval list quotes each string the caller wrote, and a quote
