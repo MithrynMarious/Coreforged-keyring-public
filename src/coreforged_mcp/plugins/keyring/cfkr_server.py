@@ -1488,8 +1488,16 @@ def ads_ledger_batches() -> dict:
                          "The next write will switch writes off."}
     except (StoreWriteRefused, OSError):
         return {"error": "the ledger is busy with a write. Ask again in a moment."}
-    return {"batches": [{key: line.get(key) for key in ("batch", "at", "source", "changes", "read_back")}
+    return {"batches": [{key: line.get(key) for key in ("batch", "at", "source", "changes", "made", "removed",
+                                                        "read_back")}
                         for line in lines if line.get("batch")]}
+
+
+def ads_remove_operation(name) -> dict | None:
+    """The operation that removes ``name``, for Paid Media's remove tool; None for a name the KeyRing never
+    removes: an asset, which Google Ads keeps, or anything outside Paid Media's collections. The write branch
+    still checks that the ledger made it."""
+    return declarations.google_ads().remove_operation(name) if isinstance(name, str) else None
 
 
 def ads_live_daily_sum(version) -> str | None:
