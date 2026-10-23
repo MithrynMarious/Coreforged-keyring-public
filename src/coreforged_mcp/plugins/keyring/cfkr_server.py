@@ -884,7 +884,8 @@ def _ads_live_marks(write, customer_id: str, read) -> None:
         if isinstance(found, str):
             raise _AdsRefused("live_unread", f"{found}, so nothing was sent. Send it again in a moment.")
         write.shown, now = found
-        write.changes = gads.changes(write.operations, ads_ledger.live_made(write.lines), write.shown, now)
+        write.changes = gads.changes(write.operations, ads_ledger.live_made(write.lines), write.shown, now,
+                                     ads_ledger.live_funds(write.lines))
     if write.approval is not None and tuple(write.changes) != write.approval.changes:
         raise _AdsRefused("approval_changed", "the approval list reads differently now than the one the buyer "
                                               "approved, because something changed in Google Ads since, so nothing "
@@ -1316,7 +1317,11 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
                 return _ads_deny(caller, "write_scope", _NOT_MADE)
             if any(ref not in live for ref in declarations.google_ads().made_references(write.operations)):
                 return _ads_deny(caller, "write_reference", _NOT_MADE_REF)
-            write.changes = declarations.google_ads().changes(write.operations, live)
+            funds = ads_ledger.live_funds(write.lines)
+            problem = declarations.google_ads().budget_problem(write.operations, live, funds)
+            if problem:
+                return _ads_deny(caller, problem[0], f"{problem[1]}, so nothing was sent.")
+            write.changes = declarations.google_ads().changes(write.operations, live, funds=funds)
             return _google_ads_call(caller, method, endpoint, params, body, purpose, write, settings)
     except StoreWriteRefused:
         return _ads_deny(caller, "ledger_busy", "another Google Ads write is going through the ledger, so "
@@ -1328,9 +1333,12 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
     read-back that disagrees with the approval or fails, or a line that can't be written, switches
     writes off."""
     gads = declarations.google_ads()
+    # A budget that isn't shared leaves with its campaign, so a campaign's remove records its budget as removed
+    # too, once Google reads it back removed.
+    leaving = gads.leaving_budgets(write.operations, ads_ledger.live_funds(write.lines, account))
     try:
         names = gads.write_results(write.operations, response, customer_id)
-        read_back = gads.read_back(write.operations, names, customer_id, read)
+        read_back = gads.read_back(write.operations, names, customer_id, read, leaving)
     except gads.WriteRefused:
         names, read_back = [], "mismatch"
     titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines), write.shown)
@@ -1338,7 +1346,9 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
             if "create" in next(iter(op.values()))]
     record = {"batch": write.digest[:12], "digest": write.digest, "account": account,
               "source": write.approval.source, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-              "made": made, "removed": gads.removes(write.operations) if names else [],
+              "made": made, "removed": gads.removes(write.operations) + (leaving if read_back == "ok" else [])
+              if names else [],
+              "funds": gads.campaign_budgets(write.operations, names) if names else {},
               "daily": gads.budget_amounts(write.operations, names),
               "changes": list(write.changes), "read_back": read_back}
     folder = _ads_dir()
@@ -1399,8 +1409,13 @@ def ads_undo_operations(batch_id) -> list[dict]:
     if target is None:
         return []
     live = ads_ledger.live_made(lines, target.get("account"))
+    funds = ads_ledger.live_funds(lines, target.get("account"))
     gads = declarations.google_ads()
-    undo = (gads.remove_operation(item["name"]) for item in reversed(target.get("made", [])) if item["name"] in live)
+    gone = [item["name"] for item in reversed(target.get("made", [])) if item["name"] in live]
+    # A budget leaves with its campaign, so the undo removes the campaign alone. Google refuses a remove of a
+    # budget that's in use or already gone, and that would fail the whole batch.
+    leaving = {funds[name] for name in gone if name in funds}
+    undo = (gads.remove_operation(name) for name in gone if name not in leaving)
     return [op for op in undo if op is not None]
 
 

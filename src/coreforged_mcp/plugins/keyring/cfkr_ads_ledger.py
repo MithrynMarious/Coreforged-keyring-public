@@ -232,6 +232,17 @@ def live_made(lines: list[dict], account: str | None = None) -> dict:
     return made
 
 
+def live_funds(lines: list[dict], account: str | None = None) -> dict:
+    """{campaign: budget} for each campaign the ledger made and holds live whose budget it holds live too, for
+    ``account`` (any account when None). Paid Media's budgets aren't shared, so each funds its one campaign and
+    leaves with it."""
+    live, funds = live_made(lines, account), {}
+    for line in lines:
+        if account is None or line.get("account") == account:
+            funds.update(line.get("funds") or {})
+    return {campaign: budget for campaign, budget in funds.items() if campaign in live and budget in live}
+
+
 def built_daily(lines: list[dict], account: str) -> int:
     """The daily micros of the budgets the ledger made in ``account`` and hasn't removed: what Paid
     Media has built, for the approval list's running total before the buyer sets a daily total."""

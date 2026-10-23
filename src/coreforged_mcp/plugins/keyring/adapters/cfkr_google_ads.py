@@ -783,9 +783,11 @@ def footer(rows: list, daily) -> list[str]:
     return lines
 
 
-def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = None, now=()) -> list[str]:
+def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = None, now=(),
+            funds: dict | None = None) -> list[str]:
     """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
-    remove, the title the ledger gave what it made. A line whose operation's index is in ``now``
+    remove, the title the ledger gave what it made. A campaign's remove names the budget that leaves with
+    it (``funds``, the ledger's live {campaign: budget}). A line whose operation's index is in ``now``
     ends with the "takes effect now" mark (effects). Each line is buyer text."""
     named, _ = _named(ops, titles, shown)
     rows = []
@@ -793,6 +795,9 @@ def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = No
         for key, inner in op.items():
             if "create" in inner:
                 row = WRITE_KINDS[key].row(inner["create"], named)
+            elif inner["remove"] in (funds or {}):
+                budget = named(funds[inner["remove"]]).removeprefix("the ")
+                row = f"Remove {named(inner['remove'])} and its {budget}. Google Ads can't bring them back."
             else:
                 row = f"Remove {named(inner['remove'])}. Google Ads can't bring it back."
             rows.append(row + NOW if i in now else row)
@@ -1191,6 +1196,45 @@ def removes(ops: list[dict]) -> list[str]:
     return [inner["remove"] for op in ops for inner in op.values() if "remove" in inner]
 
 
+def campaign_budgets(ops: list[dict], names: list[str]) -> dict:
+    """{campaign: budget} for each campaign this batch made, each by its made name: the budget this batch made
+    for it, or one the ledger made earlier."""
+    made = {inner["create"]["resourceName"]: name for op, name in zip(ops, names) for inner in op.values()
+            if "create" in inner and inner["create"].get("resourceName")}
+    return {name: made.get(inner["create"]["campaignBudget"], inner["create"]["campaignBudget"])
+            for op, name in zip(ops, names) for key, inner in op.items()
+            if key == "campaignOperation" and "create" in inner}
+
+
+def leaving_budgets(ops: list[dict], funds: dict) -> list[str]:
+    """The budgets that leave with a campaign this batch removes, from ``funds``, the ledger's live {campaign:
+    budget}. A budget that isn't shared keeps its status in sync with its campaign's (CampaignBudget's
+    explicitly_shared, Google Ads API v26), so the campaign's remove removes it."""
+    return [funds[name] for name in removes(ops) if name in funds]
+
+
+def budget_problem(ops: list[dict], titles: dict | None, funds: dict) -> tuple | None:
+    """(the ledger's reason, what's wrong) when the batch would have one of Paid Media's budgets fund a second
+    campaign, which Google refuses for a budget that isn't shared, or would remove a budget beside the campaign
+    it leaves with; None otherwise. ``funds`` is the ledger's live {campaign: budget}."""
+    named, _ = _named(ops, titles)
+    funded = {budget: campaign for campaign, budget in funds.items()}
+    for op in ops:
+        for key, inner in op.items():
+            if key == "campaignOperation" and "create" in inner:
+                budget = inner["create"]["campaignBudget"]
+                if budget in funded:
+                    return ("one_budget_one_campaign", f"{named(budget)} already funds {named(funded[budget])}, "
+                                                       "and each of Paid Media's budgets funds one campaign")
+                funded[budget] = inner["create"].get("resourceName")
+    gone = set(removes(ops))
+    for campaign, budget in funds.items():
+        if campaign in gone and budget in gone:
+            return ("budget_leaves_with_campaign", f"{named(budget)} leaves with {named(campaign)}, which this "
+                                                   "batch removes, so remove the campaign alone")
+    return None
+
+
 def remove_operation(name: str) -> dict | None:
     """The operation that removes ``name``, one Paid Media made; None for what Google Ads keeps, an asset."""
     match = _MADE_NAME.fullmatch(name) if isinstance(name, str) else None
@@ -1226,10 +1270,10 @@ def _camel(snake: str) -> str:
     return first + "".join(part.title() for part in rest)
 
 
-def read_back(ops: list[dict], names: list[str], customer_id: str, read) -> str:
+def read_back(ops: list[dict], names: list[str], customer_id: str, read, leaving=()) -> str:
     """"ok" when Google holds what the batch approved, "mismatch" when it doesn't, and "failed" when it
     can't be read. ``read`` sends one query through the KeyRing's own search, and returns Google's data
-    or None."""
+    or None. Each budget in ``leaving`` left with its campaign, so it must read back removed too."""
     by_kind: dict[str, list] = {}
     for op, name in zip(ops, names):
         (key, inner), = op.items()
@@ -1252,6 +1296,17 @@ def read_back(ops: list[dict], names: list[str], customer_id: str, read) -> str:
                 if row is not None and row.get("status") != "REMOVED":
                     return "mismatch"
             elif row is None or kind.check(inner["create"], row):
+                return "mismatch"
+    if leaving:
+        filled = [name.replace("{customer_id}", customer_id) for name in leaving]
+        listed = ", ".join(f"'{name}'" for name in filled)
+        data = read(f"SELECT campaign_budget.resource_name, campaign_budget.status FROM campaign_budget "
+                    f"WHERE campaign_budget.resource_name IN ({listed})")
+        if not isinstance(data, dict):
+            return "failed"
+        for result in data.get("results", []):
+            row = result.get("campaignBudget") if isinstance(result, dict) else None
+            if isinstance(row, dict) and row.get("resourceName") in filled and row.get("status") != "REMOVED":
                 return "mismatch"
     return "ok"
 
