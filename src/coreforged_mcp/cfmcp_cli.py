@@ -183,9 +183,15 @@ def _paid_media_daily_total(keyring, version) -> int:
     if not isinstance(version, str):
         print("error: Paid Media's Google Ads API version couldn't be found. Install Paid Media again.", file=sys.stderr)
         return 1
-    live, current = keyring.ads_live_daily_sum(version), keyring.ads_daily_total()
-    print(f"Your account's daily budgets now: "
-          f"{_ads_money(live) + ' a day' if live is not None else 'not readable from Google right now'}.")
+    parts, current = keyring.ads_live_daily_parts(version), keyring.ads_daily_total()
+    if not isinstance(parts, dict):
+        running = "not readable from Google right now"
+    elif parts.get("paid_media") is None:
+        running = f"{_ads_money(parts['total'])} a day in all"
+    else:
+        running = (f"{_ads_money(parts['total'])} a day in all, {_ads_money(parts['paid_media'])} a day of it "
+                   f"Paid Media's and {_ads_money(parts['others'])} a day your other budgets")
+    print(f"Your account's daily budgets running now: {running}.")
     print(f"Paid Media's daily total: {_ads_money(current) + ' a day' if current else 'not set yet'}.")
     answer = input("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50 "
                    "(press Enter to leave it): ").strip()

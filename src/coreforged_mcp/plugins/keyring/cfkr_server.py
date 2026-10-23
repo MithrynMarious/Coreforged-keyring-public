@@ -1501,9 +1501,9 @@ def ads_remove_operation(name) -> dict | None:
     return declarations.google_ads().remove_operation(name) if isinstance(name, str) else None
 
 
-def ads_live_daily_sum(version) -> str | None:
-    """The account's live daily budgets, read from Google as Paid Media's principal: micros as a string,
-    or None when they can't be read. Every budget that isn't REMOVED counts (LIVE_DAILY_QUERY)."""
+def _ads_reader(version):
+    """A read through the KeyRing's own Google Ads search, as Paid Media's principal, for ``version``: it gives
+    Google's data, or None. None for a version that isn't one."""
     gads = declarations.google_ads()
     if not (isinstance(version, str) and gads.ADS_VERSION.fullmatch(version)):
         return None
@@ -1514,8 +1514,55 @@ def ads_live_daily_sum(version) -> str | None:
                                   {"query": query, **({"pageToken": page} if page else {})}, "Paid Media's status")
         return answer.get("data") if answer.get("status") == 200 else None
 
-    live = _ads_live_daily(read)
+    return read
+
+
+def ads_live_daily_sum(version) -> str | None:
+    """The account's live daily budgets, read from Google as Paid Media's principal: micros as a string,
+    or None when they can't be read. Every budget that isn't REMOVED counts (LIVE_DAILY_QUERY)."""
+    read = _ads_reader(version)
+    live = _ads_live_daily(read) if read is not None else None
     return None if live is None else str(live)
+
+
+def ads_live_daily_parts(version) -> dict | None:
+    """The account's live daily budgets read from Google as Paid Media's principal, as micros strings: Paid
+    Media's (the budgets its ledger made in this account and hasn't removed), the others, and the total. None
+    when Google's answer can't be read. When the ledger can't be read, the two parts are None and the total
+    still shows."""
+    gads, read = declarations.google_ads(), _ads_reader(version)
+    if read is None:
+        return None
+    budgets, page = [], None
+    for _ in range(gads.LIVE_DAILY_PAGES):
+        data = read(gads.LIVE_DAILY_QUERY, page)
+        part = gads.live_daily_budgets(data)
+        if part is None:
+            return None
+        budgets += part
+        page = data.get("nextPageToken")
+        if not page:
+            break
+    else:
+        return None
+    total = sum(amount for _, amount in budgets)
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
+    except (ads_ledger.Broken, StoreWriteRefused, OSError):
+        return {"paid_media": None, "others": None, "total": str(total)}
+    made, mine = {}, 0
+    for name, amount in budgets:
+        hit = gads._DONE_NAME.fullmatch(name)
+        if hit is None or hit.group(2) != "campaignBudgets":
+            continue
+        if hit.group(1) not in made:
+            account = hashlib.sha256(hit.group(1).encode("utf-8")).hexdigest()
+            made[hit.group(1)] = ads_ledger.live_made(lines, account)
+        if f"customers/{{customer_id}}/campaignBudgets/{hit.group(3)}" in made[hit.group(1)]:
+            mine += amount
+    return {"paid_media": str(mine), "others": str(total - mine), "total": str(total)}
 
 
 def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:

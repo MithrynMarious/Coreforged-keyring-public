@@ -1295,6 +1295,29 @@ def live_daily_rows(data) -> int | None:
     return total
 
 
+def live_daily_budgets(data) -> list | None:
+    """One page of LIVE_DAILY_QUERY's answer, as (resource name, daily micros) for each live budget; None when it
+    isn't one. A budget with a total over a period counts its whole total, as in live_daily_rows."""
+    results = data.get("results", []) if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return None
+    budgets = []
+    for result in results:
+        row = result.get("campaignBudget") if isinstance(result, dict) else None
+        if not isinstance(row, dict):
+            return None
+        if row.get("status") == "REMOVED":
+            continue
+        amount = row.get("amountMicros", row.get("totalAmountMicros"))
+        if isinstance(amount, int) and not isinstance(amount, bool):
+            amount = str(amount)
+        if not (isinstance(amount, str) and amount.isascii() and amount.isdigit()) \
+                or not isinstance(row.get("resourceName"), str):
+            return None
+        budgets.append((row["resourceName"], int(amount)))
+    return budgets
+
+
 def batch_daily(ops: list[dict]) -> int:
     """The daily micros this batch's new budgets add."""
     return sum(int(inner["create"]["amountMicros"]) for op in ops for key, inner in op.items()
