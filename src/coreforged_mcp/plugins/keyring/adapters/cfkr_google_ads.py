@@ -463,3 +463,54 @@ def read_back(ops: list[dict], names: list[str], customer_id: str, read) -> str:
             elif row is None or kind.check(inner["create"], row):
                 return "mismatch"
     return "ok"
+
+
+# The account's live daily budgets: every budget that isn't REMOVED, a paused campaign's included.
+LIVE_DAILY_QUERY = ("SELECT campaign_budget.resource_name, campaign_budget.amount_micros, "
+                    "campaign_budget.total_amount_micros, campaign_budget.status FROM campaign_budget "
+                    "WHERE campaign_budget.status != 'REMOVED'")
+LIVE_DAILY_PAGES = 50
+
+
+def micros(value) -> str | None:
+    """A whole number of micros above 0, as a string; None for anything else."""
+    return _micros(value)
+
+
+def money(micros_value) -> str:
+    """Micros as an amount, as the approval list shows one."""
+    return _money(str(micros_value))
+
+
+def live_daily_rows(data) -> int | None:
+    """One page of LIVE_DAILY_QUERY's answer, summed; None when it isn't one. A budget with a total
+    over a period, instead of a daily amount, counts its whole total."""
+    results = data.get("results", []) if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return None
+    total = 0
+    for result in results:
+        row = result.get("campaignBudget") if isinstance(result, dict) else None
+        if not isinstance(row, dict):
+            return None
+        if row.get("status") == "REMOVED":
+            continue
+        amount = row.get("amountMicros", row.get("totalAmountMicros"))
+        if isinstance(amount, int) and not isinstance(amount, bool):
+            amount = str(amount)
+        if not (isinstance(amount, str) and amount.isascii() and amount.isdigit()):
+            return None
+        total += int(amount)
+    return total
+
+
+def batch_daily(ops: list[dict]) -> int:
+    """The daily micros this batch's new budgets add."""
+    return sum(int(inner["create"]["amountMicros"]) for op in ops for key, inner in op.items()
+               if key == "campaignBudgetOperation" and "create" in inner)
+
+
+def budget_amounts(ops: list[dict], names: list[str]) -> dict:
+    """{resource name: daily micros} for the budgets this batch made."""
+    return {name: inner["create"]["amountMicros"] for op, name in zip(ops, names)
+            for key, inner in op.items() if key == "campaignBudgetOperation" and "create" in inner}

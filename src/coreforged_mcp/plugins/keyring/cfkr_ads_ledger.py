@@ -223,3 +223,11 @@ def live_made(lines: list[dict], account: str | None = None) -> dict:
         for name in line.get("removed", []):
             made.pop(name, None)
     return made
+
+
+def built_daily(lines: list[dict], account: str) -> int:
+    """The daily micros of the budgets the ledger made in ``account`` and hasn't removed: what Paid
+    Media has built, for the approval list's running total before the buyer sets a daily total."""
+    live = live_made(lines, account)
+    return sum(int(micros) for line in lines if line.get("account") == account
+               for name, micros in (line.get("daily") or {}).items() if name in live)

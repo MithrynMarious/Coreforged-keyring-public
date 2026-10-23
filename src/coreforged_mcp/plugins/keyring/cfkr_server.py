@@ -831,6 +831,53 @@ class _AdsWrite:
         self.changes, self.lines = [], []
 
 
+class _AdsRefused(Exception):
+    """A write refused after its grants are read: the ledger's reason, and the message."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason, self.message = reason, message
+
+
+def _ads_live_daily(read) -> int | None:
+    """The account's live daily budgets, read from Google page by page; None when they can't be read."""
+    gads = declarations.google_ads()
+    total, page = 0, None
+    for _ in range(gads.LIVE_DAILY_PAGES):
+        data = read(gads.LIVE_DAILY_QUERY, page)
+        part = gads.live_daily_rows(data)
+        if part is None:
+            return None
+        total += part
+        page = data.get("nextPageToken")
+        if not page:
+            return total
+    return None
+
+
+def _ads_daily(write, settings, account: str, read) -> dict | None:
+    """The batch's running daily total for the approval list, and, once the buyer has set a daily
+    total, the cap: Google's live sum plus the batch, refused when it goes over. None when the batch
+    adds no budget."""
+    gads = declarations.google_ads()
+    adding = gads.batch_daily(write.operations)
+    if not adding:
+        return None
+    total = (settings or {}).get("daily_total")
+    if total is None:
+        return {"after": str(ads_ledger.built_daily(write.lines, account) + adding), "total": None}
+    live = _ads_live_daily(read)
+    if live is None:
+        raise _AdsRefused("live_total_unread", "the account's live daily budgets couldn't be read from Google, "
+                                               "so nothing was sent. Send it again in a moment.")
+    if live + adding > int(total):
+        raise _AdsRefused("over_daily_total", f"this batch's budgets ({gads.money(adding)} a day) would take the "
+                                              f"account's daily budgets from {gads.money(live)} to "
+                                              f"{gads.money(live + adding)}, over the buyer's daily total of "
+                                              f"{gads.money(total)}, so nothing was sent.")
+    return {"after": str(live + adding), "total": total}
+
+
 def _ads_write_route(verb: str, endpoint) -> bool:
     """Whether this is the KeyRing's one Google Ads write: POST {v}/customers/{customer_id}/googleAds:mutate."""
     gads = declarations.google_ads()
@@ -1095,8 +1142,22 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
         bearers.append(token)
         return token
 
+    if write is not None:
+        search = gads.ADS_BASE + f"{endpoint.partition('/')[0]}/customers/{ids['customer_id']}/googleAds:search"
+
+        def read(query, page=None):
+            try:
+                asked = {"query": query, **({"pageToken": page} if page else {})}
+                answered, got = _ads_send(search, "POST", json.dumps(asked).encode("utf-8"), bearer(False), login_id)
+            except Exception:
+                return None
+            return got.get("data") if answered == 200 else None
+
     status = None
+    daily = None
     try:
+        if write is not None:
+            daily = _ads_daily(write, settings, account, read)
         status, result = _ads_send(url, verb, data, bearer(False), login_id)
         if status == 401:
             # Google no longer takes this token: drop it, mint once more and retry once. Never a loop.
@@ -1105,6 +1166,9 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
             status, result = _ads_send(url, verb, data, bearer(True), login_id)
             if status == 401:
                 _ads_tokens.drop(key)
+    except _AdsRefused as e:
+        entry["status"], entry["reason"] = "denied", e.reason
+        result = {"error": e.message}
     except oauth_loopback.TokenRefused as e:
         entry["oauth_error"] = e.error
         result = {"error": _mint_refusal(e, caller), "oauth_error": e.error}
@@ -1121,17 +1185,9 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
     if write is not None and write.validate_only and status == 200 and "data" in result:
         result["batch"] = {"id": _ads_batches.offer(write.digest, account, write.changes, _clock()),
                            "changes": list(write.changes)}
+        if daily is not None:
+            result["batch"]["daily"] = daily
     if write is not None and not write.validate_only and status == 200 and "data" in result:
-        search = gads.ADS_BASE + f"{endpoint.partition('/')[0]}/customers/{ids['customer_id']}/googleAds:search"
-
-        def read(query):
-            try:
-                answered, got = _ads_send(search, "POST", json.dumps({"query": query}).encode("utf-8"),
-                                          bearer(False), login_id)
-            except Exception:
-                return None
-            return got.get("data") if answered == 200 else None
-
         result["ledger"] = _ads_record(write, result["data"], ids["customer_id"], account, read, settings)
     result = _scrubbed(result, _ads_needles(refresh, client["client_id"], client["client_secret"],
                                             values[gads.OAUTH_CLIENT], *bearers))
@@ -1208,6 +1264,7 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
     record = {"batch": write.digest[:12], "digest": write.digest, "account": account,
               "source": write.approval.source, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "made": made, "removed": gads.removes(write.operations) if names else [],
+              "daily": gads.budget_amounts(write.operations, names),
               "changes": list(write.changes), "read_back": read_back}
     folder = _ads_dir()
     try:
@@ -2224,3 +2281,48 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def ads_daily_total() -> str | None:
+    """The buyer's daily total, in micros, or None before one is set or when it can't be read."""
+    try:
+        return ads_ledger.read_settings(_ads_dir()).get("daily_total")
+    except ads_ledger.Broken:
+        return None
+
+
+def ads_set_daily_total(micros, source, version: str) -> dict:
+    """Set the buyer's daily total, from the buyer's own answer only (ads_ledger.SOURCES), given in
+    this process. No tool calls this, and the agent passes no number. The KeyRing reads the account's
+    live daily budgets from Google and refuses a total below them."""
+    if not (isinstance(source, str) and source in ads_ledger.SOURCES):
+        return {"error": "only the buyer sets the daily total, in Paid Media Manager or their own terminal."}
+    gads = declarations.google_ads()
+    total = gads.micros(micros)
+    if total is None:
+        return {"error": 'the daily total is a whole number of micros above 0, such as "60000000" for 60.00.'}
+    if not (isinstance(version, str) and gads.ADS_VERSION.fullmatch(version)):
+        return {"error": "the Google Ads API version is a bare major one, such as v25."}
+    caller, endpoint = _caller(), f"{version}/customers/{{customer_id}}/googleAds:search"
+
+    def read(query, page=None):
+        answer = _google_ads_call(caller, "POST", endpoint, None,
+                                  {"query": query, **({"pageToken": page} if page else {})}, "the buyer's daily total")
+        return answer.get("data") if answer.get("status") == 200 else None
+
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            settings = ads_ledger.read_settings(folder)
+            live = _ads_live_daily(read)
+            if live is None:
+                return {"error": "the account's live daily budgets couldn't be read from Google, so the daily "
+                                 "total wasn't set."}
+            if int(total) < live:
+                return {"error": f"the daily total can't be less than the budgets already live in the account: "
+                                 f"{gads.money(live)} a day.", "live": str(live)}
+            settings["daily_total"], settings["daily_total_by"] = total, source
+            ads_ledger.write_settings(folder, settings)
+            return {"total": total, "live": str(live)}
+    except (ads_ledger.Broken, StoreWriteRefused, OSError):
+        return {"error": "the KeyRing couldn't record the daily total, so nothing changed."}
