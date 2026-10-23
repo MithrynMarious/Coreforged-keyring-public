@@ -34,6 +34,7 @@ PMM_TOOLS = {
     "pmm_journey_status",
     "pmm_journey_discover",
     "pmm_journey_advance",
+    "pmm_gate_check",
 }
 
 # Fabricated, never-real values. If one of these strings appears in any tool
