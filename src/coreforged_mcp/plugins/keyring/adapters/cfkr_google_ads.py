@@ -220,6 +220,7 @@ class WriteKind:
     one_of: tuple = ()  # groups of fields of which a create sets exactly one
     vet: Callable[[dict], "str | None"] | None = None  # what's wrong across a create's fields, or None
     removable: bool = True  # False where Google Ads keeps what's made: an asset, whose link is removed instead
+    sent: tuple = ()  # (field, value) pairs the KeyRing sends on every create of the kind, whatever the caller gave
 
 
 def _money(micros: str) -> str:
@@ -406,7 +407,11 @@ WRITE_KINDS: dict[str, WriteKind] = {
         row=lambda c, named: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day',
         title=lambda c, named: f'the budget "{c["name"]}"',
         result="campaignBudgetResult", gaql="campaign_budget",
-        reads=("resource_name", "amount_micros", "status"), check=_budget_check),
+        reads=("resource_name", "amount_micros", "status"), check=_budget_check,
+        # Google shares a budget whose create leaves explicitlyShared out ("Defaults to true if
+        # unspecified in a create operation", CampaignBudget, Google Ads API v26's reference), and Paid
+        # Media's budgets are never shared, so every create goes with false.
+        sent=(("explicitlyShared", False),)),
     "campaignOperation": WriteKind(
         "campaigns", {
             "resourceName": Field("new"),
@@ -725,12 +730,13 @@ def _filled(op: dict, customer_id: str) -> dict:
         return {key: {"remove": inner["remove"].replace("{customer_id}", customer_id)}}
     create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind in ("new", "ref", "anyref") else value
               for name, value in inner["create"].items()}
-    return {key: {"create": create}}
+    return {key: {"create": {**dict(kind.sent), **create}}}
 
 
 def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
     """The bytes the KeyRing sends: its own operations, the customer ID filled into resource names
-    only, partialFailure off so a batch goes whole or not at all, and validateOnly as given."""
+    only, each kind's own sent fields (a budget goes unshared), partialFailure off so a batch goes
+    whole or not at all, and validateOnly as given."""
     return canonical({"mutateOperations": [_filled(op, customer_id) for op in ops],
                       "partialFailure": False, "validateOnly": validate_only})
 
