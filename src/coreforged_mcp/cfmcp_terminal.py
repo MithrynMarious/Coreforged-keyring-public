@@ -655,7 +655,9 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     assumption = result.get("assumption", "")
 
     if verdict == "pass":
-        print('\nThat counts. Now go back to your AI chat and say "carry on".')
+        if assumption:
+            print(f"\n{assumption}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
     elif verdict == "not_yet":
         print("\nNot yet. Run this again when it's ready.")
     elif verdict == "refuse":
