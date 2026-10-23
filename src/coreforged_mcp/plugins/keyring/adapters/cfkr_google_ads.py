@@ -173,6 +173,8 @@ WRITE_TEXT_MAX = 255
 # inside one could close it early and make the rest read as a line of its own.
 _QUOTES = frozenset('"“”„‟″＂')
 _NEW_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/-([1-9][0-9]{0,8})")
+_MADE_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/([1-9][0-9]{0,18})")
+_DONE_NAME = re.compile(r"customers/([0-9]{10})/([A-Za-z]+)/([1-9][0-9]{0,18})")
 _INT64_MAX = 2 ** 63 - 1
 
 
@@ -199,6 +201,11 @@ class WriteKind:
     collection: str  # customers/{customer_id}/<collection>/<id>
     create: dict  # field name -> Field
     row: Callable[[dict], str]  # the approval list's line for one create
+    title: Callable[[dict], str]  # how the approval list names one the ledger made, when it's removed
+    result: str  # the key Google's answer gives each operation's result under
+    gaql: str  # the resource as a query names it, for the read-back
+    reads: tuple  # the fields the read-back asks for
+    check: Callable[[dict, dict], "str | None"]  # what's wrong with a created one's read-back row, or None
 
 
 def _money(micros: str) -> str:
@@ -207,16 +214,27 @@ def _money(micros: str) -> str:
     return f"{whole}.{f'{frac:06d}'.rstrip('0').ljust(2, '0')}"
 
 
-# Each row is buyer text: a line of the approval list the buyer says yes to.
+def _budget_check(create: dict, row: dict) -> str | None:
+    if row.get("status") == "REMOVED":
+        return "removed"
+    return None if str(row.get("amountMicros")) == create["amountMicros"] else "another amount"
+
+
+# Each row and title is buyer text: the approval list the buyer says yes to.
 WRITE_KINDS: dict[str, WriteKind] = {
-    "campaignBudgetOperation": WriteKind("campaignBudgets", {
-        "resourceName": Field("new"),
-        "name": Field("text", required=True),
-        "amountMicros": Field("micros", required=True),
-        "deliveryMethod": Field("enum", ("STANDARD",)),
-        "period": Field("enum", ("DAILY",)),
-        "explicitlyShared": Field("bool", (False,)),
-    }, lambda c: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day'),
+    "campaignBudgetOperation": WriteKind(
+        "campaignBudgets", {
+            "resourceName": Field("new"),
+            "name": Field("text", required=True),
+            "amountMicros": Field("micros", required=True),
+            "deliveryMethod": Field("enum", ("STANDARD",)),
+            "period": Field("enum", ("DAILY",)),
+            "explicitlyShared": Field("bool", (False,)),
+        },
+        row=lambda c: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day',
+        title=lambda c: f'the budget "{c["name"]}"',
+        result="campaignBudgetResult", gaql="campaign_budget",
+        reads=("resource_name", "amount_micros", "status"), check=_budget_check),
 }
 
 
@@ -296,10 +314,20 @@ def _operation(i: int, op) -> dict:
     if kind is None:
         raise WriteRefused("write_operation", f"{where}: the KeyRing writes only these operations: "
                                               f"{', '.join(sorted(WRITE_KINDS))}.")
-    if not (isinstance(inner, dict) and set(inner) == {"create"}):
-        raise WriteRefused("write_operation", f"{where}: the KeyRing only creates (create); it makes "
-                                              "no updates.")
+    if not (isinstance(inner, dict) and len(inner) == 1 and set(inner) <= {"create", "remove"}):
+        raise WriteRefused("write_operation", f"{where}: the KeyRing creates (create) and removes what Paid "
+                                              "Media made (remove); it makes no updates.")
+    if "remove" in inner:
+        return {key: {"remove": _remove(where, kind, inner["remove"])}}
     return {key: {"create": _create(where, kind, inner["create"])}}
+
+
+def _remove(where: str, kind: WriteKind, value) -> str:
+    match = _MADE_NAME.fullmatch(value) if isinstance(value, str) else None
+    if match is None or match.group(1) != kind.collection:
+        raise WriteRefused("write_field", f"{where}: remove is customers/{{customer_id}}/{kind.collection}/<id>, "
+                                          "one Paid Media made.")
+    return value
 
 
 def parse_write(body) -> tuple[list[dict], bool]:
@@ -333,6 +361,8 @@ def batch_hash(ops: list[dict]) -> str:
 def _filled(op: dict, customer_id: str) -> dict:
     (key, inner), = op.items()
     kind = WRITE_KINDS[key]
+    if "remove" in inner:
+        return {key: {"remove": inner["remove"].replace("{customer_id}", customer_id)}}
     create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind == "new" else value
               for name, value in inner["create"].items()}
     return {key: {"create": create}}
@@ -345,6 +375,91 @@ def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
                       "partialFailure": False, "validateOnly": validate_only})
 
 
-def changes(ops: list[dict]) -> list[str]:
-    """The approval list: one line per operation, from the operations the KeyRing parsed."""
-    return [WRITE_KINDS[key].row(inner["create"]) for op in ops for key, inner in op.items()]
+def changes(ops: list[dict], titles: dict | None = None) -> list[str]:
+    """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
+    remove, the title the ledger gave what it made. Each line is buyer text."""
+    rows = []
+    for op in ops:
+        for key, inner in op.items():
+            if "create" in inner:
+                rows.append(WRITE_KINDS[key].row(inner["create"]))
+            else:
+                named = (titles or {}).get(inner["remove"], inner["remove"])
+                rows.append(f"Remove {named}. Google Ads can't bring it back.")
+    return rows
+
+
+def removes(ops: list[dict]) -> list[str]:
+    """The resource names the batch removes."""
+    return [inner["remove"] for op in ops for inner in op.values() if "remove" in inner]
+
+
+def title(op: dict) -> str | None:
+    """How the approval list will name what a create makes, when it is later removed."""
+    (key, inner), = op.items()
+    return WRITE_KINDS[key].title(inner["create"]) if "create" in inner else None
+
+
+def remove_operation(name: str) -> dict | None:
+    """The operation that removes ``name``, one Paid Media made."""
+    match = _MADE_NAME.fullmatch(name) if isinstance(name, str) else None
+    for key, kind in WRITE_KINDS.items():
+        if match and match.group(1) == kind.collection:
+            return {key: {"remove": name}}
+    return None
+
+
+def write_results(ops: list[dict], response, customer_id: str) -> list[str]:
+    """Each operation's resource name, with {customer_id} in place of the ID, from Google's answer to
+    the batch. Raises WriteRefused when the answer isn't one result per operation, in this account."""
+    answers = response.get("mutateOperationResponses") if isinstance(response, dict) else None
+    if not (isinstance(answers, list) and len(answers) == len(ops)):
+        raise WriteRefused("read_back", "Google's answer doesn't give one result per operation.")
+    names = []
+    for op, answer in zip(ops, answers):
+        (key, inner), = op.items()
+        kind = WRITE_KINDS[key]
+        result = answer.get(kind.result) if isinstance(answer, dict) else None
+        name = result.get("resourceName") if isinstance(result, dict) else None
+        match = _DONE_NAME.fullmatch(name) if isinstance(name, str) else None
+        made = f"customers/{{customer_id}}/{match.group(2)}/{match.group(3)}" if match else None
+        if match is None or match.group(1) != customer_id or match.group(2) != kind.collection \
+                or ("remove" in inner and made != inner["remove"]):
+            raise WriteRefused("read_back", "Google's answer names something this batch didn't ask for.")
+        names.append(made)
+    return names
+
+
+def _camel(snake: str) -> str:
+    first, *rest = snake.split("_")
+    return first + "".join(part.title() for part in rest)
+
+
+def read_back(ops: list[dict], names: list[str], customer_id: str, read) -> str:
+    """"ok" when Google holds what the batch approved, "mismatch" when it doesn't, and "failed" when it
+    can't be read. ``read`` sends one query through the KeyRing's own search, and returns Google's data
+    or None."""
+    by_kind: dict[str, list] = {}
+    for op, name in zip(ops, names):
+        (key, inner), = op.items()
+        by_kind.setdefault(key, []).append((inner, name.replace("{customer_id}", customer_id)))
+    for key, items in by_kind.items():
+        kind = WRITE_KINDS[key]
+        listed = ", ".join(f"'{name}'" for _, name in items)
+        data = read(f"SELECT {', '.join(f'{kind.gaql}.{field}' for field in kind.reads)} FROM {kind.gaql} "
+                    f"WHERE {kind.gaql}.resource_name IN ({listed})")
+        if not isinstance(data, dict):
+            return "failed"
+        rows = {}
+        for result in data.get("results", []):
+            row = result.get(_camel(kind.gaql)) if isinstance(result, dict) else None
+            if isinstance(row, dict):
+                rows[row.get("resourceName")] = row
+        for inner, name in items:
+            row = rows.get(name)
+            if "remove" in inner:
+                if row is not None and row.get("status") != "REMOVED":
+                    return "mismatch"
+            elif row is None or kind.check(inner["create"], row):
+                return "mismatch"
+    return "ok"

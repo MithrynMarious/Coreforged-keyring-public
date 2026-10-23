@@ -41,6 +41,7 @@ import cli_adapters
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
 import cfkr_ads_ledger as ads_ledger
+import cfkr_crypto
 
 try:
     from coreforged_mcp import cfmcp_principal  # the variable the gateway's wrapper sets, by the name it uses too
@@ -821,11 +822,13 @@ _NEEDS_APPROVAL = ("this change needs the buyer's approval first. Send it with v
 
 
 class _AdsWrite:
-    """A Google Ads write as the KeyRing parsed it, before any grant is read."""
+    """A Google Ads write as the KeyRing parsed it, before any grant is read. Its approval list
+    (changes) and the ledger's lines are added under the ledger's lock."""
 
-    def __init__(self, operations, validate_only, digest, changes, approval):
+    def __init__(self, operations, validate_only, digest, removes, approval):
         self.operations, self.validate_only, self.digest = operations, validate_only, digest
-        self.changes, self.approval = changes, approval
+        self.removes, self.approval = removes, approval
+        self.changes, self.lines = [], []
 
 
 def _ads_write_route(verb: str, endpoint) -> bool:
@@ -855,14 +858,14 @@ def _ads_write_plan(caller: str, params, body):
     approval = None if validate_only else _ads_batches.approved(digest, _clock())
     if not validate_only and approval is None:
         return "needs_approval", _NEEDS_APPROVAL
-    return _AdsWrite(operations, validate_only, digest, gads.changes(operations), approval)
+    return _AdsWrite(operations, validate_only, digest, gads.removes(operations), approval)
 
 
 def approve_ads_batch(batch_id, source: str) -> bool:
     """The buyer's yes to a batch the KeyRing offered, given in this process: from Paid Media
     Manager's approval form, or the buyer's own terminal. No tool calls this, and no tool takes an
     approval. False when the batch wasn't offered, has gone stale or is approved already."""
-    if source not in ads_ledger.SOURCES:
+    if not (isinstance(source, str) and source in ads_ledger.SOURCES):
         return False
     return _ads_batches.approve(batch_id, source, _clock())
 
@@ -953,7 +956,7 @@ def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
     return f"The Google Ads access token could not be minted: {e}."
 
 
-def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
+def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write=None, settings=None) -> dict:
     """service='google-ads' with secret_name='cf-gads-refresh-token' (S-72).
 
     The KeyRing mints a bearer at oauth2.googleapis.com from the refresh token and the OAuth
@@ -976,12 +979,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     # directly (S-72 C1), and under Paid Media's loadout it runs as Paid Media's principal, so
     # every check on a write, the buyer's approval included, lives here.
     verb = method.upper() if isinstance(method, str) else ""
-    write = None
-    if _ads_write_route(verb, endpoint):
-        write = _ads_write_plan(caller, params, body)
-        if isinstance(write, tuple):
-            return deny(*write)
-    else:
+    if write is None:
         refusal = _ads_refusal(verb, endpoint)
         if refusal:
             return deny(*refusal)
@@ -1054,6 +1052,10 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     if write is not None:
         # An approval binds to the account it was given for, and it goes once.
         account = hashlib.sha256(ids["customer_id"].encode("utf-8")).hexdigest()
+        if write.removes:
+            mine = ads_ledger.live_made(write.lines, account)
+            if any(name not in mine for name in write.removes):
+                return deny("write_scope", _NOT_MADE)
         if write.approval is not None:
             if write.approval.account != account:
                 return deny("approval_account", "the buyer approved this batch for another Google Ads "
@@ -1119,11 +1121,154 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     if write is not None and write.validate_only and status == 200 and "data" in result:
         result["batch"] = {"id": _ads_batches.offer(write.digest, account, write.changes, _clock()),
                            "changes": list(write.changes)}
+    if write is not None and not write.validate_only and status == 200 and "data" in result:
+        search = gads.ADS_BASE + f"{endpoint.partition('/')[0]}/customers/{ids['customer_id']}/googleAds:search"
+
+        def read(query):
+            try:
+                answered, got = _ads_send(search, "POST", json.dumps({"query": query}).encode("utf-8"),
+                                          bearer(False), login_id)
+            except Exception:
+                return None
+            return got.get("data") if answered == 200 else None
+
+        result["ledger"] = _ads_record(write, result["data"], ids["customer_id"], account, read, settings)
     result = _scrubbed(result, _ads_needles(refresh, client["client_id"], client["client_secret"],
                                             values[gads.OAUTH_CLIENT], *bearers))
     if "status" in result and isinstance(result.get("error"), str):
         result["error"] = result["error"][:_ADS_ERROR_CHARS]
     return result
+
+
+_WRITES_OFF = ("writes to Google Ads are switched off, so nothing was sent. The buyer can switch them back "
+               "on in Paid Media Manager.")
+_LEDGER_BROKEN = ("the ledger of Paid Media's Google Ads writes doesn't check out, so nothing was sent and "
+                  "writes are now off. The buyer can look at it in Paid Media Manager.")
+_NOT_MADE = ("a remove reaches only what Paid Media made in this Google Ads account and hasn't removed, so "
+             "nothing was sent.")
+
+
+def _ads_dir() -> str:
+    """The ring's folder: the Google Ads ledger and its settings sit beside the KeyRing's own ledger."""
+    return os.path.dirname(LEDGER_PATH)
+
+
+def _ads_deny(caller, reason: str, message: str) -> dict:
+    gads = declarations.google_ads()
+    _log_denial(caller, gads.REFRESH_TOKEN, gads.SERVICE_ADS, reason)
+    return {"error": message}
+
+
+def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
+    """service='google-ads' with secret_name='cf-gads-refresh-token' (S-72): the three reads, and the
+    one write. A write holds the ledger's lock from its first check against the ledger to its
+    read-back, so the gateway and the buyer's terminal never both pass a check before either writes."""
+    verb = method.upper() if isinstance(method, str) else ""
+    if not _ads_write_route(verb, endpoint):
+        return _google_ads_call(caller, method, endpoint, params, body, purpose)
+    write = _ads_write_plan(caller, params, body)
+    if isinstance(write, tuple):
+        return _ads_deny(caller, *write)
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            try:
+                settings = ads_ledger.read_settings(folder)
+                if settings.get("writes", True) is not True:
+                    return _ads_deny(caller, "writes_off", _WRITES_OFF)
+                write.lines = ads_ledger.verified(folder, settings)
+            except ads_ledger.Broken:
+                try:
+                    ads_ledger.switch(folder, False, "ledger")
+                except (ads_ledger.Broken, OSError):
+                    pass
+                return _ads_deny(caller, "ledger_broken", _LEDGER_BROKEN)
+            live = ads_ledger.live_made(write.lines)
+            if any(name not in live for name in write.removes):
+                return _ads_deny(caller, "write_scope", _NOT_MADE)
+            write.changes = declarations.google_ads().changes(write.operations, live)
+            return _google_ads_call(caller, method, endpoint, params, body, purpose, write, settings)
+    except StoreWriteRefused:
+        return _ads_deny(caller, "ledger_busy", "another Google Ads write is going through the ledger, so "
+                                                "nothing was sent. Send it again in a moment.")
+
+
+def _ads_record(write, response, customer_id: str, account: str, read, settings: dict) -> dict:
+    """After a real write Google accepted: what it made, the read-back, and the ledger's line. A
+    read-back that disagrees with the approval or fails, or a line that can't be written, switches
+    writes off."""
+    gads = declarations.google_ads()
+    try:
+        names = gads.write_results(write.operations, response, customer_id)
+        read_back = gads.read_back(write.operations, names, customer_id, read)
+    except gads.WriteRefused:
+        names, read_back = [], "mismatch"
+    made = [{"name": name, "title": gads.title(op)} for op, name in zip(write.operations, names)
+            if "create" in next(iter(op.values()))]
+    record = {"batch": write.digest[:12], "digest": write.digest, "account": account,
+              "source": write.approval.source, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "made": made, "removed": gads.removes(write.operations) if names else [],
+              "changes": list(write.changes), "read_back": read_back}
+    folder = _ads_dir()
+    try:
+        ads_ledger.append(folder, settings, record)
+    except OSError:
+        record["read_back"] = "unrecorded"
+    if record["read_back"] != "ok":
+        try:
+            ads_ledger.switch(folder, False, "read_back")
+        except (ads_ledger.Broken, OSError):
+            pass
+    return {"batch": record["batch"], "read_back": record["read_back"], "changes": record["changes"]}
+
+
+def ads_writes() -> bool | None:
+    """Whether Paid Media's writes to Google Ads are on: None when the KeyRing can't read its settings."""
+    try:
+        return ads_ledger.read_settings(_ads_dir()).get("writes", True) is True
+    except ads_ledger.Broken:
+        return None
+
+
+def ads_writes_off(by: str) -> bool:
+    """Switch Paid Media's writes to Google Ads off. Anyone may, since off only narrows. True if done."""
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            ads_ledger.switch(folder, False, str(by)[:40])
+        return True
+    except (ads_ledger.Broken, StoreWriteRefused, OSError):
+        return False
+
+
+def ads_writes_on(source) -> bool:
+    """Switch Paid Media's writes back on, from the buyer's own answer only (ads_ledger.SOURCES), given
+    in this process. No tool calls this. True if done."""
+    if not (isinstance(source, str) and source in ads_ledger.SOURCES):
+        return False
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            ads_ledger.switch(folder, True, source)
+        return True
+    except (ads_ledger.Broken, StoreWriteRefused, OSError):
+        return False
+
+
+def ads_undo_operations(batch_id) -> list[dict]:
+    """The operations that undo a batch: removes of what it made that is still there, newest first."""
+    folder = _ads_dir()
+    try:
+        lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
+    except ads_ledger.Broken:
+        return []
+    target = next((line for line in lines if line.get("batch") == batch_id), None)
+    if target is None:
+        return []
+    live = ads_ledger.live_made(lines, target.get("account"))
+    gads = declarations.google_ads()
+    return [gads.remove_operation(item["name"]) for item in reversed(target.get("made", []))
+            if item["name"] in live]
 
 
 def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:
