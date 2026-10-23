@@ -932,6 +932,9 @@ def _ads_write_plan(caller: str, params, body):
     problem = gads.rail_problem(operations)
     if problem:
         return "targeting_rail", f"{problem}, so nothing was sent."
+    problem = gads.link_problem(operations)
+    if problem:
+        return "write_field", f"{problem}, so nothing was sent."
     digest = gads.batch_hash(operations)
     approval = None if validate_only else _ads_batches.approved(digest, _clock())
     if not validate_only and approval is None:
@@ -1354,7 +1357,8 @@ def ads_writes_on(source) -> bool:
 
 
 def ads_undo_operations(batch_id) -> list[dict]:
-    """The operations that undo a batch: removes of what it made that is still there, newest first."""
+    """The operations that undo a batch: removes of what it made that is still there, newest first. An
+    asset has none, since Google Ads keeps it, and the remove of its link covers it."""
     folder = _ads_dir()
     try:
         lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
@@ -1365,8 +1369,8 @@ def ads_undo_operations(batch_id) -> list[dict]:
         return []
     live = ads_ledger.live_made(lines, target.get("account"))
     gads = declarations.google_ads()
-    return [gads.remove_operation(item["name"]) for item in reversed(target.get("made", []))
-            if item["name"] in live]
+    undo = (gads.remove_operation(item["name"]) for item in reversed(target.get("made", [])) if item["name"] in live)
+    return [op for op in undo if op is not None]
 
 
 def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:

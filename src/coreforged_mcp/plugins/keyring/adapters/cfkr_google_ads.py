@@ -174,7 +174,8 @@ WRITE_TEXT_MAX = 255
 # inside one could close it early and make the rest read as a line of its own.
 _QUOTES = frozenset('"“”„‟″＂')
 _NEW_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/-([1-9][0-9]{0,8})")
-_ID = r"[1-9][0-9]{0,18}(?:~[1-9][0-9]{0,18})?"  # a resource ID; a criterion's is <campaign>~<criterion>
+# A resource ID. A criterion's is <campaign>~<criterion>, and a campaign asset's <campaign>~<asset>~<field type>.
+_ID = r"[1-9][0-9]{0,18}(?:~[1-9][0-9]{0,18}(?:~(?:SITELINK|CALLOUT|STRUCTURED_SNIPPET))?)?"
 _MADE_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/(" + _ID + ")")
 _DONE_NAME = re.compile(r"customers/([0-9]{10})/([A-Za-z]+)/(" + _ID + ")")
 _CONST_NAME = re.compile(r"([A-Za-z]+)/([1-9][0-9]{0,18})")
@@ -218,6 +219,7 @@ class WriteKind:
     check: Callable[[dict, dict], "str | None"]  # what's wrong with a created one's read-back row, or None
     one_of: tuple = ()  # groups of fields of which a create sets exactly one
     vet: Callable[[dict], "str | None"] | None = None  # what's wrong across a create's fields, or None
+    removable: bool = True  # False where Google Ads keeps what's made: an asset, whose link is removed instead
 
 
 def _money(micros: str) -> str:
@@ -320,6 +322,50 @@ def _ad_vet(c: dict) -> str | None:
     return "path2 needs path1" if "path2" in ad and "path1" not in ad else None
 
 
+_SNIPPET_HEADERS = ("Amenities", "Brands", "Courses", "Degree programs", "Destinations", "Featured hotels",
+                    "Insurance coverage", "Models", "Neighborhoods", "Service catalog", "Shows", "Styles", "Types")
+_ASSET_TYPES = {"sitelinkAsset": "SITELINK", "calloutAsset": "CALLOUT", "structuredSnippetAsset": "STRUCTURED_SNIPPET"}
+
+
+def _asset_type(c: dict) -> str:
+    return next(kind for key, kind in _ASSET_TYPES.items() if key in c)
+
+
+def _asset_row(c: dict, named) -> str:
+    if "sitelinkAsset" in c:
+        site = c["sitelinkAsset"]
+        lines = f', with the lines "{site["description1"]}" and "{site["description2"]}"' if "description1" in site else ""
+        return f'Create the sitelink "{site["linkText"]}", leading to {c["finalUrls"][0]}{lines}'
+    if "calloutAsset" in c:
+        return f'Create the callout "{c["calloutAsset"]["calloutText"]}"'
+    snippet = c["structuredSnippetAsset"]
+    values = ", ".join(f'"{value}"' for value in snippet["values"])
+    return f'Create the structured snippet "{snippet["header"]}": {values}'
+
+
+def _asset_title(c: dict, named) -> str:
+    if "sitelinkAsset" in c:
+        return f'the sitelink "{c["sitelinkAsset"]["linkText"]}"'
+    if "calloutAsset" in c:
+        return f'the callout "{c["calloutAsset"]["calloutText"]}"'
+    return f'the structured snippet "{c["structuredSnippetAsset"]["header"]}"'
+
+
+def _asset_vet(c: dict) -> str | None:
+    if "sitelinkAsset" not in c:
+        return "only a sitelink takes a final URL" if "finalUrls" in c else None
+    if "finalUrls" not in c:
+        return "a sitelink needs its final URL"
+    site = c["sitelinkAsset"]
+    if ("description1" in site) != ("description2" in site):
+        return "a sitelink's lines go in a pair: description1 and description2, or neither"
+    return None
+
+
+def _asset_check(create: dict, row: dict) -> str | None:
+    return None if row.get("type") == _asset_type(create) else f"type {row.get('type')}"
+
+
 def _budget_check(create: dict, row: dict) -> str | None:
     if row.get("status") == "REMOVED":
         return "removed"
@@ -415,6 +461,33 @@ WRITE_KINDS: dict[str, WriteKind] = {
         },
         row=_ad_row, title=_ad_title, result="adGroupAdResult", gaql="ad_group_ad",
         reads=("resource_name", "status"), check=_paused_check, vet=_ad_vet),
+    "assetOperation": WriteKind(
+        "assets", {
+            "resourceName": Field("new"),
+            "finalUrls": Field("list", item=Field("url"), limits=(1, 1)),
+            "sitelinkAsset": Field("object", fields={
+                "linkText": Field("text", required=True, limits=(1, 25)),
+                "description1": Field("text", limits=(1, 35)),
+                "description2": Field("text", limits=(1, 35))}),
+            "calloutAsset": Field("object", fields={
+                "calloutText": Field("text", required=True, limits=(1, 25))}),
+            "structuredSnippetAsset": Field("object", fields={
+                "header": Field("enum", _SNIPPET_HEADERS, required=True),
+                "values": Field("list", required=True, item=Field("text", limits=(1, 25)), limits=(3, 10))}),
+        },
+        row=_asset_row, title=_asset_title, result="assetResult", gaql="asset", reads=("resource_name", "type"),
+        check=_asset_check, one_of=(("sitelinkAsset", "calloutAsset", "structuredSnippetAsset"),), vet=_asset_vet,
+        removable=False),
+    "campaignAssetOperation": WriteKind(
+        "campaignAssets", {
+            "campaign": Field("ref", required=True, collection="campaigns"),
+            "asset": Field("ref", required=True, collection="assets"),
+            "fieldType": Field("enum", ("SITELINK", "CALLOUT", "STRUCTURED_SNIPPET"), required=True),
+            "status": Field("enum", ("PAUSED",), required=True),
+        },
+        row=lambda c, named: f"Add {named(c['asset'])} to {named(c['campaign'])}, paused",
+        title=lambda c, named: f"{named(c['asset'])} in {named(c['campaign'])}",
+        result="campaignAssetResult", gaql="campaign_asset", reads=("resource_name", "status"), check=_paused_check),
 }
 
 
@@ -551,6 +624,9 @@ def _operation(i: int, op) -> dict:
         raise WriteRefused("write_operation", f"{where}: the KeyRing creates (create) and removes what Paid "
                                               "Media made (remove); it makes no updates.")
     if "remove" in inner:
+        if not kind.removable:
+            raise WriteRefused("write_operation", f"{where}: Google Ads keeps an asset once it's made, so the "
+                                                  "KeyRing removes its link (campaignAssetOperation) instead.")
         return {key: {"remove": _remove(where, kind, inner["remove"])}}
     return {key: {"create": _create(where, kind, inner["create"])}}
 
@@ -670,6 +746,21 @@ def temporary_problem(ops: list[dict]) -> str | None:
                 return f"operation {i + 1} gives {temporary} a second time"
             if temporary:
                 seen.add(temporary)
+    return None
+
+
+def link_problem(ops: list[dict]) -> str | None:
+    """A link whose field type isn't the kind of the asset this batch creates for it. For an asset the
+    ledger made, Google's own validation makes the same check."""
+    kinds = {}
+    for op in ops:
+        create = op.get("assetOperation", {}).get("create")
+        if create is not None and create.get("resourceName"):
+            kinds[create["resourceName"]] = _asset_type(create)
+    for i, op in enumerate(ops):
+        create = op.get("campaignAssetOperation", {}).get("create")
+        if create is not None and kinds.get(create["asset"], create["fieldType"]) != create["fieldType"]:
+            return f"operation {i + 1} links a {kinds[create['asset']]} asset as {create['fieldType']}"
     return None
 
 
@@ -830,10 +921,10 @@ def removes(ops: list[dict]) -> list[str]:
 
 
 def remove_operation(name: str) -> dict | None:
-    """The operation that removes ``name``, one Paid Media made."""
+    """The operation that removes ``name``, one Paid Media made; None for what Google Ads keeps, an asset."""
     match = _MADE_NAME.fullmatch(name) if isinstance(name, str) else None
     for key, kind in WRITE_KINDS.items():
-        if match and match.group(1) == kind.collection:
+        if match and match.group(1) == kind.collection and kind.removable:
             return {key: {"remove": name}}
     return None
 
