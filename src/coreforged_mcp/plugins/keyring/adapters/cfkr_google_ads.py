@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
@@ -201,6 +202,8 @@ class Field:
     required: bool = False
     collection: str = ""
     fields: dict | None = None
+    item: "Field | None" = None  # a "list"'s items
+    limits: tuple = ()  # a "list"'s fewest and most items, or a "text"'s fewest and most characters
 
 
 @dataclass(frozen=True)
@@ -279,6 +282,44 @@ def _criterion_vet(c: dict) -> str | None:
     return "a language can't be excluded" if "language" in c and c.get("negative") else None
 
 
+_MATCH = {"EXACT": "exact", "PHRASE": "phrase", "BROAD": "broad"}
+
+
+def _ad_group_row(c: dict, named) -> str:
+    bid = f", with a default bid of {_money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
+    return f'Create the ad group "{c["name"]}" in {named(c["campaign"])}, paused{bid}'
+
+
+def _keyword_row(c: dict, named) -> str:
+    bid = f", bid {_money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
+    word = c["keyword"]
+    return f'Add the keyword "{word["text"]}" ({_MATCH[word["matchType"]]} match) to {named(c["adGroup"])}, paused{bid}'
+
+
+def _keyword_title(c: dict, named) -> str:
+    word = c["keyword"]
+    return f'the keyword "{word["text"]}" ({_MATCH[word["matchType"]]} match) in {named(c["adGroup"])}'
+
+
+def _ad_row(c: dict, named) -> str:
+    url, ad = c["ad"]["finalUrls"][0], c["ad"]["responsiveSearchAd"]
+    paths = [ad[part] for part in ("path1", "path2") if ad.get(part)]
+    shown = f", shown as {urllib.parse.urlsplit(url).hostname}/{'/'.join(paths)}" if paths else ""
+    headlines = ", ".join(f'"{line["text"]}"' for line in ad["headlines"])
+    descriptions = ", ".join(f'"{line["text"]}"' for line in ad["descriptions"])
+    return (f"Create a responsive search ad in {named(c['adGroup'])}, paused, leading to {url}{shown}. "
+            f"Headlines: {headlines}. Descriptions: {descriptions}")
+
+
+def _ad_title(c: dict, named) -> str:
+    return f"the responsive search ad to {c['ad']['finalUrls'][0]} in {named(c['adGroup'])}"
+
+
+def _ad_vet(c: dict) -> str | None:
+    ad = c["ad"]["responsiveSearchAd"]
+    return "path2 needs path1" if "path2" in ad and "path1" not in ad else None
+
+
 def _budget_check(create: dict, row: dict) -> str | None:
     if row.get("status") == "REMOVED":
         return "removed"
@@ -335,6 +376,45 @@ WRITE_KINDS: dict[str, WriteKind] = {
         row=_criterion_row, title=_criterion_title, result="campaignCriterionResult", gaql="campaign_criterion",
         reads=("resource_name", "status"), check=_live_check, one_of=(("location", "language"),),
         vet=_criterion_vet),
+    "adGroupOperation": WriteKind(
+        "adGroups", {
+            "resourceName": Field("new"),
+            "name": Field("text", required=True),
+            "campaign": Field("ref", required=True, collection="campaigns"),
+            "status": Field("enum", ("PAUSED",), required=True),
+            "type": Field("enum", ("SEARCH_STANDARD",), required=True),
+            "cpcBidMicros": Field("micros"),
+        },
+        row=_ad_group_row, title=lambda c, named: f'the ad group "{c["name"]}"',
+        result="adGroupResult", gaql="ad_group", reads=("resource_name", "status"), check=_paused_check),
+    "adGroupCriterionOperation": WriteKind(
+        "adGroupCriteria", {
+            "adGroup": Field("ref", required=True, collection="adGroups"),
+            "status": Field("enum", ("PAUSED",), required=True),
+            "keyword": Field("object", required=True, fields={
+                "text": Field("text", required=True, limits=(1, 80)),
+                "matchType": Field("enum", ("EXACT", "PHRASE", "BROAD"), required=True)}),
+            "cpcBidMicros": Field("micros"),
+        },
+        row=_keyword_row, title=_keyword_title, result="adGroupCriterionResult", gaql="ad_group_criterion",
+        reads=("resource_name", "status"), check=_paused_check),
+    "adGroupAdOperation": WriteKind(
+        "adGroupAds", {
+            "adGroup": Field("ref", required=True, collection="adGroups"),
+            "status": Field("enum", ("PAUSED",), required=True),
+            "ad": Field("object", required=True, fields={
+                "finalUrls": Field("list", required=True, item=Field("url"), limits=(1, 1)),
+                "responsiveSearchAd": Field("object", required=True, fields={
+                    "headlines": Field("list", required=True, limits=(3, 15), item=Field("object", fields={
+                        "text": Field("text", required=True, limits=(1, 30))})),
+                    "descriptions": Field("list", required=True, limits=(2, 4), item=Field("object", fields={
+                        "text": Field("text", required=True, limits=(1, 90))})),
+                    "path1": Field("text", limits=(1, 15)),
+                    "path2": Field("text", limits=(1, 15)),
+                })}),
+        },
+        row=_ad_row, title=_ad_title, result="adGroupAdResult", gaql="ad_group_ad",
+        reads=("resource_name", "status"), check=_paused_check, vet=_ad_vet),
 }
 
 
@@ -347,6 +427,19 @@ def _text_problem(value: str) -> str | None:
         if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"):
             return ("holds a line break, a control or formatting character (such as a direction mark "
                     "or a zero-width space), or a character with no meaning")
+    return None
+
+
+def _url_problem(value) -> str | None:
+    """What's wrong with a final URL: it is an https:// address with a host, and holds no space, quote,
+    control or formatting character, since the buyer reads it in the approval list."""
+    if not (isinstance(value, str) and value.startswith("https://") and len(value) <= 2048):
+        return "is an https:// address of at most 2048 characters"
+    if any(ch.isspace() or ch in _QUOTES or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+           for ch in value):
+        return "holds a space, a quote, or a control or formatting character"
+    if not urllib.parse.urlsplit(value).hostname:
+        return "names no host"
     return None
 
 
@@ -366,6 +459,8 @@ def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
     if spec.kind == "text":
         if not isinstance(value, str):
             raise WriteRefused("write_field", f"{where}: {name} is text.")
+        if spec.limits and not spec.limits[0] <= len(value) <= spec.limits[1]:
+            raise WriteRefused("write_text", f"{where}: {name} is {spec.limits[0]} to {spec.limits[1]} characters.")
         problem = _text_problem(value)
         if problem:
             raise WriteRefused("write_text", f"{where}: {name} {problem}.")
@@ -395,6 +490,16 @@ def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
         hit = _CONST_NAME.fullmatch(value) if isinstance(value, str) else None
         if hit is None or hit.group(1) != spec.collection:
             raise WriteRefused("write_field", f"{where}: {name} is {spec.collection}/<id>.")
+        return value
+    if spec.kind == "list":
+        low, high = spec.limits
+        if not (isinstance(value, list) and low <= len(value) <= high):
+            raise WriteRefused("write_field", f"{where}: {name} is a list of {low} to {high}.")
+        return [_field(where, kind, f"{name} {i + 1}", spec.item, item) for i, item in enumerate(value)]
+    if spec.kind == "url":
+        problem = _url_problem(value)
+        if problem:
+            raise WriteRefused("write_field", f"{where}: {name} {problem}.")
         return value
     if spec.kind == "object":
         if not isinstance(value, dict):
@@ -599,6 +704,38 @@ def paused_problem(data, campaigns: list[str]) -> str | None:
     for name in campaigns:
         if status.get(name) != "PAUSED":
             return f"{name} is {status.get(name, 'not found')}"
+    return None
+
+
+GROUP_STATUS_QUERY = ("SELECT ad_group.resource_name, campaign.status FROM ad_group "
+                      "WHERE ad_group.resource_name IN ({})")
+
+
+def group_references(ops: list[dict]) -> list[str]:
+    """Ad groups the ledger made that this batch adds to: each one's campaign must still be PAUSED."""
+    found = []
+    for _, _, ref, collection in _refs(ops):
+        if collection == "adGroups" and _MADE_NAME.fullmatch(ref) and ref not in found:
+            found.append(ref)
+    return found
+
+
+def group_status_query(groups: list[str]) -> str:
+    return GROUP_STATUS_QUERY.format(", ".join(f"'{name}'" for name in groups))
+
+
+def group_paused_problem(data, groups: list[str]) -> str | None:
+    """None when Google says the campaign of every one of ``groups`` is PAUSED."""
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return "their campaigns' status couldn't be read"
+    status = {}
+    for result in results:
+        if isinstance(result, dict) and isinstance(result.get("adGroup"), dict) and isinstance(result.get("campaign"), dict):
+            status[result["adGroup"].get("resourceName")] = result["campaign"].get("status")
+    for name in groups:
+        if status.get(name) != "PAUSED":
+            return f"{name}'s campaign is {status.get(name, 'not found')}"
     return None
 
 

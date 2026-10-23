@@ -853,6 +853,10 @@ def _ads_live_checks(write, customer_id: str, read) -> None:
     if campaigns and gads.paused_problem(read(gads.status_query(campaigns)), campaigns):
         raise _AdsRefused("live_campaign", "Paid Media adds to a campaign only while Google says it's still "
                                            "paused, and the buyer's switch-on stays theirs, so nothing was sent.")
+    groups = filled(gads.group_references(write.operations))
+    if groups and gads.group_paused_problem(read(gads.group_status_query(groups)), groups):
+        raise _AdsRefused("live_campaign", "Paid Media adds to an ad group only while Google says its campaign is "
+                                           "still paused, and the buyer's switch-on stays theirs, so nothing was sent.")
     railed = gads.rail_campaigns(write.operations)
     if railed:
         problem = gads.rail_after(write.operations, railed, read(gads.rail_query(filled(railed))), customer_id)
