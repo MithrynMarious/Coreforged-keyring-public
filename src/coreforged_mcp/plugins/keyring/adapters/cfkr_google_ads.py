@@ -977,15 +977,16 @@ def rail_after(ops: list[dict], campaigns: list[str], data, customer_id: str) ->
 # "Takes effect now" (the design's M6, and Gauge's LOWs at 177ec11f). A row is marked when its change reaches a
 # published campaign at once: attaching or detaching the negative list, adding or removing a negative while the
 # list is attached, removing the list, and removing an asset's link, a campaign, a targeting criterion, an ad
-# group, a keyword or an ad. Published means Google says the campaign is ENABLED, read in the ledger's lock. A
-# campaign the batch creates is paused, so it's never read. A budget's remove isn't marked yet: it waits with the
-# budget work for the reviews of the budget-history addendum.
+# group, a keyword, an ad, or a budget a published campaign uses. Published means Google says the campaign is
+# ENABLED, read in the ledger's lock. A campaign the batch creates is paused, so it's never read.
 NOW = " (takes effect now)"
 CAMPAIGN_QUERY = ("SELECT campaign.resource_name, campaign.name, campaign.status FROM campaign "
                   "WHERE campaign.resource_name IN ({})")
 ATTACHED_QUERY = ("SELECT campaign_shared_set.shared_set, campaign.resource_name, campaign.status "
                   "FROM campaign_shared_set WHERE campaign_shared_set.shared_set IN ({}) "
                   "AND campaign_shared_set.status != 'REMOVED'")
+BUDGET_CAMPAIGNS_QUERY = ("SELECT campaign.resource_name, campaign.campaign_budget, campaign.status FROM campaign "
+                          "WHERE campaign.campaign_budget IN ({}) AND campaign.status != 'REMOVED'")
 
 
 def _campaign_of(name: str) -> str:
@@ -1012,6 +1013,11 @@ def _marked_group(op: dict) -> str | None:
     if key == "adGroupOperation":
         return inner["remove"]
     return _group_of(inner["remove"]) if key in ("adGroupCriterionOperation", "adGroupAdOperation") else None
+
+
+def _marked_budget(op: dict) -> str | None:
+    """The budget whose campaigns decide whether ``op``'s row is marked: a budget's remove."""
+    return op.get("campaignBudgetOperation", {}).get("remove")
 
 
 def _marked(op: dict) -> tuple:
@@ -1064,6 +1070,20 @@ def mark_groups(ops: list[dict]) -> list[str]:
     return found
 
 
+def mark_budgets(ops: list[dict]) -> list[str]:
+    """The ledger budgets whose campaigns the marks read: each one removed."""
+    found = []
+    for op in ops:
+        budget = _marked_budget(op)
+        if budget is not None and _MADE_NAME.fullmatch(budget) and budget not in found:
+            found.append(budget)
+    return found
+
+
+def budget_campaigns_query(budgets: list[str]) -> str:
+    return BUDGET_CAMPAIGNS_QUERY.format(", ".join(f"'{name}'" for name in budgets))
+
+
 def campaign_query(campaigns: list[str]) -> str:
     return CAMPAIGN_QUERY.format(", ".join(f"'{name}'" for name in campaigns))
 
@@ -1077,10 +1097,11 @@ def _results(data) -> list | None:
     return results if isinstance(results, list) and all(isinstance(r, dict) for r in results) else None
 
 
-def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, groups_data=None):
+def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, groups_data=None, budgets_data=None):
     """(how the approval list shows each campaign read, the indexes of the operations that take effect
-    now), from Google's answers to campaign_query, attached_query and group_status_query; or what's
-    wrong, when Google's answer can't say whether a campaign is published. A campaign's name is the buyer's own text in
+    now), from Google's answers to campaign_query, attached_query, group_status_query and
+    budget_campaigns_query; or what's wrong, when Google's answer can't say whether a campaign is
+    published. A budget that funds no live campaign is never published. A campaign's name is the buyer's own text in
     Google Ads, so a name that breaks the approval list's text rules shows as the campaign's ID alone."""
     own = f"customers/{customer_id}/"
 
@@ -1114,6 +1135,15 @@ def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, group
     missing = [name for name in mark_groups(ops) if name not in group_status]
     if missing:
         return f"Google's answer doesn't say whether {missing[0]}'s campaign is published"
+    funding = _results(budgets_data if budgets_data is not None else {"results": []})
+    if funding is None:
+        return "Google's answer doesn't say which campaigns the budgets fund"
+    funded = {}
+    for result in funding:
+        row = result.get("campaign")
+        budget = mine(row.get("campaignBudget")) if isinstance(row, dict) else None
+        if budget is not None:
+            funded.setdefault(budget, set()).add(row.get("status"))
     live = {}
     for result in attached:
         link, row = result.get("campaignSharedSet"), result.get("campaign")
@@ -1127,10 +1157,11 @@ def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, group
     now = set()
     for i, op in enumerate(ops):
         campaign, lst = _marked(op)
-        group = _marked_group(op)
+        group, budget = _marked_group(op), _marked_budget(op)
         if (campaign is not None and status.get(campaign) == "ENABLED") or \
                 (lst is not None and "ENABLED" in live.get(lst, ())) or \
-                (group is not None and group_status.get(group) == "ENABLED"):
+                (group is not None and group_status.get(group) == "ENABLED") or \
+                (budget is not None and "ENABLED" in funded.get(budget, ())):
             now.add(i)
     return shown, now
 

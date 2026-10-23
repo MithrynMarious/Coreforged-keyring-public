@@ -874,12 +874,13 @@ def _ads_live_marks(write, customer_id: str, read) -> None:
         return [name.replace("{customer_id}", customer_id) for name in names]
 
     campaigns, lists = gads.mark_campaigns(write.operations), gads.mark_lists(write.operations)
-    groups = gads.mark_groups(write.operations)
-    if campaigns or lists or groups:
+    groups, budgets = gads.mark_groups(write.operations), gads.mark_budgets(write.operations)
+    if campaigns or lists or groups or budgets:
         found = gads.effects(write.operations,
                              read(gads.campaign_query(filled(campaigns))) if campaigns else {"results": []},
                              read(gads.attached_query(filled(lists))) if lists else {"results": []}, customer_id,
-                             read(gads.group_status_query(filled(groups))) if groups else {"results": []})
+                             read(gads.group_status_query(filled(groups))) if groups else {"results": []},
+                             read(gads.budget_campaigns_query(filled(budgets))) if budgets else {"results": []})
         if isinstance(found, str):
             raise _AdsRefused("live_unread", f"{found}, so nothing was sent. Send it again in a moment.")
         write.shown, now = found
