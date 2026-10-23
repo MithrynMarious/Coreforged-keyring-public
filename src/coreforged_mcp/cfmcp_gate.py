@@ -126,18 +126,22 @@ _NUMBER = re.compile(r"\b(\d+)\b")
 
 
 def read_yes(text: str) -> tuple[Verdict, str]:
-    """Read a yes-shaped answer. Exact whole-word match only — no prefix matching,
-    so 'yikes' doesn't match 'y' and 'correction: not done' doesn't match 'correct'."""
-    lower = text.strip().lower()
+    """Read a yes-shaped answer. Strips trailing punctuation so 'yes.', 'Yes!' and
+    'yes, done' match. Multi-word text must start with a yes/no word AND have at most
+    three words, so 'ok so where is the button?' stays unclear."""
+    raw = text.strip()
+    lower = raw.lower()
     if not lower:
         return "not_yet", ""
-    if lower in _WAIT_WORDS:
-        return "not_yet", f"You said \"{text.strip()}\", so I'm waiting."
-    if lower in _NO_WORDS:
-        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
-    if lower in _YES_WORDS:
-        return "pass", f"You typed '{text.strip()}', so I'm taking that as Done. Tell me if that's wrong."
-    return "unclear", f"You typed '{text.strip()}'. Did you mean yes or no?"
+    bare = re.sub(r"[.,!?;:]+$", "", lower).strip()
+    words = re.split(r"[\s,;:]+", bare)
+    if lower in _WAIT_WORDS or bare in _WAIT_WORDS:
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    if bare in _NO_WORDS or (len(words) <= 3 and words[0] in _NO_WORDS):
+        return "refuse", f"You said \"{raw}\", so I'm taking that as a no."
+    if bare in _YES_WORDS or (len(words) <= 3 and words[0] in _YES_WORDS):
+        return "pass", f"You typed '{raw}', so I'm taking that as Done. Tell me if that's wrong."
+    return "unclear", f"You typed '{raw}'. Did you mean yes or no?"
 
 
 def read_id(text: str) -> tuple[Verdict, str]:
@@ -155,16 +159,18 @@ def read_id(text: str) -> tuple[Verdict, str]:
 
 
 def read_number(text: str) -> tuple[Verdict, str]:
-    """Read a number-shaped answer. 'none' counts as 0. Takes the last number in the text,
-    so 'Last 5 minutes: 0' reads as 0, not 5."""
+    """Read a number-shaped answer. Any zero — '0', 'none', 'zero' — anywhere in the
+    text means not_yet, because the buyer is reporting a zero count. Otherwise the last
+    number is the reading, so 'Last 5 minutes: 3' reads as 3."""
     lower = text.strip().lower()
-    if lower in ("none", "zero", "0"):
+    words = re.split(r"[\s,;:]+", lower)
+    if "none" in words or "zero" in words:
         return "not_yet", "That's 0 — not yet."
     matches = _NUMBER.findall(text)
     if matches:
-        n = int(matches[-1])
-        if n == 0:
+        if any(int(m) == 0 for m in matches):
             return "not_yet", "That's 0 — not yet."
+        n = int(matches[-1])
         return "pass", f"You said {n}."
     return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
 
