@@ -839,6 +839,27 @@ class _AdsRefused(Exception):
         self.reason, self.message = reason, message
 
 
+def _ads_live_checks(write, customer_id: str, read) -> None:
+    """Checks only Google can answer, made inside the ledger's lock just before a write is sent. A
+    create adds to a campaign the ledger made only while Google says it's still PAUSED, and no remove
+    leaves a campaign with no targeted location or no language (the targeting rail), counted from the
+    campaign's live criteria."""
+    gads = declarations.google_ads()
+
+    def filled(names):
+        return [name.replace("{customer_id}", customer_id) for name in names]
+
+    campaigns = filled(gads.paused_references(write.operations))
+    if campaigns and gads.paused_problem(read(gads.status_query(campaigns)), campaigns):
+        raise _AdsRefused("live_campaign", "Paid Media adds to a campaign only while Google says it's still "
+                                           "paused, and the buyer's switch-on stays theirs, so nothing was sent.")
+    railed = gads.rail_campaigns(write.operations)
+    if railed:
+        problem = gads.rail_after(write.operations, railed, read(gads.rail_query(filled(railed))), customer_id)
+        if problem:
+            raise _AdsRefused("targeting_rail", f"{problem}, so nothing was sent.")
+
+
 def _ads_live_daily(read) -> int | None:
     """The account's live daily budgets, read from Google page by page; None when they can't be read."""
     gads = declarations.google_ads()
@@ -901,6 +922,12 @@ def _ads_write_plan(caller: str, params, body):
         operations, validate_only = gads.parse_write(body)
     except gads.WriteRefused as e:
         return e.reason, str(e)
+    problem = gads.temporary_problem(operations)
+    if problem:
+        return "write_reference", f"{problem}, so nothing was sent."
+    problem = gads.rail_problem(operations)
+    if problem:
+        return "targeting_rail", f"{problem}, so nothing was sent."
     digest = gads.batch_hash(operations)
     approval = None if validate_only else _ads_batches.approved(digest, _clock())
     if not validate_only and approval is None:
@@ -1103,6 +1130,10 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
             mine = ads_ledger.live_made(write.lines, account)
             if any(name not in mine for name in write.removes):
                 return deny("write_scope", _NOT_MADE)
+        if gads.made_references(write.operations):
+            mine = ads_ledger.live_made(write.lines, account)
+            if any(ref not in mine for ref in gads.made_references(write.operations)):
+                return deny("write_reference", _NOT_MADE_REF)
         if write.approval is not None:
             if write.approval.account != account:
                 return deny("approval_account", "the buyer approved this batch for another Google Ads "
@@ -1157,6 +1188,7 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
     daily = None
     try:
         if write is not None:
+            _ads_live_checks(write, ids["customer_id"], read)
             daily = _ads_daily(write, settings, account, read)
         status, result = _ads_send(url, verb, data, bearer(False), login_id)
         if status == 401:
@@ -1200,6 +1232,8 @@ _WRITES_OFF = ("writes to Google Ads are switched off, so nothing was sent. The 
                "on in Paid Media Manager.")
 _LEDGER_BROKEN = ("the ledger of Paid Media's Google Ads writes doesn't check out, so nothing was sent and "
                   "writes are now off. The buyer can look at it in Paid Media Manager.")
+_NOT_MADE_REF = ("a create points only at something an earlier operation of the batch creates, or at something "
+                 "Paid Media made in this Google Ads account and hasn't removed, so nothing was sent.")
 _NOT_MADE = ("a remove reaches only what Paid Media made in this Google Ads account and hasn't removed, so "
              "nothing was sent.")
 
@@ -1242,6 +1276,8 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
             live = ads_ledger.live_made(write.lines)
             if any(name not in live for name in write.removes):
                 return _ads_deny(caller, "write_scope", _NOT_MADE)
+            if any(ref not in live for ref in declarations.google_ads().made_references(write.operations)):
+                return _ads_deny(caller, "write_reference", _NOT_MADE_REF)
             write.changes = declarations.google_ads().changes(write.operations, live)
             return _google_ads_call(caller, method, endpoint, params, body, purpose, write, settings)
     except StoreWriteRefused:
@@ -1259,7 +1295,8 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
         read_back = gads.read_back(write.operations, names, customer_id, read)
     except gads.WriteRefused:
         names, read_back = [], "mismatch"
-    made = [{"name": name, "title": gads.title(op)} for op, name in zip(write.operations, names)
+    titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines))
+    made = [{"name": name, "title": title} for op, name, title in zip(write.operations, names, titles)
             if "create" in next(iter(op.values()))]
     record = {"batch": write.digest[:12], "digest": write.digest, "account": account,
               "source": write.approval.source, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

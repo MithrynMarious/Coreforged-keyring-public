@@ -173,8 +173,11 @@ WRITE_TEXT_MAX = 255
 # inside one could close it early and make the rest read as a line of its own.
 _QUOTES = frozenset('"“”„‟″＂')
 _NEW_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/-([1-9][0-9]{0,8})")
-_MADE_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/([1-9][0-9]{0,18})")
-_DONE_NAME = re.compile(r"customers/([0-9]{10})/([A-Za-z]+)/([1-9][0-9]{0,18})")
+_ID = r"[1-9][0-9]{0,18}(?:~[1-9][0-9]{0,18})?"  # a resource ID; a criterion's is <campaign>~<criterion>
+_MADE_NAME = re.compile(r"customers/\{customer_id\}/([A-Za-z]+)/(" + _ID + ")")
+_DONE_NAME = re.compile(r"customers/([0-9]{10})/([A-Za-z]+)/(" + _ID + ")")
+_CONST_NAME = re.compile(r"([A-Za-z]+)/([1-9][0-9]{0,18})")
+_CRITERION = re.compile(r"customers/\{customer_id\}/campaignCriteria/([1-9][0-9]{0,18})~[1-9][0-9]{0,18}")
 _INT64_MAX = 2 ** 63 - 1
 
 
@@ -189,11 +192,15 @@ class WriteRefused(ValueError):
 @dataclass(frozen=True)
 class Field:
     """One field a create may set. kind: "text" (words the buyer reads in the approval list),
-    "micros", "enum" or "bool" (each only from ``allowed``), or "new" (this batch's temporary
-    resource name in the kind's own collection)."""
+    "micros", "enum" or "bool" (each only from ``allowed``), "new" (this batch's temporary resource
+    name in the kind's own collection), "ref" (a resource in ``collection``: one an earlier
+    operation of this batch creates, by its temporary ID, or one the ledger made), "const" (one of
+    Google's ``collection`` constants), or "object" (an object of ``fields``, each checked the same way)."""
     kind: str
     allowed: tuple = ()
     required: bool = False
+    collection: str = ""
+    fields: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -206,12 +213,70 @@ class WriteKind:
     gaql: str  # the resource as a query names it, for the read-back
     reads: tuple  # the fields the read-back asks for
     check: Callable[[dict, dict], "str | None"]  # what's wrong with a created one's read-back row, or None
+    one_of: tuple = ()  # groups of fields of which a create sets exactly one
+    vet: Callable[[dict], "str | None"] | None = None  # what's wrong across a create's fields, or None
 
 
 def _money(micros: str) -> str:
     """Micros as an amount: 40000000 is 40.00, and 40005000 is 40.005."""
     whole, frac = divmod(int(micros), 1_000_000)
     return f"{whole}.{f'{frac:06d}'.rstrip('0').ljust(2, '0')}"
+
+
+def _paused_check(create: dict, row: dict) -> str | None:
+    return None if row.get("status") == "PAUSED" else f"status {row.get('status')}"
+
+
+def _live_check(create: dict, row: dict) -> str | None:
+    return "removed" if row.get("status") == "REMOVED" else None
+
+
+def _bidding(c: dict) -> str:
+    if "manualCpc" in c:
+        return "manual CPC"
+    if "targetSpend" in c:
+        ceiling = c["targetSpend"].get("cpcBidCeilingMicros")
+        return "maximize clicks" + (f", up to {_money(ceiling)} a click" if ceiling else "")
+    target = c["maximizeConversions"].get("targetCpaMicros")
+    return "maximize conversions" + (f", aiming at {_money(target)} a conversion" if target else "")
+
+
+_NETWORKS = (("targetGoogleSearch", "Google Search"), ("targetSearchNetwork", "search partners"),
+             ("targetContentNetwork", "the Display Network"))
+_REACH = {"PRESENCE": "people in the targeted locations",
+          "PRESENCE_OR_INTEREST": "people in, or interested in, the targeted locations"}
+
+
+def _campaign_row(c: dict, named) -> str:
+    networks = ", ".join(label for key, label in _NETWORKS if c["networkSettings"][key])
+    return (f'Create the campaign "{c["name"]}": Search, paused, paid from {named(c["campaignBudget"])}. '
+            f"Bidding: {_bidding(c)}. Networks: {networks}. "
+            f"Reaches {_REACH[c['geoTargetTypeSetting']['positiveGeoTargetType']]}. "
+            "Declares no EU political advertising.")
+
+
+def _constant(value: str) -> str:
+    return value.split("/", 1)[1]
+
+
+def _criterion_row(c: dict, named) -> str:
+    if "language" in c:
+        return f"Target language {_constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
+    where = _constant(c["location"]["geoTargetConstant"])
+    if c.get("negative"):
+        return f"Exclude location {where} from {named(c['campaign'])}"
+    return f"Target location {where} in {named(c['campaign'])}"
+
+
+def _criterion_title(c: dict, named) -> str:
+    if "language" in c:
+        return f"language {_constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
+    what = "the excluded location" if c.get("negative") else "location"
+    return f"{what} {_constant(c['location']['geoTargetConstant'])} in {named(c['campaign'])}"
+
+
+def _criterion_vet(c: dict) -> str | None:
+    return "a language can't be excluded" if "language" in c and c.get("negative") else None
 
 
 def _budget_check(create: dict, row: dict) -> str | None:
@@ -231,10 +296,45 @@ WRITE_KINDS: dict[str, WriteKind] = {
             "period": Field("enum", ("DAILY",)),
             "explicitlyShared": Field("bool", (False,)),
         },
-        row=lambda c: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day',
-        title=lambda c: f'the budget "{c["name"]}"',
+        row=lambda c, named: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day',
+        title=lambda c, named: f'the budget "{c["name"]}"',
         result="campaignBudgetResult", gaql="campaign_budget",
         reads=("resource_name", "amount_micros", "status"), check=_budget_check),
+    "campaignOperation": WriteKind(
+        "campaigns", {
+            "resourceName": Field("new"),
+            "name": Field("text", required=True),
+            "status": Field("enum", ("PAUSED",), required=True),
+            "advertisingChannelType": Field("enum", ("SEARCH",), required=True),
+            "campaignBudget": Field("ref", required=True, collection="campaignBudgets"),
+            "networkSettings": Field("object", required=True, fields={
+                "targetGoogleSearch": Field("bool", (True,), required=True),
+                "targetSearchNetwork": Field("bool", (True, False), required=True),
+                "targetContentNetwork": Field("bool", (True, False), required=True),
+                "targetPartnerSearchNetwork": Field("bool", (False,), required=True)}),
+            "manualCpc": Field("object", fields={}),
+            "targetSpend": Field("object", fields={"cpcBidCeilingMicros": Field("micros")}),
+            "maximizeConversions": Field("object", fields={"targetCpaMicros": Field("micros")}),
+            "geoTargetTypeSetting": Field("object", required=True, fields={
+                "positiveGeoTargetType": Field("enum", ("PRESENCE", "PRESENCE_OR_INTEREST"), required=True)}),
+            "containsEuPoliticalAdvertising": Field("enum", ("DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",),
+                                                    required=True),
+        },
+        row=_campaign_row, title=lambda c, named: f'the campaign "{c["name"]}"',
+        result="campaignResult", gaql="campaign", reads=("resource_name", "status"), check=_paused_check,
+        one_of=(("manualCpc", "targetSpend", "maximizeConversions"),)),
+    "campaignCriterionOperation": WriteKind(
+        "campaignCriteria", {
+            "campaign": Field("ref", required=True, collection="campaigns"),
+            "location": Field("object", fields={
+                "geoTargetConstant": Field("const", required=True, collection="geoTargetConstants")}),
+            "language": Field("object", fields={
+                "languageConstant": Field("const", required=True, collection="languageConstants")}),
+            "negative": Field("bool", (True, False)),
+        },
+        row=_criterion_row, title=_criterion_title, result="campaignCriterionResult", gaql="campaign_criterion",
+        reads=("resource_name", "status"), check=_live_check, one_of=(("location", "language"),),
+        vet=_criterion_vet),
 }
 
 
@@ -285,6 +385,27 @@ def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
             raise WriteRefused("write_field", f"{where}: {name} may only be "
                                               f"{' or '.join(str(v).lower() for v in spec.allowed)}.")
         return value
+    if spec.kind == "ref":
+        hit = (_NEW_NAME.fullmatch(value) or _MADE_NAME.fullmatch(value)) if isinstance(value, str) else None
+        if hit is None or hit.group(1) != spec.collection:
+            raise WriteRefused("write_field", f"{where}: {name} is customers/{{customer_id}}/{spec.collection}/-N, "
+                                              "made earlier in this batch, or /<id>, one Paid Media made.")
+        return value
+    if spec.kind == "const":
+        hit = _CONST_NAME.fullmatch(value) if isinstance(value, str) else None
+        if hit is None or hit.group(1) != spec.collection:
+            raise WriteRefused("write_field", f"{where}: {name} is {spec.collection}/<id>.")
+        return value
+    if spec.kind == "object":
+        if not isinstance(value, dict):
+            raise WriteRefused("write_field", f"{where}: {name} is an object.")
+        inner = spec.fields or {}
+        if any(key not in inner for key in value):
+            raise WriteRefused("write_field", f"{where}: {name} takes only {', '.join(sorted(inner)) or 'nothing'}.")
+        missing = [key for key, sub in inner.items() if sub.required and key not in value]
+        if missing:
+            raise WriteRefused("write_field", f"{where}: {name} needs {', '.join(missing)}.")
+        return {key: _field(f"{where}: {name}", kind, key, inner[key], sub) for key, sub in value.items()}
     # "new": this batch's temporary name for one of the kind's own collection.
     match = _NEW_NAME.fullmatch(value) if isinstance(value, str) else None
     if match is None or match.group(1) != kind.collection:
@@ -301,7 +422,14 @@ def _create(where: str, kind: WriteKind, fields) -> dict:
     missing = [name for name, spec in kind.create.items() if spec.required and name not in fields]
     if missing:
         raise WriteRefused("write_field", f"{where}: this create needs {', '.join(missing)}.")
-    return {name: _field(where, kind, name, kind.create[name], value) for name, value in fields.items()}
+    out = {name: _field(where, kind, name, kind.create[name], value) for name, value in fields.items()}
+    for group in kind.one_of:
+        if sum(name in out for name in group) != 1:
+            raise WriteRefused("write_field", f"{where}: this create sets exactly one of {', '.join(group)}.")
+    problem = kind.vet(out) if kind.vet else None
+    if problem:
+        raise WriteRefused("write_field", f"{where}: {problem}.")
+    return out
 
 
 def _operation(i: int, op) -> dict:
@@ -363,7 +491,7 @@ def _filled(op: dict, customer_id: str) -> dict:
     kind = WRITE_KINDS[key]
     if "remove" in inner:
         return {key: {"remove": inner["remove"].replace("{customer_id}", customer_id)}}
-    create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind == "new" else value
+    create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind in ("new", "ref") else value
               for name, value in inner["create"].items()}
     return {key: {"create": create}}
 
@@ -375,29 +503,193 @@ def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
                       "partialFailure": False, "validateOnly": validate_only})
 
 
+def _named(ops: list[dict], titles: dict | None):
+    """(a function that names a resource for the approval list, each operation's title). A create's
+    title names what it points at by that thing's own title: from this batch, by temporary ID, or
+    from the ledger (``titles``)."""
+    known = dict(titles or {})
+
+    def named(name: str) -> str:
+        return known.get(name, name)
+
+    each = []
+    for op in ops:
+        for key, inner in op.items():
+            if "create" not in inner:
+                each.append(None)
+                continue
+            title = WRITE_KINDS[key].title(inner["create"], named)
+            if inner["create"].get("resourceName"):
+                known[inner["create"]["resourceName"]] = title
+            each.append(title)
+    return named, each
+
+
 def changes(ops: list[dict], titles: dict | None = None) -> list[str]:
     """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
     remove, the title the ledger gave what it made. Each line is buyer text."""
+    named, _ = _named(ops, titles)
     rows = []
     for op in ops:
         for key, inner in op.items():
             if "create" in inner:
-                rows.append(WRITE_KINDS[key].row(inner["create"]))
+                rows.append(WRITE_KINDS[key].row(inner["create"], named))
             else:
-                named = (titles or {}).get(inner["remove"], inner["remove"])
-                rows.append(f"Remove {named}. Google Ads can't bring it back.")
+                rows.append(f"Remove {named(inner['remove'])}. Google Ads can't bring it back.")
     return rows
+
+
+def titles_of(ops: list[dict], titles: dict | None = None) -> list:
+    """Each operation's title for the ledger (None for a remove), in the batch's own context."""
+    return _named(ops, titles)[1]
+
+
+def _refs(ops: list[dict]):
+    for i, op in enumerate(ops):
+        for key, inner in op.items():
+            for name, spec in WRITE_KINDS[key].create.items():
+                if "create" in inner and spec.kind == "ref" and name in inner["create"]:
+                    yield i, key, inner["create"][name], spec.collection
+
+
+def temporary_problem(ops: list[dict]) -> str | None:
+    """A temporary ID that no earlier operation of the batch creates, or that two creates share."""
+    seen = set()
+    for i, op in enumerate(ops):
+        for j, _, ref, _ in _refs([op]):
+            if _NEW_NAME.fullmatch(ref) and ref not in seen:
+                return f"operation {i + 1} points at {ref}, which no earlier operation in this batch creates"
+        for inner in op.values():
+            temporary = inner.get("create", {}).get("resourceName")
+            if temporary in seen:
+                return f"operation {i + 1} gives {temporary} a second time"
+            if temporary:
+                seen.add(temporary)
+    return None
+
+
+def made_references(ops: list[dict]) -> list[str]:
+    """What the ledger made that this batch's creates point at."""
+    return [ref for _, _, ref, _ in _refs(ops) if _MADE_NAME.fullmatch(ref)]
+
+
+def paused_references(ops: list[dict]) -> list[str]:
+    """Campaigns the ledger made that this batch adds to: each must still be PAUSED, read from Google."""
+    found = []
+    for _, _, ref, collection in _refs(ops):
+        if collection == "campaigns" and _MADE_NAME.fullmatch(ref) and ref not in found:
+            found.append(ref)
+    return found
+
+
+STATUS_QUERY = "SELECT campaign.resource_name, campaign.status FROM campaign WHERE campaign.resource_name IN ({})"
+
+
+def status_query(campaigns: list[str]) -> str:
+    return STATUS_QUERY.format(", ".join(f"'{name}'" for name in campaigns))
+
+
+def paused_problem(data, campaigns: list[str]) -> str | None:
+    """None when Google says every one of ``campaigns`` is PAUSED."""
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return "their status couldn't be read"
+    status = {row.get("resourceName"): row.get("status") for result in results if isinstance(result, dict)
+              for row in [result.get("campaign")] if isinstance(row, dict)}
+    for name in campaigns:
+        if status.get(name) != "PAUSED":
+            return f"{name} is {status.get(name, 'not found')}"
+    return None
+
+
+# The targeting rail. Every campaign a batch creates comes with its own targeted location and
+# language, and no remove leaves a campaign without one of each, counted after the whole batch.
+# Counting this batch's creates is sound only while partialFailure is forced to false, so the batch
+# goes to Google whole or not at all (write_body); if a batch could partly fail, it wouldn't be.
+def _targets(create: dict) -> tuple[int, int]:
+    """(targeted locations, languages) a criterion create adds: an exclusion adds neither."""
+    return int("location" in create and not create.get("negative")), int("language" in create)
+
+
+def rail_problem(ops: list[dict]) -> str | None:
+    """A campaign this batch creates without its own targeted location and language, credited by its
+    temporary ID."""
+    counts = {}
+    for op in ops:
+        create = op.get("campaignOperation", {}).get("create")
+        if create is not None:
+            if not create.get("resourceName"):
+                return f'the campaign "{create["name"]}" needs a temporary ID, so its targeting can name it'
+            counts[create["resourceName"]] = [0, 0, create["name"]]
+    for op in ops:
+        create = op.get("campaignCriterionOperation", {}).get("create")
+        if create is not None and create["campaign"] in counts:
+            locations, languages = _targets(create)
+            counts[create["campaign"]][0] += locations
+            counts[create["campaign"]][1] += languages
+    for locations, languages, name in counts.values():
+        if not locations or not languages:
+            return f'the new campaign "{name}" needs at least one targeted location and one language in the same batch'
+    return None
+
+
+def rail_campaigns(ops: list[dict]) -> list[str]:
+    """The campaigns whose criteria the batch removes, less the campaigns it removes too: the rail reads
+    the rest's live criteria. A campaign the batch removes is exempt, so the undo can run."""
+    removed = {op["campaignOperation"]["remove"] for op in ops if "remove" in op.get("campaignOperation", {})}
+    found = []
+    for op in ops:
+        name = op.get("campaignCriterionOperation", {}).get("remove")
+        if name is not None:
+            campaign = f"customers/{{customer_id}}/campaigns/{_CRITERION.fullmatch(name).group(1)}"
+            if campaign not in removed and campaign not in found:
+                found.append(campaign)
+    return found
+
+
+RAIL_QUERY = ("SELECT campaign_criterion.resource_name, campaign_criterion.campaign, campaign_criterion.type, "
+              "campaign_criterion.negative FROM campaign_criterion WHERE campaign_criterion.campaign IN ({}) "
+              "AND campaign_criterion.status != 'REMOVED' AND campaign_criterion.type IN ('LOCATION', 'LANGUAGE')")
+
+
+def rail_query(campaigns: list[str]) -> str:
+    return RAIL_QUERY.format(", ".join(f"'{name}'" for name in campaigns))
+
+
+def rail_after(ops: list[dict], campaigns: list[str], data, customer_id: str) -> str | None:
+    """The rail on removes: each campaign's live criteria (Google's answer to rail_query), less those
+    the batch removes, plus those it creates for the campaign. None when every campaign keeps a
+    targeted location and a language."""
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return "the campaigns' live targeting couldn't be read from Google"
+    fill = lambda name: name.replace("{customer_id}", customer_id)  # noqa: E731
+    counts = {fill(name): [0, 0] for name in campaigns}
+    removed = {fill(op["campaignCriterionOperation"]["remove"]) for op in ops
+               if "remove" in op.get("campaignCriterionOperation", {})}
+    for result in results:
+        row = result.get("campaignCriterion") if isinstance(result, dict) else None
+        if not isinstance(row, dict):
+            return "the campaigns' live targeting couldn't be read from Google"
+        if row.get("resourceName") in removed or row.get("campaign") not in counts:
+            continue
+        counts[row["campaign"]][0] += int(row.get("type") == "LOCATION" and not row.get("negative"))
+        counts[row["campaign"]][1] += int(row.get("type") == "LANGUAGE")
+    for op in ops:
+        create = op.get("campaignCriterionOperation", {}).get("create")
+        if create is not None and fill(create["campaign"]) in counts:
+            locations, languages = _targets(create)
+            counts[fill(create["campaign"])][0] += locations
+            counts[fill(create["campaign"])][1] += languages
+    for name, (locations, languages) in counts.items():
+        if not locations or not languages:
+            return f"after this batch, {name} would have no targeted location or no language"
+    return None
 
 
 def removes(ops: list[dict]) -> list[str]:
     """The resource names the batch removes."""
     return [inner["remove"] for op in ops for inner in op.values() if "remove" in inner]
-
-
-def title(op: dict) -> str | None:
-    """How the approval list will name what a create makes, when it is later removed."""
-    (key, inner), = op.items()
-    return WRITE_KINDS[key].title(inner["create"]) if "create" in inner else None
 
 
 def remove_operation(name: str) -> dict | None:
