@@ -220,7 +220,7 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
                             "source": "read", "waiting": False}
                 if verdict in ("error", "refuse"):
-                    assumption = "The product found an error." if verdict == "error" else "The product says no."
+                    assumption = "The product found an error." if verdict == "error" else "I checked, and it isn't showing yet."
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
 
@@ -420,7 +420,7 @@ async def answer_from_buyer(
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
                             "source": "read", "waiting": False}
                 if verdict in ("error", "refuse"):
-                    assumption = "The product found an error." if verdict == "error" else "The product says no."
+                    assumption = "The product found an error." if verdict == "error" else "I checked, and it isn't showing yet."
                     _record_verdict(journey_path, gate.step, verdict, "read")
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
@@ -516,5 +516,5 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
             result["routed_to"] = "human_guide"
             return result
 
-    return {"verdict": "refuse", "assumption": "All paths refused.",
+    return {"verdict": "refuse", "assumption": "None of the ways worked, so here's how to do this step by hand.",
             "source": None, "waiting": False, "routed_to": "human_guide"}
