@@ -976,8 +976,10 @@ def rail_after(ops: list[dict], campaigns: list[str], data, customer_id: str) ->
 
 # "Takes effect now" (the design's M6, and Gauge's LOWs at 177ec11f). A row is marked when its change reaches a
 # published campaign at once: attaching or detaching the negative list, adding or removing a negative while the
-# list is attached, removing the list, and removing an asset's link. Published means Google says the campaign is
-# ENABLED, read in the ledger's lock. A campaign the batch creates is paused, so it's never read.
+# list is attached, removing the list, and removing an asset's link, a campaign, a targeting criterion, an ad
+# group, a keyword or an ad. Published means Google says the campaign is ENABLED, read in the ledger's lock. A
+# campaign the batch creates is paused, so it's never read. A budget's remove isn't marked yet: it waits with the
+# budget work for the reviews of the budget-history addendum.
 NOW = " (takes effect now)"
 CAMPAIGN_QUERY = ("SELECT campaign.resource_name, campaign.name, campaign.status FROM campaign "
                   "WHERE campaign.resource_name IN ({})")
@@ -996,6 +998,22 @@ def _list_of(name: str) -> str:
     return f"customers/{{customer_id}}/sharedSets/{name.rsplit('/', 1)[1].split('~')[0]}"
 
 
+def _group_of(name: str) -> str:
+    """The ad group a keyword's or an ad's resource name starts its ID with."""
+    return f"customers/{{customer_id}}/adGroups/{name.rsplit('/', 1)[1].split('~')[0]}"
+
+
+def _marked_group(op: dict) -> str | None:
+    """The ad group whose campaign decides whether ``op``'s row is marked: a remove of the ad group
+    itself, or of a keyword or an ad in it."""
+    (key, inner), = op.items()
+    if "remove" not in inner:
+        return None
+    if key == "adGroupOperation":
+        return inner["remove"]
+    return _group_of(inner["remove"]) if key in ("adGroupCriterionOperation", "adGroupAdOperation") else None
+
+
 def _marked(op: dict) -> tuple:
     """(the campaign, the list) whose live state decides whether ``op``'s row is marked; None for either
     that doesn't apply."""
@@ -1008,6 +1026,10 @@ def _marked(op: dict) -> tuple:
         return None, inner["create"]["sharedSet"] if "create" in inner else _list_of(inner["remove"])
     if key == "sharedSetOperation" and "remove" in inner:
         return None, inner["remove"]
+    if key == "campaignOperation" and "remove" in inner:
+        return inner["remove"], None
+    if key == "campaignCriterionOperation" and "remove" in inner:
+        return _campaign_of(inner["remove"]), None
     return None, None
 
 
@@ -1032,6 +1054,16 @@ def mark_lists(ops: list[dict]) -> list[str]:
     return found
 
 
+def mark_groups(ops: list[dict]) -> list[str]:
+    """The ledger ad groups whose campaigns the marks read: each one removed, or a keyword or an ad of it."""
+    found = []
+    for op in ops:
+        group = _marked_group(op)
+        if group is not None and _MADE_NAME.fullmatch(group) and group not in found:
+            found.append(group)
+    return found
+
+
 def campaign_query(campaigns: list[str]) -> str:
     return CAMPAIGN_QUERY.format(", ".join(f"'{name}'" for name in campaigns))
 
@@ -1045,10 +1077,10 @@ def _results(data) -> list | None:
     return results if isinstance(results, list) and all(isinstance(r, dict) for r in results) else None
 
 
-def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str):
+def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, groups_data=None):
     """(how the approval list shows each campaign read, the indexes of the operations that take effect
-    now), from Google's answers to campaign_query and attached_query; or what's wrong, when Google's
-    answer can't say whether a campaign is published. A campaign's name is the buyer's own text in
+    now), from Google's answers to campaign_query, attached_query and group_status_query; or what's
+    wrong, when Google's answer can't say whether a campaign is published. A campaign's name is the buyer's own text in
     Google Ads, so a name that breaks the approval list's text rules shows as the campaign's ID alone."""
     own = f"customers/{customer_id}/"
 
@@ -1070,6 +1102,18 @@ def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str):
     missing = [name for name in mark_campaigns(ops) if name not in status]
     if missing:
         return f"Google's answer doesn't say whether {missing[0]} is published"
+    groups = _results(groups_data if groups_data is not None else {"results": []})
+    if groups is None:
+        return "Google's answer doesn't say whether the ad groups' campaigns are published"
+    group_status = {}
+    for result in groups:
+        group, row = result.get("adGroup"), result.get("campaign")
+        name = mine(group.get("resourceName")) if isinstance(group, dict) else None
+        if name is not None and isinstance(row, dict):
+            group_status[name] = row.get("status")
+    missing = [name for name in mark_groups(ops) if name not in group_status]
+    if missing:
+        return f"Google's answer doesn't say whether {missing[0]}'s campaign is published"
     live = {}
     for result in attached:
         link, row = result.get("campaignSharedSet"), result.get("campaign")
@@ -1083,8 +1127,10 @@ def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str):
     now = set()
     for i, op in enumerate(ops):
         campaign, lst = _marked(op)
+        group = _marked_group(op)
         if (campaign is not None and status.get(campaign) == "ENABLED") or \
-                (lst is not None and "ENABLED" in live.get(lst, ())):
+                (lst is not None and "ENABLED" in live.get(lst, ())) or \
+                (group is not None and group_status.get(group) == "ENABLED"):
             now.add(i)
     return shown, now
 
