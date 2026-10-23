@@ -606,7 +606,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
               "and run the same command there.", file=sys.stderr)
         return 1
 
-    from coreforged_mcp.cfmcp_gate import gate_wait, read_answer
+    from coreforged_mcp.cfmcp_gate import gate_wait, read_answer, resolve_gate_path
 
     display = _PRODUCT_DISPLAY.get(product, product)
 
@@ -623,6 +623,11 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         return 1
 
     gate = gates[gate_name]
+
+    if not path_name:
+        journey_state = _read_product_journey(product)
+        path_name = resolve_gate_path(gate, journey_state)
+
     if path_name not in gate.paths:
         print(f'Step "{gate_name}" has no way called "{path_name}". '
               f"Its ways are: {", ".join(gate.paths)}.",
@@ -630,6 +635,12 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         return 1
 
     check = gate.paths[path_name]
+
+    if "tty" not in check.sources:
+        print(f'Step "{gate_name}" doesn\'t take a typed answer on this path. '
+              f"DRAFT: It resolves from a product check, not the terminal.",
+              file=sys.stderr)
+        return 1
 
     journey_state = _read_product_journey(product)
     result = gate_wait(gate, path_name, journey_state)

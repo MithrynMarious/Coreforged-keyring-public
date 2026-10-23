@@ -47,6 +47,7 @@ class Gate:
     stage_after: int | None = None
     on_refuse: Literal["next_path", "human_guide"] = "next_path"
     paths: dict[str, Check] = field(default_factory=dict)
+    placeholder: bool = False
 
 
 class GateError(Exception):
@@ -491,6 +492,20 @@ async def _try_elicit(ctx, check: Check) -> str | None:
         _elicit_open = False
 
 
+def resolve_gate_path(gate: Gate, journey_state: dict) -> str:
+    """Pick the gate path from the buyer's discovery answers.
+
+    Looks at ``active_paths`` in the journey state. Returns the first of the gate's
+    declared paths that appears in active_paths, or ``"default"`` when nothing matches.
+    The caller never picks the path — the journey state does.
+    """
+    active = journey_state.get("active_paths", [])
+    for path_name in gate.paths:
+        if path_name in active:
+            return path_name
+    return "default"
+
+
 async def walk_gate(ctx, gate: Gate, journey_path: str,
                     start_path: str = "") -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
@@ -498,7 +513,14 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
 
     This is the function the MCP gate tools call — it handles the full walk including
     on_refuse routing, stage_after (stub for S-04), and verdict recording.
+
+    When ``start_path`` is empty, the path is resolved from the journey state's
+    ``active_paths`` (the buyer's discovery answers). The caller never chooses the path.
     """
+    if not start_path:
+        journey_state = read_journey(journey_path)
+        start_path = resolve_gate_path(gate, journey_state)
+
     paths = list(gate.paths)
     start_idx = 0
     if start_path and start_path in gate.paths:
