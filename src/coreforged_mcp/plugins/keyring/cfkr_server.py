@@ -828,7 +828,7 @@ class _AdsWrite:
     def __init__(self, operations, validate_only, digest, removes, approval):
         self.operations, self.validate_only, self.digest = operations, validate_only, digest
         self.removes, self.approval = removes, approval
-        self.changes, self.lines = [], []
+        self.changes, self.lines, self.shown = [], [], {}
 
 
 class _AdsRefused(Exception):
@@ -862,6 +862,30 @@ def _ads_live_checks(write, customer_id: str, read) -> None:
         problem = gads.rail_after(write.operations, railed, read(gads.rail_query(filled(railed))), customer_id)
         if problem:
             raise _AdsRefused("targeting_rail", f"{problem}, so nothing was sent.")
+
+
+def _ads_live_marks(write, customer_id: str, read) -> None:
+    """The approval list's "takes effect now" marks, and how it names a campaign the ledger didn't make,
+    read from Google inside the ledger's lock, at validate and again before the real write. A real write
+    goes only when its list reads now as the buyer approved it."""
+    gads = declarations.google_ads()
+
+    def filled(names):
+        return [name.replace("{customer_id}", customer_id) for name in names]
+
+    campaigns, lists = gads.mark_campaigns(write.operations), gads.mark_lists(write.operations)
+    if campaigns or lists:
+        found = gads.effects(write.operations,
+                             read(gads.campaign_query(filled(campaigns))) if campaigns else {"results": []},
+                             read(gads.attached_query(filled(lists))) if lists else {"results": []}, customer_id)
+        if isinstance(found, str):
+            raise _AdsRefused("live_unread", f"{found}, so nothing was sent. Send it again in a moment.")
+        write.shown, now = found
+        write.changes = gads.changes(write.operations, ads_ledger.live_made(write.lines), write.shown, now)
+    if write.approval is not None and tuple(write.changes) != write.approval.changes:
+        raise _AdsRefused("approval_changed", "the approval list reads differently now than the one the buyer "
+                                              "approved, because something changed in Google Ads since, so nothing "
+                                              "was sent. Validate it again, and ask the buyer about the new list.")
 
 
 def _ads_live_daily(read) -> int | None:
@@ -1196,6 +1220,7 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
     try:
         if write is not None:
             _ads_live_checks(write, ids["customer_id"], read)
+            _ads_live_marks(write, ids["customer_id"], read)
             daily = _ads_daily(write, settings, account, read)
         status, result = _ads_send(url, verb, data, bearer(False), login_id)
         if status == 401:
@@ -1302,7 +1327,7 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
         read_back = gads.read_back(write.operations, names, customer_id, read)
     except gads.WriteRefused:
         names, read_back = [], "mismatch"
-    titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines))
+    titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines), write.shown)
     made = [{"name": name, "title": title} for op, name, title in zip(write.operations, names, titles)
             if "create" in next(iter(op.values()))]
     record = {"batch": write.digest[:12], "digest": write.digest, "account": account,

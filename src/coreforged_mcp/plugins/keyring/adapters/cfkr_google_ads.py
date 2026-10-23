@@ -196,7 +196,7 @@ class Field:
     """One field a create may set. kind: "text" (words the buyer reads in the approval list),
     "micros", "enum" or "bool" (each only from ``allowed``), "new" (this batch's temporary resource
     name in the kind's own collection), "ref" (a resource in ``collection``: one an earlier
-    operation of this batch creates, by its temporary ID, or one the ledger made), "const" (one of
+    operation of this batch creates, by its temporary ID, or one the ledger made), "anyref" (the same, or any in the account), "const" (one of
     Google's ``collection`` constants), or "object" (an object of ``fields``, each checked the same way)."""
     kind: str
     allowed: tuple = ()
@@ -366,6 +366,26 @@ def _asset_check(create: dict, row: dict) -> str | None:
     return None if row.get("type") == _asset_type(create) else f"type {row.get('type')}"
 
 
+def _negative_row(c: dict, named) -> str:
+    word = c["keyword"]
+    return f'Add the negative keyword "{word["text"]}" ({_MATCH[word["matchType"]]} match) to {named(c["sharedSet"])}'
+
+
+def _negative_title(c: dict, named) -> str:
+    word = c["keyword"]
+    return f'the negative keyword "{word["text"]}" ({_MATCH[word["matchType"]]} match) in {named(c["sharedSet"])}'
+
+
+def _list_check(create: dict, row: dict) -> str | None:
+    if row.get("type") != "NEGATIVE_KEYWORDS":
+        return f"type {row.get('type')}"
+    return "removed" if row.get("status") == "REMOVED" else None
+
+
+def _negative_check(create: dict, row: dict) -> str | None:
+    return None if row.get("type") == "KEYWORD" else f"type {row.get('type')}"
+
+
 def _budget_check(create: dict, row: dict) -> str | None:
     if row.get("status") == "REMOVED":
         return "removed"
@@ -488,6 +508,36 @@ WRITE_KINDS: dict[str, WriteKind] = {
         row=lambda c, named: f"Add {named(c['asset'])} to {named(c['campaign'])}, paused",
         title=lambda c, named: f"{named(c['asset'])} in {named(c['campaign'])}",
         result="campaignAssetResult", gaql="campaign_asset", reads=("resource_name", "status"), check=_paused_check),
+    # The negative list (F-111): a shared set of negative keywords, which may attach to any campaign in the
+    # account, the buyer's own and published ones included (his ruling 3). Its rows are marked when they
+    # reach a published campaign at once (effects).
+    "sharedSetOperation": WriteKind(
+        "sharedSets", {
+            "resourceName": Field("new"),
+            "name": Field("text", required=True),
+            "type": Field("enum", ("NEGATIVE_KEYWORDS",), required=True),
+        },
+        row=lambda c, named: f'Create the negative keyword list "{c["name"]}"',
+        title=lambda c, named: f'the negative keyword list "{c["name"]}"',
+        result="sharedSetResult", gaql="shared_set", reads=("resource_name", "type", "status"), check=_list_check),
+    "sharedCriterionOperation": WriteKind(
+        "sharedCriteria", {
+            "sharedSet": Field("ref", required=True, collection="sharedSets"),
+            "keyword": Field("object", required=True, fields={
+                "text": Field("text", required=True, limits=(1, 80)),
+                "matchType": Field("enum", ("EXACT", "PHRASE", "BROAD"), required=True)}),
+        },
+        row=_negative_row, title=_negative_title, result="sharedCriterionResult", gaql="shared_criterion",
+        reads=("resource_name", "type"), check=_negative_check),
+    "campaignSharedSetOperation": WriteKind(
+        "campaignSharedSets", {
+            "campaign": Field("anyref", required=True, collection="campaigns"),
+            "sharedSet": Field("ref", required=True, collection="sharedSets"),
+        },
+        row=lambda c, named: f"Attach {named(c['sharedSet'])} to {named(c['campaign'])}",
+        title=lambda c, named: f"{named(c['sharedSet'])} on {named(c['campaign'])}",
+        result="campaignSharedSetResult", gaql="campaign_shared_set", reads=("resource_name", "status"),
+        check=_live_check),
 }
 
 
@@ -553,11 +603,12 @@ def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
             raise WriteRefused("write_field", f"{where}: {name} may only be "
                                               f"{' or '.join(str(v).lower() for v in spec.allowed)}.")
         return value
-    if spec.kind == "ref":
+    if spec.kind in ("ref", "anyref"):
         hit = (_NEW_NAME.fullmatch(value) or _MADE_NAME.fullmatch(value)) if isinstance(value, str) else None
         if hit is None or hit.group(1) != spec.collection:
+            whose = "any in this account" if spec.kind == "anyref" else "one Paid Media made"
             raise WriteRefused("write_field", f"{where}: {name} is customers/{{customer_id}}/{spec.collection}/-N, "
-                                              "made earlier in this batch, or /<id>, one Paid Media made.")
+                                              f"made earlier in this batch, or /<id>, {whose}.")
         return value
     if spec.kind == "const":
         hit = _CONST_NAME.fullmatch(value) if isinstance(value, str) else None
@@ -672,7 +723,7 @@ def _filled(op: dict, customer_id: str) -> dict:
     kind = WRITE_KINDS[key]
     if "remove" in inner:
         return {key: {"remove": inner["remove"].replace("{customer_id}", customer_id)}}
-    create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind in ("new", "ref") else value
+    create = {name: value.replace("{customer_id}", customer_id) if kind.create[name].kind in ("new", "ref", "anyref") else value
               for name, value in inner["create"].items()}
     return {key: {"create": create}}
 
@@ -684,11 +735,11 @@ def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
                       "partialFailure": False, "validateOnly": validate_only})
 
 
-def _named(ops: list[dict], titles: dict | None):
+def _named(ops: list[dict], titles: dict | None, shown: dict | None = None):
     """(a function that names a resource for the approval list, each operation's title). A create's
     title names what it points at by that thing's own title: from this batch, by temporary ID, or
-    from the ledger (``titles``)."""
-    known = dict(titles or {})
+    from the ledger (``titles``), and otherwise as Google showed it (``shown``, from effects)."""
+    known = {**(shown or {}), **(titles or {})}
 
     def named(name: str) -> str:
         return known.get(name, name)
@@ -706,30 +757,32 @@ def _named(ops: list[dict], titles: dict | None):
     return named, each
 
 
-def changes(ops: list[dict], titles: dict | None = None) -> list[str]:
+def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = None, now=()) -> list[str]:
     """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
-    remove, the title the ledger gave what it made. Each line is buyer text."""
-    named, _ = _named(ops, titles)
+    remove, the title the ledger gave what it made. A line whose operation's index is in ``now``
+    ends with the "takes effect now" mark (effects). Each line is buyer text."""
+    named, _ = _named(ops, titles, shown)
     rows = []
-    for op in ops:
+    for i, op in enumerate(ops):
         for key, inner in op.items():
             if "create" in inner:
-                rows.append(WRITE_KINDS[key].row(inner["create"], named))
+                row = WRITE_KINDS[key].row(inner["create"], named)
             else:
-                rows.append(f"Remove {named(inner['remove'])}. Google Ads can't bring it back.")
+                row = f"Remove {named(inner['remove'])}. Google Ads can't bring it back."
+            rows.append(row + NOW if i in now else row)
     return rows
 
 
-def titles_of(ops: list[dict], titles: dict | None = None) -> list:
+def titles_of(ops: list[dict], titles: dict | None = None, shown: dict | None = None) -> list:
     """Each operation's title for the ledger (None for a remove), in the batch's own context."""
-    return _named(ops, titles)[1]
+    return _named(ops, titles, shown)[1]
 
 
-def _refs(ops: list[dict]):
+def _refs(ops: list[dict], kinds=("ref",)):
     for i, op in enumerate(ops):
         for key, inner in op.items():
             for name, spec in WRITE_KINDS[key].create.items():
-                if "create" in inner and spec.kind == "ref" and name in inner["create"]:
+                if "create" in inner and spec.kind in kinds and name in inner["create"]:
                     yield i, key, inner["create"][name], spec.collection
 
 
@@ -737,7 +790,7 @@ def temporary_problem(ops: list[dict]) -> str | None:
     """A temporary ID that no earlier operation of the batch creates, or that two creates share."""
     seen = set()
     for i, op in enumerate(ops):
-        for j, _, ref, _ in _refs([op]):
+        for j, _, ref, _ in _refs([op], ("ref", "anyref")):
             if _NEW_NAME.fullmatch(ref) and ref not in seen:
                 return f"operation {i + 1} points at {ref}, which no earlier operation in this batch creates"
         for inner in op.values():
@@ -913,6 +966,121 @@ def rail_after(ops: list[dict], campaigns: list[str], data, customer_id: str) ->
         if not locations or not languages:
             return f"after this batch, {name} would have no targeted location or no language"
     return None
+
+
+# "Takes effect now" (the design's M6, and Gauge's LOWs at 177ec11f). A row is marked when its change reaches a
+# published campaign at once: attaching or detaching the negative list, adding or removing a negative while the
+# list is attached, removing the list, and removing an asset's link. Published means Google says the campaign is
+# ENABLED, read in the ledger's lock. A campaign the batch creates is paused, so it's never read.
+NOW = " (takes effect now)"
+CAMPAIGN_QUERY = ("SELECT campaign.resource_name, campaign.name, campaign.status FROM campaign "
+                  "WHERE campaign.resource_name IN ({})")
+ATTACHED_QUERY = ("SELECT campaign_shared_set.shared_set, campaign.resource_name, campaign.status "
+                  "FROM campaign_shared_set WHERE campaign_shared_set.shared_set IN ({}) "
+                  "AND campaign_shared_set.status != 'REMOVED'")
+
+
+def _campaign_of(name: str) -> str:
+    """The campaign an attach's or a campaign asset's resource name starts its ID with."""
+    return f"customers/{{customer_id}}/campaigns/{name.rsplit('/', 1)[1].split('~')[0]}"
+
+
+def _list_of(name: str) -> str:
+    """The list a negative's resource name starts its ID with."""
+    return f"customers/{{customer_id}}/sharedSets/{name.rsplit('/', 1)[1].split('~')[0]}"
+
+
+def _marked(op: dict) -> tuple:
+    """(the campaign, the list) whose live state decides whether ``op``'s row is marked; None for either
+    that doesn't apply."""
+    (key, inner), = op.items()
+    if key == "campaignSharedSetOperation":
+        return (inner["create"]["campaign"] if "create" in inner else _campaign_of(inner["remove"])), None
+    if key == "campaignAssetOperation" and "remove" in inner:
+        return _campaign_of(inner["remove"]), None
+    if key == "sharedCriterionOperation":
+        return None, inner["create"]["sharedSet"] if "create" in inner else _list_of(inner["remove"])
+    if key == "sharedSetOperation" and "remove" in inner:
+        return None, inner["remove"]
+    return None, None
+
+
+def mark_campaigns(ops: list[dict]) -> list[str]:
+    """The campaigns the marks read: each one an attach, a detach or a link's remove names."""
+    found = []
+    for op in ops:
+        campaign, _ = _marked(op)
+        if campaign is not None and _MADE_NAME.fullmatch(campaign) and campaign not in found:
+            found.append(campaign)
+    return found
+
+
+def mark_lists(ops: list[dict]) -> list[str]:
+    """The ledger lists whose attachments the marks read: each one a negative is added to or removed
+    from, or that is removed."""
+    found = []
+    for op in ops:
+        _, lst = _marked(op)
+        if lst is not None and _MADE_NAME.fullmatch(lst) and lst not in found:
+            found.append(lst)
+    return found
+
+
+def campaign_query(campaigns: list[str]) -> str:
+    return CAMPAIGN_QUERY.format(", ".join(f"'{name}'" for name in campaigns))
+
+
+def attached_query(lists: list[str]) -> str:
+    return ATTACHED_QUERY.format(", ".join(f"'{name}'" for name in lists))
+
+
+def _results(data) -> list | None:
+    results = data.get("results") if isinstance(data, dict) else None
+    return results if isinstance(results, list) and all(isinstance(r, dict) for r in results) else None
+
+
+def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str):
+    """(how the approval list shows each campaign read, the indexes of the operations that take effect
+    now), from Google's answers to campaign_query and attached_query; or what's wrong, when Google's
+    answer can't say whether a campaign is published. A campaign's name is the buyer's own text in
+    Google Ads, so a name that breaks the approval list's text rules shows as the campaign's ID alone."""
+    own = f"customers/{customer_id}/"
+
+    def mine(name):
+        return "customers/{customer_id}/" + name[len(own):] if isinstance(name, str) and name.startswith(own) else None
+
+    campaigns, attached = _results(campaigns_data), _results(lists_data)
+    if campaigns is None or attached is None:
+        return "Google's answer doesn't say whether the campaigns are published"
+    status, shown = {}, {}
+    for result in campaigns:
+        row = result.get("campaign")
+        name = mine(row.get("resourceName")) if isinstance(row, dict) else None
+        if name is not None:
+            text, cid = row.get("name"), name.rsplit("/", 1)[1]
+            status[name] = row.get("status")
+            shown[name] = (f'the campaign "{text}" (ID {cid})' if isinstance(text, str) and not _text_problem(text)
+                           else f"the campaign with ID {cid}")
+    missing = [name for name in mark_campaigns(ops) if name not in status]
+    if missing:
+        return f"Google's answer doesn't say whether {missing[0]} is published"
+    live = {}
+    for result in attached:
+        link, row = result.get("campaignSharedSet"), result.get("campaign")
+        if not (isinstance(link, dict) and isinstance(row, dict)):
+            return "Google's answer doesn't say where the lists are attached"
+        live.setdefault(mine(link.get("sharedSet")), set()).add(row.get("status"))
+    for op in ops:  # a list the batch attaches is live where its campaign is, for the batch's own negatives too
+        create = op.get("campaignSharedSetOperation", {}).get("create")
+        if create is not None:
+            live.setdefault(create["sharedSet"], set()).add(status.get(create["campaign"]))
+    now = set()
+    for i, op in enumerate(ops):
+        campaign, lst = _marked(op)
+        if (campaign is not None and status.get(campaign) == "ENABLED") or \
+                (lst is not None and "ENABLED" in live.get(lst, ())):
+            now.add(i)
+    return shown, now
 
 
 def removes(ops: list[dict]) -> list[str]:
