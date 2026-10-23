@@ -13,6 +13,11 @@ with an HMAC over the line before it and itself. The HMAC's key, the chain's hea
 last MAC) and the switch sit in ads_settings.json, encrypted with the ring's key and written only
 here. A line added by hand, an edited line, a trimmed tail or a deleted ledger breaks the chain, and
 a broken chain, like settings that can't be read, refuses every write until the buyer looks.
+
+ads_pending.json keeps the batches offered and not yet sent, for the buyer's own terminal: each one's
+operations, API version and list, never an approval. The terminal validates a pending batch with
+Google again in its own process, shows its list and takes the buyer's yes there, so whoever wrote
+the file, the buyer approves only what the terminal showed them.
 """
 from __future__ import annotations
 
@@ -33,6 +38,8 @@ OFFER_SECONDS = 3600.0  # an offered batch waits an hour for the buyer
 SOURCES = frozenset({"elicit", "tty", "page"})  # where the buyer's answer may come from
 LEDGER_NAME = "ads_ledger.jsonl"
 SETTINGS_NAME = "ads_settings.json"
+PENDING_NAME = "ads_pending.json"
+PENDING_MAX = 20  # the most batches kept for the buyer's terminal, the newest
 LOCK_WAIT = 10.0  # seconds a write waits for another to finish with the ledger
 _GENESIS = "0" * 64
 
@@ -231,3 +238,46 @@ def built_daily(lines: list[dict], account: str) -> int:
     live = live_made(lines, account)
     return sum(int(micros) for line in lines if line.get("account") == account
                for name, micros in (line.get("daily") or {}).items() if name in live)
+
+
+# --- batches waiting for the buyer's terminal ---------------------------------------------------
+
+def _pending_path(folder: str) -> str:
+    return os.path.join(folder, PENDING_NAME)
+
+
+def pending(folder: str, now: float) -> dict:
+    """The batches offered within OFFER_SECONDS and not yet sent, by ID: each one's operations,
+    API version, list and offer time. Empty when there is no file or it can't be read."""
+    try:
+        with open(_pending_path(folder), encoding="utf-8") as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(held, dict):
+        return {}
+    return {batch_id: record for batch_id, record in held.items()
+            if isinstance(record, dict) and isinstance(record.get("offered"), (int, float))
+            and not isinstance(record["offered"], bool) and now - record["offered"] <= OFFER_SECONDS}
+
+
+def _write_pending(folder: str, held: dict) -> None:
+    path = _pending_path(folder)
+    part = f"{path}.{os.getpid()}.part"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(held, f, sort_keys=True, ensure_ascii=False)
+    os.replace(part, path)
+
+
+def remember(folder: str, batch_id: str, record: dict, now: float) -> None:
+    """Keep an offered batch for the buyer's terminal, beside the newest others (PENDING_MAX)."""
+    held = pending(folder, now)
+    held[batch_id] = record
+    _write_pending(folder, dict(sorted(held.items(), key=lambda item: item[1]["offered"])[-PENDING_MAX:]))
+
+
+def forget(folder: str, batch_id: str, now: float) -> None:
+    """Drop a batch that was sent."""
+    held = pending(folder, now)
+    if held.pop(batch_id, None) is not None:
+        _write_pending(folder, held)

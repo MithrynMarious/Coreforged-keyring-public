@@ -1254,8 +1254,10 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
                            "changes": list(write.changes)}
         if daily is not None:
             result["batch"]["daily"] = daily
+        _ads_keep_pending(result["batch"]["id"], write, endpoint)
     if write is not None and not write.validate_only and status == 200 and "data" in result:
         result["ledger"] = _ads_record(write, result["data"], ids["customer_id"], account, read, settings)
+        _ads_forget_pending(write.digest[:12])
     result = _scrubbed(result, _ads_needles(refresh, client["client_id"], client["client_secret"],
                                             values[gads.OAUTH_CLIENT], *bearers))
     if "status" in result and isinstance(result.get("error"), str):
@@ -1399,6 +1401,112 @@ def ads_undo_operations(batch_id) -> list[dict]:
     gads = declarations.google_ads()
     undo = (gads.remove_operation(item["name"]) for item in reversed(target.get("made", [])) if item["name"] in live)
     return [op for op in undo if op is not None]
+
+
+# --- Paid Media's tools and the buyer's terminal ----------------------------------------------------
+
+def _ads_principal() -> str | None:
+    """Paid Media's principal: the one the Google Ads route serves."""
+    return declarations.route_principal(declarations.google_ads().REFRESH_TOKEN)
+
+
+def _ads_keep_pending(batch_id: str, write, endpoint: str) -> None:
+    """Keep an offered batch for the buyer's terminal: its operations, API version and list, never its
+    approval. A batch that can't be kept is still offered to the gateway's own approval."""
+    try:
+        ads_ledger.remember(_ads_dir(), batch_id, {"operations": write.operations, "version": endpoint.partition("/")[0],
+                                                   "changes": list(write.changes), "offered": _clock()}, _clock())
+    except OSError:
+        log.warning("A Google Ads batch couldn't be kept for the buyer's terminal")
+
+
+def _ads_forget_pending(batch_id: str) -> None:
+    try:
+        ads_ledger.forget(_ads_dir(), batch_id, _clock())
+    except OSError:
+        log.warning("A sent Google Ads batch couldn't be dropped from the buyer's terminal list")
+
+
+def ads_pending_batches() -> list[dict]:
+    """The batches offered within the last hour and not yet sent, newest first: each one's ID, its list,
+    and the line the buyer types to approve it in their own terminal."""
+    held = ads_ledger.pending(_ads_dir(), _clock())
+    return [{"batch": batch_id, "changes": record.get("changes", []),
+             "apply": f"coreforged-mcp paid-media apply {batch_id}"}
+            for batch_id, record in sorted(held.items(), key=lambda item: -item[1]["offered"])]
+
+
+_ads_terminal_shown: set = set()  # the batches this process validated and showed in the buyer's terminal
+
+
+def _ads_pending_record(batch_id):
+    if not isinstance(batch_id, str):
+        return None
+    return ads_ledger.pending(_ads_dir(), _clock()).get(batch_id)
+
+
+def ads_terminal_batch(batch_id) -> dict:
+    """For the buyer's own terminal (coreforged-mcp paid-media apply): validate a pending batch with Google
+    again, as Paid Media's principal, in this process, and return Google's answer with the batch's list.
+    No tool calls this."""
+    record = _ads_pending_record(batch_id)
+    if record is None:
+        return {"error": f"no batch {batch_id} is waiting for the buyer's yes. Validate it again in Paid Media Manager."}
+    result = _google_ads_request(_ads_principal(), "POST", f"{record.get('version')}/customers/{{customer_id}}/googleAds:mutate",
+                                 None, {"mutateOperations": record.get("operations"), "validateOnly": True},
+                                 "the buyer's terminal")
+    if (result.get("batch") or {}).get("id") == batch_id:
+        _ads_terminal_shown.add(batch_id)
+    return result
+
+
+def ads_terminal_apply(batch_id) -> dict:
+    """For the buyer's own terminal, after the buyer typed yes: approve the batch this process validated and
+    showed (source tty), and send it. No tool calls this, and no approval crosses a process."""
+    record = _ads_pending_record(batch_id)
+    if record is None or batch_id not in _ads_terminal_shown:
+        return {"error": "the terminal sends only a batch it has just validated and shown, so nothing was sent."}
+    _ads_terminal_shown.discard(batch_id)
+    if not approve_ads_batch(batch_id, "tty"):
+        return {"error": "the batch's offer has lapsed, so nothing was sent. Validate it again."}
+    return _google_ads_request(_ads_principal(), "POST", f"{record.get('version')}/customers/{{customer_id}}/googleAds:mutate",
+                               None, {"mutateOperations": record.get("operations"), "validateOnly": False},
+                               "the buyer's terminal")
+
+
+def ads_ledger_batches() -> dict:
+    """The ledger's batches, oldest first, as {"batches": [...]}: each one's ID, time, the approval's
+    source, its list and its read-back. Read inside the ledger's lock, so a line being written is never
+    half-read. A ledger that doesn't check out gives an error and leaves the switch as it is: the next
+    write meets the same check and switches writes off before anything is sent."""
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
+    except ads_ledger.Broken:
+        return {"error": "the ledger of Paid Media's Google Ads writes doesn't check out, so it can't be listed. "
+                         "The next write will switch writes off."}
+    except (StoreWriteRefused, OSError):
+        return {"error": "the ledger is busy with a write. Ask again in a moment."}
+    return {"batches": [{key: line.get(key) for key in ("batch", "at", "source", "changes", "read_back")}
+                        for line in lines if line.get("batch")]}
+
+
+def ads_live_daily_sum(version) -> str | None:
+    """The account's live daily budgets, read from Google as Paid Media's principal: micros as a string,
+    or None when they can't be read. Every budget that isn't REMOVED counts (LIVE_DAILY_QUERY)."""
+    gads = declarations.google_ads()
+    if not (isinstance(version, str) and gads.ADS_VERSION.fullmatch(version)):
+        return None
+    endpoint = f"{version}/customers/{{customer_id}}/googleAds:search"
+
+    def read(query, page=None):
+        answer = _google_ads_call(_ads_principal(), "POST", endpoint, None,
+                                  {"query": query, **({"pageToken": page} if page else {})}, "Paid Media's status")
+        return answer.get("data") if answer.get("status") == 200 else None
+
+    live = _ads_live_daily(read)
+    return None if live is None else str(live)
 
 
 def _off_ads_route(service: str, secret_name: str, host: str) -> str | None:
