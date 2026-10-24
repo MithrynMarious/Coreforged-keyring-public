@@ -829,6 +829,7 @@ class _AdsWrite:
         self.operations, self.validate_only, self.digest = operations, validate_only, digest
         self.removes, self.approval = removes, approval
         self.changes, self.lines, self.shown = [], [], {}
+        self.google_names, self.currency = {}, ""
 
 
 class _AdsRefused(Exception):
@@ -864,10 +865,34 @@ def _ads_live_checks(write, customer_id: str, read) -> None:
             raise _AdsRefused("targeting_rail", f"{problem}, so nothing was sent.")
 
 
+def _ads_live_names(write, read) -> None:
+    """The names Google gives the places and languages the batch targets, and the account's currency, for the
+    approval list. A lookup Google doesn't answer refuses the batch, so a real write's list never reads
+    differently from the approved one because a read failed."""
+    gads = declarations.google_ads()
+    names = {}
+    for wanted, query, found in ((gads.places_of(write.operations), gads.place_query, gads.place_names),
+                                 (gads.languages_of(write.operations), gads.language_query, gads.language_names)):
+        if wanted:
+            got = found(read(query(wanted)))
+            if got is None:
+                raise _AdsRefused("live_unread", "Google's answer doesn't name the places and languages this batch "
+                                                 "targets, so nothing was sent. Send it again in a moment.")
+            names.update(got)
+    currency = ""
+    if gads.shows_money(write.operations):
+        currency = gads.currency_of(read(gads.CURRENCY_QUERY))
+        if currency is None:
+            raise _AdsRefused("live_unread", "Google's answer doesn't give the account's currency, so nothing was "
+                                             "sent. Send it again in a moment.")
+    write.google_names, write.currency = names, currency
+
+
 def _ads_live_marks(write, customer_id: str, read) -> None:
-    """The approval list's "takes effect now" marks, and how it names a campaign the ledger didn't make,
-    read from Google inside the ledger's lock, at validate and again before the real write. A real write
-    goes only when its list reads now as the buyer approved it."""
+    """The approval list as Google's answers make it now, read inside the ledger's lock at validate and again
+    before the real write: its "takes effect now" marks, how it names a campaign the ledger didn't make, and
+    the names and the currency it shows (_ads_live_names). A real write goes only when its list reads now as
+    the buyer approved it."""
     gads = declarations.google_ads()
 
     def filled(names):
@@ -875,6 +900,7 @@ def _ads_live_marks(write, customer_id: str, read) -> None:
 
     campaigns, lists = gads.mark_campaigns(write.operations), gads.mark_lists(write.operations)
     groups, budgets = gads.mark_groups(write.operations), gads.mark_budgets(write.operations)
+    now = ()
     if campaigns or lists or groups or budgets:
         found = gads.effects(write.operations,
                              read(gads.campaign_query(filled(campaigns))) if campaigns else {"results": []},
@@ -884,8 +910,9 @@ def _ads_live_marks(write, customer_id: str, read) -> None:
         if isinstance(found, str):
             raise _AdsRefused("live_unread", f"{found}, so nothing was sent. Send it again in a moment.")
         write.shown, now = found
-        write.changes = gads.changes(write.operations, ads_ledger.live_made(write.lines), write.shown, now,
-                                     ads_ledger.live_funds(write.lines))
+    _ads_live_names(write, read)
+    write.changes = gads.changes(write.operations, ads_ledger.live_made(write.lines), write.shown, now,
+                                 ads_ledger.live_funds(write.lines), write.google_names, write.currency)
     if write.approval is not None and tuple(write.changes) != write.approval.changes:
         raise _AdsRefused("approval_changed", "the approval list reads differently now than the one the buyer "
                                               "approved, because something changed in Google Ads since, so nothing "
@@ -1256,7 +1283,7 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
                            "changes": list(write.changes)}
         if daily is not None:
             result["batch"]["daily"] = daily
-        result["batch"]["footer"] = declarations.google_ads().footer(list(write.changes), daily)
+        result["batch"]["footer"] = declarations.google_ads().footer(list(write.changes), daily, write.currency)
         _ads_keep_pending(result["batch"]["id"], write, endpoint)
     if write is not None and not write.validate_only and status == 200 and "data" in result:
         result["ledger"] = _ads_record(write, result["data"], ids["customer_id"], account, read, settings)
@@ -1342,7 +1369,7 @@ def _ads_record(write, response, customer_id: str, account: str, read, settings:
         read_back = gads.read_back(write.operations, names, customer_id, read, leaving)
     except gads.WriteRefused:
         names, read_back = [], "mismatch"
-    titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines), write.shown)
+    titles = gads.titles_of(write.operations, ads_ledger.live_made(write.lines), write.shown, write.google_names)
     made = [{"name": name, "title": title} for op, name, title in zip(write.operations, names, titles)
             if "create" in next(iter(op.values()))]
     record = {"batch": write.digest[:12], "digest": write.digest, "account": account,

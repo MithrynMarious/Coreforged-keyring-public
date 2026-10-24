@@ -234,6 +234,11 @@ def _money(micros: str) -> str:
     return f"{whole}.{f'{frac:06d}'.rstrip('0').ljust(2, '0')}"
 
 
+def _amount(micros, currency: str = "") -> str:
+    """An amount as the approval list shows one: in the account's currency when Google gave it, as 40.00 USD."""
+    return f"{_money(str(micros))} {currency}" if currency else _money(str(micros))
+
+
 def _paused_check(create: dict, row: dict) -> str | None:
     return None if row.get("status") == "PAUSED" else f"status {row.get('status')}"
 
@@ -242,14 +247,14 @@ def _live_check(create: dict, row: dict) -> str | None:
     return "removed" if row.get("status") == "REMOVED" else None
 
 
-def _bidding(c: dict) -> str:
+def _bidding(c: dict, named) -> str:
     if "manualCpc" in c:
         return "manual CPC"
     if "targetSpend" in c:
         ceiling = c["targetSpend"].get("cpcBidCeilingMicros")
-        return "maximize clicks" + (f", up to {_money(ceiling)} a click" if ceiling else "")
+        return "maximize clicks" + (f", up to {named.money(ceiling)} a click" if ceiling else "")
     target = c["maximizeConversions"].get("targetCpaMicros")
-    return "maximize conversions" + (f", aiming at {_money(target)} a conversion" if target else "")
+    return "maximize conversions" + (f", aiming at {named.money(target)} a conversion" if target else "")
 
 
 _NETWORKS = (("targetGoogleSearch", "Google Search"), ("targetSearchNetwork", "search partners"),
@@ -261,7 +266,7 @@ _REACH = {"PRESENCE": "people in the targeted locations",
 def _campaign_row(c: dict, named) -> str:
     networks = ", ".join(label for key, label in _NETWORKS if c["networkSettings"][key])
     return (f'Create the campaign "{c["name"]}": Search, paused, paid from {named(c["campaignBudget"])}. '
-            f"Bidding: {_bidding(c)}. Networks: {networks}. "
+            f"Bidding: {_bidding(c, named)}. Networks: {networks}. "
             f"Reaches {_REACH[c['geoTargetTypeSetting']['positiveGeoTargetType']]}. "
             "Declares no EU political advertising.")
 
@@ -272,8 +277,8 @@ def _constant(value: str) -> str:
 
 def _criterion_row(c: dict, named) -> str:
     if "language" in c:
-        return f"Target language {_constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
-    where = _constant(c["location"]["geoTargetConstant"])
+        return f"Target language {named.constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
+    where = named.constant(c["location"]["geoTargetConstant"])
     if c.get("negative"):
         return f"Exclude location {where} from {named(c['campaign'])}"
     return f"Target location {where} in {named(c['campaign'])}"
@@ -281,9 +286,9 @@ def _criterion_row(c: dict, named) -> str:
 
 def _criterion_title(c: dict, named) -> str:
     if "language" in c:
-        return f"language {_constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
+        return f"language {named.constant(c['language']['languageConstant'])} in {named(c['campaign'])}"
     what = "the excluded location" if c.get("negative") else "location"
-    return f"{what} {_constant(c['location']['geoTargetConstant'])} in {named(c['campaign'])}"
+    return f"{what} {named.constant(c['location']['geoTargetConstant'])} in {named(c['campaign'])}"
 
 
 def _criterion_vet(c: dict) -> str | None:
@@ -294,12 +299,12 @@ _MATCH = {"EXACT": "exact", "PHRASE": "phrase", "BROAD": "broad"}
 
 
 def _ad_group_row(c: dict, named) -> str:
-    bid = f", with a default bid of {_money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
+    bid = f", with a default bid of {named.money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
     return f'Create the ad group "{c["name"]}" in {named(c["campaign"])}, paused{bid}'
 
 
 def _keyword_row(c: dict, named) -> str:
-    bid = f", bid {_money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
+    bid = f", bid {named.money(c['cpcBidMicros'])} a click" if c.get("cpcBidMicros") else ""
     word = c["keyword"]
     return f'Add the keyword "{word["text"]}" ({_MATCH[word["matchType"]]} match) to {named(c["adGroup"])}, paused{bid}'
 
@@ -409,7 +414,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
             "period": Field("enum", ("DAILY",)),
             "explicitlyShared": Field("bool", (False,)),
         },
-        row=lambda c, named: f'Create the budget "{c["name"]}": {_money(c["amountMicros"])} a day on average',
+        row=lambda c, named: f'Create the budget "{c["name"]}": {named.money(c["amountMicros"])} a day on average',
         title=lambda c, named: f'the budget "{c["name"]}"',
         result="campaignBudgetResult", gaql="campaign_budget",
         reads=("resource_name", "amount_micros", "status"), check=_budget_check,
@@ -746,15 +751,32 @@ def write_body(ops: list[dict], customer_id: str, validate_only: bool) -> bytes:
                       "partialFailure": False, "validateOnly": validate_only})
 
 
-def _named(ops: list[dict], titles: dict | None, shown: dict | None = None):
-    """(a function that names a resource for the approval list, each operation's title). A create's
-    title names what it points at by that thing's own title: from this batch, by temporary ID, or
-    from the ledger (``titles``), and otherwise as Google showed it (``shown``, from effects)."""
+class _Names:
+    """How the approval list names things. Called, it names a resource by its title. constant names one of
+    Google's places or languages by the name Google gave it (``google_names``, from place_names and
+    language_names), with its ID, or by its ID alone. money shows an amount in the account's currency."""
+
+    def __init__(self, known: dict, google_names: dict, currency: str):
+        self.known, self.google_names, self.currency = known, google_names, currency
+
+    def __call__(self, name: str) -> str:
+        return self.known.get(name, name)
+
+    def constant(self, name: str) -> str:
+        text = self.google_names.get(name)
+        return f'"{text}" (ID {_constant(name)})' if text else _constant(name)
+
+    def money(self, micros) -> str:
+        return _amount(micros, self.currency)
+
+
+def _named(ops: list[dict], titles: dict | None, shown: dict | None = None, google_names: dict | None = None,
+           currency: str = ""):
+    """(how the approval list names things, each operation's title). A create's title names what it points
+    at by that thing's own title: from this batch, by temporary ID, or from the ledger (``titles``), and
+    otherwise as Google showed it (``shown``, from effects)."""
     known = {**(shown or {}), **(titles or {})}
-
-    def named(name: str) -> str:
-        return known.get(name, name)
-
+    named = _Names(known, google_names or {}, currency)
     each = []
     for op in ops:
         for key, inner in op.items():
@@ -768,10 +790,11 @@ def _named(ops: list[dict], titles: dict | None, shown: dict | None = None):
     return named, each
 
 
-def footer(rows: list, daily) -> list[str]:
+def footer(rows: list, daily, currency: str = "") -> list[str]:
     """The approval list's footer, the same in Paid Media's tool, its form and the buyer's terminal: what goes
-    live, and the daily budgets after the batch (the design's section 7, with the approved label for Paid Media's
-    running total before a daily total is set). Each line is buyer text."""
+    live, and the daily budgets after the batch, in the account's ``currency`` when Google gave it (the design's
+    section 7, with the approved label for Paid Media's running total before a daily total is set). Each line
+    is buyer text."""
     now = sum(1 for row in rows if isinstance(row, str) and row.endswith(NOW))
     lines = [f"{now} of these changes take effect as soon as you approve, marked 'takes effect now'. Removed items "
              "can't be brought back." if now else
@@ -779,22 +802,23 @@ def footer(rows: list, daily) -> list[str]:
              "Google Ads."]
     if isinstance(daily, dict) and daily.get("after") is not None:
         if daily.get("total") is None:
-            lines.append(f"Paid Media's budgets so far: {_money(str(daily['after']))} a day on average.")
+            lines.append(f"Paid Media's budgets so far: {_amount(daily['after'], currency)} a day on average.")
         else:
-            lines.append(f"Daily budgets in your account after this batch: {_money(str(daily['after']))} (your daily "
-                         f"total: {_money(str(daily['total']))}).")
+            lines.append(f"Daily budgets in your account after this batch: {_amount(daily['after'], currency)} (your "
+                         f"daily total: {_amount(daily['total'], currency)}).")
         lines.append("Google can spend up to twice a daily budget on a busy day, and no more than 30.4 times it in a "
                      "month.")
     return lines
 
 
 def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = None, now=(),
-            funds: dict | None = None) -> list[str]:
+            funds: dict | None = None, google_names: dict | None = None, currency: str = "") -> list[str]:
     """The approval list: one line per operation, from the operations the KeyRing parsed, and for a
     remove, the title the ledger gave what it made. A campaign's remove names the budget that leaves with
     it (``funds``, the ledger's live {campaign: budget}). A line whose operation's index is in ``now``
-    ends with the "takes effect now" mark (effects). Each line is buyer text."""
-    named, _ = _named(ops, titles, shown)
+    ends with the "takes effect now" mark (effects). Places and languages go by the names Google gave
+    them, and amounts in the account's currency. Each line is buyer text."""
+    named, _ = _named(ops, titles, shown, google_names, currency)
     rows = []
     for i, op in enumerate(ops):
         for key, inner in op.items():
@@ -809,9 +833,10 @@ def changes(ops: list[dict], titles: dict | None = None, shown: dict | None = No
     return rows
 
 
-def titles_of(ops: list[dict], titles: dict | None = None, shown: dict | None = None) -> list:
+def titles_of(ops: list[dict], titles: dict | None = None, shown: dict | None = None,
+              google_names: dict | None = None) -> list:
     """Each operation's title for the ledger (None for a remove), in the batch's own context."""
-    return _named(ops, titles, shown)[1]
+    return _named(ops, titles, shown, google_names)[1]
 
 
 def _refs(ops: list[dict], kinds=("ref",)):
@@ -1194,6 +1219,106 @@ def effects(ops: list[dict], campaigns_data, lists_data, customer_id: str, group
                 (budget is not None and "ENABLED" in funded.get(budget, ())):
             now.add(i)
     return shown, now
+
+
+# The approval list's lookups, read like the marks: the names Google gives the places and languages a batch
+# targets (Google Ads API v25's geo_target_constant.canonical_name and language_constant.name), and the
+# account's currency (customer.currency_code, which Google calls immutable).
+PLACE_QUERY = ("SELECT geo_target_constant.resource_name, geo_target_constant.canonical_name FROM geo_target_constant "
+               "WHERE geo_target_constant.resource_name IN ({})")
+LANGUAGE_QUERY = ("SELECT language_constant.resource_name, language_constant.name FROM language_constant "
+                  "WHERE language_constant.resource_name IN ({})")
+CURRENCY_QUERY = "SELECT customer.currency_code FROM customer"
+_CURRENCY = re.compile(r"[A-Z]{3}")
+
+
+def _criteria_constants(ops: list[dict], part: str, field: str) -> list[str]:
+    found = []
+    for op in ops:
+        create = op.get("campaignCriterionOperation", {}).get("create") or {}
+        name = (create.get(part) or {}).get(field)
+        if name is not None and name not in found:
+            found.append(name)
+    return found
+
+
+def places_of(ops: list[dict]) -> list[str]:
+    """The places the batch's creates target or exclude, in the batch's order, each once."""
+    return _criteria_constants(ops, "location", "geoTargetConstant")
+
+
+def languages_of(ops: list[dict]) -> list[str]:
+    """The languages the batch's creates target, in the batch's order, each once."""
+    return _criteria_constants(ops, "language", "languageConstant")
+
+
+def place_query(places: list[str]) -> str:
+    return PLACE_QUERY.format(", ".join(f"'{name}'" for name in places))
+
+
+def language_query(languages: list[str]) -> str:
+    return LANGUAGE_QUERY.format(", ".join(f"'{name}'" for name in languages))
+
+
+def _rows_of(data, key: str) -> list | None:
+    """The rows of a search answer, each one's ``key`` object; None when the answer isn't one. Google leaves
+    "results" out when nothing matched."""
+    results = data.get("results", []) if isinstance(data, dict) else None
+    if not (isinstance(results, list) and all(isinstance(r, dict) and isinstance(r.get(key), dict) for r in results)):
+        return None
+    return [r[key] for r in results]
+
+
+def _constant_names(data, key: str, field: str, collection: str) -> dict | None:
+    rows = _rows_of(data, key)
+    if rows is None:
+        return None
+    names = {}
+    for row in rows:
+        name, text = row.get("resourceName"), row.get(field)
+        hit = _CONST_NAME.fullmatch(name) if isinstance(name, str) else None
+        if hit is None or hit.group(1) != collection or not isinstance(text, str):
+            continue
+        if key == "geoTargetConstant":  # as Google Ads shows a place: Denver, Colorado, United States
+            text = ", ".join(part.strip() for part in text.split(","))
+        if not _text_problem(text):
+            names[name] = text
+    return names
+
+
+def place_names(data) -> dict | None:
+    """{place: its name}, from Google's answer to place_query; None when the answer isn't one. A name is
+    Google's own text, so one that breaks the approval list's text rules is left out, and the list shows
+    that place's ID alone."""
+    return _constant_names(data, "geoTargetConstant", "canonicalName", "geoTargetConstants")
+
+
+def language_names(data) -> dict | None:
+    """{language: its name}, from Google's answer to language_query, as place_names."""
+    return _constant_names(data, "languageConstant", "name", "languageConstants")
+
+
+def currency_of(data) -> str | None:
+    """The account's currency code, from Google's answer to CURRENCY_QUERY: "" when the answer gives none as
+    three capital letters, so the list's amounts stay plain; None when the answer isn't one."""
+    rows = _rows_of(data, "customer")
+    if rows is None:
+        return None
+    codes = [row.get("currencyCode") for row in rows]
+    return next((code for code in codes if isinstance(code, str) and _CURRENCY.fullmatch(code)), "")
+
+
+def _shows_money(fields: dict, values) -> bool:
+    return isinstance(values, dict) and any(
+        name in values and (spec.kind == "micros" or (spec.kind == "object" and _shows_money(spec.fields or {},
+                                                                                               values[name])))
+        for name, spec in fields.items())
+
+
+def shows_money(ops: list[dict]) -> bool:
+    """Whether the batch's approval list shows an amount: a create sets a micros field."""
+    return any("create" in inner and _shows_money(WRITE_KINDS[key].create, inner["create"])
+               for op in ops for key, inner in op.items())
 
 
 def removes(ops: list[dict]) -> list[str]:
