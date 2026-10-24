@@ -210,6 +210,8 @@ class Field:
     fields: dict | None = None
     item: "Field | None" = None  # a "list"'s items
     limits: tuple = ()  # a "list"'s fewest and most items, or a "text"'s fewest and most characters
+    words: int = 0  # a "text"'s most words, or 0 for no limit
+    utf8: bool = False  # a "text" Google counts in UTF-8 bytes: 1 to WRITE_TEXT_MAX of them, no space at either end
 
 
 @dataclass(frozen=True)
@@ -334,7 +336,7 @@ def _ad_vet(c: dict) -> str | None:
 
 
 _SNIPPET_HEADERS = ("Amenities", "Brands", "Courses", "Degree programs", "Destinations", "Featured hotels",
-                    "Insurance coverage", "Models", "Neighborhoods", "Service catalog", "Shows", "Styles", "Types")
+                    "Insurance coverage", "Models", "Neighborhoods", "Services", "Shows", "Styles", "Types")
 _ASSET_TYPES = {"sitelinkAsset": "SITELINK", "calloutAsset": "CALLOUT", "structuredSnippetAsset": "STRUCTURED_SNIPPET"}
 
 
@@ -408,7 +410,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
     "campaignBudgetOperation": WriteKind(
         "campaignBudgets", {
             "resourceName": Field("new"),
-            "name": Field("text", required=True),
+            "name": Field("text", required=True, utf8=True),
             "amountMicros": Field("micros", required=True),
             "deliveryMethod": Field("enum", ("STANDARD",)),
             "period": Field("enum", ("DAILY",)),
@@ -460,7 +462,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
     "adGroupOperation": WriteKind(
         "adGroups", {
             "resourceName": Field("new"),
-            "name": Field("text", required=True),
+            "name": Field("text", required=True, limits=(1, 254)),
             "campaign": Field("ref", required=True, collection="campaigns"),
             "status": Field("enum", ("PAUSED",), required=True),
             "type": Field("enum", ("SEARCH_STANDARD",), required=True),
@@ -473,7 +475,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
             "adGroup": Field("ref", required=True, collection="adGroups"),
             "status": Field("enum", ("PAUSED",), required=True),
             "keyword": Field("object", required=True, fields={
-                "text": Field("text", required=True, limits=(1, 80)),
+                "text": Field("text", required=True, limits=(1, 80), words=10),
                 "matchType": Field("enum", ("EXACT", "PHRASE", "BROAD"), required=True)}),
             "cpcBidMicros": Field("micros"),
         },
@@ -529,7 +531,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
     "sharedSetOperation": WriteKind(
         "sharedSets", {
             "resourceName": Field("new"),
-            "name": Field("text", required=True),
+            "name": Field("text", required=True, utf8=True),
             "type": Field("enum", ("NEGATIVE_KEYWORDS",), required=True),
         },
         row=lambda c, named: f'Create the negative keyword list "{c["name"]}"',
@@ -539,7 +541,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
         "sharedCriteria", {
             "sharedSet": Field("ref", required=True, collection="sharedSets"),
             "keyword": Field("object", required=True, fields={
-                "text": Field("text", required=True, limits=(1, 80)),
+                "text": Field("text", required=True, limits=(1, 80), words=10),
                 "matchType": Field("enum", ("EXACT", "PHRASE", "BROAD"), required=True)}),
         },
         row=_negative_row, title=_negative_title, result="sharedCriterionResult", gaql="shared_criterion",
@@ -599,6 +601,11 @@ def _field(where: str, kind: WriteKind, name: str, spec: Field, value):
             raise WriteRefused("write_field", f"{where}: {name} is text.")
         if spec.limits and not spec.limits[0] <= len(value) <= spec.limits[1]:
             raise WriteRefused("write_text", f"{where}: {name} is {spec.limits[0]} to {spec.limits[1]} characters.")
+        if spec.utf8 and not (1 <= len(value.encode("utf-8")) <= WRITE_TEXT_MAX and value == value.strip()):
+            raise WriteRefused("write_text", f"{where}: {name} is 1 to {WRITE_TEXT_MAX} bytes in UTF-8, with no space "
+                                             "at either end.")
+        if spec.words and len(value.split()) > spec.words:
+            raise WriteRefused("write_text", f"{where}: {name} is at most {spec.words} words.")
         problem = _text_problem(value)
         if problem:
             raise WriteRefused("write_text", f"{where}: {name} {problem}.")
@@ -848,8 +855,10 @@ def _refs(ops: list[dict], kinds=("ref",)):
 
 
 def temporary_problem(ops: list[dict]) -> str | None:
-    """A temporary ID that no earlier operation of the batch creates, or that two creates share."""
-    seen = set()
+    """A temporary ID that no earlier operation of the batch creates, that two creates share, or whose number another
+    create has: Google needs a different negative number for each temporary ID in a batch, whatever it names (Mutate,
+    Google Ads API v25)."""
+    seen, numbers = set(), {}
     for i, op in enumerate(ops):
         for j, _, ref, _ in _refs([op], ("ref", "anyref")):
             if _NEW_NAME.fullmatch(ref) and ref not in seen:
@@ -859,7 +868,12 @@ def temporary_problem(ops: list[dict]) -> str | None:
             if temporary in seen:
                 return f"operation {i + 1} gives {temporary} a second time"
             if temporary:
+                number = _NEW_NAME.fullmatch(temporary).group(2)
+                if number in numbers:
+                    return (f"operation {i + 1} gives {temporary} the number -{number}, which {numbers[number]} has "
+                            "already, and Google needs a different number for each temporary ID in a batch")
                 seen.add(temporary)
+                numbers[number] = temporary
     return None
 
 
