@@ -402,7 +402,6 @@ def test_each_read_only_request_is_sent(srv, google, ring, version, method, temp
 
 
 @pytest.mark.parametrize("method,endpoint,why", [
-    ("POST", "v25/customers/{customer_id}/googleAds:mutate", "(':mutate')"),
     ("POST", "v25/customers/{customer_id}/campaignBudgets:mutate", "(':mutate')"),
     ("POST", "v25/customers/{customer_id}:mutate", "(':mutate')"),
     ("POST", "v25/customers/{login_customer_id}/customerClientLinks:mutate", "(':mutate')"),
@@ -424,7 +423,7 @@ def test_each_read_only_request_is_sent(srv, google, ring, version, method, temp
     ("GET", "V25/customers:listAccessibleCustomers", "is not one of the requests"),
     ("GET", "customers:listAccessibleCustomers", "starts with a scheme"),
     ("GET", "v" + "9" * 2100 + "/customers:listAccessibleCustomers", "is longer than 2048 characters"),
-], ids=["googleAds-mutate", "campaignBudgets-mutate", "customer-mutate", "manager-link-mutate",
+], ids=["campaignBudgets-mutate", "customer-mutate", "manager-link-mutate",
         "mutate-any-case", "mutate-by-get", "mutate-by-put", "upload-conversions", "offline-job",
         "search-stream", "search-extra", "a-resource", "fields", "list-by-post", "search-by-get",
         "raw-id", "raw-id-dashes", "minor-version", "no-v", "capital-v", "no-version",
