@@ -109,17 +109,27 @@ def _http_error(url, status, body):
     return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO(body))
 
 
+# The KeyRing's lookups for the approval list (082700b), by how each query starts: the names Google gives a
+# batch's places and languages, and the account's currency.
+LOOKUPS = (("SELECT geo_target_constant.", "places"), ("SELECT language_constant.", "languages"),
+           ("SELECT customer.currency_code FROM customer", "currency"))
+
+
 class FakeGoogle:
     """The token endpoint and the Ads host. Each records what it was sent and answers from a
     script, one answer per request, repeating the last. An answer may be a callable that is
-    handed the request's record, so a hostile answer can echo what it received."""
+    handed the request's record, so a hostile answer can echo what it received. The KeyRing's
+    lookups for the approval list (LOOKUPS) have their own scripts in lookup_answers, apart from
+    the Ads script, and are recorded as "lookups". By default Google names nothing, so a list
+    reads as it did before the lookups."""
 
     LOOP_CAP = 8  # past this many requests to one host, the test has found a loop
 
     def __init__(self):
-        self.calls = []  # ("token" | "ads" | "other", record), in order
+        self.calls = []  # ("token" | "ads" | "lookups" | "other", record), in order
         self.token_answers = [("ok", 3599)]
         self.ads_answers = [(200, {"results": []})]
+        self.lookup_answers = {lookup: [(200, {"results": []})] for _, lookup in LOOKUPS}
         self.minted = []
 
     def of(self, kind):
@@ -134,12 +144,30 @@ class FakeGoogle:
         record = {"url": req.full_url, "method": req.get_method(), "data": req.data,
                   "headers": {k.lower(): v for k, v in req.header_items()}}
         kind = {"oauth2.googleapis.com": "token", "googleads.googleapis.com": "ads"}.get(host, "other")
+        lookup = self._lookup(record) if kind == "ads" else None
+        if lookup is not None:
+            kind, record["lookup"] = "lookups", lookup
         self.calls.append((kind, record))
         if kind == "other":
             raise AssertionError(f"a request went to {host}")
         if len(self.of(kind)) > self.LOOP_CAP:
             raise AssertionError(f"the {kind} host was called in a loop")
+        if kind == "lookups":
+            return self._ads(req, record, self.lookup_answers[lookup])
         return self._token(req, record) if kind == "token" else self._ads(req, record)
+
+    @staticmethod
+    def _lookup(record):
+        """Which of the KeyRing's lookups a request is, or None."""
+        if not record["url"].endswith("googleAds:search"):
+            return None
+        try:
+            sent = json.loads(record["data"] or b"")
+        except ValueError:
+            return None
+        query = sent.get("query") if isinstance(sent, dict) else None
+        return next((lookup for start, lookup in LOOKUPS if isinstance(query, str) and query.startswith(start)),
+                    None)
 
     def _token(self, req, record):
         answer = self._next(self.token_answers)
@@ -157,8 +185,8 @@ class FakeGoogle:
             return _Resp(answer[1], b"", {"Location": "https://evil.example/token"})
         return _Resp(200, answer[1].encode("utf-8"))  # ("raw", body)
 
-    def _ads(self, req, record):
-        status, payload = self._next(self.ads_answers)
+    def _ads(self, req, record, answers=None):
+        status, payload = self._next(self.ads_answers if answers is None else answers)
         if status == "raise":
             raise payload
         payload = payload(record) if callable(payload) else payload
