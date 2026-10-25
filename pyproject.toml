@@ -37,8 +37,8 @@ test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 dashboard = []
 
 [project.urls]
-Homepage = "https://coreforged.com/products"
-Documentation = "https://coreforged.com/products/keyring/guide"
+Homepage = "https://coreforged.com/products/"
+Documentation = "https://coreforged.com/products/keyring/guide/"
 
 # The console script names the renamed module. The one an earlier release wrote names coreforged_mcp.cli:main,
 # which still resolves: coreforged_mcp/__init__.py answers for the old names.
