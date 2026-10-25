@@ -6,6 +6,7 @@ Python tries to compile it and fails. Every Windows buyer uses the standard 64-b
 and an ARM64 Python on Windows gets a note that names the x64 command. pip picks a build by the interpreter's platform,
 which sysconfig.get_platform() names, so that is what the note checks, not the machine underneath.
 """
+import platform
 import sysconfig
 import tomllib
 from pathlib import Path
@@ -47,3 +48,15 @@ def test_an_arm64_python_on_windows_gets_the_note_and_it_names_the_x64_command(b
 def test_every_other_python_gets_no_note(build, monkeypatch, platform):
     monkeypatch.setattr(sysconfig, "get_platform", lambda: platform)
     assert build.x64_note() is None
+
+
+@pytest.mark.parametrize("machine, interpreter, noted", [
+    ("ARM64", "win-arm64", True),  # an ARM64 Python on Windows on ARM
+    ("ARM64", "win-amd64", False),  # the x64 Python under Windows 11's emulation, which the fix asks for
+    ("AMD64", "win-amd64", False),  # the x64 Python on an Intel or AMD machine
+])
+def test_the_note_follows_the_pythons_own_build_not_the_machine_it_runs_on(build, monkeypatch, machine, interpreter,
+                                                                            noted):
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: interpreter)
+    assert (build.x64_note() is not None) is noted
