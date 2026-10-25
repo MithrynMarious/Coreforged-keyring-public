@@ -274,7 +274,10 @@ SKIP_DIRS = frozenset({
     ".tox", "dist", "build", ".next", ".nuxt", ".cache", ".idea",
     ".vscode", "Thumbs.db", ".Trash", ".Spotlight-V100",
     "Library", "AppData",
+    ".coreforged",  # the KeyRing's own folder: its master key and its store are never keys to offer
 })
+# The KeyRing's master key locks the ring, so a sweep never offers it, wherever the scan starts.
+_NEVER_OFFERED = frozenset({".master_key"})
 
 _ENV_TEMPLATE_SUFFIXES = frozenset({
     ".example", ".sample", ".template", ".defaults", ".dist",
@@ -332,6 +335,8 @@ def scan_directory(root, verbose=False):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
 
         for name in filenames:
+            if name.lower() in _NEVER_OFFERED:
+                continue
             filepath = os.path.join(dirpath, name)
             try:
                 relpath = os.path.relpath(filepath, root)
