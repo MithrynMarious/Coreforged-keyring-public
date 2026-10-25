@@ -107,6 +107,7 @@ class PackageRefused(Exception):
 
 _DIGITAL_ANALYTICS = Product("digital-analytics", "analytics", "Digital Analytics Manager", False, "dam")
 _PAID_MEDIA = Product("paid-media", "paid-media", "Paid Media Manager", False, "pmm")
+_EOM = Product("eom", "eom", "Engine Optimization Manager", False, "eom")
 _KEYRING = Product("keyring", "default", "CoreforgedMCP KeyRing", True)
 
 # A product sells under its own slug and under the gateway's, and the KeyRing under three.
@@ -115,6 +116,8 @@ _PRODUCTS = {
     "coreforgedmcp-digital-analytics": _DIGITAL_ANALYTICS,
     "paid-media-manager": _PAID_MEDIA,
     "coreforgedmcp-paid-media": _PAID_MEDIA,
+    "engine-optimization-manager": _EOM,  # the licence slug, from the Polar product's name
+    "coreforgedmcp-eom": _EOM,
     "coreforgedmcp-keyring": _KEYRING,
     "keyring": _KEYRING,
     "coreforgedmcp": _KEYRING,

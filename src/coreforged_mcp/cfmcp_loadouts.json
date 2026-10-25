@@ -13,6 +13,11 @@
       "description": "KeyRing + Paid Media Manager — Google Ads search campaigns",
       "plugins": ["keyring", "paid-media"],
       "caller": "pmm"
+    },
+    "eom": {
+      "description": "KeyRing + Engine Optimization Manager — SEO and AI Search checks",
+      "plugins": ["keyring", "eom"],
+      "caller": "eom"
     }
   }
 }
