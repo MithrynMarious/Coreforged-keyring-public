@@ -21,6 +21,17 @@ _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
 # init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
 _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
+# Commands that start by giving, on the error stream, the note for an ARM64 Python on Windows (cfmcp_python_build). It
+# is a warning: the command goes on.
+_SHOWS_THE_X64_NOTE = ("claim", "status", "run")
+
+
+def _show_x64_note() -> None:
+    """Print the note for an ARM64 Python on Windows to the error stream; under any other Python, print nothing."""
+    from coreforged_mcp.cfmcp_python_build import x64_note
+    note = x64_note()
+    if note:
+        print(note, file=sys.stderr)
 
 
 def cmd_run(args):
@@ -2068,6 +2079,9 @@ def main():
     if args.command != "run":
         import coreforged_mcp
         coreforged_mcp._route = "cli"
+
+    if args.command in _SHOWS_THE_X64_NOTE:
+        _show_x64_note()
 
     from coreforged_mcp.cfmcp_welcome import show_welcome
     if args.command not in _KEEPS_STDOUT_CLEAN and not getattr(args, "print_only", False):
