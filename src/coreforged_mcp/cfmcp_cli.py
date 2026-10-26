@@ -1296,6 +1296,11 @@ def cmd_claim(args):
     if not deployed and not skipped_files and not tree_skipped and not any(
             r["status"] == "decoded" for r in tree_results or ()):
         print(no_guidebooks_message())
+        # A product that downloads as a .zip (EOM's does) has no .gbk to place: these two lines name the routes that
+        # decrypt it, claim run from the unzipped folder and --path.
+        print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, "
+              "or name the .zip after --path:\n"
+              "    coreforged-mcp claim YOUR_SHARD --path PATH_TO_THE_ZIP")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:
