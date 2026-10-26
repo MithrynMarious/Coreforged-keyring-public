@@ -142,7 +142,8 @@ def test_init_client_merges_and_keeps_a_backup_of_the_file_it_changed(tmp_path, 
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data[key]["other"] == {"command": "other-server"} and data["inputs"] == []
     assert data[key]["coreforged"]["args"] == ["run"]
-    backups = list(path.parent.glob(path.name + ".coreforged-*.bak"))
+    backups = list((home / ".coreforged" / "backups" / client).glob(path.name + ".coreforged-*.bak"))
+    assert not list(path.parent.glob("*.bak")), "the copy is kept under the home, not beside the file"
     assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == original
     assert str(backups[0]) in ran.stdout
 
