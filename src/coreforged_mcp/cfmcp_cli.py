@@ -21,6 +21,17 @@ _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
 # init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
 _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
+# Commands that start by giving, on the error stream, the note for an ARM64 Python on Windows (cfmcp_python_build). It
+# is a warning: the command goes on.
+_SHOWS_THE_X64_NOTE = ("claim", "status", "run")
+
+
+def _show_x64_note() -> None:
+    """Print the note for an ARM64 Python on Windows to the error stream; under any other Python, print nothing."""
+    from coreforged_mcp.cfmcp_python_build import x64_note
+    note = x64_note()
+    if note:
+        print(note, file=sys.stderr)
 
 
 def cmd_run(args):
@@ -157,9 +168,11 @@ def _which_app() -> str | None:
 
 def _init_mcp_json(args):
     """Add the coreforged entry to .mcp.json in the current folder, the way init always has. Where the file has one
-    already, init leaves it as it is, unless --caller names the caller: then that entry's env gets it
-    (_caller_into_existing), and the exit status is returned."""
+    already, init leaves it as it is, unless --caller names the caller or --loadout a loadout: then that entry's env
+    gets it (_caller_into_existing, _loadout_into_existing), and the exit status is returned."""
     mcp_json_path = os.path.join(os.getcwd(), ".mcp.json")
+    if _leaves_the_project(mcp_json_path):  # init --client claude-code refuses it and gives the entry
+        return _init_client("claude-code", args)
 
     if os.path.exists(mcp_json_path):
         with open(mcp_json_path, encoding="utf-8") as f:
@@ -169,7 +182,7 @@ def _init_mcp_json(args):
 
     servers = config.setdefault("mcpServers", {})
     if "coreforged" in servers:
-        if getattr(args, "caller", None):  # the entry that's there gets the caller (_caller_into_existing)
+        if getattr(args, "caller", None) or getattr(args, "loadout", None):  # the entry that's there gets them
             return _init_client("claude-code", args)
         print("CoreforgedMCP already configured in .mcp.json")
         return
@@ -240,6 +253,11 @@ INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. On
                     "inside its \"{key}\" object:")
 INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
                          "table to it:")
+# A project's own file whose path leads outside the project folder, through a linked folder or file. Init writes
+# nothing, so a repo's link can't choose which of the owner's files gets the entry. His words, row 1 of the link
+# words sheet.
+INIT_OUTSIDE_PROJECT = ("{path} leads outside this project through a link, so init left it as it is. If the link is on "
+                        "purpose, add this under \"{key}\" yourself:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
@@ -289,6 +307,15 @@ INIT_CALLER_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it
                            "this line to the coreforged entry's env:")
 INIT_CALLER_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, "
                                 "add this line to its [mcp_servers.coreforged.env] table:")
+# --- init --loadout where the file already has a coreforged entry that starts the KeyRing alone: init sets the loadout
+# and the caller it declares in that entry, and nothing else. Any other entry is left as it is. The three lines below are
+# approved words, rows 5 to 7 of the init words sheet.
+INIT_LOADOUT_ADDED = ("Added the '{loadout}' loadout to the coreforged entry in {path}. Nothing else in the entry "
+                      "changed.")
+INIT_LOADOUT_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as it "
+                          "is. Add these lines to the entry's env yourself:")
+INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add "
+                            "these lines to the coreforged entry's env:")
 
 
 class _CannotMerge(Exception):
@@ -302,6 +329,16 @@ def _client_config_path(client: str) -> str:
         home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
         return os.path.join(home, "config.toml")
     return _claude_desktop_config()
+
+
+def _leaves_the_project(path: str) -> bool:
+    """True when ``path``, a project's own file, resolves outside the project folder (the current one) through a link
+    anywhere in its path, a linked folder included: init edits a project's file only inside the project."""
+    real, project = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(os.getcwd()))
+    try:
+        return os.path.commonpath([real, project]) != project
+    except ValueError:  # on another drive
+        return True
 
 
 def _claude_desktop_config() -> str:
@@ -430,23 +467,33 @@ def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
     return merged
 
 
-def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
-    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
-    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file. A
-    write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
+def _write_with_backup(path: str, text: str, bom: bool = False, client: str | None = None) -> str | None:
+    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces, and a
+    byte-order mark at its start when the file had one. Any link in the path, a linked folder included, is written
+    through, so a link stays a link. A project's own file whose real path leaves the project never gets here: init
+    refuses it first (_leaves_the_project). The copy goes beside the file, except for a project's own file
+    (``client``'s, in _PROJECT_FILES) and a file reached through a link, which can point anywhere: their copy goes
+    under ~/.coreforged/backups/<client>, where a project's `git add .` can't pick it up. Returns the copy's path, or
+    None for a new file. A write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
     import codecs
     import datetime
     import shutil
     import tempfile
+    real = os.path.realpath(path)  # a link anywhere in the path counts, a linked folder included
+    away = client in _PROJECT_FILES or os.path.normcase(real) != os.path.normcase(os.path.abspath(path))
+    path = real
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     backup = temporary = None
     try:
         if os.path.exists(path):
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            backup, n = f"{path}.coreforged-{stamp}.bak", 1
+            if client in _PROJECT_FILES:  # which project the copy came from
+                stamp += "." + _project_tag()
+            kept = os.path.join(_backups_folder(client), os.path.basename(path)) if away else path
+            backup, n = f"{kept}.coreforged-{stamp}.bak", 1
             while os.path.exists(backup):
-                backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
+                backup, n = f"{kept}.coreforged-{stamp}-{n}.bak", n + 1
             shutil.copy2(path, backup)
         handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
         with os.fdopen(handle, "wb") as f:
@@ -461,6 +508,26 @@ def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
         _discard(temporary)
         raise
     return backup
+
+
+def _backups_folder(client: str | None) -> str:
+    """~/.coreforged/backups/<client>, which it and the folder above it are made for their owner alone: 0700 on Mac
+    and Linux, and on Windows, with Python 3.13 and later, a folder only its owner, SYSTEM and administrators can
+    open."""
+    backups = os.path.join(os.path.expanduser("~"), ".coreforged", "backups")
+    folder = os.path.join(backups, client or "linked")
+    for made in (backups, folder):
+        os.makedirs(made, mode=0o700, exist_ok=True)
+        os.chmod(made, 0o700)  # one made before keeps its mode otherwise; on Windows this only clears read-only
+    return folder
+
+
+def _project_tag() -> str:
+    """The project folder's name, up to 40 characters, and the first 8 hex digits of a hash of its path, which tell
+    two projects' copies apart in ~/.coreforged/backups/<client>."""
+    import hashlib
+    folder = os.path.abspath(os.getcwd())
+    return f"{os.path.basename(folder)[:40]}-{hashlib.sha256(os.path.normcase(folder).encode('utf-8')).hexdigest()[:8]}"
 
 
 def _discard(*paths: str | None) -> None:
@@ -510,6 +577,8 @@ def _init_client(client: str, args) -> int:
         print(INIT_PRINT.format(path=path))
         print(_shown(client, entry))
         return 0
+    if client in _PROJECT_FILES and _leaves_the_project(path):
+        return _left_as_it_is(client, path, entry, INIT_OUTSIDE_PROJECT, INIT_OUTSIDE_PROJECT)
     import codecs
     bom = unopened = False
     try:
@@ -532,10 +601,12 @@ def _init_client(client: str, args) -> int:
     if merged is None:
         if named:
             return _caller_into_existing(client, path, text, bom, named)
+        if loadout:
+            return _loadout_into_existing(client, path, text, bom, loadout)
         print(f"CoreforgedMCP already configured in {path}")
         return 0
     try:
-        backup = _write_with_backup(path, merged, bom=bom)
+        backup = _write_with_backup(path, merged, bom=bom, client=client)
     except OSError:  # such as a read-only file, which Windows won't replace
         return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
     print(f"Added CoreforgedMCP to {path}")
@@ -585,10 +656,18 @@ def _with_caller(client: str, text: str, caller: str):
     entry as it will be, the caller it had): the new text is None when the entry already has ``caller``, and the caller
     it had is None unless it was a string. None when the file has no coreforged entry. Raises _CannotEdit for an entry
     that can't be edited safely, and _CannotMerge for a file that can't be read as plain JSON or as TOML."""
-    return _toml_with_caller(text, caller) if client == "codex" else _json_with_caller(client, text, caller)
+    done = _with_env(client, text, {_CALLER_ENV: caller})
+    return done and (done[0], done[1], done[2][_CALLER_ENV])
 
 
-def _json_with_caller(client: str, text: str, caller: str):
+def _with_env(client: str, text: str, values: dict):
+    """The client's file ``text`` with each of ``values`` set in its existing coreforged entry's env, as (the new text,
+    the entry as it will be, what each key had): the new text is None when the entry has them all already, and what a
+    key had is None unless it was a string. None when the file has no coreforged entry. Raises as _with_caller does."""
+    return _toml_with_env(text, values) if client == "codex" else _json_with_env(client, text, values)
+
+
+def _json_with_env(client: str, text: str, values: dict):
     try:
         data = json.loads(text)
     except ValueError:
@@ -600,14 +679,14 @@ def _json_with_caller(client: str, text: str, caller: str):
     env = entry.setdefault("env", {}) if isinstance(entry, dict) else None
     if not isinstance(env, dict):
         raise _CannotEdit
-    was = env.get(_CALLER_ENV) if isinstance(env.get(_CALLER_ENV), str) else None
-    if was == caller:
+    was = {key: env.get(key) if isinstance(env.get(key), str) else None for key in values}
+    if all(was[key] == value for key, value in values.items()):
         return None, entry, was
-    env[_CALLER_ENV] = caller
+    env.update(values)
     return _dumped(data, text), entry, was
 
 
-def _toml_with_caller(text: str, caller: str):
+def _toml_with_env(text: str, values: dict):
     try:
         import tomllib
     except ImportError:  # Python 3.10 has no TOML reader, so an edit can't be checked
@@ -624,12 +703,12 @@ def _toml_with_caller(text: str, caller: str):
     env = entry.get("env", {}) if isinstance(entry, dict) else None
     if not isinstance(env, dict):
         raise _CannotEdit
-    was = env.get(_CALLER_ENV) if isinstance(env.get(_CALLER_ENV), str) else None
-    if was == caller:
+    was = {key: env.get(key) if isinstance(env.get(key), str) else None for key in values}
+    if all(was[key] == value for key, value in values.items()):
         return None, entry, was
     expected = copy.deepcopy(data)
-    expected["mcp_servers"]["coreforged"].setdefault("env", {})[_CALLER_ENV] = caller
-    edited = _toml_text_with_caller(text, caller, "env" in entry)
+    expected["mcp_servers"]["coreforged"].setdefault("env", {}).update(values)
+    edited = _toml_text_with_env(text, values, "env" in entry)
     try:
         if tomllib.loads(edited) != expected:
             raise _CannotEdit
@@ -639,26 +718,41 @@ def _toml_with_caller(text: str, caller: str):
 
 
 def _toml_text_with_caller(text: str, caller: str, has_env: bool) -> str:
-    """``text``, a Codex config, with the caller in the coreforged entry's env table: the table added at the end when
-    the entry has none, else the caller's line replaced, or put under the table's header when it has no line. Nothing
-    else is touched. Raises _CannotEdit when the env has no header of its own, as an inline table has not."""
+    """``text``, a Codex config, with the caller in the coreforged entry's env table (_toml_text_with_env)."""
+    return _toml_text_with_env(text, {_CALLER_ENV: caller}, has_env)
+
+
+def _toml_text_with_env(text: str, values: dict, has_env: bool) -> str:
+    """``text``, a Codex config, with each of ``values`` in the coreforged entry's env table: the table added at the end
+    when the entry has none, else each key's line replaced, or put under the table's header when it has no line.
+    Nothing else is touched. Raises _CannotEdit when the env has no header of its own, as an inline table has not."""
     newline = "\r\n" if "\r\n" in text else "\n"
-    line = f"{_CALLER_ENV} = {json.dumps(caller)}"
+    wanted = [(key, f"{key} = {json.dumps(value)}") for key, value in values.items()]
     if not has_env:
         ended = text if not text or text.endswith("\n") else text + newline
-        return ended + (newline if ended.strip() else "") + "[mcp_servers.coreforged.env]" + newline + line + newline
+        return (ended + (newline if ended.strip() else "") + "[mcp_servers.coreforged.env]" + newline
+                + "".join(line + newline for _, line in wanted))
     lines = text.split("\n")  # a CRLF file's lines keep their "\r"
     header = next((i for i, each in enumerate(lines) if _TOML_ENV_HEADER.fullmatch(each)), None)
     if header is None:
         raise _CannotEdit
-    end = next((i for i in range(header + 1, len(lines)) if _TOML_A_HEADER.match(lines[i])), len(lines))
-    here = next((i for i in range(header + 1, end) if _TOML_CALLER_LINE.match(lines[i])), None)
-    line += "\r" if lines[header].endswith("\r") else ""
-    if here is None:
-        lines.insert(header + 1, line)
-    else:
-        lines[here] = line
+    cr = "\r" if lines[header].endswith("\r") else ""
+    at = header + 1
+    for key, line in wanted:
+        end = next((i for i in range(header + 1, len(lines)) if _TOML_A_HEADER.match(lines[i])), len(lines))
+        here = next((i for i in range(header + 1, end) if _toml_key_line(key).match(lines[i])), None)
+        if here is None:
+            lines.insert(at, line + cr)
+            at += 1
+        else:
+            lines[here] = line + cr
     return "\n".join(lines)
+
+
+def _toml_key_line(key: str):
+    """A TOML line that sets ``key``, bare or quoted, in a table."""
+    name = re.escape(key)
+    return re.compile(rf"[ \t]*(?:{name}|\"{name}\"|'{name}')[ \t]*=")
 
 
 def _loadout_that_declares_a_caller(entry: dict) -> str | None:
@@ -674,6 +768,94 @@ def _loadout_that_declares_a_caller(entry: dict) -> str | None:
     profile = _load_all_loadouts().get(loadout.strip()) if isinstance(loadout, str) else None
     declared = profile.get("caller") if isinstance(profile, dict) else None
     return loadout.strip() if isinstance(declared, str) and declared.strip() else None
+
+
+def _existing_entry(client: str, text: str) -> dict | None:
+    """The coreforged entry in the client's file ``text``, parsed, or None when there's none or it isn't a table.
+    Raises _CannotMerge for a file that can't be read as plain JSON or as TOML."""
+    if client == "codex":
+        try:
+            import tomllib
+            servers = tomllib.loads(text).get("mcp_servers")
+        except (ImportError, ValueError):  # no TOML reader (Python 3.10), or a file that isn't TOML
+            raise _CannotMerge from None
+    else:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise _CannotMerge from None
+        servers = data.get(_SERVERS_KEY.get(client, "mcpServers")) if isinstance(data, dict) else None
+    entry = servers.get("coreforged") if isinstance(servers, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
+def _starts_the_keyring_alone(entry: dict, loadout: str, caller: str | None) -> bool:
+    """True when the existing coreforged ``entry`` starts the KeyRing alone, or ``loadout`` already, so setting
+    ``loadout`` and its ``caller`` in its env replaces nothing: no loadout in its args, which beat its env as `run` reads
+    them (launch_values); no plugin list, which beats any loadout; no loadout but the default or this one; and no caller
+    but this one."""
+    env = entry.get("env", {})
+    if not isinstance(env, dict):
+        return False
+    try:
+        if loadout_flag_of(entry.get("args")):
+            return False
+    except (argparse.ArgumentError, TypeError, ValueError):
+        return False
+    return (not env.get("COREFORGED_PLUGINS") and env.get("COREFORGED_LOADOUT") in (None, "", "default", loadout)
+            and env.get(_CALLER_ENV) in (None, "", caller))
+
+
+def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout: str) -> int:
+    """`init --loadout` where ``path`` (a client's file, read as ``text``) has a coreforged entry. One that starts the
+    KeyRing alone gains the loadout and the caller it declares, nothing else in it changes, and a copy of the file as it
+    was is kept. Any other entry is left as it is, as is one that has them already: one entry starts one loadout, so init
+    never replaces the one an entry names. An entry init can't edit safely, or a file it can't write, is left as it is,
+    with the lines to add. A loadout that docks nothing but the KeyRing adds nothing to the entry, so it too leaves the
+    entry as it is. Returns the exit status."""
+    profile = _load_all_loadouts().get(loadout)
+    plugins = profile.get("plugins") if isinstance(profile, dict) else None
+    if not isinstance(plugins, list) or not set(plugins) - {"keyring"}:
+        print(f"CoreforgedMCP already configured in {path}")
+        return 0
+    caller = _loadout_caller(loadout)
+    values = {"COREFORGED_LOADOUT": loadout, **({_CALLER_ENV: caller} if caller else {})}
+    try:
+        entry = _existing_entry(client, text)
+    except _CannotMerge:  # _merged read the same text, so only a reader that disagrees with it gets here
+        return _left_with_lines(client, values, INIT_LOADOUT_CANT_EDIT.format(path=path))
+    if entry is None or not _starts_the_keyring_alone(entry, loadout, caller):
+        print(f"CoreforgedMCP already configured in {path}")
+        return 0
+    try:
+        done = _with_env(client, text, values)
+    except _CannotMerge:
+        done = None
+    if done is None:
+        return _left_with_lines(client, values, INIT_LOADOUT_CANT_EDIT.format(path=path))
+    if done[0] is None:
+        print(f"CoreforgedMCP already configured in {path}")
+        return 0
+    try:
+        backup = _write_with_backup(path, done[0], bom=bom, client=client)
+    except OSError:  # such as a read-only file, which Windows won't replace
+        return _left_with_lines(client, values, INIT_LOADOUT_NOT_WRITTEN.format(path=path))
+    print(INIT_LOADOUT_ADDED.format(loadout=loadout, path=path))
+    if backup:
+        print(INIT_BACKUP.format(path=backup))
+    if caller:
+        print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
+    _say_reload(client)
+    return 0
+
+
+def _left_with_lines(client: str, values: dict, why: str) -> int:
+    """init's answer for an existing entry it left as it is: why, then each line for the buyer to add to its env, as
+    the client's file writes one. Returns the exit status."""
+    print(why)
+    for key, value in values.items():
+        print(f"{key} = {json.dumps(value)}" if client == "codex" else f"{json.dumps(key)}: {json.dumps(value)}")
+    return 1
 
 
 def _left_with_caller(client: str, path: str, caller: str, why: str, why_toml: str) -> int:
@@ -709,7 +891,7 @@ def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: 
         print(INIT_CALLER_ALREADY.format(path=path, caller=caller))
         return 0
     try:
-        backup = _write_with_backup(path, edited, bom=bom)
+        backup = _write_with_backup(path, edited, bom=bom, client=client)
     except OSError:
         return _left_with_caller(client, path, caller, INIT_CALLER_NOT_WRITTEN, INIT_CALLER_NOT_WRITTEN_TOML)
     print((INIT_CALLER_CHANGED if was else INIT_CALLER_ADDED).format(path=path, caller=caller, was=was))
@@ -1114,6 +1296,11 @@ def cmd_claim(args):
     if not deployed and not skipped_files and not tree_skipped and not any(
             r["status"] == "decoded" for r in tree_results or ()):
         print(no_guidebooks_message())
+        # A product that downloads as a .zip (EOM's does) has no .gbk to place: these two lines name the routes that
+        # decrypt it, claim run from the unzipped folder and --path.
+        print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, "
+              "or name the .zip after --path:\n"
+              "    coreforged-mcp claim YOUR_SHARD --path PATH_TO_THE_ZIP")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:
@@ -2068,6 +2255,9 @@ def main():
     if args.command != "run":
         import coreforged_mcp
         coreforged_mcp._route = "cli"
+
+    if args.command in _SHOWS_THE_X64_NOTE:
+        _show_x64_note()
 
     from coreforged_mcp.cfmcp_welcome import show_welcome
     if args.command not in _KEEPS_STDOUT_CLEAN and not getattr(args, "print_only", False):

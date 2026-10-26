@@ -142,7 +142,8 @@ def test_init_client_merges_and_keeps_a_backup_of_the_file_it_changed(tmp_path, 
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data[key]["other"] == {"command": "other-server"} and data["inputs"] == []
     assert data[key]["coreforged"]["args"] == ["run"]
-    backups = list(path.parent.glob(path.name + ".coreforged-*.bak"))
+    backups = list((home / ".coreforged" / "backups" / client).glob(path.name + ".coreforged-*.bak"))
+    assert not list(path.parent.glob("*.bak")), "the copy is kept under the home, not beside the file"
     assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == original
     assert str(backups[0]) in ran.stdout
 
@@ -153,9 +154,11 @@ def test_init_client_leaves_a_file_that_already_has_the_entry_alone(tmp_path, cl
     path = _config_of(client, home, project)
     path.parent.mkdir(parents=True)
     if client == "codex":
-        original = '[mcp_servers.coreforged]\ncommand = "coreforged-mcp"\nargs = ["run"]\n'
+        original = ('[mcp_servers.coreforged]\ncommand = "coreforged-mcp"\nargs = ["run"]\n\n'
+                    '[mcp_servers.coreforged.env]\nCOREFORGED_LOADOUT = "paid-media"\nCOREFORGED_CALLER = "pmm"\n')
     else:
-        original = json.dumps({"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"]}}})
+        original = json.dumps({"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"], "env": {
+            "COREFORGED_LOADOUT": "paid-media", "COREFORGED_CALLER": "pmm"}}}})
     path.write_text(original, encoding="utf-8", newline="")
     ran = run_cli(home, project, "init", "--client", client, "--loadout", "analytics", **env)
     assert ran.returncode == 0, ran.stderr

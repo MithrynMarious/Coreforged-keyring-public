@@ -36,6 +36,8 @@ import shutil
 import tempfile
 import threading
 import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from coreforged_mcp import cfmcp_docked as docked
@@ -46,6 +48,11 @@ from coreforged_mcp import cfmcp_product_install as products
 from coreforged_mcp.cfmcp_welcome_page import ClaimRequest, Steps
 
 log = logging.getLogger("coreforged.products")
+# The claim's own log: run_claim's lines, codes only as they are, kept in ~/.coreforged/logs/claim.log whatever level the
+# process logs at, so an agent can read why a claim stopped after its page or its command has gone.
+CLAIM_LOG = ("logs", "claim.log")  # under cfmcp_identity.COREFORGED_DIR
+CLAIM_LOG_MAX = 256 * 1024  # past this many bytes the file starts again, keeping one old copy as claim.log.1
+_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")  # a slug the claim's lines show as it is; any other, by its length
 
 Dock = Callable[[str], dict]  # a plugin's name -> {"docked", "reason", "restart_needed", "tools"}
 
@@ -80,13 +87,46 @@ class _Abandoned(Exception):
         self.step = step
 
 
+def _say(level: int, message: str, *args) -> None:
+    """Log one of the claim's lines, and keep it in the claim log."""
+    log.log(level, message, *args)
+    _keep(message, args)
+
+
+def _keep(message: str, args: tuple) -> None:
+    """Add ``message % args`` to the claim log, after the time it was written. A log that can't be written, for any
+    reason, is left as it is and the claim goes on, since _say runs in run_claim's handlers; the process's own log says
+    so at debug level. On Mac and Linux the log is its owner's alone: its folder is made 0700, and the file 0600."""
+    path = Path(identity.COREFORGED_DIR, *CLAIM_LOG)
+    try:
+        line = message % args
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size > CLAIM_LOG_MAX:
+            path.replace(path.with_name(path.name + ".1"))
+        # O_BINARY, which open() adds when it opens by name, so the newline is the text layer's whatever the C runtime's
+        # default mode is.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        with open(os.open(path, flags, 0o600), "a", encoding="utf-8") as kept:
+            kept.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {line}\n")
+    except Exception as error:
+        log.debug("The claim log couldn't be written (%s)", type(error).__name__)
+
+
+def _slug_shown(slug) -> str:
+    """The licence's slug as the claim's lines show it. It's the server's string, so it's shown as it is only when it's
+    shaped like a slug, and otherwise by its length alone."""
+    if isinstance(slug, str) and _SLUG.fullmatch(slug):
+        return repr(slug)
+    return f"(an unrecognised slug, {len(slug) if isinstance(slug, str) else 0} characters)"
+
+
 def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) -> None:
     """The page's pipeline: claim the product that ``request``'s shard is for, reporting through ``steps``.
 
     ``dock`` docks an installed product by its plugin's name and answers as cfmcp_gateway.dock_installed_product does.
     None, as on the command line, means nothing docks in this process, and the page says Claude docks the product when
     a task needs it. A refusal ends the claim in the page's stop for it, and any other failure in server_error. Either
-    way the step it stopped at is marked failed, and the log says why by codes alone.
+    way the step it stopped at is marked failed, and the log says why by codes alone, as the claim log does (_say).
     """
     masked, step = None, "identity"
     try:
@@ -97,7 +137,7 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
         step = None
         product = products.product_for(slug)
         if product is None:
-            log.warning("No product has the licence's slug %r", slug)
+            _say(logging.WARNING, "No product has the licence's slug %s", _slug_shown(slug))
             raise _Stop("server_error")
         if product.bundled:
             steps.step("download", "skipped")
@@ -114,15 +154,15 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
                 _make_ready(product, steps, dock)
         steps.finish(product.name)
     except _Abandoned as abandoned:
-        log.info("Claim abandoned before %s", abandoned.step)
+        _say(logging.INFO, "Claim abandoned before %s", abandoned.step)
     except _Stop as stop:
         level = logging.WARNING if stop.state in ("server_error", "network_error") else logging.INFO
-        log.log(level, "Claim stopped: %s%s", stop.state, f" ({stop.why})" if stop.why else "")
+        _say(level, "Claim stopped: %s%s", stop.state, f" ({stop.why})" if stop.why else "")
         if step:
             steps.step(step, "failed")
         steps.fail(stop.state, masked_email=masked if stop.state == "email_check" else None)
     except Exception as error:  # its message can quote what it was handed, so only its type and code are logged
-        log.warning("Claim stopped: server_error (%s)", _kind(error))
+        _say(logging.WARNING, "Claim stopped: server_error (%s)", _kind(error))
         if step:
             steps.step(step, "failed")
         steps.fail("server_error")

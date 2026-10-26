@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coreforged-mcp"
-version = "1.5.0"
+version = "1.5.1"
 description = "MCP gateway that docks multiple servers behind one endpoint with named loadout profiles"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,7 +25,7 @@ classifiers = [
 
 dependencies = [
     "mcp[cli]>=1.19.0,<2",
-    "cryptography>=41.0",
+    "cryptography>=50.0.2",
     "duckdb",
 ]
 
@@ -37,9 +37,8 @@ test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 dashboard = []
 
 [project.urls]
-Homepage = "https://coreforged.com/products/coreforged-mcp"
-Repository = "https://github.com/MithrynMarious/coreforged-mcp"
-Documentation = "https://github.com/MithrynMarious/coreforged-mcp#readme"
+Homepage = "https://coreforged.com/products/"
+Documentation = "https://coreforged.com/products/keyring/guide/"
 
 # The console script names the renamed module. The one an earlier release wrote names coreforged_mcp.cli:main,
 # which still resolves: coreforged_mcp/__init__.py answers for the old names.

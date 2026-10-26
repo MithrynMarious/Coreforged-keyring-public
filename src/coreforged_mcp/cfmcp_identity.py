@@ -465,6 +465,10 @@ _PRODUCT_DISPLAY = {
     "coreforgedmcp": "CoreforgedMCP",
     "digital-analytics-manager": "Digital Analytics Manager",
     "coreforgedmcp-digital-analytics": "Digital Analytics Manager",
+    "paid-media-manager": "Paid Media Manager",
+    "coreforgedmcp-paid-media": "Paid Media Manager",
+    "engine-optimization-manager": "Engine Optimization Manager",
+    "coreforgedmcp-eom": "Engine Optimization Manager",
 }
 
 
