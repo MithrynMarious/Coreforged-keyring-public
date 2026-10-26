@@ -253,10 +253,11 @@ INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. On
                     "inside its \"{key}\" object:")
 INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
                          "table to it:")
-# DRAFT: a project's own file whose path leads outside the project folder, through a linked folder or file. Init
-# writes nothing, so a repo's link can't choose which of the owner's files gets the entry.
-INIT_OUTSIDE_PROJECT = ("{path} leads outside this project folder, through a link, so init wrote nothing. To use that "
-                        "file anyway, add this inside its \"{key}\" object yourself:")
+# A project's own file whose path leads outside the project folder, through a linked folder or file. Init writes
+# nothing, so a repo's link can't choose which of the owner's files gets the entry. His words, row 1 of the link
+# words sheet.
+INIT_OUTSIDE_PROJECT = ("{path} leads outside this project through a link, so init left it as it is. If the link is on "
+                        "purpose, add this under \"{key}\" yourself:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
