@@ -773,8 +773,8 @@ def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout
     values = {"COREFORGED_LOADOUT": loadout, **({_CALLER_ENV: caller} if caller else {})}
     try:
         entry = _existing_entry(client, text)
-    except _CannotMerge:
-        entry = None
+    except _CannotMerge:  # _merged read the same text, so only a reader that disagrees with it gets here
+        return _left_with_lines(client, values, INIT_LOADOUT_CANT_EDIT.format(path=path))
     if entry is None or not _starts_the_keyring_alone(entry, loadout, caller):
         print(f"CoreforgedMCP already configured in {path}")
         return 0

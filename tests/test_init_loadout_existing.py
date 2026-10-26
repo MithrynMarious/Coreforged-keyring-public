@@ -70,3 +70,21 @@ def test_where_there_is_no_entry_init_still_writes_a_fresh_one_with_the_loadout(
     assert init(monkeypatch, *_client_args(client), "--loadout", "eom") == 0
     entry = entry_of(shown, _config(shown, project))
     assert entry["args"] == ["run"] and entry["env"]["COREFORGED_LOADOUT"] == "eom"
+
+
+@pytest.mark.parametrize("client", [None, *CLIENTS])
+def test_an_entry_init_cant_read_again_is_left_as_it_is_with_the_lines_to_add_and_exit_1(project, monkeypatch, capsys,
+                                                                                        client):
+    # _merged has read the same text by then, so only a reader that disagrees with it gets here; one is made to.
+    shown = client or "claude-code"
+    path, before = put(shown, project, ENTRY)
+
+    def unreadable(client, text):
+        raise cli._CannotMerge
+
+    monkeypatch.setattr(cli, "_existing_entry", unreadable)
+    assert init(monkeypatch, *_client_args(client), "--loadout", "eom") == 1
+    assert path.read_bytes() == before and backups(path) == []
+    out = capsys.readouterr().out
+    assert cli.INIT_LOADOUT_CANT_EDIT.format(path=path) in out and "already configured" not in out
+    assert "COREFORGED_LOADOUT" in out
