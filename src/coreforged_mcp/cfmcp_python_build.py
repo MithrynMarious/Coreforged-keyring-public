@@ -13,7 +13,6 @@ _X64_NOTE = ("This Python is the ARM64 build, and the gateway's encryption libra
 _X64_COMMAND = "winget install --id Python.Python.3.12 --architecture x64"
 
 
-# debt: nothing shows x64_note yet; the command line and the gateway's start call it next | revisit: before 1.5.1 ships
 def x64_command() -> str:
     """The command that installs the standard 64-bit (x64) Python."""
     return _X64_COMMAND
