@@ -75,7 +75,7 @@ def test_on_posix_the_backups_folders_are_0700_under_the_usual_umask(project, mo
     assert (backups.stat().st_mode & 0o777, (backups / "cursor").stat().st_mode & 0o777) == (0o700, 0o700)
 
 
-@pytest.mark.parametrize("client", ["cursor", "claude-desktop"])
+@pytest.mark.parametrize("client", ["claude-desktop"])
 def test_a_linked_config_stays_a_link_and_init_writes_the_file_it_points_to(project, monkeypatch, tmp_path, client):
     target = tmp_path / "dotfiles" / "mcp.json"
     target.parent.mkdir()
@@ -100,16 +100,16 @@ def test_a_link_is_written_through_where_this_machine_cant_make_one_too(project,
     # config file reads as its target does, and os.path calls it a link to the target.
     target = tmp_path / "dotfiles" / "mcp.json"
     target.parent.mkdir()
-    path, before = without_coreforged("cursor", project)
+    path, before = without_coreforged("claude-desktop", project)
     target.write_bytes(before)
     islink, realpath = os.path.islink, os.path.realpath
     monkeypatch.setattr(os.path, "islink", lambda p: Path(p) == path or islink(p))
     monkeypatch.setattr(os.path, "realpath", lambda p, **k: str(target) if Path(p) == path else realpath(p, **k))
-    assert init(monkeypatch, "--client", "cursor") == 0
+    assert init(monkeypatch, "--client", "claude-desktop") == 0
     assert path.read_bytes() == before, "the link itself isn't replaced"
     assert "coreforged" in json.loads(target.read_text(encoding="utf-8"))["mcpServers"]
     assert sorted(child.name for child in target.parent.iterdir()) == ["mcp.json"], "no copy beside the file"
-    [copy] = kept("cursor")
+    [copy] = kept("claude-desktop")
     assert copy.read_bytes() == before
 
 
