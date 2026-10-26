@@ -131,3 +131,101 @@ def test_a_project_file_init_cant_replace_leaves_no_copy_under_backups(project, 
         assert sorted(child.name for child in path.parent.iterdir()) == [path.name], "no temporary file either"
     finally:
         path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+
+# --- links in the path: a project file stays in the project, and a linked folder counts as a link -------------------
+
+def link_folder(link: Path, target: Path) -> None:
+    """``link`` as a link to the folder ``target``: a junction on Windows, which needs no privilege, else a symlink."""
+    target.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+@pytest.mark.parametrize("client", ["cursor", "vscode", "zed"])
+def test_a_project_file_in_a_folder_linked_outside_the_project_is_left_as_it_is(project, monkeypatch, tmp_path, capsys,
+                                                                                client):
+    path = _config(client, project)
+    outside = tmp_path / "outside"
+    link_folder(path.parent, outside)
+    (outside / path.name).write_text(json.dumps({"theme": "made-up", _key(client): {"other": OTHER}}, indent=2),
+                                     encoding="utf-8")
+    before = (outside / path.name).read_bytes()
+    assert init(monkeypatch, "--client", client) == 1
+    assert (outside / path.name).read_bytes() == before, "the file outside the project is left as it is"
+    assert sorted(child.name for child in outside.iterdir()) == [path.name] and kept(client) == []
+    out = capsys.readouterr().out
+    assert cli.INIT_OUTSIDE_PROJECT.format(path=path, key=_key(client)) in out and '"coreforged"' in out
+
+
+@pytest.mark.parametrize("argv", [[], ["--client", "claude-code"]], ids=["plain init", "claude-code"])
+def test_a_mcp_json_that_leads_outside_the_project_is_left_as_it_is(project, monkeypatch, tmp_path, capsys, argv):
+    # Windows makes a file link only in Developer Mode or for an administrator, so here .mcp.json is a stand-in, a
+    # file that os.path resolves to one outside the project.
+    path, before = without_coreforged("claude-code", project)
+    outside = tmp_path / "outside" / ".mcp.json"
+    outside.parent.mkdir()
+    outside.write_bytes(before)
+    realpath = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: str(outside) if Path(p) == path else realpath(p, **k))
+    assert init(monkeypatch, *argv) == 1
+    assert path.read_bytes() == before and outside.read_bytes() == before and kept("claude-code") == []
+    assert cli.INIT_OUTSIDE_PROJECT.format(path=path, key="mcpServers") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("client", ["codex", "claude-desktop"])
+def test_a_machine_wide_file_in_a_linked_folder_keeps_its_copy_under_backups(project, monkeypatch, tmp_path, client):
+    path = _config(client, project)
+    repo = tmp_path / "dotfiles" / path.parent.name
+    link_folder(path.parent, repo)
+    text = TOML if client == "codex" else json.dumps({"theme": "made-up", "mcpServers": {"other": OTHER}}, indent=2)
+    (repo / path.name).write_text(text, encoding="utf-8")
+    before = (repo / path.name).read_bytes()
+    assert init(monkeypatch, "--client", client) == 0
+    assert "coreforged" in (repo / path.name).read_text(encoding="utf-8"), "written through the linked folder"
+    assert sorted(child.name for child in repo.iterdir()) == [path.name], "no copy in the folder it links to"
+    [copy] = kept(client)
+    assert copy.read_bytes() == before
+
+
+# --- the backups folders' modes, and which project each copy came from ------------------------------------------------
+
+def test_backups_folders_that_already_exist_are_made_their_owners_alone_again(project, monkeypatch):
+    backups = Path(os.path.expanduser("~")) / ".coreforged" / "backups"
+    (backups / "cursor").mkdir(parents=True)
+    changed, chmod = [], os.chmod
+
+    def chmodding(path, mode, *args, **kwargs):
+        changed.append((Path(path).name, mode))
+        return chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmodding)
+    without_coreforged("cursor", project)
+    assert init(monkeypatch, "--client", "cursor") == 0
+    assert ("backups", 0o700) in changed and ("cursor", 0o700) in changed, changed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX's modes; on Windows the profile's ACL keeps the folder to its user")
+def test_on_posix_backups_folders_made_0755_before_come_out_0700(project, monkeypatch):
+    backups = Path(os.path.expanduser("~")) / ".coreforged" / "backups"
+    (backups / "cursor").mkdir(parents=True)
+    os.chmod(backups, 0o755)
+    os.chmod(backups / "cursor", 0o755)
+    without_coreforged("cursor", project)
+    assert init(monkeypatch, "--client", "cursor") == 0
+    assert (backups.stat().st_mode & 0o777, (backups / "cursor").stat().st_mode & 0o777) == (0o700, 0o700)
+
+
+def test_a_project_files_copy_is_named_for_its_project(project, monkeypatch):
+    import hashlib
+    import re
+    without_coreforged("cursor", project)
+    assert init(monkeypatch, "--client", "cursor") == 0
+    [copy] = kept("cursor")
+    tag = hashlib.sha256(os.path.normcase(os.path.abspath(os.getcwd())).encode("utf-8")).hexdigest()[:8]
+    assert re.fullmatch(rf"mcp\.json\.coreforged-\d{{8}}T\d{{6}}Z\.{re.escape(project.name)}-{tag}\.bak", copy.name), copy

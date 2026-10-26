@@ -171,6 +171,8 @@ def _init_mcp_json(args):
     already, init leaves it as it is, unless --caller names the caller or --loadout a loadout: then that entry's env
     gets it (_caller_into_existing, _loadout_into_existing), and the exit status is returned."""
     mcp_json_path = os.path.join(os.getcwd(), ".mcp.json")
+    if _leaves_the_project(mcp_json_path):  # init --client claude-code refuses it and gives the entry
+        return _init_client("claude-code", args)
 
     if os.path.exists(mcp_json_path):
         with open(mcp_json_path, encoding="utf-8") as f:
@@ -251,6 +253,10 @@ INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. On
                     "inside its \"{key}\" object:")
 INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
                          "table to it:")
+# DRAFT: a project's own file whose path leads outside the project folder, through a linked folder or file. Init
+# writes nothing, so a repo's link can't choose which of the owner's files gets the entry.
+INIT_OUTSIDE_PROJECT = ("{path} leads outside this project folder, through a link, so init wrote nothing. To use that "
+                        "file anyway, add this inside its \"{key}\" object yourself:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
@@ -322,6 +328,16 @@ def _client_config_path(client: str) -> str:
         home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
         return os.path.join(home, "config.toml")
     return _claude_desktop_config()
+
+
+def _leaves_the_project(path: str) -> bool:
+    """True when ``path``, a project's own file, resolves outside the project folder (the current one) through a link
+    anywhere in its path, a linked folder included: init edits a project's file only inside the project."""
+    real, project = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(os.getcwd()))
+    try:
+        return os.path.commonpath([real, project]) != project
+    except ValueError:  # on another drive
+        return True
 
 
 def _claude_desktop_config() -> str:
@@ -461,14 +477,17 @@ def _write_with_backup(path: str, text: str, bom: bool = False, client: str | No
     import datetime
     import shutil
     import tempfile
-    away = client in _PROJECT_FILES or os.path.islink(path)
-    path = os.path.realpath(path)
+    real = os.path.realpath(path)  # a link anywhere in the path counts, a linked folder included
+    away = client in _PROJECT_FILES or os.path.normcase(real) != os.path.normcase(os.path.abspath(path))
+    path = real
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     backup = temporary = None
     try:
         if os.path.exists(path):
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            if client in _PROJECT_FILES:  # which project the copy came from
+                stamp += "." + _project_tag()
             kept = os.path.join(_backups_folder(client), os.path.basename(path)) if away else path
             backup, n = f"{kept}.coreforged-{stamp}.bak", 1
             while os.path.exists(backup):
@@ -493,11 +512,20 @@ def _backups_folder(client: str | None) -> str:
     """~/.coreforged/backups/<client>, which it and the folder above it are made for their owner alone: 0700 on Mac
     and Linux, and on Windows, with Python 3.13 and later, a folder only its owner, SYSTEM and administrators can
     open."""
-    folder = os.path.join(os.path.expanduser("~"), ".coreforged", "backups")
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    folder = os.path.join(folder, client or "linked")
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    backups = os.path.join(os.path.expanduser("~"), ".coreforged", "backups")
+    folder = os.path.join(backups, client or "linked")
+    for made in (backups, folder):
+        os.makedirs(made, mode=0o700, exist_ok=True)
+        os.chmod(made, 0o700)  # one made before keeps its mode otherwise; on Windows this only clears read-only
     return folder
+
+
+def _project_tag() -> str:
+    """The project folder's name, up to 40 characters, and the first 8 hex digits of a hash of its path, which tell
+    two projects' copies apart in ~/.coreforged/backups/<client>."""
+    import hashlib
+    folder = os.path.abspath(os.getcwd())
+    return f"{os.path.basename(folder)[:40]}-{hashlib.sha256(os.path.normcase(folder).encode('utf-8')).hexdigest()[:8]}"
 
 
 def _discard(*paths: str | None) -> None:
@@ -547,6 +575,8 @@ def _init_client(client: str, args) -> int:
         print(INIT_PRINT.format(path=path))
         print(_shown(client, entry))
         return 0
+    if client in _PROJECT_FILES and _leaves_the_project(path):
+        return _left_as_it_is(client, path, entry, INIT_OUTSIDE_PROJECT, INIT_OUTSIDE_PROJECT)
     import codecs
     bom = unopened = False
     try:
