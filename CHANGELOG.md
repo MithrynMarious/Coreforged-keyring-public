@@ -26,10 +26,11 @@ keep their names. Two folders can appear there, `backups/` and `logs/`.
   as it was, and changes nothing else. An entry that already names a loadout
   is left as it is, and an entry `init` can't safely edit gets the lines to
   add yourself, with exit status 1.
-- **`claim` keeps a log you can read.** Each claim leaves its steps in
-  `~/.coreforged/logs/claim.log`: the time, a code and the product, and never
-  your shard, your email or a link. On macOS and Linux only you can read it.
-  It starts again past 256 KiB and keeps one older copy as `claim.log.1`.
+- **A claim that stops leaves a log you can read.** When a claim on the welcome
+  page stops, `~/.coreforged/logs/claim.log` keeps the time and a code for why,
+  and never your shard, your email or a link. On macOS and Linux only you can
+  read it. It starts again past 256 KiB and keeps one older copy as
+  `claim.log.1`.
 - **A warning under an ARM64 Python on Windows.** `claim`, `status` and `run`
   tell you, once and on the error stream, when they run under the ARM64 build
   of Python on Windows, because the encryption library the gateway needs has
@@ -59,6 +60,10 @@ keep their names. Two folders can appear there, `backups/` and `logs/`.
   KeyRing guide at `https://coreforged.com/products/keyring/guide/`, in place
   of the repository, which is private. The welcome pages drop their GitHub
   button to the repository.
+- **`claim` says what to do with a `.zip` download.** When `claim` finds no
+  guidebook to decrypt, it now adds the two ways to decrypt a product that
+  downloads as a `.zip`: run `claim` from the folder you unzipped it into, or
+  name the `.zip` after `--path`.
 
 ### Fixed
 
