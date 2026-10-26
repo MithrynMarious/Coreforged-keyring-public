@@ -301,8 +301,8 @@ INIT_CALLER_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it
 INIT_CALLER_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, "
                                 "add this line to its [mcp_servers.coreforged.env] table:")
 # --- init --loadout where the file already has a coreforged entry that starts the KeyRing alone: init sets the loadout
-# and the caller it declares in that entry, and nothing else. Any other entry is left as it is. DRAFT until the wording
-# pass, like --caller's.
+# and the caller it declares in that entry, and nothing else. Any other entry is left as it is. The three lines below are
+# approved words, rows 5 to 7 of the init words sheet.
 INIT_LOADOUT_ADDED = ("Added the '{loadout}' loadout to the coreforged entry in {path}. Nothing else in the entry "
                       "changed.")
 INIT_LOADOUT_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as it "
