@@ -111,3 +111,23 @@ def test_a_link_is_written_through_where_this_machine_cant_make_one_too(project,
     assert sorted(child.name for child in target.parent.iterdir()) == ["mcp.json"], "no copy beside the file"
     [copy] = kept("cursor")
     assert copy.read_bytes() == before
+
+
+def test_a_project_file_init_leaves_as_it_is_gets_no_copy_under_backups_either(project, monkeypatch, capsys):
+    path, before = put("cursor", project, {"command": "coreforged-mcp", "args": ["run"]})
+    assert init(monkeypatch, "--client", "cursor") == 0
+    assert path.read_bytes() == before and "already configured" in capsys.readouterr().out
+    assert kept("cursor") == [] and sorted(child.name for child in path.parent.iterdir()) == [path.name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="on Mac and Linux a read-only file can still be replaced: its folder decides")
+def test_a_project_file_init_cant_replace_leaves_no_copy_under_backups(project, monkeypatch):
+    import stat
+    path, before = without_coreforged("cursor", project)
+    path.chmod(stat.S_IREAD)
+    try:
+        assert init(monkeypatch, "--client", "cursor") == 1
+        assert path.read_bytes() == before and kept("cursor") == []
+        assert sorted(child.name for child in path.parent.iterdir()) == [path.name], "no temporary file either"
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
