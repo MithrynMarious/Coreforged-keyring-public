@@ -469,11 +469,12 @@ def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
 
 def _write_with_backup(path: str, text: str, bom: bool = False, client: str | None = None) -> str | None:
     """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces, and a
-    byte-order mark at its start when the file had one. A link is written through, so it stays a link. The copy goes
-    beside the file, except for a project's own file (``client``'s, in _PROJECT_FILES) and a link, which can point
-    anywhere: their copy goes under ~/.coreforged/backups/<client>, where a project's `git add .` can't pick it up.
-    Returns the copy's path, or None for a new file. A write that fails raises OSError, and leaves neither the
-    temporary file nor the copy behind."""
+    byte-order mark at its start when the file had one. Any link in the path, a linked folder included, is written
+    through, so a link stays a link. A project's own file whose real path leaves the project never gets here: init
+    refuses it first (_leaves_the_project). The copy goes beside the file, except for a project's own file
+    (``client``'s, in _PROJECT_FILES) and a file reached through a link, which can point anywhere: their copy goes
+    under ~/.coreforged/backups/<client>, where a project's `git add .` can't pick it up. Returns the copy's path, or
+    None for a new file. A write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
     import codecs
     import datetime
     import shutil
