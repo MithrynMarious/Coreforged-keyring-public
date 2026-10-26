@@ -88,3 +88,20 @@ def test_an_entry_init_cant_read_again_is_left_as_it_is_with_the_lines_to_add_an
     out = capsys.readouterr().out
     assert cli.INIT_LOADOUT_CANT_EDIT.format(path=path) in out and "already configured" not in out
     assert "COREFORGED_LOADOUT" in out
+
+
+def test_as_a_process_init_loadout_sets_eom_in_an_entry_that_starts_the_keyring_alone(tmp_path):
+    from terminal_fixtures import first_run_done, home_of, project_of, run_cli
+    home, project = home_of(tmp_path), project_of(tmp_path)
+    first_run_done(home)
+    path = project / ".mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"other": OTHER, "coreforged": ENTRY}}, indent=2), encoding="utf-8")
+    ran = run_cli(home, project, "init", "--loadout", "eom")
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"] == {"other": OTHER,
+                                                                          "coreforged": {**ENTRY, "env": EOM}}
+    assert "Added the 'eom' loadout to the coreforged entry in " in ran.stdout and "already configured" not in ran.stdout
+    assert cli.INIT_BACKUP.split("{")[0] in ran.stdout, "a copy of the file as it was is kept"
+    written = path.read_bytes()
+    again = run_cli(home, project, "init", "--loadout", "eom")
+    assert again.returncode == 0 and "already configured" in again.stdout and path.read_bytes() == written
