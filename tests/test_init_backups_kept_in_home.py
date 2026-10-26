@@ -229,3 +229,20 @@ def test_a_project_files_copy_is_named_for_its_project(project, monkeypatch):
     [copy] = kept("cursor")
     tag = hashlib.sha256(os.path.normcase(os.path.abspath(os.getcwd())).encode("utf-8")).hexdigest()[:8]
     assert re.fullmatch(rf"mcp\.json\.coreforged-\d{{8}}T\d{{6}}Z\.{re.escape(project.name)}-{tag}\.bak", copy.name), copy
+
+
+@pytest.mark.parametrize("client", ["cursor", "vscode", "zed"])
+def test_a_project_file_in_a_folder_linked_inside_the_project_is_written_through(project, monkeypatch, client):
+    path = _config(client, project)
+    inside = project / "shared" / "settings"
+    link_folder(path.parent, inside)
+    (inside / path.name).write_text(json.dumps({"theme": "made-up", _key(client): {"other": OTHER}}, indent=2),
+                                    encoding="utf-8")
+    before = (inside / path.name).read_bytes()
+    assert init(monkeypatch, "--client", client) == 0
+    assert "coreforged" in json.loads((inside / path.name).read_text(encoding="utf-8"))[_key(client)]
+    real, plain = os.path.normcase(os.path.realpath(path.parent)), os.path.normcase(str(path.parent))
+    assert os.path.samefile(path.parent, inside) and real != plain, "the folder is still a link to the same folder"
+    assert sorted(child.name for child in inside.iterdir()) == [path.name], "no copy left in the project"
+    [copy] = kept(client)
+    assert copy.read_bytes() == before
