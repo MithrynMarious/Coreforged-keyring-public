@@ -153,9 +153,11 @@ def test_init_client_leaves_a_file_that_already_has_the_entry_alone(tmp_path, cl
     path = _config_of(client, home, project)
     path.parent.mkdir(parents=True)
     if client == "codex":
-        original = '[mcp_servers.coreforged]\ncommand = "coreforged-mcp"\nargs = ["run"]\n'
+        original = ('[mcp_servers.coreforged]\ncommand = "coreforged-mcp"\nargs = ["run"]\n\n'
+                    '[mcp_servers.coreforged.env]\nCOREFORGED_LOADOUT = "paid-media"\nCOREFORGED_CALLER = "pmm"\n')
     else:
-        original = json.dumps({"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"]}}})
+        original = json.dumps({"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"], "env": {
+            "COREFORGED_LOADOUT": "paid-media", "COREFORGED_CALLER": "pmm"}}}})
     path.write_text(original, encoding="utf-8", newline="")
     ran = run_cli(home, project, "init", "--client", client, "--loadout", "analytics", **env)
     assert ran.returncode == 0, ran.stderr
