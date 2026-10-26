@@ -234,4 +234,4 @@ MIT — the gateway is free and open source. Some plugins on [coreforged.com](ht
 
 PRs welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-CoreForged and KeyRing are trademarks of CoreForged LLC. © 2026 [CoreForged LLC](https://coreforged.com). Released 2026-10-20.
+CoreForged and KeyRing are trademarks of CoreForged LLC. © 2026 [CoreForged LLC](https://coreforged.com). Released 2026-10-26.

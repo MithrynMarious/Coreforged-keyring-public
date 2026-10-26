@@ -3,7 +3,7 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.5.1] — (date: his)
+## [1.5.1] — 2026-10-26
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Engine
 Optimization Manager 0.1.1 needs gateway 1.5.1 or later. Digital Analytics
