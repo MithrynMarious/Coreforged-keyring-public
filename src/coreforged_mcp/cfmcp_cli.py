@@ -450,23 +450,29 @@ def _merged_toml(text: str, entry: dict, newline: str) -> str | None:
     return merged
 
 
-def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
-    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces beside
-    it, and a byte-order mark at its start when the file had one. Returns the copy's path, or None for a new file. A
-    write that fails raises OSError, and leaves neither the temporary file nor the copy behind."""
+def _write_with_backup(path: str, text: str, bom: bool = False, client: str | None = None) -> str | None:
+    """Write ``text`` to ``path`` through a temporary file in its folder, keeping a copy of the file it replaces, and a
+    byte-order mark at its start when the file had one. A link is written through, so it stays a link. The copy goes
+    beside the file, except for a project's own file (``client``'s, in _PROJECT_FILES) and a link, which can point
+    anywhere: their copy goes under ~/.coreforged/backups/<client>, where a project's `git add .` can't pick it up.
+    Returns the copy's path, or None for a new file. A write that fails raises OSError, and leaves neither the
+    temporary file nor the copy behind."""
     import codecs
     import datetime
     import shutil
     import tempfile
+    away = client in _PROJECT_FILES or os.path.islink(path)
+    path = os.path.realpath(path)
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     backup = temporary = None
     try:
         if os.path.exists(path):
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            backup, n = f"{path}.coreforged-{stamp}.bak", 1
+            kept = os.path.join(_backups_folder(client), os.path.basename(path)) if away else path
+            backup, n = f"{kept}.coreforged-{stamp}.bak", 1
             while os.path.exists(backup):
-                backup, n = f"{path}.coreforged-{stamp}-{n}.bak", n + 1
+                backup, n = f"{kept}.coreforged-{stamp}-{n}.bak", n + 1
             shutil.copy2(path, backup)
         handle, temporary = tempfile.mkstemp(prefix=".coreforged-", suffix=".tmp", dir=folder)
         with os.fdopen(handle, "wb") as f:
@@ -481,6 +487,17 @@ def _write_with_backup(path: str, text: str, bom: bool = False) -> str | None:
         _discard(temporary)
         raise
     return backup
+
+
+def _backups_folder(client: str | None) -> str:
+    """~/.coreforged/backups/<client>, which it and the folder above it are made for their owner alone: 0700 on Mac
+    and Linux, and on Windows, with Python 3.13 and later, a folder only its owner, SYSTEM and administrators can
+    open."""
+    folder = os.path.join(os.path.expanduser("~"), ".coreforged", "backups")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    folder = os.path.join(folder, client or "linked")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return folder
 
 
 def _discard(*paths: str | None) -> None:
@@ -557,7 +574,7 @@ def _init_client(client: str, args) -> int:
         print(f"CoreforgedMCP already configured in {path}")
         return 0
     try:
-        backup = _write_with_backup(path, merged, bom=bom)
+        backup = _write_with_backup(path, merged, bom=bom, client=client)
     except OSError:  # such as a read-only file, which Windows won't replace
         return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
     print(f"Added CoreforgedMCP to {path}")
@@ -788,7 +805,7 @@ def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout
         print(f"CoreforgedMCP already configured in {path}")
         return 0
     try:
-        backup = _write_with_backup(path, done[0], bom=bom)
+        backup = _write_with_backup(path, done[0], bom=bom, client=client)
     except OSError:  # such as a read-only file, which Windows won't replace
         return _left_with_lines(client, values, INIT_LOADOUT_NOT_WRITTEN.format(path=path))
     print(INIT_LOADOUT_ADDED.format(loadout=loadout, path=path))
@@ -842,7 +859,7 @@ def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: 
         print(INIT_CALLER_ALREADY.format(path=path, caller=caller))
         return 0
     try:
-        backup = _write_with_backup(path, edited, bom=bom)
+        backup = _write_with_backup(path, edited, bom=bom, client=client)
     except OSError:
         return _left_with_caller(client, path, caller, INIT_CALLER_NOT_WRITTEN, INIT_CALLER_NOT_WRITTEN_TOML)
     print((INIT_CALLER_CHANGED if was else INIT_CALLER_ADDED).format(path=path, caller=caller, was=was))
