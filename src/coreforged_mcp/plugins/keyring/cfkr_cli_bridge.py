@@ -103,16 +103,34 @@ def base_env_names() -> frozenset[str]:
     return _BASE_ENV_WINDOWS if _IS_WINDOWS else _BASE_ENV_POSIX
 
 
+# Names that say only how a CLI reaches the network: a proxy, or the CA bundle that checks it. An adapter
+# still may not set one, but it may pass one through when it declares it, signed with the adapter like any
+# other extra name (the Magistrate, 2026-11-01: "Allow when declared and signed"). sign-control warns,
+# naming each one it signs, because each decides where the CLI's traffic goes or which certificates it trusts.
+NETWORK_ENV_NAMES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+})
+
+
+def network_name(name: str) -> bool:
+    """True for a proxy or CA-bundle name (either case, as curl reads both)."""
+    return isinstance(name, str) and name.upper() in NETWORK_ENV_NAMES
+
+
 def inherit_problem(name: str) -> str | None:
     """Why an adapter may not declare ``name`` in inherit_env; None when it may. A base name is
-    always allowed (declaring it changes nothing). A credential comes from the KeyRing through
-    env_mapping, never from the keyring's own environment, and a name that decides which code runs
-    or where it connects may no more be passed through than set (see _UNSAFE_ENV_NAMES)."""
+    always allowed (declaring it changes nothing), and so is a proxy or CA-bundle name. A credential
+    comes from the KeyRing through env_mapping, never from the keyring's own environment, and any
+    other name that decides which code runs or where it connects may no more be passed through than
+    set (see _UNSAFE_ENV_NAMES)."""
     if _env_key(name) in {_env_key(n) for n in base_env_names()}:
         return None
     if _CREDENTIAL_NAME.search(name):
         return (f"'{name}' looks like a credential; the KeyRing supplies a credential through "
                 "env_mapping, never from its own environment")
+    if network_name(name):
+        return None
     if unsafe_env_name(name):
         return f"'{name}' decides which code runs or where it connects; an adapter may not pass it through"
     return None

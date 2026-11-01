@@ -27,6 +27,7 @@ import re
 
 import cfkr_crypto as crypto
 from cfkr_keyring_paths import user_keyring_dir
+import cfkr_control_signing as control_signing  # S-02: sign what remove writes
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
@@ -153,12 +154,14 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
+    control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
     tmp = path + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2, ensure_ascii=False)
             f.write("\n")
         crypto._replace(tmp, path)
+        control_signing.record_write(path)  # S-02: the change a person just made reads back
     except BaseException:
         try:
             os.remove(tmp)

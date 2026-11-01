@@ -65,6 +65,17 @@ RESIGN_COMMAND = "coreforged-mcp keyring sign-control"
 # are added to the target list at runtime because there is a file per service.
 CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json")
 
+# The package's own templates (cfkr_keyring_paths.PACKAGED) by identity, with the SHA-256 of the bytes this
+# package ships, line endings read as LF so a CRLF checkout builds the same. An upgrade replaces a template;
+# when its bytes equal what this package ships, the KeyRing re-signs it, and any other change stays refused
+# (the Magistrate, 2026-11-01: "Re-sign shipped defaults"). A test holds these to the files beside this module.
+SHIPPED_DEFAULTS = {
+    "permissions.json": ("cfkr_permissions.json",
+                         "bcd050e02ceb94ef0a6359387770ded3c529837c8f157cb584eb85552676bb17"),
+    "secret_manifest.json": ("cfkr_secret_manifest.json",
+                             "a669c387cfe81880503dd91a62c05df25b3c458e7d10fcd1d152cc9d17fdd3d6"),
+}
+
 
 class ControlFileRefused(Exception):
     """A control file's signature did not match, or the signing key is missing, so the KeyRing
@@ -198,19 +209,21 @@ def _load_registry() -> dict | None:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return {"sigs": {}}
+        return {"sigs": {}, "defaults": set()}
     if not isinstance(data, dict) or not data.get(_REGISTRY_MARKER):
-        return {"sigs": {}}
-    sigs = data.get("sigs")
-    return {"sigs": sigs if isinstance(sigs, dict) else {}}
+        return {"sigs": {}, "defaults": set()}
+    sigs, defaults = data.get("sigs"), data.get("defaults")
+    # "defaults": the identities whose signature is over the package's template, not a buyer's copy.
+    return {"sigs": sigs if isinstance(sigs, dict) else {},
+            "defaults": {d for d in defaults if isinstance(d, str)} if isinstance(defaults, list) else set()}
 
 
-def _write_registry(sigs: dict) -> None:
+def _write_registry(sigs: dict, defaults=()) -> None:
     path = _registry_path()
     d = os.path.dirname(path)
     if d and not os.path.isdir(d):
         os.makedirs(d, exist_ok=True)
-    envelope = {_REGISTRY_MARKER: True, "v": _REGISTRY_VERSION, "sigs": sigs}
+    envelope = {_REGISTRY_MARKER: True, "v": _REGISTRY_VERSION, "sigs": sigs, "defaults": sorted(defaults)}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", opener=_owner_only) as f:
         f.write(json.dumps(envelope, indent=2))
@@ -259,12 +272,45 @@ def verify(path: str, identity: str) -> None:
         raise ControlFileRefused(_missing_key_message())
     if registry is None:
         raise ControlFileRefused(_missing_registry_message())
+    data = _read_bytes(path)
+    have = _hmac(key, data)
     want = registry["sigs"].get(identity)
+    if want is not None and hmac.compare_digest(str(want), have):
+        return
+    if _shipped_default(path, identity, data):
+        # The package's own template, byte for byte what this package ships: an upgrade replaced it.
+        # Re-sign it, unless the signature is a buyer's own copy's (a server started before that copy
+        # existed still reads the template), which re-signing here would refuse on the next start.
+        if want is None or identity in registry["defaults"]:
+            _record(registry, identity, have, template=True)
+            log.info("re-signed the package's new default %s", identity)
+        return
     if want is None:
         raise ControlFileRefused(_unsigned_file_message(identity))
-    have = _hmac(key, _read_bytes(path))
-    if not hmac.compare_digest(str(want), have):
-        raise ControlFileRefused(_tampered_message(identity))
+    raise ControlFileRefused(_tampered_message(identity))
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _is_template(path: str, identity: str) -> bool:
+    entry = SHIPPED_DEFAULTS.get(identity)
+    return bool(entry) and _same_path(path, os.path.join(_HERE, entry[0]))
+
+
+def _shipped_default(path: str, identity: str, data: bytes) -> bool:
+    """True when ``path`` is the package's template for ``identity`` and holds exactly the bytes it ships."""
+    return (_is_template(path, identity)
+            and hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == SHIPPED_DEFAULTS[identity][1])
+
+
+def _record(registry: dict, identity: str, sig: str, *, template: bool) -> None:
+    sigs = dict(registry["sigs"])
+    sigs[identity] = sig
+    defaults = set(registry["defaults"])
+    (defaults.add if template else defaults.discard)(identity)
+    _write_registry(sigs, defaults)
 
 
 # --- the target list, adoption and re-signing ------------------------------------------------------
@@ -296,10 +342,13 @@ def _sign(targets: list[tuple[str, str]]) -> list[str]:
     if key is None:  # pragma: no cover - signing_key(create=True) always returns a key or writes a file
         raise ControlFileRefused("the KeyRing could not obtain a control-signing key, so nothing was signed.")
     sigs: dict[str, str] = {}
+    defaults = set()
     for identity, path in targets:
         if os.path.exists(path):
             sigs[identity] = _hmac(key, _read_bytes(path))
-    _write_registry(sigs)
+            if _is_template(path, identity):
+                defaults.add(identity)
+    _write_registry(sigs, defaults)
     return sorted(sigs)
 
 
@@ -329,3 +378,51 @@ def resign(targets: list[tuple[str, str]] | None = None, *, require_terminal: bo
                 "here is not one (a pipe, a file, NUL or an agent shell). Open PowerShell, cmd or "
                 "macOS Terminal yourself and run the same command there. Nothing was signed.")
     return _sign(default_targets() if targets is None else targets)
+
+
+# --- the KeyRing's own writers ----------------------------------------------------------------------
+# intake, hostbind bind and remove are terminal-gated, so a write of theirs is a person's change: it is signed
+# as it lands and reads back fine. Before it writes, the file it read (and the one it replaces) must verify,
+# so a writer can never bless an edit made on disk.
+
+def identity_for(path: str) -> str | None:
+    """The signed-control identity of the file at ``path``, or None for any other file."""
+    name = os.path.basename(path)
+    try:
+        import cli_adapters
+        if name.endswith(".json") and _same_path(os.path.dirname(os.path.abspath(path)),
+                                                 cli_adapters.user_adapter_dir()):
+            return f"cli_adapters/{name}"
+    except ImportError:
+        pass
+    for identity in CONTROL_NAMES:
+        if name in (identity, SHIPPED_DEFAULTS.get(identity, ("",))[0]):
+            return identity
+    return None
+
+
+def check_before_write(path: str) -> None:
+    """Refuse (:class:`ControlFileRefused`) a write over a control file, or from the copy the KeyRing reads,
+    that does not verify. A no-op for any other file and before adoption."""
+    identity = identity_for(path)
+    if identity is None:
+        return
+    verify(path, identity)
+    if identity in CONTROL_NAMES:
+        from cfkr_keyring_paths import resolve_path
+        source = resolve_path(identity, _HERE)
+        if not _same_path(source, path):
+            verify(source, identity)
+
+
+def record_write(path: str) -> None:
+    """Sign the bytes a KeyRing writer just wrote. Nothing before adoption (the first run signs it), nor when
+    the key or the registry is lost: that state is refused until sign-control mends it."""
+    identity = identity_for(path)
+    if identity is None or not os.path.exists(path):
+        return
+    registry = _load_registry()
+    key = signing_key(create=False)
+    if registry is None or key is None:
+        return
+    _record(registry, identity, _hmac(key, _read_bytes(path)), template=_is_template(path, identity))

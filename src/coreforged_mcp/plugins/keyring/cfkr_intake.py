@@ -177,12 +177,18 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
+    import cfkr_control_signing as control_signing
+    try:
+        control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
+    control_signing.record_write(path)  # S-02: the change a person just made reads back
 
 
 def _cli_services_for(name: str) -> list[str]:
@@ -636,6 +642,23 @@ def cmd_remove(args) -> int:
     return 0
 
 
+def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
+    """(adapter identity, name) for each proxy or CA-bundle name a just-signed adapter declares in inherit_env."""
+    import cfkr_cli_bridge as cli_bridge
+    found = []
+    for identity in signed:
+        if not identity.startswith("cli_adapters/"):
+            continue
+        try:
+            with open(os.path.join(cli_adapters.user_adapter_dir(), identity.split("/", 1)[1]),
+                      encoding="utf-8-sig") as f:
+                declared = json.load(f).get("inherit_env") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        found += [(identity, n) for n in declared if isinstance(declared, list) and cli_bridge.network_name(n)]
+    return found
+
+
 def cmd_sign_control(args) -> int:
     """Sign (or re-sign) the KeyRing's own control files, at a real terminal only (S-02 / DEC-005).
 
@@ -654,6 +677,9 @@ def cmd_sign_control(args) -> int:
         print("Signed the KeyRing control files:")
         for identity in signed:
             print(f"  {identity}")
+        for identity, name in _network_declarations(signed):
+            print(f"  Warning: {identity} passes {name} from the KeyRing's environment to its CLI. "
+                  "It decides where that CLI's traffic goes, or which certificates it trusts.")
         print("Any later edit to one of these is refused until you re-sign it here.")
     else:
         print("No KeyRing control files are present to sign yet.")
