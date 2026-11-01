@@ -35,6 +35,7 @@ if _KEYRING_DIR not in sys.path:
 
 import cfkr_cli_bridge as cli_bridge  # noqa: E402
 import cfkr_cli_policy as cli_policy  # noqa: E402
+import cfkr_control_signing as control_signing  # noqa: E402  (S-02: refuse a tampered adapter)
 import cfkr_declarations as declarations  # noqa: E402
 from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
@@ -211,6 +212,11 @@ def _load_user(builtin: set[str], builtin_secrets: dict[str, str] | None = None)
                 cfg = json.load(f)
         except (OSError, ValueError) as e:
             found.problems[entry] = f"could not be read ({type(e).__name__})"
+            continue
+        try:
+            control_signing.verify(path, f"cli_adapters/{entry}")  # S-02: refuse a tampered adapter
+        except control_signing.ControlFileRefused as e:
+            found.problems[entry] = str(e)
             continue
         errs = validate(cfg)
         service = cfg.get("service") if isinstance(cfg, dict) and isinstance(cfg.get("service"), str) else entry

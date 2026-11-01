@@ -1,0 +1,331 @@
+"""Sign the KeyRing's own control files, so an edit on disk can't redirect a key (PRODUCTHARDEN-285 S-02).
+
+The grants (``permissions.json``), host bindings (``secret_manifest.json``), the caller map
+(``caller_aliases.json``) and the CLI adapters (``cli_adapters/*.json``) are plain JSON the KeyRing
+re-reads on every call. An edit to any of them -- by a prompt-injected agent's own shell, say --
+could send any key to any host and be logged as a normal checkout. This module keys an
+HMAC-SHA256 over each control file's exact bytes with a second secret kept in S-01's OS keystore
+(its own account, with the file fallback where no keystore exists, as S-01 does), and refuses any
+control file whose HMAC does not match.
+
+Only an interactive command at a real terminal (``stdin_is_terminal``) may re-sign these files; an
+agent's shell cannot. The first run after the upgrade signs the files as they are and reports them
+(DEC-005); after that every edit is refused until a person re-signs at a terminal.
+
+No lockout (the hard rule): the one automatic signing is the very first run, when neither the
+signing key nor the signature registry exists yet. In every other state a missing or mismatched
+signature is refused with the one command that re-signs it -- never re-signed silently. The states:
+
+    registry   key      what a read does
+    --------   ----     ----------------------------------------------------------------
+    absent     absent   not adopted yet -> read unsigned (fresh install / pre-adoption)
+    present    present  steady state -> verify each file; a mismatch or a missing entry is refused
+    present    absent   the key was lost -> refuse, name the re-sign command (it re-mints and re-signs)
+    absent     present  the registry was removed -> refuse, name the re-sign command
+
+Forcing a re-adoption of tampered files therefore means removing BOTH the registry and the key; on
+a machine with an OS keystore the key is not a file a reader of ~/.coreforged can reach. Where no
+keystore exists the key is a file beside the store, the same residual S-01 accepts for the master
+key, and the re-sign command is still terminal-only, so an agent's shell cannot bless an edit.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import logging
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cfkr_keystore import get_master_key_store, KeyStoreError  # noqa: E402  (S-01's OS keystore)
+from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
+
+log = logging.getLogger("keyring.control_signing")
+
+# The signing key is a second secret beside S-01's master key: the same keystore service, its own
+# account, so it never collides with the master key and a self-check's throwaway namespace (set via
+# COREFORGED_KEYSTORE_SERVICE) covers it too. Overridable for a test that wants its own account.
+SIGN_KEY_ACCOUNT = os.environ.get("COREFORGED_CONTROL_SIGN_ACCOUNT") or "control_sign_key"
+
+_SIGN_KEY_FILENAME = ".control_sign_key"       # the file fallback, beside S-01's .master_key
+_REGISTRY_FILENAME = "control_sigs.json"
+_REGISTRY_MARKER = "__coreforged_control_sigs__"
+_REGISTRY_VERSION = 1
+
+# The one command that (re-)signs the control files, at a real terminal.
+RESIGN_COMMAND = "coreforged-mcp keyring sign-control"
+
+# The control files the server resolves and re-reads on every call. Adapters (cli_adapters/*.json)
+# are added to the target list at runtime because there is a file per service.
+CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json")
+
+
+class ControlFileRefused(Exception):
+    """A control file's signature did not match, or the signing key is missing, so the KeyRing
+    refuses to act on bytes a person did not sign. The message names the file and the one command
+    that re-signs it (:data:`RESIGN_COMMAND`); it never names a key or a value."""
+
+
+# --- locations (all under the keyring state dir, which follows HOME) -------------------------------
+
+def _state_dir() -> str:
+    return user_keyring_dir()
+
+
+def _registry_path() -> str:
+    return os.path.join(_state_dir(), _REGISTRY_FILENAME)
+
+
+def _sign_key_file() -> str:
+    return os.path.join(_state_dir(), _SIGN_KEY_FILENAME)
+
+
+# --- the signing key: S-01's keystore, with the file fallback --------------------------------------
+
+def _new_sign_key() -> bytes:
+    """A fresh 32-byte key, URL-safe-base64 like the master key, so it is plain ASCII on disk."""
+    return base64.urlsafe_b64encode(os.urandom(32))
+
+
+def _owner_only(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def _read_sign_key_file() -> bytes | None:
+    path = _sign_key_file()
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = f.read().strip()
+        return data or None
+    except OSError:
+        return None
+
+
+def _write_sign_key_file(key: bytes) -> None:
+    path = _sign_key_file()
+    d = os.path.dirname(path)
+    if d and not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+    with open(path, "wb", opener=_owner_only) as f:
+        f.write(key)
+
+
+def _remove_sign_key_file() -> None:
+    with contextlib.suppress(OSError):
+        os.remove(_sign_key_file())
+
+
+def signing_key(*, create: bool) -> bytes | None:
+    """The HMAC signing key, from S-01's OS keystore when there is one, else the file fallback.
+
+    ``create`` mints and persists one when none exists (adoption and re-signing); without it, the
+    key is read only, so a verifier can tell "not adopted" (``None``) from a present key. A key left
+    in the file by a run before a keystore was reachable is migrated into the keystore, like S-01's
+    master key. A keystore that refuses the write keeps the key in the file, so the key always
+    persists somewhere and a buyer is never locked out.
+    """
+    try:
+        store = get_master_key_store()
+    except Exception:  # a keystore probe should never take the KeyRing down
+        store = None
+
+    if store is None:
+        key = _read_sign_key_file()
+        if key is not None or not create:
+            return key
+        key = _new_sign_key()
+        _write_sign_key_file(key)
+        return key
+
+    try:
+        key = store.get(SIGN_KEY_ACCOUNT)
+    except KeyStoreError:
+        key = None  # present but unreadable -> fall through; never destroy the one copy
+    if key is not None:
+        return key
+
+    legacy = _read_sign_key_file()
+    if legacy is not None:
+        with contextlib.suppress(KeyStoreError):
+            store.set(SIGN_KEY_ACCOUNT, legacy)
+            if store.get(SIGN_KEY_ACCOUNT) == legacy:
+                _remove_sign_key_file()
+        return legacy
+
+    if not create:
+        return None
+
+    key = _new_sign_key()
+    try:
+        store.set(SIGN_KEY_ACCOUNT, key)
+        if store.get(SIGN_KEY_ACCOUNT) == key:
+            return key
+        log.warning("the OS keystore did not return the new control-signing key; keeping it in a file")
+    except KeyStoreError as e:
+        log.warning("the control-signing key could not be written to the OS keystore (%s); keeping it in a file",
+                    type(e).__name__)
+    _write_sign_key_file(key)
+    return key
+
+
+# --- the HMAC and the registry ---------------------------------------------------------------------
+
+def _hmac(key: bytes, data: bytes) -> str:
+    return hmac.new(key, data, hashlib.sha256).hexdigest()
+
+
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _load_registry() -> dict | None:
+    """The signature registry, or ``None`` when there is none. A registry that is present but
+    unreadable or the wrong shape is treated as present-and-broken (an empty ``sigs``), so every
+    file fails to verify and is refused -- never as absent, which would read unsigned."""
+    path = _registry_path()
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"sigs": {}}
+    if not isinstance(data, dict) or not data.get(_REGISTRY_MARKER):
+        return {"sigs": {}}
+    sigs = data.get("sigs")
+    return {"sigs": sigs if isinstance(sigs, dict) else {}}
+
+
+def _write_registry(sigs: dict) -> None:
+    path = _registry_path()
+    d = os.path.dirname(path)
+    if d and not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+    envelope = {_REGISTRY_MARKER: True, "v": _REGISTRY_VERSION, "sigs": sigs}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", opener=_owner_only) as f:
+        f.write(json.dumps(envelope, indent=2))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+# --- verification (on the read path) ---------------------------------------------------------------
+
+def _missing_key_message() -> str:
+    return ("the KeyRing's control files are signed, but the signing key is missing, so they can't "
+            f"be checked and are refused. Re-sign them at a terminal: {RESIGN_COMMAND}")
+
+
+def _missing_registry_message() -> str:
+    return ("the KeyRing's control-file signatures are missing, so the files are refused. Re-sign "
+            f"them at a terminal: {RESIGN_COMMAND}")
+
+
+def _unsigned_file_message(identity: str) -> str:
+    return (f"'{identity}' is not signed, so the KeyRing refuses to use it. Re-sign the control "
+            f"files at a terminal: {RESIGN_COMMAND}")
+
+
+def _tampered_message(identity: str) -> str:
+    return (f"'{identity}' has changed since it was signed, so the KeyRing refuses to use it. If you "
+            f"meant to change it, re-sign it at a terminal: {RESIGN_COMMAND}")
+
+
+def verify(path: str, identity: str) -> None:
+    """Refuse (:class:`ControlFileRefused`) when the control file at ``path`` is not validly signed.
+
+    A no-op in the pre-adoption state -- no signing key AND no registry -- so a fresh install and the
+    whole existing behaviour read unsigned exactly as before. Once either the key or the registry
+    exists, every control file must verify. A file that is not on disk has nothing to redirect, so
+    its absence is left to the caller.
+    """
+    if not os.path.exists(path):
+        return
+    registry = _load_registry()
+    key = signing_key(create=False)
+    if registry is None and key is None:
+        return  # not adopted yet; legacy unsigned read
+    if key is None:
+        raise ControlFileRefused(_missing_key_message())
+    if registry is None:
+        raise ControlFileRefused(_missing_registry_message())
+    want = registry["sigs"].get(identity)
+    if want is None:
+        raise ControlFileRefused(_unsigned_file_message(identity))
+    have = _hmac(key, _read_bytes(path))
+    if not hmac.compare_digest(str(want), have):
+        raise ControlFileRefused(_tampered_message(identity))
+
+
+# --- the target list, adoption and re-signing ------------------------------------------------------
+
+def default_targets() -> list[tuple[str, str]]:
+    """``(identity, absolute path)`` for every control file that currently exists: the three JSON
+    files the server resolves, plus one per adapter JSON under the user adapter directory."""
+    from cfkr_keyring_paths import resolve_path  # local: keep import order simple
+    targets: list[tuple[str, str]] = []
+    for name in CONTROL_NAMES:
+        path = resolve_path(name, _HERE)
+        if os.path.exists(path):
+            targets.append((name, path))
+    try:
+        import cli_adapters
+        adir = cli_adapters.user_adapter_dir()
+    except Exception:
+        adir = None
+    if adir and os.path.isdir(adir):
+        for entry in sorted(os.listdir(adir)):
+            full = os.path.join(adir, entry)
+            if entry.endswith(".json") and os.path.isfile(full):
+                targets.append((f"cli_adapters/{entry}", full))
+    return targets
+
+
+def _sign(targets: list[tuple[str, str]]) -> list[str]:
+    key = signing_key(create=True)
+    if key is None:  # pragma: no cover - signing_key(create=True) always returns a key or writes a file
+        raise ControlFileRefused("the KeyRing could not obtain a control-signing key, so nothing was signed.")
+    sigs: dict[str, str] = {}
+    for identity, path in targets:
+        if os.path.exists(path):
+            sigs[identity] = _hmac(key, _read_bytes(path))
+    _write_registry(sigs)
+    return sorted(sigs)
+
+
+def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | None:
+    """The first-run adoption (DEC-005): only when neither the signing key nor the registry exists
+    yet, sign every control file that is present, as it is, and return the list signed. In any other
+    state return ``None`` and leave the files to :func:`verify`, so a removed registry or a lost key
+    is refused, never silently re-adopted."""
+    if signing_key(create=False) is not None or _load_registry() is not None:
+        return None
+    signed = _sign(default_targets() if targets is None else targets)
+    log.info("first run: signed %d KeyRing control file(s)", len(signed))
+    return signed
+
+
+def resign(targets: list[tuple[str, str]] | None = None, *, require_terminal: bool = True,
+           is_terminal=None) -> list[str]:
+    """(Re-)sign every control file that is present -- the one way to bless an edit and the way back
+    from a refusal. At a real terminal only: an agent's shell cannot run it. ``is_terminal`` is the
+    terminal test (defaults to the CLI's :func:`stdin_is_terminal`), a seam for tests."""
+    if require_terminal:
+        if is_terminal is None:
+            from coreforged_mcp.cfmcp_cli import stdin_is_terminal as is_terminal
+        if not is_terminal():
+            raise ControlFileRefused(
+                "re-signing the KeyRing's control files needs a person at a real terminal, and stdin "
+                "here is not one (a pipe, a file, NUL or an agent shell). Open PowerShell, cmd or "
+                "macOS Terminal yourself and run the same command there. Nothing was signed.")
+    return _sign(default_targets() if targets is None else targets)

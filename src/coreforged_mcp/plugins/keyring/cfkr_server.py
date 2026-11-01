@@ -38,6 +38,7 @@ import cfkr_old_names
 import cfkr_remove
 import cfkr_cli_bridge as cli_bridge
 import cli_adapters
+import cfkr_control_signing as control_signing
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
 
@@ -89,7 +90,19 @@ def keep_old_names() -> tuple[str, ...]:
     return cfkr_old_names.taken_bare_names()
 
 
+def _control_identity(path: str) -> str | None:
+    """The signed-control identity of ``path`` when it is one of the files S-02 signs, else None.
+    The paths are read from the module globals on each call, so a test that repoints one is matched."""
+    for identity, const in (("permissions.json", PERMISSIONS_PATH), ("secret_manifest.json", MANIFEST_PATH)):
+        if path == const:
+            return identity
+    return None
+
+
 def _load_json(path: str) -> dict:
+    identity = _control_identity(path)
+    if identity is not None:
+        control_signing.verify(path, identity)  # refuse a tampered or unsigned control file (S-02)
     if not os.path.exists(path):
         return {}
     with open(path, encoding="utf-8") as f:
@@ -481,6 +494,7 @@ def principal_for(name: str | None) -> str:
 
     In a gateway that manages principals, an entry naming a product's principal on either side is
     ignored, so a product's principal is never another name's, and no other name maps to it."""
+    control_signing.verify(_CALLER_ALIASES_PATH, "caller_aliases.json")  # refuse a tampered caller map (S-02)
     mapped = _alias_principal(name, _CALLER_ALIASES_PATH)
     if GATEWAY_PRINCIPALS is not None and any(isinstance(n, str) and n.lower() in GATEWAY_PRINCIPALS
                                               for n in (name, mapped)):
@@ -1979,6 +1993,15 @@ _SERVICE_RECIPES = {
 
 
 def main():
+    # First run after the upgrade: sign the existing control files as they are and say so (DEC-005).
+    # Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
+    try:
+        signed = control_signing.adopt_if_fresh()
+        if signed:
+            print(f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}",
+                  file=sys.stderr)
+    except Exception as e:  # signing must never stop the server from starting
+        log.warning("control-file signing was skipped at startup (%s)", type(e).__name__)
     mcp.run()
 
 

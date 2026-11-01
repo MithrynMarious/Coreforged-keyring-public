@@ -636,6 +636,30 @@ def cmd_remove(args) -> int:
     return 0
 
 
+def cmd_sign_control(args) -> int:
+    """Sign (or re-sign) the KeyRing's own control files, at a real terminal only (S-02 / DEC-005).
+
+    The grants, host bindings, caller map and CLI adapters are plain JSON the server re-reads on
+    every call; signing them lets the KeyRing refuse an edit made on disk. This is the one way to
+    bless an edit and the way back from a refusal, so it is gated to a person at a terminal: an
+    agent's shell cannot run it.
+    """
+    import cfkr_control_signing as control_signing
+    _require_terminal("re-signing the KeyRing control files")
+    try:
+        signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
+    if signed:
+        print("Signed the KeyRing control files:")
+        for identity in signed:
+            print(f"  {identity}")
+        print("Any later edit to one of these is refused until you re-sign it here.")
+    else:
+        print("No KeyRing control files are present to sign yet.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
@@ -667,6 +691,9 @@ def main(argv: list[str] | None = None) -> int:
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
+    signc = sub.add_parser("sign-control",
+                           help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
+    signc.set_defaults(func=cmd_sign_control)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

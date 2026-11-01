@@ -1601,6 +1601,8 @@ def cmd_keyring(args):
         _cmd_keyring_bind(args)
     elif args.keyring_command == "unbind":
         _cmd_keyring_unbind(args)
+    elif args.keyring_command == "sign-control":
+        _cmd_keyring_sign_control(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -1640,6 +1642,15 @@ def _cmd_keyring_remove(args):
     purpose, and unlike adding one it is never refused for an out-of-date DAM.
     """
     _run_intake("cmd_remove", argparse.Namespace(name=args.name))
+
+
+def _cmd_keyring_sign_control(args):
+    """Sign (or re-sign) the KeyRing's own control files, via cfkr_intake.py's cmd_sign_control.
+
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_sign_control, as `keyring add` delegates to
+    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same.
+    """
+    _run_intake("cmd_sign_control", argparse.Namespace())
 
 
 def _run_hostbind(func_name: str, **fields):
@@ -1962,10 +1973,19 @@ def read_secret(prompt, *, show=None):
     but only at a real terminal; otherwise raise SecretInputError rather than hang or echo to a log."""
     import getpass
     if not show_typing_enabled(show):
-        try:
-            return getpass.getpass(prompt)
-        except (EOFError, KeyboardInterrupt):
-            raise SecretInputError("cancelled; nothing was read.") from None
+        import warnings
+        with warnings.catch_warnings():
+            # A terminal that can't hide input makes getpass warn and read with echo on; treat that
+            # warning as a refusal, as the keyring's intake does, so a secret is never echoed into a log.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return getpass.getpass(prompt)
+            except getpass.GetPassWarning:
+                raise SecretInputError(
+                    "this terminal cannot hide what you type, so nothing was read. Use PowerShell, cmd "
+                    "or macOS Terminal, or pass --show to type it where it is visible.") from None
+            except (EOFError, KeyboardInterrupt):
+                raise SecretInputError("cancelled; nothing was read.") from None
     if not stdin_is_terminal():
         raise SecretInputError(
             "showing what you type needs a real terminal, and stdin here is not one (a pipe, a file, "
@@ -2352,6 +2372,12 @@ def main():
     keyring_unbind = keyring_sub.add_parser("unbind", help=KEYRING_UNBIND_HELP, description=KEYRING_UNBIND_HELP)
     keyring_unbind.add_argument("secret", metavar="SECRET")
     keyring_unbind.add_argument("hosts", nargs="*", metavar="HOST")
+    keyring_sub.add_parser(
+        "sign-control",
+        help="Sign (or re-sign) the KeyRing's own control files so an edit on disk is refused (a real terminal only)",
+        description="Sign (or re-sign) the KeyRing's grants, host bindings, caller map and CLI adapters. "
+                    "After signing, an edit to any of them on disk is refused until you re-sign here. "
+                    "Run it yourself in PowerShell, cmd or macOS Terminal, never through an agent's shell.")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
