@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from checkout_fixtures import child_env
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 PLUGIN = SRC / "coreforged_mcp" / "plugins" / "keyring"
@@ -160,10 +161,8 @@ def _ring(home: Path) -> Path:
 
 
 def _dock(home: Path, route: str, *edit) -> tuple[dict, str]:
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), COREFORGED_MASTER_KEY_BACKEND="file",
-               COREFORGED_NO_BROWSER="1")
-    for var in ("COREFORGED_PLUGINS", "COREFORGED_LOADOUT", "KEYRING_SECRET_STORE", "PYTHONPATH"):
-        env.pop(var, None)
+    env = child_env(home, drop=("COREFORGED_PLUGINS", "COREFORGED_LOADOUT", "KEYRING_SECRET_STORE"),
+                    COREFORGED_MASTER_KEY_BACKEND="file", COREFORGED_NO_BROWSER="1")
     p = subprocess.run([sys.executable, "-c", _DOCK, str(SRC), route, *edit], env=env, cwd=str(home),
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr[-3000:]
