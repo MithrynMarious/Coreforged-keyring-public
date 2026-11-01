@@ -280,7 +280,8 @@ def test_the_environment_is_sanitized(monkeypatch):
     env = cli_bridge._build_env(_cfg(["python"], env_mapping={"T": "{secret}", "U": "__token__"}), "  s3cr3t-value  ")
     for gone in ("OTHER_API_TOKEN", "STRIPE_SECRET_KEY", "DB_PASSWORD", "KEYRING_SECRET_STORE", "COREFORGED_CALLER"):
         assert gone not in env
-    assert env["FORGEMIND_CLOUDSQL_IAM_USER"] == "sa@example.iam"
+    # The list is strict: an inherited name that no adapter declares never reaches the CLI.
+    assert "FORGEMIND_CLOUDSQL_IAM_USER" not in env
     assert env["T"] == "s3cr3t-value" and env["U"] == "__token__"
     assert any(k.upper() == "PATH" for k in env)
 
