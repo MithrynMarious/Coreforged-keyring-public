@@ -18,7 +18,10 @@ it: each signed plugin file there and unchanged, and no code file beside them th
 At load, the plugin's own files are held to their hashes. The guides are decrypted in place after install
 (decode_guides), so their text changes by design and isn't held to its hash; but a code file in guide/ must be a signed
 entry, unchanged, because guide/ can be imported from too. plugin.json is compared as JSON without its license_key, which
-`install-plugin --key` writes into it. __pycache__ folders aren't read: Python writes them as the plugin imports.
+`install-plugin --key` writes into it. The record folder holds no code: a folder whose name starts with "_" still
+imports as a namespace package, so any code file in it is refused. In __pycache__, Python's own cache, a .pyc that
+Python loads without checking it against its source (PEP 552's unchecked-hash mode) is refused; the timestamp and
+checked-hash files Python writes are checked against their source by Python itself, and are left alone.
 
 The release key's public half is pinned here, in the wheel (RELEASE_PUBLIC_KEY), and nowhere else: no setting or
 environment variable can replace it. The doors (install-plugin, the menu's download, `setup --plugin` and the gateway's
@@ -234,12 +237,18 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
     for root, folders, files in os.walk(plugin_dir):
         here = os.path.relpath(root, plugin_dir)
         parts = [] if here == "." else here.split(os.sep)
-        if not parts:
-            folders[:] = [folder for folder in folders if folder != RECORD_DIR]
-        folders[:] = [folder for folder in folders if folder != "__pycache__"]
-        in_guide = bool(parts) and parts[0].casefold() == products.GUIDE_FOLDER
+        folded = [part.casefold() for part in parts]
+        in_record = bool(folded) and folded[0] == RECORD_DIR.casefold()
+        in_guide = bool(folded) and folded[0] == products.GUIDE_FOLDER
+        in_cache = "__pycache__" in folded
         for file in files:
             if not file.casefold().endswith(CODE_SUFFIXES):
+                continue
+            if in_record:  # the record holds no code, and its folder can still be imported from
+                raise KitRefused("altered")
+            if in_cache:  # Python's own cache: it writes .pyc there and nothing else
+                if not file.casefold().endswith(".pyc") or _unchecked_hash_pyc(os.path.join(root, file)):
+                    raise KitRefused("altered")
                 continue
             if in_guide:
                 digest = signed_guide.get("/".join(parts[1:] + [file]).casefold())
@@ -336,6 +345,22 @@ def _file_digest(path: str) -> str | None:
     except OSError:
         return None
     return digest.hexdigest()
+
+
+def _unchecked_hash_pyc(path: str) -> bool:
+    """Is the .pyc at ``path`` one Python loads without checking it against its source? Under PEP 552 its header's
+    flags word (bytes 4 to 8, little-endian) marks it hash-based (bit 0) and says whether the hash is checked (bit 1):
+    bit 0 set with bit 1 clear is unchecked-hash. A file too short to have the word is one Python can't load either. A
+    file that can't be read counts as unchecked: what can't be checked is refused."""
+    try:
+        with open(path, "rb") as source:
+            header = source.read(8)
+    except OSError:
+        return True
+    if len(header) < 8:
+        return False
+    flags = int.from_bytes(header[4:8], "little")
+    return bool(flags & 0b01) and not flags & 0b10
 
 
 def _same_plugin_json(installed: str, signed_copy: str, digest: str) -> bool:

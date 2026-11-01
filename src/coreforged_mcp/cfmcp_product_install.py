@@ -53,8 +53,8 @@ PLUGIN_FOLDER = "plugin/"
 MANIFEST = "plugin/plugin.json"
 GUIDE_FOLDER = "guide"
 # A kit's signature (cfmcp_kit_signature): the two entries that carry it, and where the installed copy keeps them with
-# the signed plugin.json, by the name each is kept under. The folder's name starts with "_", so no plugin's module
-# can be imported from it.
+# the signed plugin.json, by the name each is kept under. The folder holds no code. A folder whose name starts with
+# "_" can still be imported from, as a namespace package, so the gateway's check refuses any code file in it.
 SIGNATURE_ENTRIES = ("signature/manifest.json", "signature/manifest.sig")
 KIT_RECORD = "_kit_signature"
 KIT_RECORD_FILES = {"signature/manifest.json": "manifest.json", "signature/manifest.sig": "manifest.sig",
