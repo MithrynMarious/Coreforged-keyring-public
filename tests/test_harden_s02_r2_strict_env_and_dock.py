@@ -186,9 +186,10 @@ def test_the_first_docked_run_signs_the_existing_files_and_says_so(tmp_path):
     assert "has changed since it was signed" in out["problems"]["probe.json"]
 
 
-def test_the_terminal_route_signs_nothing_and_leaves_its_stderr_as_it_was(tmp_path):
+def test_the_terminal_route_signs_on_its_first_run_and_reports_at_exit(tmp_path):
     home = tmp_path / "buyer"
     ring = _ring(home)
     out, err = _dock(home, "cli")
-    assert out["signed"] is None and "first run" not in err
-    assert not (ring / "control_sigs.json").exists()
+    assert set(out["signed"]) == {"cli_adapters/probe.json", "permissions.json", "secret_manifest.json"}
+    assert "KeyRing: first run -- signed 3 control file(s)" in err
+    assert (ring / "control_sigs.json").exists()
