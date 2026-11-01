@@ -101,6 +101,9 @@ def validate(cfg) -> list[str]:
             elif cli_bridge.unsafe_env_name(var):
                 errs.append(f"'{var}' decides which code runs or where it connects; an adapter "
                             "may not set it")
+            elif cli_bridge.loads_code(var):  # S-02: a config file or package index names code to run
+                errs.append(f"'{var}' points a CLI at other code to load or run (a config file that names a "
+                            "command or a library, or a package index); an adapter may not set it")
             if not isinstance(template, str):
                 errs.append(f"'{var}' must map to text")
             elif template != "{secret}" and "{secret" in template:

@@ -83,8 +83,9 @@ def unsafe_env_name(name: str) -> bool:
 
 # The strict list (PRODUCTHARDEN-285 DEC-005). Only these inherited names reach the child, plus
 # the ones its adapter declares in "inherit_env"; every other name in the keyring's environment is
-# dropped, so a GH_HOST, OPENSSL_CONF or KUBECONFIG the keyring happened to inherit can't steer
-# where a CLI sends the secret. These are the names a process needs to run at all on each OS.
+# dropped. That stops a name the keyring merely happened to inherit (a GH_HOST, an OPENSSL_CONF) from
+# reaching a CLI; it does not stop a signed adapter from declaring one, which is what loads_code and
+# points_elsewhere below govern. These are the names a process needs to run at all on each OS.
 _BASE_ENV_POSIX = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"})
 _BASE_ENV_WINDOWS = frozenset({
     "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
@@ -120,23 +121,34 @@ def network_name(name: str) -> bool:
     return isinstance(name, str) and name.upper() in NETWORK_ENV_NAMES
 
 
-# Names that point a CLI at a host, an endpoint, a config file or a package index: GH_HOST, OPENAI_BASE_URL,
-# SUPABASE_URL, KUBECONFIG, AWS_CONFIG_FILE, PIP_INDEX_URL, OPENSSL_CONF, CURL_HOME, GOPROXY. Passed through from
-# the keyring's environment, one would let whoever sets that environment choose where a CLI sends the secret,
-# under an adapter a person signed (PRODUCTHARDEN-285 S-02, CipherWard's Medium). An adapter that needs one pins
-# it in env_mapping, where its value is signed with the adapter. A word is matched whole between underscores, so
-# DATABASE_NAME is not BASE; CONFIG, and a name ending in HOME or PROXY, match anywhere (KUBECONFIG, GNUPGHOME).
-# The exceptions are checked first: the base names, and the proxy and CA-bundle names (DEC-008).
-_STEERING_WORDS = ("HOST", "HOSTS", "HOSTNAME", "URL", "URLS", "URI", "ENDPOINT", "ENDPOINTS", "SERVER", "SERVERS",
-                   "ADDR", "ADDRESS", "DOMAIN", "ORIGIN", "BASE", "REGISTRY", "REGISTRIES", "INDEX", "REPO",
-                   "REPOSITORY", "MIRROR", "CONTEXT", "CLUSTER", "CONF", "PROXY")
-_STEERS_CONNECTION = re.compile(
-    r"(?:^|_)(?:" + "|".join(_STEERING_WORDS) + r")(?:_|$)|CONFIG|HOME$|PROXY$", re.IGNORECASE)
+# Names that point a CLI somewhere else come in two kinds (CipherWard's verdict at 7c7fe75, PRODUCTHARDEN-285 S-02):
+# - Refused, like a code-loading name, in inherit_env and env_mapping alike: a config file that can name a command
+#   or a library to run (KUBECONFIG's exec plugins, AWS_CONFIG_FILE's credential_process, DOCKER_CONFIG's credential
+#   helpers, OPENSSL_CONF's engines, GH_CONFIG_DIR's shell aliases), and a package index, registry or mirror
+#   (PIP_INDEX_URL, UV_INDEX_URL, PIP_FIND_LINKS, GOPROXY), plus GOFLAGS (-toolexec).
+# - Allowed when a signed adapter declares or maps one, and named in a warning by sign-control, as DEC-008 does for
+#   proxies: a name that only points a CLI at another host or endpoint (GH_HOST, OPENAI_BASE_URL, HF_ENDPOINT,
+#   SUPABASE_URL). DEC-005 lets a buyer add such names, signed with the adapter.
+# A word is matched whole between underscores, so DATABASE_NAME is not BASE. CONFIG matches anywhere (KUBECONFIG),
+# and so does a name ending in HOME (CURL_HOME's .curlrc, GNUPGHOME, JAVA_HOME). The base names and the proxy and
+# CA names are checked first.
+_CODE_WORDS = ("CONF", "INDEX", "REGISTRY", "REGISTRIES", "MIRROR", "FIND_LINKS")
+_LOADS_CODE = re.compile(r"(?:^|_)(?:" + "|".join(_CODE_WORDS) + r")(?:_|$)|CONFIG|HOME$|^GOPROXY$|^GOFLAGS$",
+                         re.IGNORECASE)
+_HOST_WORDS = ("HOST", "HOSTS", "HOSTNAME", "URL", "URLS", "URI", "ENDPOINT", "ENDPOINTS", "SERVER", "SERVERS",
+               "ADDR", "ADDRESS", "DOMAIN", "ORIGIN", "BASE", "REPO", "REPOSITORY", "CONTEXT", "CLUSTER", "PROXY")
+_POINTS_ELSEWHERE = re.compile(r"(?:^|_)(?:" + "|".join(_HOST_WORDS) + r")(?:_|$)|PROXY$", re.IGNORECASE)
 
 
-def steers_connection(name: str) -> bool:
-    """True for a name that points a CLI at a host, an endpoint, a config file or a package index."""
-    return isinstance(name, str) and bool(_STEERS_CONNECTION.search(name))
+def loads_code(name: str) -> bool:
+    """True for a name whose value can make a CLI load or run other code: a config file that can name a command
+    or a library, or a package index. Refused in inherit_env and env_mapping alike."""
+    return isinstance(name, str) and bool(_LOADS_CODE.search(name))
+
+
+def points_elsewhere(name: str) -> bool:
+    """True for a name that only points a CLI at another host or endpoint. Allowed when signed, with a warning."""
+    return isinstance(name, str) and not loads_code(name) and bool(_POINTS_ELSEWHERE.search(name))
 
 
 def inherit_problem(name: str) -> str | None:
@@ -152,9 +164,9 @@ def inherit_problem(name: str) -> str | None:
                 "env_mapping, never from its own environment")
     if network_name(name):
         return None
-    if steers_connection(name):
-        return (f"'{name}' points a CLI at a host, an endpoint, a config file or a package index; an adapter "
-                "may not pass it through, but may pin it in env_mapping, where its value is signed with the adapter")
+    if loads_code(name):
+        return (f"'{name}' points a CLI at other code to load or run (a config file that names a command or a "
+                "library, or a package index); an adapter may not pass it through or set it")
     if unsafe_env_name(name):
         return f"'{name}' decides which code runs or where it connects; an adapter may not pass it through"
     return None

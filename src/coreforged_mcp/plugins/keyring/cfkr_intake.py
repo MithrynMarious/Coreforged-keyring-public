@@ -643,8 +643,12 @@ def cmd_remove(args) -> int:
 
 
 def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
-    """(adapter identity, name) for each proxy or CA-bundle name a just-signed adapter declares in inherit_env."""
+    """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: a proxy
+    or CA-bundle name it declares in inherit_env (DEC-008), and a host or endpoint name it declares there or sets
+    in env_mapping (CipherWard's verdict, S-02)."""
     import cfkr_cli_bridge as cli_bridge
+    traffic = "It decides where that CLI's traffic goes, or which certificates it trusts."
+    host = "It decides which host or endpoint that CLI talks to."
     found = []
     for identity in signed:
         if not identity.startswith("cli_adapters/"):
@@ -652,10 +656,17 @@ def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
         try:
             with open(os.path.join(cli_adapters.user_adapter_dir(), identity.split("/", 1)[1]),
                       encoding="utf-8-sig") as f:
-                declared = json.load(f).get("inherit_env") or []
-        except (OSError, ValueError, AttributeError):
+                cfg = json.load(f)
+            declared = cfg.get("inherit_env") or []
+            mapped = list(cfg.get("env_mapping") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
             continue
-        found += [(identity, n) for n in declared if isinstance(declared, list) and cli_bridge.network_name(n)]
+        for n in declared if isinstance(declared, list) else []:
+            if cli_bridge.network_name(n):
+                found.append((identity, f"passes {n} from the KeyRing's environment to its CLI. {traffic}"))
+            elif cli_bridge.points_elsewhere(n):
+                found.append((identity, f"passes {n} from the KeyRing's environment to its CLI. {host}"))
+        found += [(identity, f"sets {n} for its CLI. {host}") for n in mapped if cli_bridge.points_elsewhere(n)]
     return found
 
 
@@ -677,9 +688,8 @@ def cmd_sign_control(args) -> int:
         print("Signed the KeyRing control files:")
         for identity in signed:
             print(f"  {identity}")
-        for identity, name in _network_declarations(signed):
-            print(f"  Warning: {identity} passes {name} from the KeyRing's environment to its CLI. "
-                  "It decides where that CLI's traffic goes, or which certificates it trusts.")
+        for identity, what in _network_declarations(signed):
+            print(f"  Warning: {identity} {what}")
         print("Any later edit to one of these is refused until you re-sign it here.")
     else:
         print("No KeyRing control files are present to sign yet.")
