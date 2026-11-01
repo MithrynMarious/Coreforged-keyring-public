@@ -1992,17 +1992,41 @@ _SERVICE_RECIPES = {
 }
 
 
-def main():
-    # First run after the upgrade: sign the existing control files as they are and say so (DEC-005).
-    # Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
+def adopt_on_first_run() -> list[str] | None:
+    """First run after the upgrade: sign the existing control files as they are and say so (DEC-005).
+    Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
+    Returns what it signed, or None when the files were already adopted (or signing was skipped)."""
     try:
         signed = control_signing.adopt_if_fresh()
-        if signed:
-            print(f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}",
-                  file=sys.stderr)
     except Exception as e:  # signing must never stop the server from starting
         log.warning("control-file signing was skipped at startup (%s)", type(e).__name__)
+        return None
+    if signed:
+        print(f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}",
+              file=sys.stderr)
+    return signed
+
+
+def main():
+    adopt_on_first_run()
     mcp.run()
+
+
+# The gateway (`coreforged-mcp run`, the common path) docks this module under this name and never calls
+# main(), so the first run's adoption happens here as well: as the module loads, before any tool docks.
+# A test or tool that imports cfkr_server by its own name is not a run and adopts nothing. Nor does the
+# terminal route (`coreforged-mcp tools` or `call`, which label the route "cli"): its stderr opens with the
+# line naming the entry and loadout it used, so it can't show what was signed, and DEC-005 never signs
+# silently. Its reads stay as before until the first `run` or `keyring sign-control`.
+_DOCKED_MODULE_NAME = "_coreforged_plugin_keyring"
+
+
+def _docked_by_run() -> bool:
+    package = sys.modules.get("coreforged_mcp")
+    return __name__ == _DOCKED_MODULE_NAME and getattr(package, "_route", "mcp") == "mcp"
+
+
+FIRST_RUN_SIGNED: list[str] | None = adopt_on_first_run() if _docked_by_run() else None
 
 
 if __name__ == "__main__":

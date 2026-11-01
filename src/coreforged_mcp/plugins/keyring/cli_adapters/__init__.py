@@ -14,8 +14,10 @@ may not name a built-in's secret, so it could not widen what that secret may run
 Every adapter, built in or yours, passes ``validate`` before it is used. The schema is the
 (service, description, secret_name, env_mapping, allowed_commands,
 argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
-variable that names the directory a relative pin resolves against, and ``subcommands``, the
-subcommands each program may run (S-67). Reading on every call is safe to keep because of
+variable that names the directory a relative pin resolves against, ``subcommands``, the
+subcommands each program may run (S-67), and ``inherit_env``, the names from the keyring's own
+environment the command needs beyond the bridge's base list (the strict env list, DEC-005; every
+other inherited name is dropped). Reading on every call is safe to keep because of
 what ``validate`` refuses for every adapter: a program that runs whatever it is handed
 (cli_policy.RUNS_ANYTHING), a subcommand above the keyring's ceiling for its program, and a
 secret whose destination is declared (cfkr_declarations.py), such as the Google Ads names.
@@ -43,7 +45,7 @@ _BUILTINS = ()
 
 _KEYS = {"service", "description", "secret_name", "env_mapping", "allowed_commands",
          "argv_prefixes", "argv_prefix", "stdin_inject", "executable_pins", "pin_root_env",
-         "subcommands"}
+         "subcommands", "inherit_env"}
 _SERVICE = re.compile(r"^[a-z0-9_-]+$")
 _SECRET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -103,6 +105,15 @@ def validate(cfg) -> list[str]:
                 errs.append(f"'{var}' must map to text")
             elif template != "{secret}" and "{secret" in template:
                 errs.append(f"'{var}': only the exact value '{{secret}}' is replaced by the secret")
+
+    # The strict env list (DEC-005): inherited names the CLI needs beyond the bridge's base list.
+    # The adapter file is signed (S-02), so a name added by an edit on disk is refused with it.
+    inherit = cfg.get("inherit_env")
+    if inherit is not None:
+        if not (isinstance(inherit, list) and all(isinstance(v, str) and _VAR.match(v) for v in inherit)):
+            errs.append("inherit_env must list variable names")
+        else:
+            errs.extend(p for p in (cli_bridge.inherit_problem(v) for v in inherit) if p)
 
     commands = cfg.get("allowed_commands")
     if not (isinstance(commands, list) and commands and all(_bare_program(c) for c in commands)):

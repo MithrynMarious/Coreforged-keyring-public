@@ -15,8 +15,10 @@ How the bridge keeps a command contained:
 - A pinned script must match its pin both as written and with symlinks resolved, and it
   launches by the pin's absolute path, so neither a look-alike tree nor a symlinked
   directory can hand the interpreter other code to import.
-- The child gets a sanitized copy of the environment: variables that look like credentials,
-  and the keyring's own configuration, are dropped before the adapter's variables are set.
+- The child's environment is a strict list (DEC-005): the few inherited names a process needs
+  to run on this OS, plus the inherited names the adapter declares in ``inherit_env``, then the
+  adapter's own variables. Every other inherited name is dropped. A declaration is signed with
+  the adapter (S-02), so a name added by an edit on disk is refused with the adapter.
 - A timeout kills the command and everything it started, so a grandchild holding the
   output pipes cannot keep the call open past its bound.
 """
@@ -77,14 +79,61 @@ def unsafe_env_name(name: str) -> bool:
     return upper in _UNSAFE_ENV_NAMES or upper.startswith(_UNSAFE_ENV_PREFIXES)
 
 
-def _sanitized_environ() -> dict[str, str]:
+# The strict list (PRODUCTHARDEN-285 DEC-005). Only these inherited names reach the child, plus
+# the ones its adapter declares in "inherit_env"; every other name in the keyring's environment is
+# dropped, so a GH_HOST, OPENSSL_CONF or KUBECONFIG the keyring happened to inherit can't steer
+# where a CLI sends the secret. These are the names a process needs to run at all on each OS.
+_BASE_ENV_POSIX = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"})
+_BASE_ENV_WINDOWS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+})
+
+
+def _env_key(name: str) -> str:
+    """How a variable name compares: case-blind on Windows, exact elsewhere."""
+    return name.upper() if _IS_WINDOWS else name
+
+
+def base_env_names() -> frozenset[str]:
+    """The inherited names every child gets on this OS, before its adapter's declarations."""
+    return _BASE_ENV_WINDOWS if _IS_WINDOWS else _BASE_ENV_POSIX
+
+
+def inherit_problem(name: str) -> str | None:
+    """Why an adapter may not declare ``name`` in inherit_env; None when it may. A base name is
+    always allowed (declaring it changes nothing). A credential comes from the KeyRing through
+    env_mapping, never from the keyring's own environment, and a name that decides which code runs
+    or where it connects may no more be passed through than set (see _UNSAFE_ENV_NAMES)."""
+    if _env_key(name) in {_env_key(n) for n in base_env_names()}:
+        return None
+    if _CREDENTIAL_NAME.search(name):
+        return (f"'{name}' looks like a credential; the KeyRing supplies a credential through "
+                "env_mapping, never from its own environment")
+    if unsafe_env_name(name):
+        return f"'{name}' decides which code runs or where it connects; an adapter may not pass it through"
+    return None
+
+
+def _inherited_environ(adapter_cfg: dict) -> dict[str, str]:
+    """The keyring's environment cut to the strict list: the base names for this OS and the names
+    the adapter declares. A credential-like name or the keyring's own configuration never passes,
+    even if declared, in case a config reaches here without passing cli_adapters.validate."""
+    declared = adapter_cfg.get("inherit_env")
+    declared = declared if isinstance(declared, list) else []
+    keep = {_env_key(n) for n in base_env_names()}
+    keep.update(_env_key(n) for n in declared if isinstance(n, str) and not inherit_problem(n))
     return {k: v for k, v in os.environ.items()
-            if not _CREDENTIAL_NAME.search(k) and not k.upper().startswith(_CONFIG_PREFIXES)}
+            if _env_key(k) in keep
+            and not _CREDENTIAL_NAME.search(k) and not k.upper().startswith(_CONFIG_PREFIXES)}
 
 
 def _build_env(adapter_cfg: dict, secret: str) -> dict[str, str]:
-    """A sanitized copy of the environment, with the adapter's variables set."""
-    env = _sanitized_environ()
+    """The strict list of inherited names (DEC-005), with the adapter's variables set."""
+    env = _inherited_environ(adapter_cfg)
     for var_name, template in adapter_cfg["env_mapping"].items():
         env[var_name] = secret.strip() if template == "{secret}" else template
     return env
