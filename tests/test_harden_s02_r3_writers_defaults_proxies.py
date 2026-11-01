@@ -146,18 +146,23 @@ def test_a_buyers_copy_is_never_re_signed_for_holding_the_default_bytes(monkeypa
 
 # --- proxy and CA-bundle names ---------------------------------------------------------------------
 
-def test_a_proxy_or_ca_name_may_be_declared_but_a_credential_or_code_loader_may_not():
+def test_a_proxy_or_ca_name_is_pinned_in_env_mapping_never_inherited_and_a_code_loader_never_passes():
     names = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "NO_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"]
     base = {"service": "p", "secret_name": "p-token", "env_mapping": {"P_TOKEN": "{secret}"},
             "allowed_commands": ["gh"]}
-    assert cli_adapters.validate({**base, "inherit_env": names}) == []
+    for name in names:  # an inherited value could come from an edited launch config, so it is refused
+        errs = cli_adapters.validate({**base, "inherit_env": [name]})
+        assert any("pin its value in env_mapping" in e for e in errs), (name, errs)
     for bad in ("PYTHONPATH", "NODE_OPTIONS", "LD_PRELOAD", "OTHER_API_TOKEN"):
         assert cli_adapters.validate({**base, "inherit_env": [bad]})
-    # An adapter still may not set one from its own file.
-    assert any("HTTPS_PROXY" in e for e in cli_adapters.validate({**base, "env_mapping": {"HTTPS_PROXY": "x"}}))
+    # A literal pin in the adapter validates; the secret itself is never the value.
+    pinned = {"P_TOKEN": "{secret}", "HTTPS_PROXY": "http://proxy.corp:3128"}
+    assert cli_adapters.validate({**base, "env_mapping": pinned}) == []
+    assert any("HTTPS_PROXY" in e for e in cli_adapters.validate(
+        {**base, "env_mapping": {"P_TOKEN": "{secret}", "HTTPS_PROXY": "{secret}"}}))
 
 
-def test_a_declared_proxy_reaches_the_cli_after_signing_with_the_warning_shown(monkeypatch, tmp_path, capsys):
+def test_a_pinned_proxy_reaches_the_cli_after_signing_with_its_value_shown(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "corp-ca.pem"))
     monkeypatch.setenv("HTTP_PROXY", "http://undeclared.invalid:8080")
@@ -167,17 +172,18 @@ def test_a_declared_proxy_reaches_the_cli_after_signing_with_the_warning_shown(m
                      "    print(n, n in os.environ)\n", encoding="utf-8")
     folder = Path(cli_adapters.user_adapter_dir())
     folder.mkdir(parents=True)
+    ca = str(tmp_path / "corp-ca.pem")
     (folder / "probe.json").write_text(json.dumps({
-        "service": "probe", "secret_name": "probe-token", "env_mapping": {"PROBE_TOKEN": "{secret}"},
-        "allowed_commands": ["python"], "argv_prefixes": [["python", str(probe)]],
-        "inherit_env": ["HTTPS_PROXY", "REQUESTS_CA_BUNDLE"]}), encoding="utf-8")
+        "service": "probe", "secret_name": "probe-token",
+        "env_mapping": {"PROBE_TOKEN": "{secret}", "HTTPS_PROXY": "http://proxy.corp:3128", "REQUESTS_CA_BUNDLE": ca},
+        "allowed_commands": ["python"], "argv_prefixes": [["python", str(probe)]]}), encoding="utf-8")
 
     monkeypatch.setattr(intake, "_require_terminal", lambda what: None)  # the person at the terminal
     assert intake.cmd_sign_control(argparse.Namespace()) == 0
     out = capsys.readouterr().out
-    assert "Warning: cli_adapters/probe.json passes HTTPS_PROXY" in out
-    assert "Warning: cli_adapters/probe.json passes REQUESTS_CA_BUNDLE" in out
-    assert "HTTP_PROXY from" not in out
+    assert "Warning: cli_adapters/probe.json sets HTTPS_PROXY to http://proxy.corp:3128 for its CLI" in out
+    assert f"Warning: cli_adapters/probe.json sets REQUESTS_CA_BUNDLE to {ca} for its CLI" in out
+    assert "sets HTTP_PROXY" not in out
 
     cfg = cli_adapters.load().adapters["probe"]  # signed, so it loads
     r = cli_bridge.run_cli(cfg, "s3cr3t-value-123", ["python", str(probe)], working_dir=str(tmp_path))

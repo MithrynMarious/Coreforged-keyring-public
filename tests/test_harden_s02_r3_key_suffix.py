@@ -26,7 +26,7 @@ def test_a_declared_name_ending_in_key_is_refused_and_never_passes(monkeypatch, 
     assert name not in cli_bridge._build_env({**BASE, "inherit_env": [name]}, "s")
 
 
-@pytest.mark.parametrize("name", ["TURKEY_MODE", "KEYBOARD_LAYOUT_NAME", "SUPABASE_URL"])
+@pytest.mark.parametrize("name", ["TURKEY_MODE", "KEYBOARD_LAYOUT_NAME", "FORGEMIND_STATE_DIR"])
 def test_a_name_that_only_contains_key_may_still_be_declared(name):
     assert cli_adapters.validate({**BASE, "inherit_env": [name]}) == []
 

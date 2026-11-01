@@ -39,15 +39,16 @@ def test_a_name_that_loads_code_is_refused_on_both_paths_and_dropped(monkeypatch
 
 
 @pytest.mark.parametrize("name", POINTS_ELSEWHERE)
-def test_a_name_that_only_points_elsewhere_is_allowed_on_both_paths(monkeypatch, name):
-    assert cli_adapters.validate({**BASE, "inherit_env": [name]}) == []
+def test_a_name_that_only_points_elsewhere_is_pinned_never_inherited(monkeypatch, name):
+    errs = cli_adapters.validate({**BASE, "inherit_env": [name]})
+    assert any("pin its value in env_mapping" in e for e in errs), errs
     assert cli_adapters.validate({**BASE, "env_mapping": {"P_TOKEN": "{secret}", name: "https://x.example"}}) == []
     monkeypatch.setenv(name, "https://declared.example")
     env = cli_bridge._build_env({**BASE, "inherit_env": [name]}, "s")
-    assert env.get(name) == "https://declared.example" or cli_bridge._env_key(name) in env
+    assert cli_bridge._env_key(name) not in {cli_bridge._env_key(k) for k in env}
 
 
-def test_sign_control_names_each_host_name_it_signs_on_either_path(monkeypatch, capsys):
+def test_sign_control_shows_each_pinned_value_and_each_refused_declaration(monkeypatch, capsys):
     folder = Path(cli_adapters.user_adapter_dir())
     folder.mkdir(parents=True)
     (folder / "probe.json").write_text(json.dumps({
@@ -57,8 +58,8 @@ def test_sign_control_names_each_host_name_it_signs_on_either_path(monkeypatch, 
     monkeypatch.setattr(intake, "_require_terminal", lambda what: None)
     assert intake.cmd_sign_control(argparse.Namespace()) == 0
     out = capsys.readouterr().out
-    assert "Warning: cli_adapters/probe.json passes GH_HOST from the KeyRing's environment" in out
-    assert "Warning: cli_adapters/probe.json sets SUPABASE_URL for its CLI" in out
-    assert "Warning: cli_adapters/probe.json passes HTTPS_PROXY" in out
+    assert "cli_adapters/probe.json declares GH_HOST in inherit_env, which the KeyRing refuses" in out
+    assert "Warning: cli_adapters/probe.json sets SUPABASE_URL to https://abc.supabase.co for its CLI" in out
+    assert "cli_adapters/probe.json declares HTTPS_PROXY in inherit_env, which the KeyRing refuses" in out
     assert "DATABASE_NAME" not in out and out.count("Warning:") == 3
-    assert "probe" in cli_adapters.load().adapters
+    assert "probe" in cli_adapters.load().problems

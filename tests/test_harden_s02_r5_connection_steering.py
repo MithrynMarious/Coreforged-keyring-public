@@ -36,11 +36,12 @@ def test_a_name_that_steers_a_cli_is_refused_at_validate_and_dropped_at_the_brid
 @pytest.mark.parametrize("name", ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
                                   "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
                                   "NODE_EXTRA_CA_CERTS"])
-def test_the_proxy_and_ca_names_he_allowed_still_pass(monkeypatch, name):
-    assert cli_adapters.validate({**BASE, "inherit_env": [name]}) == []
+def test_the_proxy_and_ca_names_are_pinned_never_inherited(monkeypatch, name):
+    errs = cli_adapters.validate({**BASE, "inherit_env": [name]})
+    assert any("pin its value in env_mapping" in e for e in errs), errs
     monkeypatch.setenv(name, "http://proxy.invalid:3128")
     env = cli_bridge._build_env({**BASE, "inherit_env": [name]}, "s")
-    assert cli_bridge._env_key(name) in {cli_bridge._env_key(k) for k in env}
+    assert cli_bridge._env_key(name) not in {cli_bridge._env_key(k) for k in env}
 
 
 def test_a_base_name_may_still_be_declared():
