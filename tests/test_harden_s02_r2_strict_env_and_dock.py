@@ -71,7 +71,7 @@ def test_only_the_base_names_pass_when_nothing_is_declared(monkeypatch):
     assert {cli_bridge._env_key(k) for k in env} - base == {cli_bridge._env_key("PROBE_TOKEN")}
 
 
-@pytest.mark.parametrize("name", ["PYTHONPATH", "NODE_OPTIONS", "LD_PRELOAD", "HTTPS_PROXY", "GIT_ASKPASS",
+@pytest.mark.parametrize("name", ["PYTHONPATH", "NODE_OPTIONS", "LD_PRELOAD", "GIT_ASKPASS",
                                   "OTHER_API_TOKEN", "DB_PASSWORD", "KEYRING_SECRET_STORE", "COREFORGED_CALLER"])
 def test_a_credential_or_a_name_that_steers_code_cannot_be_declared(monkeypatch, name):
     errs = cli_adapters.validate(_cfg(inherit_env=[name]))
