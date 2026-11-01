@@ -31,10 +31,13 @@ import logging
 
 log = logging.getLogger("keyring.keystore")
 
-# The account/label the master key is stored under in every backend. Used as the
-# Keychain/Secret-Service account name and the DPAPI blob's file name.
-MASTER_KEY_ACCOUNT = "master_key"
-_SERVICE = "coreforged-keyring"
+# The account and service the master key is stored under in every backend (the Keychain/Secret-Service
+# account and service, and the DPAPI blob's file name). Overridable by env so a self-check or test can
+# use a throwaway namespace and never read, overwrite, or delete the real KeyRing's key: the Keychain
+# and Secret Service are system-wide, not isolated by HOME, so a check that used the real names would
+# clobber a buyer's key on the machine it runs on. Production leaves both unset and gets the defaults.
+MASTER_KEY_ACCOUNT = os.environ.get("COREFORGED_KEYSTORE_ACCOUNT") or "master_key"
+_SERVICE = os.environ.get("COREFORGED_KEYSTORE_SERVICE") or "coreforged-keyring"
 
 
 class KeyStoreError(Exception):
