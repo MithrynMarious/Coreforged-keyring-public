@@ -138,6 +138,52 @@ def _migrate_file_to_keystore(store, key: bytes) -> None:
                     type(e).__name__)
 
 
+_swept_legacy_backups = False  # the 1.5.1 key-backup sweep runs once per process
+
+
+def _legacy_backup_dir() -> str:
+    return os.path.join(os.path.dirname(_master_key_path()), "backups")
+
+
+def _sweep_legacy_key_backups(store) -> None:
+    """Move plain ``master_key_<ts>.bak`` files -- left by 1.5.1 rotations beside ``secrets_<ts>.bak`` --
+    into ``store`` under ``<MASTER_KEY_ACCOUNT>.bak.<ts>`` (the same account form rotation uses), so no
+    readable old-key file is left under ~/.coreforged. Each file is read back from the keystore before
+    it is deleted; a file whose bytes the keystore did not return is kept. Only called with a keystore
+    present (on the file fallback the key is a file anyway, so the backups are left). Never raises."""
+    import glob as _glob
+    try:
+        files = _glob.glob(os.path.join(_legacy_backup_dir(), "master_key_*.bak"))
+    except OSError:
+        return
+    for path in files:
+        try:
+            base = os.path.basename(path)
+            ts = base[len("master_key_"):-len(".bak")]
+            with open(path, "rb") as f:
+                key = f.read().strip()
+            if not key:
+                continue
+            account = f"{MASTER_KEY_ACCOUNT}.bak.{ts}"
+            store.set(account, key)
+            if store.get(account) == key:
+                os.remove(path)  # only after a confirmed read-back; never delete bytes the keystore didn't return
+                log.info("moved a legacy rotation key backup into the OS keystore")
+        except Exception:
+            continue  # leave this file in place; a sweep problem must never lose a key or raise
+
+
+def _sweep_legacy_key_backups_once(store) -> None:
+    global _swept_legacy_backups
+    if _swept_legacy_backups:
+        return
+    _swept_legacy_backups = True
+    try:
+        _sweep_legacy_key_backups(store)
+    except Exception:
+        pass
+
+
 def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
     """The master key, taken from the OS keystore and migrated out of a legacy file on first use.
 
@@ -169,6 +215,9 @@ def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
         log.warning("no OS keystore is available, so the master key was written to a file; a process "
                     "running as you could read it")
         return key
+
+    # An OS keystore is present: move any 1.5.1 plaintext key backups into it (once per process).
+    _sweep_legacy_key_backups_once(store)
 
     try:
         ks_key = store.get(MASTER_KEY_ACCOUNT)
