@@ -11,9 +11,9 @@ the operating system's own protected store:
   not under ``~/.coreforged``, and reading it yields ciphertext only -- the key
   cannot be recovered without a call to the OS crypto API as the same user.
 - macOS: the login Keychain through the ``security`` tool. No new dependency.
-- Linux: the Secret Service, if the optional ``keyring`` package is installed.
-  It is NOT a hard dependency; when it is absent the caller falls back to the
-  key file with a loud warning (see cfkr_crypto).
+- Linux: the Secret Service via libsecret's ``secret-tool`` (a subprocess, no
+  Python dependency). When no Service answers the caller falls back to the key
+  file, with a warning (see cfkr_crypto).
 
 Every backend exposes the same three operations for one named secret -- get,
 set, delete -- and raises :class:`KeyStoreError` on failure, never silently.
@@ -39,7 +39,18 @@ log = logging.getLogger("keyring.keystore")
 MASTER_KEY_ACCOUNT = os.environ.get("COREFORGED_KEYSTORE_ACCOUNT") or "master_key"
 _SERVICE = os.environ.get("COREFORGED_KEYSTORE_SERVICE") or "coreforged-keyring"
 
-_logged_no_keychain = False  # macOS: the "no default keychain" fallback is logged at most once per process
+_warned_no_backend = set()  # backend kinds already warned about this process, so the fallback line logs once each
+
+
+def _warn_no_backend_once(kind: str) -> None:
+    """One WARNING per backend-kind per process when no OS keystore answers and the key stays in a file.
+    Names no key and no path, so a sandboxed box isn't flooded on every KeyRing call."""
+    if kind in _warned_no_backend:
+        return
+    reason = {"keychain": "no default keychain is reachable",
+              "secretservice": "no Secret Service is reachable"}.get(kind, "no OS keystore is reachable")
+    log.warning("%s; keeping the KeyRing master key in a file", reason)
+    _warned_no_backend.add(kind)
 
 
 class KeyStoreError(Exception):
@@ -286,7 +297,7 @@ def _keychain_available() -> bool:
     return p.returncode == 0
 
 
-# --- Linux: the Secret Service via the optional `keyring` package ------------
+# --- Linux: the Secret Service via libsecret's `secret-tool` -----------------
 
 class _SecretToolKeyStore:
     """Linux Secret Service through libsecret's ``secret-tool`` -- a subprocess, no Python dependency,
@@ -329,21 +340,39 @@ class _SecretToolKeyStore:
             raise KeyStoreError(f"the Secret Service item could not be removed ({type(e).__name__})") from e
 
 
+_secret_service_usable = None  # cached per process: None = not yet checked, else the result
+
+
 def _secret_service_available() -> bool:
-    """True when ``secret-tool`` is installed and a Secret Service actually answers. A lookup of a
-    probe attribute returns 0 (found) or 1 (absent) when the Service is up, and prints a D-Bus error
-    when it is not -- that, and a headless box with no Service at all, mean the file is used instead."""
+    """True only when ``secret-tool`` is installed AND the Secret Service can actually hold a secret,
+    checked once per process with a throwaway store/lookup/clear round-trip. A lookup alone passes even
+    when there is no usable default collection (a redirected or absent HOME, a sandbox or service
+    account), and the store would then fall to a file anyway -- so the round-trip keeps the caller from
+    selecting a Service that cannot hold the key. The probe item uses the same (test-aware) service and
+    is cleared immediately. Mirrors the macOS default-keychain probe."""
+    global _secret_service_usable
+    if _secret_service_usable is not None:
+        return _secret_service_usable
     import shutil
     import subprocess
+    _secret_service_usable = False
     if not shutil.which("secret-tool"):
         return False
+    probe = "__cfkr_availability_probe__"
     try:
-        p = subprocess.run(["secret-tool", "lookup", "service", _SERVICE, "account", "__availability_probe__"],
-                           capture_output=True, timeout=15)
+        stored = subprocess.run(["secret-tool", "store", "--label=coreforged probe",
+                                 "service", _SERVICE, "account", probe],
+                                input=b"probe", capture_output=True, timeout=15)
+        if stored.returncode != 0:
+            return False
+        got = subprocess.run(["secret-tool", "lookup", "service", _SERVICE, "account", probe],
+                             capture_output=True, timeout=15)
+        subprocess.run(["secret-tool", "clear", "service", _SERVICE, "account", probe],
+                       capture_output=True, timeout=15)
+        _secret_service_usable = got.returncode == 0 and got.stdout == b"probe"
     except Exception:
-        return False
-    stderr = (p.stderr or b"").lower()
-    return p.returncode in (0, 1) and not any(w in stderr for w in (b"dbus", b"d-bus", b"cannot", b"error"))
+        _secret_service_usable = False
+    return _secret_service_usable
 
 
 # --- selection ---------------------------------------------------------------
@@ -359,24 +388,19 @@ def get_master_key_store():
     try:
         if forced == "dpapi" or (not forced and os.name == "nt"):
             return _DpapiKeyStore()
-        if forced == "keychain":
-            return _KeychainKeyStore()
-        if not forced and sys.platform == "darwin":
-            # Only when a keychain answers; no default keychain (a redirected HOME) means the file
-            # fallback, at once, instead of a write that hangs on a dialog no agent can answer.
+        if forced == "keychain" or (not forced and sys.platform == "darwin"):
+            # Even when forced: probe first, so a redirected HOME with no default keychain falls back to
+            # the file at once instead of a write that hangs on a dialog no agent can answer.
             if _keychain_available():
                 return _KeychainKeyStore()
-            global _logged_no_keychain
-            if not _logged_no_keychain:
-                # Names no key and no path; logged once so a sandboxed Mac isn't flooded per call.
-                log.info("no default keychain is reachable; keeping the master key in a file")
-                _logged_no_keychain = True
+            _warn_no_backend_once("keychain")
             return None
-        if forced == "secretservice":
-            return _SecretToolKeyStore()
-        if not forced and sys.platform.startswith("linux"):
-            # Only when a Service actually answers; a headless box keeps the key in a file (no lockout).
-            return _SecretToolKeyStore() if _secret_service_available() else None
+        if forced == "secretservice" or (not forced and sys.platform.startswith("linux")):
+            # Even when forced: only when a Service actually answers; otherwise the file (no lockout).
+            if _secret_service_available():
+                return _SecretToolKeyStore()
+            _warn_no_backend_once("secretservice")
+            return None
     except (KeyStoreError, ImportError, OSError) as e:
         log.warning("no OS keystore available (%s); the master key will be kept in a file", type(e).__name__)
         return None

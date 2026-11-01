@@ -2,17 +2,21 @@
 
 Rotates the Fernet master key:
 1. Decrypt the store with the current key
-2. Generate a new master key
-3. Re-encrypt the store with the new key
-4. Back up the old key
+2. Keep the old key as a backup -- in the OS keystore when one is present (never a readable file),
+   or in a file only on the file fallback, where the key is a file anyway
+3. Generate a new master key and re-encrypt the store with it
+4. On any failure, roll the key and the store back together
 
-The read, the rewrite and the rollback are one write: they run while this
-process holds the store's lock, the one every other KeyRing write takes
-(crypto.update_store), so a key another process stores meanwhile waits for the
-rotation and then lands on the rotated store. It is never lost.
+The read, the rewrite and the rollback run while this process holds the store's lock, the one every
+other KeyRing write takes (crypto.update_store), so a key another process stores meanwhile waits for
+the rotation and then lands on the rotated store. It is never lost.
 
-Secret values are held in memory only during rotation. They never
-appear in output, logs, or conversation context.
+A rotation interrupted by a crash is recovered in code, not by a manual file copy: a small marker
+names the backup (an account in the keystore, or a file on the fallback) and the store copy, holding
+no key material. recover_interrupted_rotation() reads it and brings the key and the store back into
+agreement -- so there is no lockout at any interruption point.
+
+Secret values are held in memory only during rotation. They never appear in output, logs, or context.
 """
 
 import json
@@ -24,8 +28,81 @@ from datetime import datetime, timezone
 COREFORGED_DIR = os.path.join(os.path.expanduser("~"), ".coreforged")
 KEYRING_DIR = os.path.join(COREFORGED_DIR, "keyring")
 SECRETS_PATH = os.path.join(KEYRING_DIR, ".secrets.json")
-MASTER_KEY_PATH = os.path.join(KEYRING_DIR, ".master_key")
+MASTER_KEY_PATH = os.path.join(KEYRING_DIR, ".master_key")  # the legacy key file (file fallback); kept for callers that name it
 BACKUP_DIR = os.path.join(KEYRING_DIR, "backups")
+# Names the backup account (or fallback file) and the store copy for crash recovery. Holds no key.
+_MARKER = os.path.join(BACKUP_DIR, ".rotation_in_progress.json")
+
+
+def _read_marker():
+    try:
+        with open(_MARKER, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_marker(data: dict) -> None:
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    with open(_MARKER, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
+def _remove_marker() -> None:
+    try:
+        os.remove(_MARKER)
+    except OSError:
+        pass
+
+
+def recover_interrupted_rotation() -> dict:
+    """Bring the store and the master key back into agreement after an interrupted rotation, with no
+    lockout. Call it while holding the store's lock, or single-threaded (the check and rotate do).
+
+    If a marker is present and the store already decrypts with the current key, the rotation had
+    completed: clear the marker. Otherwise restore the pre-rotation key -- from the keystore backup
+    account, or the fallback file -- and the pre-rotation store from its copy. The old key is read from
+    a readable file only on the file fallback, never when a keystore is present."""
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, set_master_key, get_master_key_store
+
+    marker = _read_marker()
+    if not marker:
+        return {"status": "nothing_to_recover"}
+
+    if os.path.isfile(SECRETS_PATH):
+        try:
+            with open(SECRETS_PATH, encoding="utf-8") as f:
+                decrypt_store(f.read())
+            _remove_marker()  # the store reads with the current key: the rotation had completed
+            return {"status": "already_consistent"}
+        except Exception:
+            pass  # the key and the store disagree -> restore below
+
+    old_key = None
+    if marker.get("keystore") and marker.get("backup_account"):
+        store = get_master_key_store()
+        if store is not None:
+            try:
+                old_key = store.get(marker["backup_account"])
+            except Exception:
+                old_key = None
+    elif marker.get("backup_key_file"):
+        try:
+            with open(marker["backup_key_file"], "rb") as f:
+                old_key = f.read().strip()
+        except OSError:
+            old_key = None
+
+    store_backup = marker.get("store_backup")
+    if old_key is None or not (store_backup and os.path.isfile(store_backup)):
+        return {"status": "error",
+                "message": "a rotation was interrupted and its backup could not be found; recover the "
+                           "store from your own backups."}
+    set_master_key(old_key)
+    shutil.copy2(store_backup, SECRETS_PATH)
+    _remove_marker()
+    return {"status": "recovered", "message": "an interrupted rotation was rolled back; the store is readable again."}
 
 
 def rotate_master_key(dry_run: bool = False) -> dict:
@@ -43,20 +120,23 @@ def rotate_master_key(dry_run: bool = False) -> dict:
 
     try:
         with store_lock(SECRETS_PATH):
+            recovered = recover_interrupted_rotation()  # resume any interrupted rotation first (we hold the lock)
+            if recovered["status"] == "error":
+                return recovered
             return _rotate(dry_run)
     except StoreWriteRefused as e:
         return {"status": "error", "message": f"Cannot rotate: {e}"}
 
 
 def _rotate(dry_run: bool) -> dict:
-    """The rotation itself, made while the caller holds the store's lock. Nothing in here may take
-    that lock again (update_store, write_secrets and migrate_to_encrypted do), so the store is
-    written through _write_blob. The master key lives in the OS keystore (cfkr_keystore): it is read,
-    replaced and rolled back through the crypto helpers, never copied as a file. On any failure the
-    rollback puts the old key back in the keystore AND restores the old store, so the two always match."""
+    """The rotation itself, under the store's lock. Nothing in here may take that lock again
+    (update_store, write_secrets and migrate_to_encrypted do), so the store is written through
+    _write_blob. With a keystore present the old key is kept in the keystore (account
+    ``<MASTER_KEY_ACCOUNT>.bak.<timestamp>``), never a readable file; on the file fallback it is kept in
+    a file, since the key is a file there anyway. A marker records the backup for crash recovery."""
     from coreforged_mcp.plugins.keyring.cfkr_crypto import (
         decrypt_store, encrypt_store, _generate_master_key, get_master_key, set_master_key,
-        _write_blob, is_encrypted,
+        _write_blob, is_encrypted, get_master_key_store, MASTER_KEY_ACCOUNT,
     )
 
     try:
@@ -95,25 +175,45 @@ def _rotate(dry_run: bool) -> dict:
         return {"status": "error",
                 "message": f"The current master key could not be read ({type(e).__name__}); nothing was changed."}
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     os.makedirs(BACKUP_DIR, exist_ok=True)
 
-    # The old key is backed up so a rotation interrupted mid-write can be recovered. It is written for
-    # the owner alone; it is the one readable copy of a key the keystore otherwise protects.
-    backup_key = os.path.join(BACKUP_DIR, f"master_key_{timestamp}.bak")
-    with open(backup_key, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-        f.write(old_key)
-
+    # The store copy is ciphertext -- safe as a file; only the KEY must stay off disk when a keystore exists.
     backup_store = os.path.join(BACKUP_DIR, f"secrets_{timestamp}.bak")
     shutil.copy2(SECRETS_PATH, backup_store)
 
+    store = get_master_key_store()
+    marker = {"ts": timestamp, "store_backup": backup_store}
+    backup_ref = None
+    if store is not None:
+        backup_account = f"{MASTER_KEY_ACCOUNT}.bak.{timestamp}"
+        try:
+            store.set(backup_account, old_key)
+            if store.get(backup_account) != old_key:
+                raise RuntimeError("read-back mismatch")
+        except Exception as e:
+            return {"status": "error",
+                    "message": f"the old key could not be backed up to the keystore ({type(e).__name__}); "
+                               "nothing was changed."}
+        marker.update({"keystore": True, "backup_account": backup_account})
+        backup_ref = backup_account
+    else:
+        # File fallback: the key is a file anyway; keep today's behaviour.
+        backup_key_file = os.path.join(BACKUP_DIR, f"master_key_{timestamp}.bak")
+        with open(backup_key_file, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+            f.write(old_key)
+        marker.update({"keystore": False, "backup_key_file": backup_key_file})
+        backup_ref = backup_key_file
+    _write_marker(marker)
+
     def roll_back(message: str) -> dict:
-        set_master_key(old_key)  # the key goes back into the keystore, not just the store -- the two must match
+        set_master_key(old_key)  # the key goes back into the backend, not just the store -- the two must match
         shutil.copy2(backup_store, SECRETS_PATH)
+        _remove_marker()
         return {"status": "error", "message": message}
 
     try:
-        _generate_master_key()
+        _generate_master_key()  # new key -> the main account/file
         encrypted = encrypt_store(secrets)
         _write_blob(SECRETS_PATH, encrypted)
     except Exception as e:
@@ -126,11 +226,13 @@ def _rotate(dry_run: bool) -> dict:
     except Exception:
         return roll_back("Cannot decrypt with new key — rolled back to previous key.")
 
+    _remove_marker()  # the rotation completed
     return {
         "status": "rotated",
         "message": f"Master key rotated. {secret_count} secret(s) re-encrypted.",
         "secret_count": secret_count,
-        "backup_key": backup_key,
+        "backup_in_keystore": store is not None,
+        "backup_key": backup_ref,
         "backup_store": backup_store,
     }
 
@@ -143,10 +245,13 @@ def format_rotation_report(result: dict) -> str:
     if status == "rotated":
         lines.append("Key rotation complete.")
         lines.append(f"  {result['secret_count']} secret(s) re-encrypted with new key.")
-        lines.append(f"  Old key backed up: {result['backup_key']}")
+        where = "the OS keystore" if result.get("backup_in_keystore") else result.get("backup_key")
+        lines.append(f"  Old key kept in: {where}")
         lines.append(f"  Old store backed up: {result['backup_store']}")
     elif status == "dry_run":
         lines.append(f"Dry run: {result['message']}")
+    elif status == "recovered":
+        lines.append(result["message"])
     else:
         lines.append(f"Rotation failed: {result['message']}")
 

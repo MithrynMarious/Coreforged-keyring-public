@@ -153,7 +153,9 @@ def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
     store = store if store is not None else get_master_key_store()
 
     if store is None:
-        # No OS keystore on this platform: the old file behaviour, with a warning when a key is minted.
+        # No OS keystore on this platform: the old file behaviour. get_master_key_store() already warned
+        # once that no keystore is available (except on an explicit COREFORGED_MASTER_KEY_BACKEND=file
+        # opt-out); the mint path adds that the key was written to a file.
         existing = _read_key_file()
         if existing is not None:
             return existing
@@ -164,8 +166,8 @@ def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
             )
         key = _new_master_key()
         _write_key_file(key)
-        log.warning("no OS keystore is available, so the master key was written to a file; a process running "
-                    "as you could read it")
+        log.warning("no OS keystore is available, so the master key was written to a file; a process "
+                    "running as you could read it")
         return key
 
     try:
@@ -310,10 +312,17 @@ def import_master_key(passphrase: str, in_path: str) -> bool:
         key = _fernet_decrypt(envelope["data"].encode("ascii"), derived)
     except Exception:
         raise ValueError("the key export could not be read; the passphrase may be wrong") from None
-    existing = None
-    with contextlib.suppress(Exception):
-        existing = get_master_key()
-    if existing is not None and existing != key:
+    store = get_master_key_store()
+    if store is not None:
+        try:
+            current = store.get(MASTER_KEY_ACCOUNT)
+        except KeyStoreError:
+            # Present but unreadable (a locked keychain, say): refuse rather than overwrite it.
+            raise ValueError("this machine's keystore holds a master key that could not be read -- it may "
+                             "be locked. Unlock the keystore and run the import again.") from None
+    else:
+        current = _read_key_file()
+    if current is not None and current != key:
         raise ValueError("this machine already holds a different master key; importing would strand the "
                          "store encrypted under the current one. Move that store's export here first.")
     set_master_key(key)
