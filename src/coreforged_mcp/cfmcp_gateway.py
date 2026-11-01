@@ -646,9 +646,12 @@ def _product_package(name: str, folder: str) -> str:
     package = "_coreforged_product_" + name.replace(".", "_")
     for loaded in [module for module in sys.modules if module == package or module.startswith(package + ".")]:
         del sys.modules[loaded]
+    from coreforged_mcp.cfmcp_kit_signature import loader_for  # a kit's __init__.py runs from its source alone
+
     init = os.path.join(folder, "__init__.py")
     if os.path.isfile(init):
-        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder])
+        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder],
+                                                      loader=loader_for(package, init))
     else:
         spec = importlib.util.spec_from_loader(package, None, is_package=True)
         spec.submodule_search_locations = [folder]
@@ -876,6 +879,10 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if manifest.get("_source") != "bundled" and kit_signature.is_kit(name):
+        kit_signature.load_from_source(plugin_path)  # every import of this kit's code, now and later, reads its source
 
     stashed = {}
     collision_prefixes = ("tools", "config", "models", "adapters")
@@ -888,7 +895,8 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     try:
         qualified = (f"_coreforged_plugin_{name}" if name == _KEYRING
                      else f"{_product_package(name, plugin_path)}.{module_name}")
-        spec = importlib.util.spec_from_file_location(qualified, os.path.join(plugin_path, f"{module_name}.py"))
+        source = os.path.join(plugin_path, f"{module_name}.py")
+        spec = importlib.util.spec_from_file_location(qualified, source, loader=kit_signature.loader_for(qualified, source))
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot find {module_name}.py in {plugin_path}")
 

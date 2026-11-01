@@ -1916,7 +1916,11 @@ def _load_setup_at(plugin_dir: str, plugin_name: str):
     if not os.path.isfile(setup_path):
         return None
     safe = re.sub(r"[^A-Za-z0-9_]", "_", plugin_name)
-    spec = importlib.util.spec_from_file_location(f"_coreforged_user_plugin_{safe}_setup", setup_path)
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    if kit_signature.is_kit(plugin_name):  # its setup, and every module it imports from the kit, read the source
+        kit_signature.load_from_source(plugin_dir)
+    name = f"_coreforged_user_plugin_{safe}_setup"
+    spec = importlib.util.spec_from_file_location(name, setup_path, loader=kit_signature.loader_for(name, setup_path))
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)

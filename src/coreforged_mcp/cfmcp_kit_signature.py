@@ -19,9 +19,12 @@ At load, the plugin's own files are held to their hashes. The guides are decrypt
 (decode_guides), so their text changes by design and isn't held to its hash; but a code file in guide/ must be a signed
 entry, unchanged, because guide/ can be imported from too. plugin.json is compared as JSON without its license_key, which
 `install-plugin --key` writes into it. The record folder holds no code: a folder whose name starts with "_" still
-imports as a namespace package, so any code file in it is refused. In __pycache__, Python's own cache, a .pyc that
-Python loads without checking it against its source (PEP 552's unchecked-hash mode) is refused; the timestamp and
-checked-hash files Python writes are checked against their source by Python itself, and are left alone.
+imports as a namespace package, so any code file in it is refused. In __pycache__, a .pyc that Python would load
+without checking it against its source (PEP 552's unchecked-hash mode) is refused. A timestamp .pyc is held only to
+the source's mtime and size, which its own header states, so it proves nothing about the code in it. That is why a
+kit's code never comes from a cache at all: the gateway and `setup --plugin` import it from its source alone
+(load_from_source, SourceOnlyLoader), and the timestamp and checked-hash files in __pycache__ are left alone, because
+nothing loads a kit from them.
 
 The release key's public half is pinned here, in the wheel (RELEASE_PUBLIC_KEY), and nowhere else: no setting or
 environment variable can replace it. The doors (install-plugin, the menu's download, `setup --plugin` and the gateway's
@@ -36,10 +39,12 @@ or logs a key.
 """
 import base64
 import hashlib
+import importlib.machinery
 import json
 import os
 import re
 import sys
+import threading
 import zipfile
 
 from cryptography.exceptions import InvalidSignature
@@ -246,7 +251,7 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
                 continue
             if in_record:  # the record holds no code, and its folder can still be imported from
                 raise KitRefused("altered")
-            if in_cache:  # Python's own cache: it writes .pyc there and nothing else
+            if in_cache:  # Python's cache, which no kit is loaded from (SourceOnlyLoader); Python writes only .pyc there
                 if not file.casefold().endswith(".pyc") or _unchecked_hash_pyc(os.path.join(root, file)):
                     raise KitRefused("altered")
                 continue
@@ -256,6 +261,66 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
                     raise KitRefused("altered")
             elif "/".join(parts + [file]).casefold() not in known:
                 raise KitRefused("altered")
+
+
+class SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+    """The loader for a kit's modules. Each module's code is compiled from the source it reads, so no bytecode cache
+    is read for it, or written. Python trusts a timestamp .pyc by the source's mtime and size alone, which the .pyc's
+    own header states, so a cache beside a kit's checked source could hold any code at all."""
+
+    def get_code(self, fullname):
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+    def set_data(self, path, data, *, _mode=0o666):
+        """Writes nothing: the bytecode cache is the only thing a source loader writes."""
+
+
+_SOURCE_ONLY_FINDER = importlib.machinery.FileFinder.path_hook((SourceOnlyLoader, importlib.machinery.SOURCE_SUFFIXES))
+_kit_folders: set[str] = set()
+_kit_folders_lock = threading.Lock()
+
+
+def _folder_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _under_a_kit(path) -> bool:
+    """Is ``path`` a kit's folder that load_from_source named, or inside one?"""
+    if not isinstance(path, str) or not path:
+        return False
+    key = _folder_key(path)
+    with _kit_folders_lock:
+        return any(key == folder or key.startswith(folder + os.sep) for folder in _kit_folders)
+
+
+def _kit_path_hook(path):
+    """The sys.path_hooks entry: for a folder inside a kit, a finder whose only loader is SourceOnlyLoader, so a
+    kit's package, its subpackages and a sys.path entry inside it all load from source; ImportError for any other
+    folder, which the next hook then takes as before."""
+    if not _under_a_kit(path):
+        raise ImportError("not a kit's folder")
+    return _SOURCE_ONLY_FINDER(path)
+
+
+def load_from_source(folder: str) -> None:
+    """From now on, import every module of the kit at ``folder``, and of any folder below it, from its source alone
+    (SourceOnlyLoader): its package's submodules, lazy imports included, and anything found through a sys.path entry
+    there. Finders made for those folders before this call are dropped, so none of them is used again."""
+    key = _folder_key(folder)
+    with _kit_folders_lock:
+        _kit_folders.add(key)
+        if _kit_path_hook not in sys.path_hooks:
+            sys.path_hooks.insert(0, _kit_path_hook)
+    for entry in list(sys.path_importer_cache):
+        if isinstance(entry, str) and entry and (_folder_key(entry) == key or _folder_key(entry).startswith(key + os.sep)):
+            sys.path_importer_cache.pop(entry, None)
+
+
+def loader_for(name: str, path: str):
+    """The loader for module ``name`` at ``path``: a SourceOnlyLoader inside a kit load_from_source named, else None,
+    which leaves the choice to Python as before."""
+    return SourceOnlyLoader(name, path) if _under_a_kit(path) else None
 
 
 def release_key_problems(pinned: str | None = None) -> list[str]:
