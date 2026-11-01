@@ -832,13 +832,20 @@ class _KitRefused(Exception):
 def _check_kit(name: str, manifest: dict) -> None:
     """Raise _KitRefused unless ``name`` may dock from ``manifest``'s folder. A CoreForged kit (cfmcp_kit_signature
     .is_kit) that isn't the gateway's own copy docks only when its files are the ones the release key signed, as kept
-    at install. Every other plugin docks as it always did. Both dock functions call this
+    at install, once a key is pinned (enforcing); with none pinned it docks unchecked, with a warning. Every other
+    plugin docks as it always did. Both dock functions call this
     first, so no route docks a kit without it."""
     from coreforged_mcp import cfmcp_kit_signature as kit_signature
 
     if manifest.get("_source") == "bundled" or not kit_signature.is_kit(name):
         return
     plugin_dir = manifest.get("_plugin_dir", "")
+    if not kit_signature.enforcing():  # no key pinned, as in a development build: dock as before, and say so once
+        note = kit_signature.unchecked_note(name, plugin_dir, "docked")
+        if note not in _said:
+            _said.add(note)
+            log.warning("%s", note)
+        return
     try:
         kit_signature.check_installed(plugin_dir, name)
     except kit_signature.KitRefused as refused:

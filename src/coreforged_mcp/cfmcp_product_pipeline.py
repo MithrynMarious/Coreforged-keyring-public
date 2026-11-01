@@ -43,6 +43,7 @@ from typing import Callable
 from coreforged_mcp import cfmcp_docked as docked
 from coreforged_mcp import cfmcp_email_on_file as email_on_file
 from coreforged_mcp import cfmcp_identity as identity
+from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_download as download
 from coreforged_mcp import cfmcp_product_install as products
 from coreforged_mcp.cfmcp_welcome_page import ClaimRequest, Steps
@@ -275,9 +276,18 @@ def _download_stop(refused: download.DownloadRefused) -> _Stop:
 
 
 def _check_package_signature(path: str, product: products.Product) -> None:
-    """Refuse a downloaded package that the download service didn't sign, before it is installed. The service doesn't
-    sign its packages yet, so nothing is checked."""
-    # debt: the downloaded package's signature is not checked | revisit: when the download service signs its packages
+    """Refuse a downloaded package that the release key didn't sign as it stands, before it is installed, once a key
+    is pinned (cfmcp_kit_signature.enforcing). With none pinned, as in a development build, check nothing and leave
+    ``path`` untouched. A refusal is logged by the product's name with the way to fetch the signed copy, and the claim
+    stops in server_error, as one for a package install_package refuses does."""
+    if not kit_signature.enforcing():
+        return None
+    try:
+        kit_signature.check_zip(path, product.plugin)
+    except kit_signature.KitRefused as refused:
+        log.warning("%s", kit_signature.menu_refusal(product.plugin, refused.code))
+        raise _Stop("server_error", f"package {refused.code}") from None
+    return None
 
 
 def _open_guides(installed: products.Installed, steps: Steps) -> None:

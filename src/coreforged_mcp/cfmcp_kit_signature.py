@@ -20,9 +20,11 @@ they change by design, and nothing imports them. plugin.json is compared as JSON
 `install-plugin --key` writes into it. __pycache__ folders aren't read: Python writes them as the plugin imports.
 
 The release key's public half is pinned here, in the wheel (RELEASE_PUBLIC_KEY), and nowhere else: no setting or
-environment variable can replace it. Until the release key is minted at release prep, the pin is empty and every kit is
-refused. The release check (release_key_problems, `python -m coreforged_mcp.cfmcp_kit_signature --release-check`)
-refuses a wheel whose pin is empty, malformed or a known test key.
+environment variable can replace it. The doors (install-plugin, the menu's download, `setup --plugin` and the gateway's
+dock) check a kit once a key is pinned (enforcing, read at each call). While the pin is empty, as in development and
+test builds, they check nothing: a kit installs and docks as before, and install-plugin and the gateway say it wasn't
+checked (unchecked_note). The release check (release_key_problems, `python -m coreforged_mcp.cfmcp_kit_signature
+--release-check`) refuses a wheel whose pin is empty, malformed or a known test key, so every shipped wheel enforces.
 
 Every refusal names the kit and what failed, and gives GET_SIGNED, the one way to fetch the signed copy: the CoreForged
 menu (`coreforged-mcp welcome`), whose claim downloads the package through cfmcp_product_download. Nothing here prints
@@ -43,7 +45,7 @@ from coreforged_mcp import cfmcp_product_install as products
 from coreforged_mcp.cfmcp_plugin_copy import dock_copy
 
 # The release key's ed25519 public half, 64 hex characters, pinned at release prep from what the release key's minting
-# script prints. Empty until then: every kit is refused.
+# script prints. Empty until then, and while it is empty no door checks a kit (enforcing).
 RELEASE_PUBLIC_KEY = ""
 
 # Keys that are published as examples, so whoever holds a copy of the example holds the private half: RFC 8032's
@@ -115,6 +117,28 @@ def shown(name: str) -> str:
         if product.plugin == str(name).casefold():
             return product.name
     return str(name)
+
+
+def enforcing() -> bool:
+    """Do the doors check kits? Yes once a release key is pinned, read now, at each call. A pin that isn't a key still
+    enforces, and the check then refuses every kit (no_release_key)."""
+    return bool(RELEASE_PUBLIC_KEY)
+
+
+def unchecked_note(name: str, where: str, done: str) -> str:
+    """The warning a door gives when it ``done`` (installed, docked) the kit at ``where`` with no key pinned."""
+    return (f"WARNING: {shown(name)} at {where} was {done} without a signature check: this gateway has no "
+            "CoreForged release key pinned.")
+
+
+def menu_refusal(name: str, code: str) -> str:
+    """What the menu's download logs when it refuses the package it fetched for the kit ``name``."""
+    return f"Refused the downloaded {shown(name)} package: {REASONS.get(code, code)}. Nothing was installed. {GET_SIGNED}"
+
+
+def setup_refusal(name: str, plugin_dir: str, code: str) -> str:
+    """What `setup --plugin` says when it refuses to run the setup of the kit installed at ``plugin_dir``."""
+    return f"Setup for {shown(name)} at {plugin_dir} was refused: {REASONS.get(code, code)}. {GET_SIGNED}"
 
 
 def install_refusal(zip_path: str, name: str, code: str) -> str:

@@ -1133,7 +1133,9 @@ def cmd_install_plugin(args):
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
-        if kit:  # before the licence check and before any earlier copy is touched
+        if kit and not kit_signature.enforcing():
+            print(kit_signature.unchecked_note(plugin_name, zip_path, "installed"), file=sys.stderr)
+        elif kit:  # before the licence check and before any earlier copy is touched
             try:
                 kit_signature.check_archive(zf, plugin_name)
             except kit_signature.KitRefused as refused:
@@ -1760,6 +1762,22 @@ def cmd_setup(args):
     run_setup(auto=args.auto)
 
 
+def _check_kit_before_setup(plugin_name: str, copy: dict) -> None:
+    """Before an installed copy's setup is imported: once a release key is pinned (cfmcp_kit_signature.enforcing), a
+    CoreForged kit whose files aren't the ones the key signed is refused, by name and with the way to fetch the signed
+    copy, and the setup never runs (exit 1). With no key pinned, or for a plugin that isn't a kit, nothing changes."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if not kit_signature.is_kit(plugin_name) or not kit_signature.enforcing():
+        return
+    plugin_dir = copy.get("_plugin_dir", "")
+    try:
+        kit_signature.check_installed(plugin_dir, plugin_name)
+    except kit_signature.KitRefused as refused:
+        print(kit_signature.setup_refusal(plugin_name, plugin_dir, refused.code), file=sys.stderr)
+        sys.exit(1)
+
+
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
     """Dispatch setup to a plugin's own setup module: the one of the copy with the higher version.
 
@@ -1782,6 +1800,8 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     loss = setup_note(plugin_name, bundled, installed)
     if loss:
         print(loss)
+    if used is not None and used is not bundled:
+        _check_kit_before_setup(plugin_name, used)
     with _replace_unencodable_output():
         mod = None
         if used is not None and used is bundled:
