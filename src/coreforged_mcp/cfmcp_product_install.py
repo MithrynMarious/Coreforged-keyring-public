@@ -23,6 +23,10 @@ it checks anything, takes the folder's name from plugin.json unchecked, and has 
 decode_guides then decrypts the installed guides in place with the gateway's own decoder, each file with the claimed
 record whose key opens it, so the licence must be claimed first. It reports counts and nothing of a guide, shard or key.
 
+A package that carries a kit signature keeps it: its two signature entries (SIGNATURE_ENTRIES), and the signed
+plugin.json, go in the installed copy's KIT_RECORD folder instead of guide/. The gateway checks the plugin's files
+against that record each time it docks the copy (cfmcp_kit_signature). This module checks no signature itself.
+
 Nothing here reaches the network: fetching the package is the caller's job.
 """
 import json
@@ -48,6 +52,13 @@ MAX_MANIFEST_BYTES = 64 * 1024
 PLUGIN_FOLDER = "plugin/"
 MANIFEST = "plugin/plugin.json"
 GUIDE_FOLDER = "guide"
+# A kit's signature (cfmcp_kit_signature): the two entries that carry it, and where the installed copy keeps them with
+# the signed plugin.json, by the name each is kept under. The folder's name starts with "_", so no plugin's module
+# can be imported from it.
+SIGNATURE_ENTRIES = ("signature/manifest.json", "signature/manifest.sig")
+KIT_RECORD = "_kit_signature"
+KIT_RECORD_FILES = {"signature/manifest.json": "manifest.json", "signature/manifest.sig": "manifest.sig",
+                    MANIFEST: "plugin.json"}
 
 _CHUNK = 64 * 1024
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -374,6 +385,8 @@ def _unpack(archive: zipfile.ZipFile, staging: str) -> None:
     os.mkdir(os.path.join(staging, GUIDE_FOLDER))
     written, total = [], 0
     for info in archive.infolist():
+        if info.orig_filename in SIGNATURE_ENTRIES:  # kept by keep_signature, below
+            continue
         target = os.path.join(staging, *_destination(info.orig_filename).rstrip("/").split("/"))
         if info.is_dir():
             os.makedirs(target, exist_ok=True)
@@ -391,6 +404,24 @@ def _unpack(archive: zipfile.ZipFile, staging: str) -> None:
     root = os.path.normcase(os.path.realpath(staging)) + os.sep
     if not all(os.path.normcase(os.path.realpath(path)).startswith(root) for path in written):
         raise PackageRefused("unsafe_path")
+    keep_signature(archive, staging)
+
+
+def keep_signature(archive: zipfile.ZipFile, folder: str) -> None:
+    """Keep the kit signature ``archive`` carries, with its plugin.json, in ``folder``/KIT_RECORD, each under its name
+    in KIT_RECORD_FILES. A package without both signature entries keeps nothing. Damaged data raises PackageRefused
+    ("bad_zip")."""
+    entries = {info.orig_filename: info for info in archive.infolist()}
+    if not all(entry in entries for entry in SIGNATURE_ENTRIES):
+        return
+    record = os.path.join(folder, KIT_RECORD)
+    os.makedirs(record, exist_ok=True)
+    for entry, kept in KIT_RECORD_FILES.items():
+        if entry in entries:
+            if entries[entry].file_size > MAX_MANIFEST_BYTES * 16:
+                raise PackageRefused("too_big")
+            with _open_entry(archive, entries[entry]) as source, open(os.path.join(record, kept), "wb") as out:
+                out.write(_read(source, MAX_MANIFEST_BYTES * 16))
 
 
 def _swap(staging: str, dest: str, previous: str) -> None:

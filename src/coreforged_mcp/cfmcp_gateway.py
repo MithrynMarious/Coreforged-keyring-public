@@ -180,6 +180,7 @@ def _discover_plugins() -> dict[str, dict]:
     instead (cfmcp_plugin_copy.choose_copy), by the product owner's ruling. Of two copies in the one folder
     claiming one name, the later one listed is the one that counts, as it always was.
     """
+    from coreforged_mcp.cfmcp_kit_signature import shadow_note
     from coreforged_mcp.cfmcp_plugin_copy import dock_copy, dock_note
 
     bundled_copies, installed_copies = _scan_plugins(_plugin_dir), _scan_plugins(_user_plugin_dir)
@@ -191,6 +192,10 @@ def _discover_plugins() -> dict[str, dict]:
         if loss and loss not in _said:  # once, so a status call doesn't say it again
             _said.add(loss)
             log.warning("%s", loss)
+        shadow = shadow_note(name, bundled, installed)
+        if shadow and shadow not in _said:  # loud, and once, as the loss is
+            _said.add(shadow)
+            log.warning("%s", shadow)
     return registry
 
 
@@ -815,6 +820,39 @@ def _undock_principal(name: str) -> None:
         _ledger_docking(name, principal, False)
 
 
+class _KitRefused(Exception):
+    """A CoreForged kit in the plugins folder whose files aren't the ones the release key signed (_check_kit). The
+    message names the kit, what failed and how to fetch the signed copy; ``code`` is cfmcp_kit_signature's."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _check_kit(name: str, manifest: dict) -> None:
+    """Raise _KitRefused unless ``name`` may dock from ``manifest``'s folder. A CoreForged kit (cfmcp_kit_signature
+    .is_kit) that isn't the gateway's own copy docks only when its files are the ones the release key signed, as kept
+    at install. Every other plugin docks as it always did. Both dock functions call this
+    first, so no route docks a kit without it."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if manifest.get("_source") == "bundled" or not kit_signature.is_kit(name):
+        return
+    plugin_dir = manifest.get("_plugin_dir", "")
+    try:
+        kit_signature.check_installed(plugin_dir, name)
+    except kit_signature.KitRefused as refused:
+        raise _KitRefused(refused.code, kit_signature.load_refusal(name, plugin_dir, refused.code)) from None
+
+
+def _kit_refused(manifest: dict, refused: _KitRefused) -> dict:
+    """The coreforged_status entry of a kit _check_kit refused: its error names the kit, what failed and the fix."""
+    from coreforged_mcp.cfmcp_kit_signature import GET_SIGNED
+
+    return {"status": "refused_kit", "type": manifest.get("type", "native"), "error": str(refused), "fix": GET_SIGNED,
+            "description": manifest.get("description", "")}
+
+
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
     """Import a native plugin and dock its tools onto the gateway.
 
@@ -827,6 +865,7 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS), and where to find
     each product's tools (its PRODUCT_TOOLS) and which product's principal the loadout named at launch runs its own
     tools as (its LAUNCHED_PRODUCT), before any tool of its docks."""
+    _check_kit(name, manifest)
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
@@ -914,6 +953,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
     than this process: the proxied server runs in its own."""
+    _check_kit(name, manifest)
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -1127,6 +1167,10 @@ def load_gateway():
                 "source": manifest.get("_source", "unknown"),
             }
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
+
+        except _KitRefused as refused:
+            _plugin_status[name] = _kit_refused(manifest, refused)
+            log.warning("  %s: not docked — %s", name, refused)
 
         except _ToolNamesRefused as refused:
             _plugin_status[name] = _names_refused(name, manifest, refused)
@@ -1605,6 +1649,10 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             else:
                 keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
                 result = _dock_native_plugin(name, manifest)
+        except _KitRefused as refused:
+            _plugin_status[name] = _with_upgrade(name, manifest, _kit_refused(manifest, refused))
+            log.warning("  %s: not docked: %s", name, refused)
+            return _dock_result("failed")
         except _ToolNamesRefused as refused:
             _plugin_status[name] = _with_upgrade(name, manifest, _names_refused(name, manifest, refused))
             log.warning("  %s: not docked: %s (%s)", name, refused.status, ", ".join(refused.names))
