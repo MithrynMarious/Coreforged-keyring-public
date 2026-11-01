@@ -106,20 +106,28 @@ def test_import_refuses_to_overwrite_a_different_key(crypto, tmp_path, monkeypat
 
 
 def _secret_service_here():
+    # Opt-in only (his word, 2026-11-01): a normal test run never touches a real keyring, which could raise
+    # an unlock or create dialog. Set COREFORGED_LIVE_SECRET_SERVICE=1 only inside an isolated D-Bus session
+    # with a throwaway keyring (dbus-run-session, throwaway XDG folders, no DISPLAY).
+    if os.environ.get("COREFORGED_LIVE_SECRET_SERVICE") != "1":
+        return False
     if not sys.platform.startswith("linux"):
         return False
     try:
         import shutil
         import subprocess
+        from checkout_fixtures import child_env
         if not shutil.which("secret-tool"):
             return False
-        p = subprocess.run(["secret-tool", "lookup", "service", "x", "account", "y"], capture_output=True, timeout=10)
+        p = subprocess.run(["secret-tool", "lookup", "service", "x", "account", "y"], capture_output=True,
+                           timeout=10, env=child_env(checkout=False))
         return p.returncode in (0, 1) and b"dbus" not in (p.stderr or b"").lower()
     except Exception:
         return False
 
 
-@pytest.mark.skipif(not _secret_service_here(), reason="no reachable Secret Service (secret-tool) on this box")
+@pytest.mark.skipif(not _secret_service_here(),
+                    reason="live Secret Service tests are opt-in: set COREFORGED_LIVE_SECRET_SERVICE=1 inside an isolated D-Bus session")
 def test_linux_secret_service_end_to_end(crypto):
     import cfkr_keystore as ks
     store = ks.get_master_key_store()
