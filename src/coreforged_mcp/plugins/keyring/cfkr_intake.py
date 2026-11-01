@@ -120,8 +120,7 @@ def _store_refusal(path: str, e: Exception) -> IntakeError:
     if isinstance(e, StoreVersionError):
         return IntakeError(f"the store at '{path}' cannot be used: {e}.")
     return IntakeError(f"the store at '{path}' could not be decrypted ({type(e).__name__}); "
-                       "nothing was written. Check that ~/.coreforged/keyring/.master_key is "
-                       "the key that encrypted it.")
+                       "nothing was written. Its master key could not be loaded.")
 
 
 def _load_store(path: str) -> dict:

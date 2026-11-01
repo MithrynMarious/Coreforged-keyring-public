@@ -652,7 +652,7 @@ def _read_existing_secrets(path):
         raise RuntimeError(
             f"{path} exists but could not be decrypted ({type(e).__name__}: {e}). "
             f"Not written -- consolidating now would overwrite secrets this run "
-            f"can no longer read. Check ~/.coreforged/keyring/.master_key."
+            f"can no longer read. Its master key could not be loaded."
         ) from e
     if not isinstance(secrets, dict):
         raise RuntimeError(f"{path} does not hold a JSON object; not written.")

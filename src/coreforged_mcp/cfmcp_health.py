@@ -57,8 +57,18 @@ def _check_encryption() -> list[HealthFinding]:
     return [HealthFinding("CRITICAL", "encryption", "Secret store is PLAINTEXT. Run 'coreforged-mcp setup --auto' to encrypt.")]
 
 
+def _master_key_present() -> bool:
+    """Whether a master key exists, in the OS keystore (where it now lives) or the legacy file on an
+    older install. Falls back to the file check if the keyring plugin cannot be imported."""
+    try:
+        from coreforged_mcp.plugins.keyring.cfkr_crypto import master_key_exists
+        return master_key_exists()
+    except Exception:
+        return os.path.isfile(MASTER_KEY_PATH)
+
+
 def _check_master_key() -> list[HealthFinding]:
-    if not os.path.isfile(MASTER_KEY_PATH):
+    if not _master_key_present():
         if os.path.isfile(SECRETS_PATH):
             data = _load_json(SECRETS_PATH)
             if data and data.get("__coreforged_encrypted__"):

@@ -127,8 +127,7 @@ def _load_secrets() -> dict:
     except Exception as e:
         raise StoreDecryptError(
             f"the KeyRing store at '{SECRETS_PATH}' could not be read "
-            f"({type(e).__name__}: {e}); check that ~/.coreforged/keyring/.master_key "
-            f"is the key that encrypted it"
+            f"({type(e).__name__}: {e}); its master key could not be loaded"
         ) from None
 
 

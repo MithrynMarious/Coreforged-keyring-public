@@ -33,13 +33,13 @@ def rotate_master_key(dry_run: bool = False) -> dict:
 
     Returns a status dict with what happened. No secret values in the output.
     """
-    if not os.path.isfile(MASTER_KEY_PATH):
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import StoreWriteRefused, store_lock, master_key_exists
+
+    if not master_key_exists():
         return {"status": "error", "message": "No master key found. Run 'coreforged-mcp setup --auto' first."}
 
     if not os.path.isfile(SECRETS_PATH):
         return {"status": "error", "message": "No secret store found. Nothing to rotate."}
-
-    from coreforged_mcp.plugins.keyring.cfkr_crypto import StoreWriteRefused, store_lock
 
     try:
         with store_lock(SECRETS_PATH):
@@ -51,9 +51,12 @@ def rotate_master_key(dry_run: bool = False) -> dict:
 def _rotate(dry_run: bool) -> dict:
     """The rotation itself, made while the caller holds the store's lock. Nothing in here may take
     that lock again (update_store, write_secrets and migrate_to_encrypted do), so the store is
-    written through _write_blob."""
+    written through _write_blob. The master key lives in the OS keystore (cfkr_keystore): it is read,
+    replaced and rolled back through the crypto helpers, never copied as a file. On any failure the
+    rollback puts the old key back in the keystore AND restores the old store, so the two always match."""
     from coreforged_mcp.plugins.keyring.cfkr_crypto import (
-        decrypt_store, encrypt_store, _generate_master_key, _write_blob, is_encrypted,
+        decrypt_store, encrypt_store, _generate_master_key, get_master_key, set_master_key,
+        _write_blob, is_encrypted,
     )
 
     try:
@@ -86,17 +89,26 @@ def _rotate(dry_run: bool) -> dict:
             "secret_count": secret_count,
         }
 
+    try:
+        old_key = get_master_key()
+    except Exception as e:
+        return {"status": "error",
+                "message": f"The current master key could not be read ({type(e).__name__}); nothing was changed."}
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     os.makedirs(BACKUP_DIR, exist_ok=True)
 
+    # The old key is backed up so a rotation interrupted mid-write can be recovered. It is written for
+    # the owner alone; it is the one readable copy of a key the keystore otherwise protects.
     backup_key = os.path.join(BACKUP_DIR, f"master_key_{timestamp}.bak")
-    shutil.copy2(MASTER_KEY_PATH, backup_key)
+    with open(backup_key, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+        f.write(old_key)
 
     backup_store = os.path.join(BACKUP_DIR, f"secrets_{timestamp}.bak")
     shutil.copy2(SECRETS_PATH, backup_store)
 
     def roll_back(message: str) -> dict:
-        shutil.copy2(backup_key, MASTER_KEY_PATH)
+        set_master_key(old_key)  # the key goes back into the keystore, not just the store -- the two must match
         shutil.copy2(backup_store, SECRETS_PATH)
         return {"status": "error", "message": message}
 

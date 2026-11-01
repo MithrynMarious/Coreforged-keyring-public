@@ -1,8 +1,13 @@
 """Fernet encryption at rest for the KeyRing secret store.
 
-Secrets are encrypted with a machine-local master key stored at
-~/.coreforged/keyring/.master_key. The key is generated on first write
-and never leaves the machine.
+Secrets are encrypted with a machine-local master key kept in the operating
+system's own protected store (Windows DPAPI, macOS Keychain, Linux Secret
+Service) through cfkr_keystore, not in a file a process running as the buyer
+could read. The key is generated on first write and never leaves the machine.
+A master key written by an older release as a plain file is migrated into the
+keystore on first use -- the file is removed only after the keystore returns
+the same bytes, so a buyer is never left unable to decrypt an existing store.
+When no OS keystore is available the key stays in the file, with a warning.
 
 Plaintext .secrets.json files are auto-migrated to encrypted format on
 first read.
@@ -18,8 +23,18 @@ import contextlib
 import errno
 import json
 import os
+import sys
 import logging
 import time
+
+# This module's own directory, so a sibling `import cfkr_keystore` resolves
+# however cfkr_crypto was loaded (the gateway's bare import, the CLI's, or a
+# test that loads it by file path). The server does the same for its own siblings.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cfkr_keystore import get_master_key_store, KeyStoreError, MASTER_KEY_ACCOUNT
 
 log = logging.getLogger("keyring.crypto")
 
@@ -64,25 +79,177 @@ def _restrict_file_permissions(path: str):
         pass
 
 
-def _generate_master_key() -> bytes:
-    """Generate a 32-byte Fernet-compatible key and store it."""
-    key = base64.urlsafe_b64encode(os.urandom(32))
+def _new_master_key() -> bytes:
+    """A fresh 32-byte Fernet-compatible key. Minting only; persisting it is the caller's."""
+    return base64.urlsafe_b64encode(os.urandom(32))
+
+
+def _write_key_file(key: bytes) -> None:
+    """Persist the key in the legacy file -- the fallback used only when no OS keystore is available."""
     path = _master_key_path()
     _ensure_dir(path)
-    with open(path, "wb") as f:
+    with open(path, "wb", opener=_owner_only) as f:
         f.write(key)
     _restrict_file_permissions(path)
-    log.info("Master key generated at %s", path)
+
+
+def _read_key_file() -> bytes | None:
+    """The key in the legacy file, or None when there is none."""
+    path = _master_key_path()
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read().strip()
+
+
+def _neutralise_key_file() -> None:
+    """Remove the legacy key file once the key is safely in the keystore. If it cannot be removed,
+    overwrite it so the raw key is not left readable; if even that fails, warn and leave it -- the
+    key is in the keystore, so the next run removes it, and the buyer is never locked out either way."""
+    path = _master_key_path()
+    if not os.path.exists(path):
+        return
+    with contextlib.suppress(OSError):
+        os.remove(path)
+        return
+    try:
+        with open(path, "wb") as f:
+            f.write(b"")
+        os.remove(path)
+    except OSError:
+        log.warning("the old master key file could not be removed; the key is safe in the OS keystore "
+                    "and the file will be removed on the next run")
+
+
+def _migrate_file_to_keystore(store, key: bytes) -> None:
+    """Move a legacy file key into the keystore: write it, read it back, and remove the file only
+    when the keystore returns the same bytes. On any failure keep the file and warn -- never leave a
+    buyer unable to decrypt an existing store, which is worse than the hole this closes."""
+    try:
+        store.set(MASTER_KEY_ACCOUNT, key)
+        if store.get(MASTER_KEY_ACCOUNT) == key:
+            _neutralise_key_file()
+            log.info("migrated the master key from its file into the OS keystore (%s)", store.kind)
+        else:
+            log.warning("the OS keystore did not return the migrated master key; keeping the key file")
+    except KeyStoreError as e:
+        log.warning("the master key could not be moved into the OS keystore (%s); keeping the key file",
+                    type(e).__name__)
+
+
+def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
+    """The master key, taken from the OS keystore and migrated out of a legacy file on first use.
+
+    ``for_decrypt`` is the safety switch. A read of an EXISTING encrypted store never mints a
+    replacement: a store on disk means the key once existed, and minting would let a later write
+    re-encrypt under a new key and discard whatever the lost key protected. A write may mint on a
+    fresh install.
+
+    No path can leave an existing store unreadable: the legacy file is removed only after the
+    keystore returns the same bytes; a keystore that refuses a write keeps the file; and a minted
+    key the keystore will not hold is written to the file, so it always persists somewhere.
+    """
+    store = store if store is not None else get_master_key_store()
+
+    if store is None:
+        # No OS keystore on this platform: the old file behaviour, with a warning when a key is minted.
+        existing = _read_key_file()
+        if existing is not None:
+            return existing
+        if for_decrypt:
+            raise StoreDecryptError(
+                "the master key could not be loaded, but an encrypted store exists -- it cannot be "
+                "decrypted without it"
+            )
+        key = _new_master_key()
+        _write_key_file(key)
+        log.warning("no OS keystore is available, so the master key was written to a file; a process running "
+                    "as you could read it")
+        return key
+
+    try:
+        ks_key = store.get(MASTER_KEY_ACCOUNT)
+    except KeyStoreError:
+        ks_key = None  # present but unreadable: fall through to the file, never destroy anything
+    if ks_key is not None:
+        # Defence in depth: a file left by a half-finished migration goes now that the key is confirmed held.
+        if _read_key_file() is not None:
+            _neutralise_key_file()
+        return ks_key
+
+    legacy = _read_key_file()
+    if legacy is not None:
+        _migrate_file_to_keystore(store, legacy)
+        return legacy
+
+    if for_decrypt:
+        raise StoreDecryptError(
+            "the master key could not be loaded, but an encrypted store exists -- it cannot be "
+            "decrypted without it"
+        )
+
+    key = _new_master_key()
+    try:
+        store.set(MASTER_KEY_ACCOUNT, key)
+        if store.get(MASTER_KEY_ACCOUNT) == key:
+            return key
+        log.warning("the OS keystore did not return the new master key; keeping it in a file instead")
+    except KeyStoreError as e:
+        log.warning("the new master key could not be written to the OS keystore (%s); keeping it in a file",
+                    type(e).__name__)
+    _write_key_file(key)
     return key
 
 
 def _load_master_key() -> bytes:
-    """Load or generate the master key."""
-    path = _master_key_path()
-    if os.path.exists(path):
-        with open(path, "rb") as f:
-            return f.read().strip()
-    return _generate_master_key()
+    """Load the master key, minting one on a fresh install (the write path)."""
+    return _resolve_master_key(for_decrypt=False)
+
+
+def _store_master_key(key: bytes) -> None:
+    """Write ``key`` as the master key through the active backend: the OS keystore, or the legacy
+    file when no keystore is available. Raises KeyStoreError if a keystore takes the write but will
+    not return the same bytes, so a caller (rotation) never proceeds on a key the keystore did not keep."""
+    store = get_master_key_store()
+    if store is None:
+        _write_key_file(key)
+        return
+    store.set(MASTER_KEY_ACCOUNT, key)
+    if store.get(MASTER_KEY_ACCOUNT) != key:
+        raise KeyStoreError("the OS keystore did not return the master key just written")
+
+
+def _generate_master_key() -> bytes:
+    """Mint a fresh master key, store it through the active backend, and return it. Used by key
+    rotation (cfmcp_rotate), which installs a new key and then re-encrypts the store under it."""
+    key = _new_master_key()
+    _store_master_key(key)
+    return key
+
+
+def get_master_key() -> bytes:
+    """The current master key, from the active backend. Raises StoreDecryptError when there is none.
+    cfmcp_rotate reads the key through here, so it need not know where the key lives."""
+    return _resolve_master_key(for_decrypt=True)
+
+
+def set_master_key(key: bytes) -> None:
+    """Replace the master key in the active backend. Rotation installs the new key through here and,
+    on any failure, puts the old one back -- so a rollback restores the key, never just the store."""
+    _store_master_key(key)
+
+
+def master_key_exists() -> bool:
+    """Whether a master key is present, in the OS keystore or (older installs) the legacy file.
+    cfmcp_rotate and cfmcp_health ask here instead of looking for the file."""
+    store = get_master_key_store()
+    if store is not None:
+        try:
+            if store.get(MASTER_KEY_ACCOUNT) is not None:
+                return True
+        except KeyStoreError:
+            pass
+    return _read_key_file() is not None
 
 
 def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
@@ -133,19 +300,13 @@ def _load_master_key_for_decrypt() -> bytes:
     """Load the master key to decrypt an EXISTING encrypted store.
 
     Unlike _load_master_key(), this never mints a replacement: a store that is
-    already encrypted on disk means the key once existed. A missing key file
-    here means the key is lost, not that this is a fresh install -- minting a
-    new one would let a subsequent write silently re-encrypt under it,
-    discarding the only copy of whatever was encrypted under the lost key.
+    already encrypted on disk means the key once existed. A key that is absent
+    from the keystore and the legacy file here means the key is lost, not that
+    this is a fresh install -- minting a new one would let a subsequent write
+    silently re-encrypt under it, discarding the only copy of whatever was
+    encrypted under the lost key. The error names no location for the key.
     """
-    path = _master_key_path()
-    if not os.path.exists(path):
-        raise StoreDecryptError(
-            f"master key not found at {path}, but an encrypted store exists -- "
-            f"it cannot be decrypted without it"
-        )
-    with open(path, "rb") as f:
-        return f.read().strip()
+    return _resolve_master_key(for_decrypt=True)
 
 
 def encrypt_store(secrets: dict) -> str:

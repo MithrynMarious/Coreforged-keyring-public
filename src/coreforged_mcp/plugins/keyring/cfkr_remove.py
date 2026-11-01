@@ -105,8 +105,7 @@ def _unusable(e: Exception) -> RemoveRefused:
         return RemoveRefused(f"the KeyRing store cannot be used: {e}.")
     if isinstance(e, crypto.StoreDecryptError):
         return RemoveRefused(f"the KeyRing store could not be decrypted ({type(e).__name__}); nothing was "
-                             "removed. Check that ~/.coreforged/keyring/.master_key is the key that "
-                             "encrypted it.")
+                             "removed. Its master key could not be loaded.")
     return RemoveRefused(f"the KeyRing store could not be read ({type(e).__name__}); nothing was removed.")
 
 
