@@ -1914,18 +1914,88 @@ def cmd_rotate_key(args):
             print(menu)
 
 
-def _key_passphrase(prompt):
-    """The passphrase for a key export/import: from COREFORGED_KEY_PASSPHRASE for automation, else a
-    prompt that never echoes. Keeps the passphrase out of argv and shell history."""
+class SecretInputError(Exception):
+    """A visible prompt could not run (stdin is not a real terminal), or the read was cancelled."""
+
+
+def show_typing_enabled(flag=None) -> bool:
+    """Whether to echo what is typed: an explicit --show flag, or COREFORGED_SHOW_TYPING set truthy."""
     import os
+    if flag:
+        return True
+    return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def stdin_is_terminal() -> bool:
+    """True only when stdin is a real terminal a person types at -- not a pipe, a file, NUL, or a
+    replaced sys.stdin. On Windows isatty() is true for NUL too, so the console mode is read as well."""
+    import os
+    import sys
+    stream = sys.stdin
+    if stream is None or stream is not sys.__stdin__:
+        return False
+    try:
+        fd = stream.fileno()
+        if not os.isatty(fd):
+            return False
+    except (AttributeError, OSError, ValueError):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def read_secret(prompt, *, show=None):
+    """Read a secret at ``prompt``. Hidden by default (getpass, no echo). With ``show`` (from --show) or
+    COREFORGED_SHOW_TYPING set, print one line that the input will be shown, then read it with echo --
+    but only at a real terminal; otherwise raise SecretInputError rather than hang or echo to a log."""
     import getpass
-    return os.environ.get("COREFORGED_KEY_PASSPHRASE") or getpass.getpass(prompt)
+    if not show_typing_enabled(show):
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt):
+            raise SecretInputError("cancelled; nothing was read.") from None
+    if not stdin_is_terminal():
+        raise SecretInputError(
+            "showing what you type needs a real terminal, and stdin here is not one (a pipe, a file, "
+            "NUL, or an agent shell). Run it in PowerShell, cmd or a terminal, or leave the show option off.")
+    print("Note: what you type next will be shown on screen.")
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        raise SecretInputError("cancelled; nothing was read.") from None
+
+
+def _key_passphrase(prompt, show=None):
+    """The passphrase for a key export/import: from COREFORGED_KEY_PASSPHRASE for automation, else a
+    prompt. Hidden by default; with --show or COREFORGED_SHOW_TYPING the input is echoed, but only at a
+    real terminal. Keeps the passphrase out of argv and shell history."""
+    import os
+    env = os.environ.get("COREFORGED_KEY_PASSPHRASE")
+    if env:
+        return env
+    return read_secret(prompt, show=show)
 
 
 def cmd_export_key(args):
     """Export the master key to a passphrase-protected file, so it can move to another machine."""
     from coreforged_mcp.plugins.keyring.cfkr_crypto import export_master_key, StoreDecryptError
-    passphrase = _key_passphrase("Passphrase to protect the export: ")
+    try:
+        passphrase = _key_passphrase("Passphrase to protect the export: ", show=getattr(args, "show", False))
+    except SecretInputError as e:
+        print(str(e))
+        return 1
     if not passphrase:
         print("A passphrase is required.")
         return 1
@@ -1943,7 +2013,11 @@ def cmd_export_key(args):
 def cmd_import_key(args):
     """Import a passphrase-protected master key export onto this machine's keystore."""
     from coreforged_mcp.plugins.keyring.cfkr_crypto import import_master_key
-    passphrase = _key_passphrase("Passphrase for the export: ")
+    try:
+        passphrase = _key_passphrase("Passphrase for the export: ", show=getattr(args, "show", False))
+    except SecretInputError as e:
+        print(str(e))
+        return 1
     try:
         import_master_key(passphrase, args.path)
     except (ValueError, OSError) as e:
@@ -2228,8 +2302,12 @@ def main():
 
     export_key = sub.add_parser("export-key", help="Export the master key to a passphrase-protected file, to move machines")
     export_key.add_argument("path", help="Where to write the encrypted key export")
+    export_key.add_argument("--show", action="store_true",
+                            help="Show the passphrase as you type it (needs a real terminal)")
     import_key = sub.add_parser("import-key", help="Import a passphrase-protected master key export onto this machine")
     import_key.add_argument("path", help="The encrypted key export to read")
+    import_key.add_argument("--show", action="store_true",
+                            help="Show the passphrase as you type it (needs a real terminal)")
 
     keyring = sub.add_parser("keyring", help="Manage KeyRing secrets")
     keyring_sub = keyring.add_subparsers(dest="keyring_command", required=True)

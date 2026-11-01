@@ -327,10 +327,23 @@ def _require_terminal(what: str) -> None:
             "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
 
 
+def _show_typing() -> bool:
+    """Whether a key's value should be echoed as it is typed -- the opt-in via COREFORGED_SHOW_TYPING."""
+    return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _prompt_hidden(name: str, declared) -> str:
-    """One value from a hidden prompt. If the terminal cannot hide input, getpass warns and
-    would read with echo on; that warning is an error here, so nothing is read."""
+    """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
+    but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
+    hide input, getpass warns and would read with echo on; that warning is an error here."""
     what = declared.label if declared is not None else "the value"
+    if _show_typing():
+        _require_terminal(f"showing {what} as you type")
+        print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
+        try:
+            return input("  value (shown): ")
+        except (EOFError, KeyboardInterrupt):
+            raise IntakeError("cancelled; nothing was stored.") from None
     print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
