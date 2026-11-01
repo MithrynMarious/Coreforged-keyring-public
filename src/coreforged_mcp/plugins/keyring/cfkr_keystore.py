@@ -39,6 +39,8 @@ log = logging.getLogger("keyring.keystore")
 MASTER_KEY_ACCOUNT = os.environ.get("COREFORGED_KEYSTORE_ACCOUNT") or "master_key"
 _SERVICE = os.environ.get("COREFORGED_KEYSTORE_SERVICE") or "coreforged-keyring"
 
+_logged_no_keychain = False  # macOS: the "no default keychain" fallback is logged at most once per process
+
 
 class KeyStoreError(Exception):
     """A keystore is present but the operation on it failed (write refused,
@@ -362,7 +364,14 @@ def get_master_key_store():
         if not forced and sys.platform == "darwin":
             # Only when a keychain answers; no default keychain (a redirected HOME) means the file
             # fallback, at once, instead of a write that hangs on a dialog no agent can answer.
-            return _KeychainKeyStore() if _keychain_available() else None
+            if _keychain_available():
+                return _KeychainKeyStore()
+            global _logged_no_keychain
+            if not _logged_no_keychain:
+                # Names no key and no path; logged once so a sandboxed Mac isn't flooded per call.
+                log.info("no default keychain is reachable; keeping the master key in a file")
+                _logged_no_keychain = True
+            return None
         if forced == "secretservice":
             return _SecretToolKeyStore()
         if not forced and sys.platform.startswith("linux"):
