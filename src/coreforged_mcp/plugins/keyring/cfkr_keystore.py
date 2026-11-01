@@ -226,9 +226,14 @@ class _KeychainKeyStore:
 
     def set(self, name: str, value: bytes) -> None:
         import subprocess
+        # The key goes in on stdin, to `security -i` (interactive mode reads commands from stdin), so it
+        # is never in this process's argv and can't be read from the process list while the call runs.
+        # The service and account are not secret. `-w <value>` takes a required argument, so a value that
+        # begins with '-' is taken as the password, not parsed as a flag.
+        command = f"add-generic-password -s {_SERVICE} -a {name} -U -w {value.decode('ascii')}\n"
         try:
-            p = subprocess.run(["security", "add-generic-password", "-s", _SERVICE, "-a", name,
-                                "-w", value.decode("ascii"), "-U"], capture_output=True, timeout=15)
+            p = subprocess.run(["security", "-i"], input=command.encode("utf-8"),
+                               capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Keychain could not be written ({type(e).__name__})") from e
         if p.returncode != 0:
@@ -266,6 +271,8 @@ class _SecretToolKeyStore:
 
     def set(self, name: str, value: bytes) -> None:
         import subprocess
+        # secret-tool reads the secret from stdin (input=), never argv; only the non-secret attributes
+        # (service, account) are on the command line, so the key is not visible in the process list.
         try:
             p = subprocess.run(["secret-tool", "store", "--label=CoreForged KeyRing",
                                 "service", _SERVICE, "account", name],
