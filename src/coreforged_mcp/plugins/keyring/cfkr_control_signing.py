@@ -63,7 +63,33 @@ RESIGN_COMMAND = "coreforged-mcp keyring sign-control"
 
 # The control files the server resolves and re-reads on every call. Adapters (cli_adapters/*.json)
 # are added to the target list at runtime because there is a file per service.
-CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json")
+CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json", "callers.json")
+
+# Control files kept outside the KeyRing's folder, signed with the same key: the gateway registers each one it keeps
+# (identity -> a function giving its path), so the KeyRing's own code never names them.
+_REGISTERED: dict = {}
+
+
+def register_target(identity: str, path_of) -> None:
+    """Sign the file at ``path_of()`` as ``identity``, with the control files: adopted on the first run, re-signed by
+    sign-control, and checked by verify. Registered after this process's first run had already adopted the rest, a
+    file that is there and not yet signed is adopted now, as part of that same first run."""
+    _REGISTERED[identity] = path_of
+    if not _ADOPTED_IN_THIS_PROCESS:
+        return
+    with contextlib.suppress(Exception):
+        path, registry, key = path_of(), _load_registry(), signing_key(create=False)
+        if os.path.isfile(path) and registry is not None and key is not None and identity not in registry["sigs"]:
+            _record(registry, identity, _hmac(key, _read_bytes(path)), template=False)
+            log.info("first run: signed %s", identity)
+
+
+_ADOPTED_IN_THIS_PROCESS = False
+
+
+def adopted() -> bool:
+    """Whether the control files have been signed here (a signing key or a registry exists)."""
+    return signing_key(create=False) is not None or _load_registry() is not None
 
 # The package's own templates (cfkr_keyring_paths.PACKAGED) by identity, with the SHA-256 of the bytes this
 # package ships, line endings read as LF so a CRLF checkout builds the same. An upgrade replaces a template;
@@ -334,6 +360,10 @@ def default_targets() -> list[tuple[str, str]]:
             full = os.path.join(adir, entry)
             if entry.endswith(".json") and os.path.isfile(full):
                 targets.append((f"cli_adapters/{entry}", full))
+    for identity, path_of in _REGISTERED.items():
+        with contextlib.suppress(Exception):
+            if os.path.isfile(path_of()):
+                targets.append((identity, path_of()))
     return targets
 
 
@@ -359,7 +389,9 @@ def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | 
     is refused, never silently re-adopted."""
     if signing_key(create=False) is not None or _load_registry() is not None:
         return None
+    global _ADOPTED_IN_THIS_PROCESS
     signed = _sign(default_targets() if targets is None else targets)
+    _ADOPTED_IN_THIS_PROCESS = targets is None
     log.info("first run: signed %d KeyRing control file(s)", len(signed))
     return signed
 
@@ -395,6 +427,10 @@ def identity_for(path: str) -> str | None:
             return f"cli_adapters/{name}"
     except ImportError:
         pass
+    for identity, path_of in _REGISTERED.items():
+        with contextlib.suppress(Exception):
+            if _same_path(path, path_of()):
+                return identity
     for identity in CONTROL_NAMES:
         if name in (identity, SHIPPED_DEFAULTS.get(identity, ("",))[0]):
             return identity

@@ -1603,6 +1603,8 @@ def cmd_keyring(args):
         _cmd_keyring_unbind(args)
     elif args.keyring_command == "sign-control":
         _cmd_keyring_sign_control(args)
+    elif args.keyring_command in ("set-caller", "allow-caller", "revoke-caller"):
+        _run_intake("cmd_" + args.keyring_command.replace("-", "_"), argparse.Namespace(name=args.name))
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -2381,6 +2383,12 @@ def main():
         description="Sign (or re-sign) the KeyRing's grants, host bindings, caller map and CLI adapters. "
                     "After signing, an edit to any of them on disk is refused until you re-sign here. "
                     "Run it yourself in PowerShell, cmd or macOS Terminal, never through an agent's shell.")
+    for command, text in (
+            ("set-caller", "Make NAME the KeyRing's default caller, the one a launch may name without asking "
+                           "(a real terminal only)"),
+            ("allow-caller", "Let a launch that names NAME use its keys without asking (a real terminal only)"),
+            ("revoke-caller", "End NAME's standing yes (a real terminal only)")):
+        keyring_sub.add_parser(command, help=text, description=text).add_argument("name", metavar="NAME")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")

@@ -679,6 +679,66 @@ def _shown(value) -> str:
     return re.sub(r"(//[^/:@\s]+):[^@/\s]*@", r"\1:***@", value) if isinstance(value, str) else repr(value)
 
 
+def _callers_doc() -> tuple[str, dict]:
+    """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default"."""
+    path = os.path.join(user_keyring_dir(), "callers.json")
+    doc = {"default": "default", "standing": []}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            doc.update({k: v for k, v in data.items() if k in doc})
+    except (OSError, ValueError):
+        pass
+    if not isinstance(doc["standing"], list):
+        doc["standing"] = []
+    return path, doc
+
+
+def _caller_principal(name) -> str:
+    name = (name or "").strip()
+    if not name or any(c.isspace() for c in name):
+        raise IntakeError("name the caller exactly, as the launch configuration names it; nothing was changed.")
+    return principal_for(name, resolve_path("caller_aliases.json", _KEYRING_DIR))
+
+
+def cmd_set_caller(args) -> int:
+    """Make a caller the KeyRing's default, at a real terminal only: the caller a launch may name without asking."""
+    _require_terminal("changing the KeyRing's default caller")
+    path, doc = _callers_doc()
+    doc["default"] = _caller_principal(args.name)
+    _write_json(path, doc)
+    print(f"The KeyRing's default caller is now '{doc['default']}'.")
+    return 0
+
+
+def cmd_allow_caller(args) -> int:
+    """Make a caller standing, at a real terminal only: a launch that names it gets its keys without asking."""
+    _require_terminal("letting a launch use another caller's keys")
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        doc["standing"].append(caller)
+    _write_json(path, doc)
+    print(f"'{caller}' is a standing caller: a launch that names it gets its keys without asking. "
+          f"End that with: coreforged-mcp keyring revoke-caller {caller}")
+    return 0
+
+
+def cmd_revoke_caller(args) -> int:
+    """End a caller's standing yes, at a real terminal only."""
+    _require_terminal("ending a standing caller")
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        print(f"'{caller}' is not a standing caller; nothing was changed.")
+        return 0
+    doc["standing"] = [c for c in doc["standing"] if c != caller]
+    _write_json(path, doc)
+    print(f"'{caller}' is no longer a standing caller.")
+    return 0
+
+
 def cmd_sign_control(args) -> int:
     """Sign (or re-sign) the KeyRing's own control files, at a real terminal only.
 
@@ -699,6 +759,8 @@ def cmd_sign_control(args) -> int:
             print(f"  {identity}")
         for identity, what in _network_declarations(signed):
             print(f"  Warning: {identity} {what}")
+        callers = _callers_doc()[1]
+        print(f"Default caller: {callers['default']}. Standing callers: {', '.join(callers['standing']) or 'none'}.")
         print("Any later edit to one of these is refused until you re-sign it here.")
     else:
         print("No KeyRing control files are present to sign yet.")
@@ -739,6 +801,11 @@ def main(argv: list[str] | None = None) -> int:
     signc = sub.add_parser("sign-control",
                            help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
     signc.set_defaults(func=cmd_sign_control)
+    for command, func in (("set-caller", cmd_set_caller), ("allow-caller", cmd_allow_caller),
+                          ("revoke-caller", cmd_revoke_caller)):
+        caller_cmd = sub.add_parser(command, help=func.__doc__.splitlines()[0])
+        caller_cmd.add_argument("name")
+        caller_cmd.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

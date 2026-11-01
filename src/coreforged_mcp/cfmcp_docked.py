@@ -163,12 +163,50 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
         return {}, "unreadable"
     if problem:
         return {}, problem
+    if not _standing_verifies(path):  # edited on disk, not by the menu or the "from now on" answer
+        return {}, "unreadable"
     holds = _products()[0]
     found = {}
     for name, record in list(data[_form(path)[1]].items())[:MAX_ENTRIES]:
         if name in holds and _a_record(record):
             found[name] = {"since": record["since"], "by": record["by"]}
     return found, None
+
+
+def _signing():
+    """The KeyRing's control-file signing, which signs the standing yes with the KeyRing's own key, or None when it
+    can't be loaded (then the file is read as it is)."""
+    try:
+        import sys
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        import cfkr_control_signing
+        cfkr_control_signing.register_target(STANDING_FILE, lambda: _path(STANDING_FILE))
+        return cfkr_control_signing
+    except Exception:
+        return None
+
+
+def _standing_verifies(path: str) -> bool:
+    """Whether the standing yes at ``path`` is as the menu's switch or the "from now on" answer last signed it. A file
+    edited on disk is no standing yes, so the agent is asked."""
+    signing = _signing()
+    if signing is None:
+        return True
+    try:
+        signing.verify(path, STANDING_FILE)
+        return True
+    except signing.ControlFileRefused:
+        return False
+    except Exception:  # a keystore that can't answer leaves the file as no standing yes, never a crash
+        return False
+
+
+def _sign_standing(path: str) -> None:
+    signing = _signing()
+    if signing is not None:
+        signing.record_write(path)
 
 
 def allow(name: str, by: str) -> bool:
@@ -433,6 +471,8 @@ def _kept(path: str) -> list[str] | dict[str, dict]:
     held_in = _form(path)[2]
     if not os.path.lexists(path):
         return held_in()
+    if os.path.basename(path) == STANDING_FILE and not _standing_verifies(path):
+        return held_in()  # entries edited in on disk are never written back under the person's signature
     data, problem = _load(path)
     if problem == "newer":
         raise DockedListRefused("newer")
@@ -462,6 +502,8 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
             f.flush()
             os.fsync(f.fileno())
         _replace(temporary, path)
+        if os.path.basename(path) == STANDING_FILE:
+            _sign_standing(path)  # the menu's switch and the "from now on" answer sign what they write
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temporary)
@@ -537,3 +579,8 @@ def _replace(source: str, target: str) -> None:
             if os.name != "nt" or attempt == _REPLACE_TRIES - 1:
                 raise
             time.sleep(0.05)
+
+
+# The standing yes is signed with the KeyRing's control files, so it is registered as this module loads: the first
+# run's adoption, which comes when the KeyRing docks, then covers a file that is already there.
+_signing()

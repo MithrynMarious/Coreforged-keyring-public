@@ -546,10 +546,76 @@ def _managed() -> bool:
     return GATEWAY_PRINCIPALS is not None and cfmcp_principal is not None
 
 
+# Which caller a run may use. The launch names its caller (COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER), and an
+# agent that can write the client's config or the environment can name any caller. So once the control files are
+# signed, a caller that holds grants of its own is served only when it is the signed default caller (callers.json),
+# a standing caller there (keyring allow-caller, at a terminal), or one a person said yes to in this run. A caller
+# with no grants of its own, the KeyRing's default names and a product's principal are served as before.
+CALLERS_FILE = "callers.json"
+
+# The callers a person said yes to in this run, kept for the run only.
+_YES_THIS_RUN: set[str] = set()
+
+
+def _callers_path() -> str:
+    return os.path.join(user_keyring_dir(), CALLERS_FILE)
+
+
+def signed_callers() -> dict:
+    """{"default": the signed default caller, or None when the file was refused; "standing": the standing callers}.
+    No file means the KeyRing's own default, "default", and no standing caller."""
+    path = _callers_path()
+    if not os.path.exists(path):
+        return {"default": "default", "standing": []}
+    try:
+        control_signing.verify(path, CALLERS_FILE)
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (control_signing.ControlFileRefused, OSError, ValueError):
+        return {"default": None, "standing": []}
+    data = data if isinstance(data, dict) else {}
+    default = data.get("default") if isinstance(data.get("default"), str) else "default"
+    standing = data.get("standing") if isinstance(data.get("standing"), list) else []
+    return {"default": default, "standing": [s for s in standing if isinstance(s, str)]}
+
+
+def _holds_grants(caller: str) -> bool:
+    own = _load_json(PERMISSIONS_PATH).get(caller)
+    return isinstance(own, list) and bool(own)
+
+
+def caller_refusal(caller: str | None) -> str | None:
+    """Why this run may not use ``caller``'s keys, or None when it may: the one place that decides it. Nothing is
+    refused before the control files are signed, as on a fresh install."""
+    if (caller is None or not isinstance(caller, str) or caller.lower() in _DEFAULTS or _is_product(caller)
+            or not control_signing.adopted() or not _holds_grants(caller)):
+        return None
+    callers = signed_callers()
+    names = {caller, _launch_name()}  # as the launch names it, and the principal it is served as
+    if callers["default"] in names or names & set(callers["standing"]) or names & _YES_THIS_RUN:
+        return None
+    default = (f"the default caller is '{callers['default']}'" if callers["default"]
+               else f"the KeyRing's {CALLERS_FILE} was refused, so no caller is the default")
+    return (f"This launch names the caller '{caller}', which holds grants, but {default} and '{caller}' is not a "
+            f"standing caller, so this run gets none of its keys. If you meant to use it, run this yourself at a "
+            f"terminal: coreforged-mcp keyring allow-caller {caller} (or keyring set-caller {caller} to make it the "
+            f"default).")
+
+
+def _approved(caller: str | None) -> str | None:
+    return caller if caller_refusal(caller) is None else None
+
+
+def _no_principal() -> tuple[str, str]:
+    """(reason code, message) for a call that runs as no principal: the launch's caller refused, or none at all."""
+    refusal = caller_refusal(_launch_caller())
+    return ("caller_not_allowed", refusal) if refusal else ("no_principal", _NO_PRINCIPAL)
+
+
 def _caller() -> str | None:
     """The principal this call runs as, None for none (see GATEWAY_PRINCIPALS)."""
     if not _managed():
-        return _launch_caller()
+        return _approved(_launch_caller())
     current = cfmcp_principal.principal.get()
     if current is cfmcp_principal.LAUNCH_CALLER:
         return _served_launch_caller()
@@ -564,7 +630,7 @@ def _served_launch_caller() -> str | None:
     caller = _launch_caller()
     if (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
         return None
-    return caller
+    return _approved(caller)
 
 
 def _is_product(caller_id) -> bool:
@@ -1417,8 +1483,9 @@ def keyring_authenticated_request(
     # argument (S-65). A claimed agent_id/did/agentmail_inbox may only agree with it.
     caller = _caller()
     if caller is None:
-        _log_denial(None, secret_name, service, "no_principal")
-        return {"error": _NO_PRINCIPAL}
+        code, message = _no_principal()
+        _log_denial(None, secret_name, service, code)
+        return {"error": message}
     conflict = _claim_conflict(caller, agent_id, did, agentmail_inbox)
     if conflict:
         _log_denial(caller, secret_name, service, "identity_claim_conflict")
@@ -1661,7 +1728,7 @@ def keyring_run_cli(
     secret_name = adapter["secret_name"]
 
     if caller is None:
-        return refuse("no_principal", _NO_PRINCIPAL, secret_name)
+        return refuse(*_no_principal(), secret_name)
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict, secret_name)
@@ -1847,7 +1914,7 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         return {"error": message}
 
     if caller is None:
-        return refuse("no_principal", _NO_PRINCIPAL)
+        return refuse(*_no_principal())
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict)
@@ -1992,6 +2059,21 @@ _SERVICE_RECIPES = {
 }
 
 
+def _first_run_default_caller() -> str | None:
+    """On the first run, before the control files are signed: the caller this launch names becomes the signed default
+    caller, unless it is one of the KeyRing's default names, so nothing that worked before is refused, even once grants
+    are added for it later. Returns that caller, or None."""
+    if control_signing.adopted() or os.path.exists(_callers_path()):
+        return None
+    name = _launch_name()
+    if name.lower() in _DEFAULTS:
+        return None
+    os.makedirs(os.path.dirname(_callers_path()), exist_ok=True)
+    with open(_callers_path(), "w", encoding="utf-8") as f:
+        json.dump({"default": name, "standing": []}, f, indent=2)
+    return name
+
+
 def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
     """First run after the upgrade: sign the existing control files as they are and say so.
     Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
@@ -1999,12 +2081,15 @@ def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
     ``report_at_exit`` holds the report until the process ends, for a route whose stderr must open with
     a line of its own."""
     try:
+        named = _first_run_default_caller()
         signed = control_signing.adopt_if_fresh()
     except Exception as e:  # signing must never stop the server from starting
         log.warning("control-file signing was skipped at startup (%s)", type(e).__name__)
         return None
     if signed:
         report = f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}"
+        if named and CALLERS_FILE in signed:
+            report += f". The default caller is '{named}', the caller this launch serves"
         if report_at_exit:
             import atexit
             atexit.register(_say, report)
