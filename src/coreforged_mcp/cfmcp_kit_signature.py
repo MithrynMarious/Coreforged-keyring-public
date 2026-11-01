@@ -15,8 +15,9 @@ whose code names what failed. keep_record keeps the signed manifest, its signatu
 installed copy's RECORD_DIR, and check_installed holds the installed plugin's files to that record when the gateway docks
 it: each signed plugin file there and unchanged, and no code file beside them that the release key didn't sign.
 
-Only the plugin's own files are checked at load. The guides are decrypted in place after install (decode_guides), so
-they change by design, and nothing imports them. plugin.json is compared as JSON without its license_key, which
+At load, the plugin's own files are held to their hashes. The guides are decrypted in place after install
+(decode_guides), so their text changes by design and isn't held to its hash; but a code file in guide/ must be a signed
+entry, unchanged, because guide/ can be imported from too. plugin.json is compared as JSON without its license_key, which
 `install-plugin --key` writes into it. __pycache__ folders aren't read: Python writes them as the plugin imports.
 
 The release key's public half is pinned here, in the wheel (RELEASE_PUBLIC_KEY), and nowhere else: no setting or
@@ -225,14 +226,26 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
         elif _file_digest(path) != digest:
             raise KitRefused("altered")
     known = {relative.casefold() for relative in expected}
+    # Where install_package puts every other signed entry: guide/<entry>. The claim then rewrites the guides there in
+    # place as it decrypts them, and writes a decrypted .md beside a .gbk and an .md.bak, none of them code. So a code
+    # file in guide/ must be a signed entry, unchanged; anything else there is the guides' own business.
+    signed_guide = {entry.casefold(): digest for entry, digest in manifest["files"].items()
+                    if not entry.startswith(prefix) and entry not in SIGNATURE_ENTRIES}
     for root, folders, files in os.walk(plugin_dir):
         here = os.path.relpath(root, plugin_dir)
-        if here == ".":
-            folders[:] = [folder for folder in folders if folder not in (RECORD_DIR, "guide")]
+        parts = [] if here == "." else here.split(os.sep)
+        if not parts:
+            folders[:] = [folder for folder in folders if folder != RECORD_DIR]
         folders[:] = [folder for folder in folders if folder != "__pycache__"]
+        in_guide = bool(parts) and parts[0].casefold() == products.GUIDE_FOLDER
         for file in files:
-            relative = file if here == "." else "/".join(here.split(os.sep) + [file])
-            if relative.casefold() not in known and file.casefold().endswith(CODE_SUFFIXES):
+            if not file.casefold().endswith(CODE_SUFFIXES):
+                continue
+            if in_guide:
+                digest = signed_guide.get("/".join(parts[1:] + [file]).casefold())
+                if digest is None or _file_digest(os.path.join(root, file)) != digest:
+                    raise KitRefused("altered")
+            elif "/".join(parts + [file]).casefold() not in known:
                 raise KitRefused("altered")
 
 
