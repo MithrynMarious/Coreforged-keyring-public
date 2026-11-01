@@ -242,34 +242,60 @@ class _KeychainKeyStore:
 
 # --- Linux: the Secret Service via the optional `keyring` package ------------
 
-class _SecretServiceKeyStore:
-    """Linux Secret Service through the optional ``keyring`` package. Best-effort
-    and only used when ``keyring`` imports; otherwise the caller keeps the file."""
+class _SecretToolKeyStore:
+    """Linux Secret Service through libsecret's ``secret-tool`` -- a subprocess, no Python dependency,
+    the same shape as the macOS ``security`` backend. The Service encrypts the key under the login
+    keyring; reading ~/.coreforged no longer yields it. Used only when ``secret-tool`` is installed
+    and a Service answers; a headless box with no Service keeps the key in a file (see the selector)."""
 
     kind = "secretservice"
 
-    def __init__(self):
-        import keyring  # noqa: F401  (raises ImportError if the optional package is absent)
-        self._keyring = keyring
-
     def get(self, name: str) -> bytes | None:
+        import subprocess
         try:
-            v = self._keyring.get_password(_SERVICE, name)
+            p = subprocess.run(["secret-tool", "lookup", "service", _SERVICE, "account", name],
+                               capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Secret Service could not be queried ({type(e).__name__})") from e
-        return v.encode("ascii") if v else None
+        if p.returncode != 0:
+            return None  # not found, or no Service -> caller keeps the file; never a destructive assumption
+        return p.stdout or None
 
     def set(self, name: str, value: bytes) -> None:
+        import subprocess
         try:
-            self._keyring.set_password(_SERVICE, name, value.decode("ascii"))
+            p = subprocess.run(["secret-tool", "store", "--label=CoreForged KeyRing",
+                                "service", _SERVICE, "account", name],
+                               input=bytes(value), capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Secret Service could not be written ({type(e).__name__})") from e
+        if p.returncode != 0:
+            raise KeyStoreError("the Secret Service refused the master key (secret-tool store)")
 
     def delete(self, name: str) -> None:
+        import subprocess
         try:
-            self._keyring.delete_password(_SERVICE, name)
+            subprocess.run(["secret-tool", "clear", "service", _SERVICE, "account", name],
+                           capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Secret Service item could not be removed ({type(e).__name__})") from e
+
+
+def _secret_service_available() -> bool:
+    """True when ``secret-tool`` is installed and a Secret Service actually answers. A lookup of a
+    probe attribute returns 0 (found) or 1 (absent) when the Service is up, and prints a D-Bus error
+    when it is not -- that, and a headless box with no Service at all, mean the file is used instead."""
+    import shutil
+    import subprocess
+    if not shutil.which("secret-tool"):
+        return False
+    try:
+        p = subprocess.run(["secret-tool", "lookup", "service", _SERVICE, "account", "__availability_probe__"],
+                           capture_output=True, timeout=15)
+    except Exception:
+        return False
+    stderr = (p.stderr or b"").lower()
+    return p.returncode in (0, 1) and not any(w in stderr for w in (b"dbus", b"d-bus", b"cannot", b"error"))
 
 
 # --- selection ---------------------------------------------------------------
@@ -287,8 +313,11 @@ def get_master_key_store():
             return _DpapiKeyStore()
         if forced == "keychain" or (not forced and sys.platform == "darwin"):
             return _KeychainKeyStore()
-        if forced == "secretservice" or (not forced and sys.platform.startswith("linux")):
-            return _SecretServiceKeyStore()
+        if forced == "secretservice":
+            return _SecretToolKeyStore()
+        if not forced and sys.platform.startswith("linux"):
+            # Only when a Service actually answers; a headless box keeps the key in a file (no lockout).
+            return _SecretToolKeyStore() if _secret_service_available() else None
     except (KeyStoreError, ImportError, OSError) as e:
         log.warning("no OS keystore available (%s); the master key will be kept in a file", type(e).__name__)
         return None

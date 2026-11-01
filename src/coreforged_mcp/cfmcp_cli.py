@@ -1914,6 +1914,44 @@ def cmd_rotate_key(args):
             print(menu)
 
 
+def _key_passphrase(prompt):
+    """The passphrase for a key export/import: from COREFORGED_KEY_PASSPHRASE for automation, else a
+    prompt that never echoes. Keeps the passphrase out of argv and shell history."""
+    import os
+    import getpass
+    return os.environ.get("COREFORGED_KEY_PASSPHRASE") or getpass.getpass(prompt)
+
+
+def cmd_export_key(args):
+    """Export the master key to a passphrase-protected file, so it can move to another machine."""
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import export_master_key, StoreDecryptError
+    passphrase = _key_passphrase("Passphrase to protect the export: ")
+    if not passphrase:
+        print("A passphrase is required.")
+        return 1
+    try:
+        path = export_master_key(passphrase, args.path)
+    except StoreDecryptError:
+        print("There is no master key on this machine to export.")
+        return 1
+    except (ValueError, OSError) as e:
+        print(str(e))
+        return 1
+    print(f"Master key exported to {path}. Keep the passphrase safe -- it is the only way to open this file.")
+
+
+def cmd_import_key(args):
+    """Import a passphrase-protected master key export onto this machine's keystore."""
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import import_master_key
+    passphrase = _key_passphrase("Passphrase for the export: ")
+    try:
+        import_master_key(passphrase, args.path)
+    except (ValueError, OSError) as e:
+        print(str(e))
+        return 1
+    print("Master key imported into this machine's keystore.")
+
+
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
@@ -2188,6 +2226,11 @@ def main():
     rotate = sub.add_parser("rotate-key", help="Rotate the master encryption key")
     rotate.add_argument("--dry-run", action="store_true", help="Show what would happen without rotating")
 
+    export_key = sub.add_parser("export-key", help="Export the master key to a passphrase-protected file, to move machines")
+    export_key.add_argument("path", help="Where to write the encrypted key export")
+    import_key = sub.add_parser("import-key", help="Import a passphrase-protected master key export onto this machine")
+    import_key.add_argument("path", help="The encrypted key export to read")
+
     keyring = sub.add_parser("keyring", help="Manage KeyRing secrets")
     keyring_sub = keyring.add_subparsers(dest="keyring_command", required=True)
     keyring_add = keyring_sub.add_parser(
@@ -2283,6 +2326,8 @@ def main():
         "consolidate": _cmd_consolidate,
         "health": cmd_health,
         "rotate-key": cmd_rotate_key,
+        "export-key": cmd_export_key,
+        "import-key": cmd_import_key,
         "decode": cmd_decode,
         "dashboard": cmd_dashboard,
     }

@@ -21,6 +21,7 @@ applies only what its caller names.
 import base64
 import contextlib
 import errno
+import hashlib
 import json
 import os
 import sys
@@ -158,7 +159,7 @@ def _resolve_master_key(*, for_decrypt: bool, store=None) -> bytes:
             return existing
         if for_decrypt:
             raise StoreDecryptError(
-                "the master key could not be loaded, but an encrypted store exists -- it cannot be "
+                "master key not found, but an encrypted store exists -- it cannot be "
                 "decrypted without it"
             )
         key = _new_master_key()
@@ -250,6 +251,74 @@ def master_key_exists() -> bool:
         except KeyStoreError:
             pass
     return _read_key_file() is not None
+
+
+# --- portable export/import: move the key to another machine --------------------------------------
+#
+# The OS keystore is machine-bound (a DPAPI blob or a Keychain item does not travel), so moving to a
+# new machine needs a portable copy of the key. export writes the key encrypted under a passphrase
+# the buyer chooses; import reads it back and installs it into the new machine's keystore. The
+# passphrase is never stored, and the export file holds only ciphertext.
+
+_KEY_EXPORT_MARKER = "__coreforged_key_export__"
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 1 << 14, 8, 1  # ~16 MB: strong for a passphrase, within scrypt's default maxmem
+
+
+def _derive_from_passphrase(passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    """A Fernet key from a passphrase and salt (scrypt). stdlib only; no new dependency."""
+    raw = hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32)
+    return base64.urlsafe_b64encode(raw)
+
+
+def export_master_key(passphrase: str, out_path: str) -> str:
+    """Write the master key to ``out_path``, encrypted under ``passphrase``, so a buyer can move
+    machines. The file holds only ciphertext; the passphrase is never stored. Raises ValueError on an
+    empty passphrase, and StoreDecryptError (via get_master_key) when there is no key to export."""
+    if not passphrase:
+        raise ValueError("a passphrase is required to export the master key")
+    key = get_master_key()
+    salt = os.urandom(16)
+    derived = _derive_from_passphrase(passphrase, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+    envelope = {
+        _KEY_EXPORT_MARKER: True, "v": 1, "kdf": "scrypt",
+        "n": _SCRYPT_N, "r": _SCRYPT_R, "p": _SCRYPT_P,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "data": _fernet_encrypt(key, derived).decode("ascii"),
+    }
+    _ensure_dir(out_path)
+    with open(out_path, "w", encoding="utf-8", opener=_owner_only) as f:
+        f.write(json.dumps(envelope, indent=2))
+    _restrict_file_permissions(out_path)
+    log.info("master key exported (passphrase-protected) to %s", out_path)
+    return out_path
+
+
+def import_master_key(passphrase: str, in_path: str) -> bool:
+    """Read a key-export file, decrypt it with ``passphrase``, and install the key into this
+    machine's keystore, so a store encrypted under it decrypts here. Raises ValueError on a file that
+    is not an export, or a wrong passphrase. Refuses when this machine already holds a DIFFERENT key:
+    overwriting it would strand the store that key encrypts, so a mistaken import can never lock a
+    buyer out of a store this machine already has."""
+    with open(in_path, encoding="utf-8") as f:
+        envelope = json.load(f)
+    if not isinstance(envelope, dict) or not envelope.get(_KEY_EXPORT_MARKER):
+        raise ValueError("this file is not a KeyRing key export")
+    try:
+        salt = base64.b64decode(envelope["salt"])
+        derived = _derive_from_passphrase(passphrase or "", salt, int(envelope["n"]), int(envelope["r"]),
+                                          int(envelope["p"]))
+        key = _fernet_decrypt(envelope["data"].encode("ascii"), derived)
+    except Exception:
+        raise ValueError("the key export could not be read; the passphrase may be wrong") from None
+    existing = None
+    with contextlib.suppress(Exception):
+        existing = get_master_key()
+    if existing is not None and existing != key:
+        raise ValueError("this machine already holds a different master key; importing would strand the "
+                         "store encrypted under the current one. Move that store's export here first.")
+    set_master_key(key)
+    log.info("master key imported from %s into the OS keystore", in_path)
+    return True
 
 
 def _fernet_encrypt(data: bytes, key: bytes) -> bytes:
