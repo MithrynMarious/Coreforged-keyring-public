@@ -178,7 +178,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     doc = _load(args.manifest)
-    return args.func(doc, args)
+    try:
+        return args.func(doc, args)
+    except control_signing.ControlFileRefused as e:
+        print(refused_message(args.manifest, e), file=sys.stderr)
+        return 1
+
+
+def refused_message(manifest: str, e: Exception) -> str:
+    """One plain line for a write S-02 refused: the file, and why (which names the re-sign command)."""
+    return f"error: nothing was written to '{manifest}': {e}"
 
 
 if __name__ == "__main__":

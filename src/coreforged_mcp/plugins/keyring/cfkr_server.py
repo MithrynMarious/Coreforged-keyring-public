@@ -1992,19 +1992,29 @@ _SERVICE_RECIPES = {
 }
 
 
-def adopt_on_first_run() -> list[str] | None:
+def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
     """First run after the upgrade: sign the existing control files as they are and say so (DEC-005).
     Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
-    Returns what it signed, or None when the files were already adopted (or signing was skipped)."""
+    Returns what it signed, or None when the files were already adopted (or signing was skipped).
+    ``report_at_exit`` holds the report until the process ends, for a route whose stderr must open with
+    a line of its own."""
     try:
         signed = control_signing.adopt_if_fresh()
     except Exception as e:  # signing must never stop the server from starting
         log.warning("control-file signing was skipped at startup (%s)", type(e).__name__)
         return None
     if signed:
-        print(f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}",
-              file=sys.stderr)
+        report = f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}"
+        if report_at_exit:
+            import atexit
+            atexit.register(_say, report)
+        else:
+            _say(report)
     return signed
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
 
 
 def main():
@@ -2012,21 +2022,23 @@ def main():
     mcp.run()
 
 
-# The gateway (`coreforged-mcp run`, the common path) docks this module under this name and never calls
-# main(), so the first run's adoption happens here as well: as the module loads, before any tool docks.
-# A test or tool that imports cfkr_server by its own name is not a run and adopts nothing. Nor does the
-# terminal route (`coreforged-mcp tools` or `call`, which label the route "cli"): its stderr opens with the
-# line naming the entry and loadout it used, so it can't show what was signed, and DEC-005 never signs
-# silently. Its reads stay as before until the first `run` or `keyring sign-control`.
+# The gateway docks this module under this name and never calls main(): on `coreforged-mcp run` (the route
+# "mcp", the common path) and on the terminal route (`tools` and `call`, the route "cli"). Either way the first
+# run's adoption happens as the module loads, before any tool docks. The terminal route's stderr opens with the
+# line naming the entry and loadout it used, so there the report waits for the process to end and follows that
+# line. A test or tool that imports cfkr_server by its own name is not a run and adopts nothing.
 _DOCKED_MODULE_NAME = "_coreforged_plugin_keyring"
 
 
-def _docked_by_run() -> bool:
-    package = sys.modules.get("coreforged_mcp")
-    return __name__ == _DOCKED_MODULE_NAME and getattr(package, "_route", "mcp") == "mcp"
+def _docked_route() -> str | None:
+    """The route the gateway docked this module on ("mcp" for run, "cli" for the terminal route), or None."""
+    if __name__ != _DOCKED_MODULE_NAME:
+        return None
+    return getattr(sys.modules.get("coreforged_mcp"), "_route", "mcp")
 
 
-FIRST_RUN_SIGNED: list[str] | None = adopt_on_first_run() if _docked_by_run() else None
+_ROUTE = _docked_route()
+FIRST_RUN_SIGNED: list[str] | None = adopt_on_first_run(report_at_exit=_ROUTE != "mcp") if _ROUTE else None
 
 
 if __name__ == "__main__":

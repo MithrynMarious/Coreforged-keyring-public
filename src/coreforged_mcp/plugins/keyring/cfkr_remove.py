@@ -302,6 +302,11 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     granted = bool(_drop_grants(_read_json(permissions), name))
     if not (in_store or listed or granted):
         raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+    for path in (manifest, permissions):  # S-02: refuse before anything is taken off, never part-way
+        try:
+            control_signing.check_before_write(path)
+        except control_signing.ControlFileRefused as e:
+            raise RemoveRefused(f"nothing was removed: {e}") from None
 
     handle = _open_ledger(ledger)
     removed_store = had_entry = False  # what is actually off the ring so far

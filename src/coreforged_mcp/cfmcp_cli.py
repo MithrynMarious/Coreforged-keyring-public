@@ -1679,6 +1679,9 @@ def _run_hostbind(func_name: str, **fields):
         sys.exit(1)
     try:
         rc = getattr(hostbind, func_name)(doc, argparse.Namespace(manifest=manifest, **fields))
+    except hostbind.control_signing.ControlFileRefused as e:  # S-02: a manifest edited on disk
+        print(hostbind.refused_message(manifest, e), file=sys.stderr)
+        sys.exit(1)
     except OSError as e:
         print(f"error: the manifest at '{manifest}' could not be written ({type(e).__name__}); nothing was "
               "changed.", file=sys.stderr)
