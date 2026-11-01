@@ -206,17 +206,31 @@ def _load_dpapi():
 
 # --- macOS: the login Keychain via `security` --------------------------------
 
+def _keychain_path() -> str | None:
+    """An explicit login keychain to target, or None to use the default. A self-check sets
+    COREFORGED_KEYSTORE_KEYCHAIN so `security` works under a throwaway HOME (which has no default
+    keychain); production leaves it unset. Read at call time. A path with whitespace is refused, so the
+    value never needs quoting inside `security -i` and the key still never appears in argv."""
+    path = os.environ.get("COREFORGED_KEYSTORE_KEYCHAIN")
+    if path and any(c.isspace() for c in path):
+        raise KeyStoreError("COREFORGED_KEYSTORE_KEYCHAIN must not contain whitespace")
+    return path or None
+
+
 class _KeychainKeyStore:
-    """macOS login Keychain through the ``security`` tool. Best-effort: not
-    tested on this (Windows) machine."""
+    """macOS login Keychain through the ``security`` tool. Selected only when a keychain is reachable
+    (see _keychain_available), so no write hangs on a Keychain dialog. Not tested on this machine."""
 
     kind = "keychain"
 
     def get(self, name: str) -> bytes | None:
         import subprocess
+        argv = ["security", "find-generic-password", "-s", _SERVICE, "-a", name, "-w"]
+        keychain = _keychain_path()
+        if keychain:
+            argv.append(keychain)
         try:
-            p = subprocess.run(["security", "find-generic-password", "-s", _SERVICE, "-a", name, "-w"],
-                               capture_output=True, timeout=15)
+            p = subprocess.run(argv, capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Keychain could not be queried ({type(e).__name__})") from e
         if p.returncode != 0:
@@ -228,9 +242,11 @@ class _KeychainKeyStore:
         import subprocess
         # The key goes in on stdin, to `security -i` (interactive mode reads commands from stdin), so it
         # is never in this process's argv and can't be read from the process list while the call runs.
-        # The service and account are not secret. `-w <value>` takes a required argument, so a value that
-        # begins with '-' is taken as the password, not parsed as a flag.
-        command = f"add-generic-password -s {_SERVICE} -a {name} -U -w {value.decode('ascii')}\n"
+        # The service, account and (optional) keychain are not secret. `-w <value>` takes a required
+        # argument, so a value that begins with '-' is taken as the password, not parsed as a flag.
+        keychain = _keychain_path()
+        suffix = f" {keychain}" if keychain else ""
+        command = f"add-generic-password -s {_SERVICE} -a {name} -U -w {value.decode('ascii')}{suffix}\n"
         try:
             p = subprocess.run(["security", "-i"], input=command.encode("utf-8"),
                                capture_output=True, timeout=15)
@@ -241,11 +257,31 @@ class _KeychainKeyStore:
 
     def delete(self, name: str) -> None:
         import subprocess
+        argv = ["security", "delete-generic-password", "-s", _SERVICE, "-a", name]
+        keychain = _keychain_path()
+        if keychain:
+            argv.append(keychain)
         try:
-            subprocess.run(["security", "delete-generic-password", "-s", _SERVICE, "-a", name],
-                           capture_output=True, timeout=15)
+            subprocess.run(argv, capture_output=True, timeout=15)
         except Exception as e:
             raise KeyStoreError(f"the Keychain item could not be removed ({type(e).__name__})") from e
+
+
+def _keychain_available() -> bool:
+    """True when a keychain is reachable without raising a dialog, so a write won't hang. With an
+    explicit keychain (COREFORGED_KEYSTORE_KEYCHAIN) just check the file exists; otherwise ask
+    `security default-keychain`, which answers rc 0 when there is a default and rc 1 at once when there
+    is none (a redirected or throwaway HOME, a sandboxed agent, a service account). No write is
+    attempted either way, so no Keychain dialog appears."""
+    import subprocess
+    keychain = _keychain_path()
+    if keychain:
+        return os.path.exists(keychain)
+    try:
+        p = subprocess.run(["security", "default-keychain"], capture_output=True, timeout=10)
+    except Exception:
+        return False
+    return p.returncode == 0
 
 
 # --- Linux: the Secret Service via the optional `keyring` package ------------
@@ -321,8 +357,12 @@ def get_master_key_store():
     try:
         if forced == "dpapi" or (not forced and os.name == "nt"):
             return _DpapiKeyStore()
-        if forced == "keychain" or (not forced and sys.platform == "darwin"):
+        if forced == "keychain":
             return _KeychainKeyStore()
+        if not forced and sys.platform == "darwin":
+            # Only when a keychain answers; no default keychain (a redirected HOME) means the file
+            # fallback, at once, instead of a write that hangs on a dialog no agent can answer.
+            return _KeychainKeyStore() if _keychain_available() else None
         if forced == "secretservice":
             return _SecretToolKeyStore()
         if not forced and sys.platform.startswith("linux"):
