@@ -120,6 +120,25 @@ def network_name(name: str) -> bool:
     return isinstance(name, str) and name.upper() in NETWORK_ENV_NAMES
 
 
+# Names that point a CLI at a host, an endpoint, a config file or a package index: GH_HOST, OPENAI_BASE_URL,
+# SUPABASE_URL, KUBECONFIG, AWS_CONFIG_FILE, PIP_INDEX_URL, OPENSSL_CONF, CURL_HOME, GOPROXY. Passed through from
+# the keyring's environment, one would let whoever sets that environment choose where a CLI sends the secret,
+# under an adapter a person signed (PRODUCTHARDEN-285 S-02, CipherWard's Medium). An adapter that needs one pins
+# it in env_mapping, where its value is signed with the adapter. A word is matched whole between underscores, so
+# DATABASE_NAME is not BASE; CONFIG, and a name ending in HOME or PROXY, match anywhere (KUBECONFIG, GNUPGHOME).
+# The exceptions are checked first: the base names, and the proxy and CA-bundle names (DEC-008).
+_STEERING_WORDS = ("HOST", "HOSTS", "HOSTNAME", "URL", "URLS", "URI", "ENDPOINT", "ENDPOINTS", "SERVER", "SERVERS",
+                   "ADDR", "ADDRESS", "DOMAIN", "ORIGIN", "BASE", "REGISTRY", "REGISTRIES", "INDEX", "REPO",
+                   "REPOSITORY", "MIRROR", "CONTEXT", "CLUSTER", "CONF", "PROXY")
+_STEERS_CONNECTION = re.compile(
+    r"(?:^|_)(?:" + "|".join(_STEERING_WORDS) + r")(?:_|$)|CONFIG|HOME$|PROXY$", re.IGNORECASE)
+
+
+def steers_connection(name: str) -> bool:
+    """True for a name that points a CLI at a host, an endpoint, a config file or a package index."""
+    return isinstance(name, str) and bool(_STEERS_CONNECTION.search(name))
+
+
 def inherit_problem(name: str) -> str | None:
     """Why an adapter may not declare ``name`` in inherit_env; None when it may. A base name is
     always allowed (declaring it changes nothing), and so is a proxy or CA-bundle name. A credential
@@ -133,6 +152,9 @@ def inherit_problem(name: str) -> str | None:
                 "env_mapping, never from its own environment")
     if network_name(name):
         return None
+    if steers_connection(name):
+        return (f"'{name}' points a CLI at a host, an endpoint, a config file or a package index; an adapter "
+                "may not pass it through, but may pin it in env_mapping, where its value is signed with the adapter")
     if unsafe_env_name(name):
         return f"'{name}' decides which code runs or where it connects; an adapter may not pass it through"
     return None
