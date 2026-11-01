@@ -343,35 +343,47 @@ class _SecretToolKeyStore:
 _secret_service_usable = None  # cached per process: None = not yet checked, else the result
 
 
+def _gdbus_call(object_path: str, method: str, *args: str) -> str | None:
+    """One non-prompting D-Bus call to the Secret Service via ``gdbus``; stdout, or None on any error.
+    ReadAlias and a property read never create or unlock a collection, so they raise no dialog."""
+    import subprocess
+    try:
+        p = subprocess.run(
+            ["gdbus", "call", "--session", "--timeout", "5", "--dest", "org.freedesktop.secrets",
+             "--object-path", object_path, "--method", method, *args],
+            capture_output=True, timeout=10, text=True)
+    except Exception:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
 def _secret_service_available() -> bool:
-    """True only when ``secret-tool`` is installed AND the Secret Service can actually hold a secret,
-    checked once per process with a throwaway store/lookup/clear round-trip. A lookup alone passes even
-    when there is no usable default collection (a redirected or absent HOME, a sandbox or service
-    account), and the store would then fall to a file anyway -- so the round-trip keeps the caller from
-    selecting a Service that cannot hold the key. The probe item uses the same (test-aware) service and
-    is cleared immediately. Mirrors the macOS default-keychain probe."""
+    """True only when ``secret-tool`` is installed AND there is an UNLOCKED default collection, checked
+    once per process over D-Bus with ``gdbus`` -- never with ``secret-tool store``. Storing to probe
+    would ask GNOME to create a keyring when none exists, or to unlock a locked one: a dialog an
+    unattended agent can't answer and a buyer didn't expect. Instead we read the default collection and
+    its Locked state, which never prompt. No default collection (a redirected/absent HOME, a sandbox or
+    service account) or a locked one means the key stays in a file, at once, with no prompt. Needs
+    ``gdbus`` (stock glib); without it we keep the key in a file rather than risk a dialog."""
     global _secret_service_usable
     if _secret_service_usable is not None:
         return _secret_service_usable
+    import re
     import shutil
-    import subprocess
     _secret_service_usable = False
-    if not shutil.which("secret-tool"):
+    if not (shutil.which("secret-tool") and shutil.which("gdbus")):
         return False
-    probe = "__cfkr_availability_probe__"
-    try:
-        stored = subprocess.run(["secret-tool", "store", "--label=coreforged probe",
-                                 "service", _SERVICE, "account", probe],
-                                input=b"probe", capture_output=True, timeout=15)
-        if stored.returncode != 0:
-            return False
-        got = subprocess.run(["secret-tool", "lookup", "service", _SERVICE, "account", probe],
-                             capture_output=True, timeout=15)
-        subprocess.run(["secret-tool", "clear", "service", _SERVICE, "account", probe],
-                       capture_output=True, timeout=15)
-        _secret_service_usable = got.returncode == 0 and got.stdout == b"probe"
-    except Exception:
-        _secret_service_usable = False
+    alias = _gdbus_call("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default")
+    if alias is None:
+        return False
+    match = re.search(r"objectpath '([^']*)'", alias)
+    if not match or match.group(1) in ("", "/"):
+        return False  # no default collection -> file, without a "create keyring" prompt
+    locked = _gdbus_call(match.group(1), "org.freedesktop.DBus.Properties.Get",
+                         "org.freedesktop.Secret.Collection", "Locked")
+    if locked is None:
+        return False
+    _secret_service_usable = "true" not in locked.lower()  # locked -> file, without an unlock prompt
     return _secret_service_usable
 
 
