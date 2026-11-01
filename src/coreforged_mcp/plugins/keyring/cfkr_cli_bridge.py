@@ -51,9 +51,11 @@ _realpath = os.path.realpath  # a seam, so a symlinked tree can be tested where 
 # The keyring process may hold other credentials in its environment, and the child is a
 # program the caller picked from the adapter's list. Names that look like credentials, and
 # the keyring's own configuration, are dropped; the adapter's variables are set afterwards.
+# Any name ending in _KEY counts too (SUPABASE_SERVICE_KEY, say): an adapter may not declare one in
+# inherit_env, and none passes from the keyring's environment even if declared.
 _CREDENTIAL_NAME = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL"
-    r"|COOKIE|SESSION_?KEY|AUTH_SOCK|_PW$|_SA_JSON$|_SA_KEY$",
+    r"|COOKIE|SESSION_?KEY|AUTH_SOCK|_PW$|_SA_JSON$|_KEY$",
     re.IGNORECASE,
 )
 _CONFIG_PREFIXES = ("KEYRING_", "COREFORGED_")
