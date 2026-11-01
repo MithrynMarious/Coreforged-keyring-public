@@ -643,9 +643,9 @@ def cmd_remove(args) -> int:
 
 
 def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
-    """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: a proxy
-    or CA-bundle name it declares in inherit_env (DEC-008), and a host or endpoint name it declares there or sets
-    in env_mapping (CipherWard's verdict, S-02)."""
+    """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: each
+    proxy, CA-bundle, host or endpoint value it pins in env_mapping, shown as it is signed (DEC-008; "Pin, don't
+    inherit"), and each such name it declares in inherit_env, which validate refuses."""
     import cfkr_cli_bridge as cli_bridge
     traffic = "It decides where that CLI's traffic goes, or which certificates it trusts."
     host = "It decides which host or endpoint that CLI talks to."
@@ -662,12 +662,21 @@ def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
         except (OSError, ValueError, AttributeError, TypeError):
             continue
         for n in declared if isinstance(declared, list) else []:
-            if cli_bridge.network_name(n):
-                found.append((identity, f"passes {n} from the KeyRing's environment to its CLI. {traffic}"))
-            elif cli_bridge.points_elsewhere(n):
-                found.append((identity, f"passes {n} from the KeyRing's environment to its CLI. {host}"))
-        found += [(identity, f"sets {n} for its CLI. {host}") for n in mapped if cli_bridge.points_elsewhere(n)]
+            if cli_bridge.network_name(n) or cli_bridge.points_elsewhere(n):
+                found.append((identity, f"declares {n} in inherit_env, which the KeyRing refuses: a value from "
+                                        "its environment can be changed through the launch config. Pin the value "
+                                        "in env_mapping."))
+        values = cfg.get("env_mapping") if isinstance(cfg.get("env_mapping"), dict) else {}
+        for n in mapped:
+            why = traffic if cli_bridge.network_name(n) else host if cli_bridge.points_elsewhere(n) else None
+            if why:
+                found.append((identity, f"sets {n} to {_shown(values.get(n))} for its CLI. {why}"))
     return found
+
+
+def _shown(value) -> str:
+    """A pinned value as sign-control shows it: whole, but a password in a URL's userinfo is starred."""
+    return re.sub(r"(//[^/:@\s]+):[^@/\s]*@", r"\1:***@", value) if isinstance(value, str) else repr(value)
 
 
 def cmd_sign_control(args) -> int:

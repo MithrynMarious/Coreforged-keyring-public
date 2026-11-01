@@ -98,6 +98,12 @@ def validate(cfg) -> list[str]:
         for var, template in mapping.items():
             if not (isinstance(var, str) and _VAR.match(var)):
                 errs.append(f"'{var}' is not a variable name")
+            elif cli_bridge.network_name(var) or cli_bridge.points_elsewhere(var):
+                # S-02: a proxy, CA-bundle, host or endpoint name is pinned here as a literal, signed with the
+                # adapter, and sign-control shows the value. The secret is never a destination.
+                if template == "{secret}":
+                    errs.append(f"'{var}' decides where a CLI connects, so it is pinned as a literal value, "
+                                "never the secret")
             elif cli_bridge.unsafe_env_name(var):
                 errs.append(f"'{var}' decides which code runs or where it connects; an adapter "
                             "may not set it")

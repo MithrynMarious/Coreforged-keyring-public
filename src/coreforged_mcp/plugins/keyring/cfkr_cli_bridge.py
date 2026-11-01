@@ -106,12 +106,13 @@ def base_env_names() -> frozenset[str]:
     return _BASE_ENV_WINDOWS if _IS_WINDOWS else _BASE_ENV_POSIX
 
 
-# Names that say only how a CLI reaches the network: a proxy, or the CA bundle that checks it. An adapter
-# still may not set one, but it may pass one through when it declares it, signed with the adapter like any
-# other extra name (the Magistrate, 2026-11-01: "Allow when declared and signed"). sign-control warns,
-# naming each one it signs, because each decides where the CLI's traffic goes or which certificates it trusts.
+# Names that say how a CLI reaches the network: a proxy, or the CA bundle that checks it (DEC-008's set and its
+# kin). One is never taken from the keyring's environment, which an agent can change through the launch config:
+# a declared HTTPS_PROXY with REQUESTS_CA_BUNDLE would put a credential through the agent's own proxy and
+# certificate. An adapter that needs one pins its value as a literal in env_mapping, signed with the adapter, and
+# sign-control shows each pinned value it signs (the Magistrate, 2026-11-01: "Pin proxies and CA too").
 NETWORK_ENV_NAMES = frozenset({
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SOCKS_PROXY", "SOCKS5_PROXY",
     "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
 })
 
@@ -126,9 +127,10 @@ def network_name(name: str) -> bool:
 #   or a library to run (KUBECONFIG's exec plugins, AWS_CONFIG_FILE's credential_process, DOCKER_CONFIG's credential
 #   helpers, OPENSSL_CONF's engines, GH_CONFIG_DIR's shell aliases), and a package index, registry or mirror
 #   (PIP_INDEX_URL, UV_INDEX_URL, PIP_FIND_LINKS, GOPROXY), plus GOFLAGS (-toolexec).
-# - Allowed when a signed adapter declares or maps one, and named in a warning by sign-control, as DEC-008 does for
-#   proxies: a name that only points a CLI at another host or endpoint (GH_HOST, OPENAI_BASE_URL, HF_ENDPOINT,
-#   SUPABASE_URL). DEC-005 lets a buyer add such names, signed with the adapter.
+# - Pinned, never inherited: a name that only points a CLI at another host or endpoint (GH_HOST, OPENAI_BASE_URL,
+#   HF_ENDPOINT, SUPABASE_URL). Its value from the keyring's environment could be an agent's (the launch config),
+#   so an adapter pins it as a literal in env_mapping, and sign-control shows the value it signs (the Magistrate,
+#   2026-11-01: "Pin, don't inherit").
 # A word is matched whole between underscores, so DATABASE_NAME is not BASE. CONFIG matches anywhere (KUBECONFIG),
 # and so does a name ending in HOME (CURL_HOME's .curlrc, GNUPGHOME, JAVA_HOME). The base names and the proxy and
 # CA names are checked first.
@@ -147,23 +149,26 @@ def loads_code(name: str) -> bool:
 
 
 def points_elsewhere(name: str) -> bool:
-    """True for a name that only points a CLI at another host or endpoint. Allowed when signed, with a warning."""
+    """True for a name that only points a CLI at another host or endpoint: pinned in env_mapping, never inherited."""
     return isinstance(name, str) and not loads_code(name) and bool(_POINTS_ELSEWHERE.search(name))
 
 
 def inherit_problem(name: str) -> str | None:
     """Why an adapter may not declare ``name`` in inherit_env; None when it may. A base name is
-    always allowed (declaring it changes nothing), and so is a proxy or CA-bundle name. A credential
-    comes from the KeyRing through env_mapping, never from the keyring's own environment, and any
-    other name that decides which code runs or where it connects may no more be passed through than
-    set (see _UNSAFE_ENV_NAMES)."""
+    always allowed (declaring it changes nothing). A credential comes from the KeyRing through
+    env_mapping, never from the keyring's own environment. A proxy, CA-bundle, host or endpoint name
+    is pinned in env_mapping instead, because the keyring's environment is the launch config's, which
+    an agent can edit. Any other name that decides which code runs or where it connects may no more be
+    passed through than set (see _UNSAFE_ENV_NAMES)."""
     if _env_key(name) in {_env_key(n) for n in base_env_names()}:
         return None
     if _CREDENTIAL_NAME.search(name):
         return (f"'{name}' looks like a credential; the KeyRing supplies a credential through "
                 "env_mapping, never from its own environment")
-    if network_name(name):
-        return None
+    if network_name(name) or points_elsewhere(name):
+        return (f"'{name}' points a CLI at a host, a proxy or a certificate, and a value from the KeyRing's "
+                "environment can be changed by whatever edits its launch config; pin its value in env_mapping, "
+                "where it is signed with the adapter")
     if loads_code(name):
         return (f"'{name}' points a CLI at other code to load or run (a config file that names a command or a "
                 "library, or a package index); an adapter may not pass it through or set it")
