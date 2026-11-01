@@ -15,7 +15,7 @@ How the bridge keeps a command contained:
 - A pinned script must match its pin both as written and with symlinks resolved, and it
   launches by the pin's absolute path, so neither a look-alike tree nor a symlinked
   directory can hand the interpreter other code to import.
-- The child's environment is a strict list (DEC-005): the few inherited names a process needs
+- The child's environment is a strict list: the few inherited names a process needs
   to run on this OS, plus the inherited names the adapter declares in ``inherit_env``, then the
   adapter's own variables. Every other inherited name is dropped. A declaration is signed with
   the adapter (S-02), so a name added by an edit on disk is refused with the adapter.
@@ -81,7 +81,7 @@ def unsafe_env_name(name: str) -> bool:
     return upper in _UNSAFE_ENV_NAMES or upper.startswith(_UNSAFE_ENV_PREFIXES)
 
 
-# The strict list (PRODUCTHARDEN-285 DEC-005). Only these inherited names reach the child, plus
+# The strict list. Only these inherited names reach the child, plus
 # the ones its adapter declares in "inherit_env"; every other name in the keyring's environment is
 # dropped. That stops a name the keyring merely happened to inherit (a GH_HOST, an OPENSSL_CONF) from
 # reaching a CLI; it does not stop a signed adapter from declaring one, which is what loads_code and
@@ -106,11 +106,11 @@ def base_env_names() -> frozenset[str]:
     return _BASE_ENV_WINDOWS if _IS_WINDOWS else _BASE_ENV_POSIX
 
 
-# Names that say how a CLI reaches the network: a proxy, or the CA bundle that checks it (DEC-008's set and its
-# kin). One is never taken from the keyring's environment, which an agent can change through the launch config:
-# a declared HTTPS_PROXY with REQUESTS_CA_BUNDLE would put a credential through the agent's own proxy and
-# certificate. An adapter that needs one pins its value as a literal in env_mapping, signed with the adapter, and
-# sign-control shows each pinned value it signs (the Magistrate, 2026-11-01: "Pin proxies and CA too").
+# Names that say how a CLI reaches the network: a proxy, or the CA bundle that checks it, and their kin. One is
+# never taken from the keyring's environment, which an agent can change through the launch config: a declared
+# HTTPS_PROXY with REQUESTS_CA_BUNDLE would put a credential through the agent's own proxy and certificate. An
+# adapter that needs one pins its value as a literal in env_mapping, signed with the adapter, and sign-control
+# shows each pinned value it signs.
 NETWORK_ENV_NAMES = frozenset({
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SOCKS_PROXY", "SOCKS5_PROXY",
     "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
@@ -129,8 +129,7 @@ def network_name(name: str) -> bool:
 #   (PIP_INDEX_URL, UV_INDEX_URL, PIP_FIND_LINKS, GOPROXY), plus GOFLAGS (-toolexec).
 # - Pinned, never inherited: a name that only points a CLI at another host or endpoint (GH_HOST, OPENAI_BASE_URL,
 #   HF_ENDPOINT, SUPABASE_URL). Its value from the keyring's environment could be an agent's (the launch config),
-#   so an adapter pins it as a literal in env_mapping, and sign-control shows the value it signs (the Magistrate,
-#   2026-11-01: "Pin, don't inherit").
+#   so an adapter pins it as a literal in env_mapping, and sign-control shows the value it signs.
 # A word is matched whole between underscores, so DATABASE_NAME is not BASE. CONFIG matches anywhere (KUBECONFIG),
 # and so does a name ending in HOME (CURL_HOME's .curlrc, GNUPGHOME, JAVA_HOME). The base names and the proxy and
 # CA names are checked first.
@@ -191,7 +190,7 @@ def _inherited_environ(adapter_cfg: dict) -> dict[str, str]:
 
 
 def _build_env(adapter_cfg: dict, secret: str) -> dict[str, str]:
-    """The strict list of inherited names (DEC-005), with the adapter's variables set."""
+    """The strict list of inherited names, with the adapter's variables set."""
     env = _inherited_environ(adapter_cfg)
     for var_name, template in adapter_cfg["env_mapping"].items():
         env[var_name] = secret.strip() if template == "{secret}" else template

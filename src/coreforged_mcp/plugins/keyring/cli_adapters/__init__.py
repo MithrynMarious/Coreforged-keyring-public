@@ -16,7 +16,7 @@ Every adapter, built in or yours, passes ``validate`` before it is used. The sch
 argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
 variable that names the directory a relative pin resolves against, ``subcommands``, the
 subcommands each program may run (S-67), and ``inherit_env``, the names from the keyring's own
-environment the command needs beyond the bridge's base list (the strict env list, DEC-005; every
+environment the command needs beyond the bridge's base list (the strict env list; every
 other inherited name is dropped). Reading on every call is safe to keep because of
 what ``validate`` refuses for every adapter: a program that runs whatever it is handed
 (cli_policy.RUNS_ANYTHING), a subcommand above the keyring's ceiling for its program, and a
@@ -115,8 +115,8 @@ def validate(cfg) -> list[str]:
             elif template != "{secret}" and "{secret" in template:
                 errs.append(f"'{var}': only the exact value '{{secret}}' is replaced by the secret")
 
-    # The strict env list (DEC-005): inherited names the CLI needs beyond the bridge's base list.
-    # The adapter file is signed (S-02), so a name added by an edit on disk is refused with it.
+    # The strict env list: inherited names the CLI needs beyond the bridge's base list.
+    # The adapter file is signed, so a name added by an edit on disk is refused with it.
     inherit = cfg.get("inherit_env")
     if inherit is not None:
         if not (isinstance(inherit, list) and all(isinstance(v, str) and _VAR.match(v) for v in inherit)):

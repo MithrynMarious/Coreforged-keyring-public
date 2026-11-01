@@ -9,8 +9,8 @@ HMAC-SHA256 over each control file's exact bytes with a second secret kept in S-
 control file whose HMAC does not match.
 
 Only an interactive command at a real terminal (``stdin_is_terminal``) may re-sign these files; an
-agent's shell cannot. The first run after the upgrade signs the files as they are and reports them
-(DEC-005); after that every edit is refused until a person re-signs at a terminal.
+agent's shell cannot. The first run after the upgrade signs the files as they are and reports them;
+after that every edit is refused until a person re-signs at a terminal.
 
 No lockout (the hard rule): the one automatic signing is the very first run, when neither the
 signing key nor the signature registry exists yet. In every other state a missing or mismatched
@@ -67,8 +67,8 @@ CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.jso
 
 # The package's own templates (cfkr_keyring_paths.PACKAGED) by identity, with the SHA-256 of the bytes this
 # package ships, line endings read as LF so a CRLF checkout builds the same. An upgrade replaces a template;
-# when its bytes equal what this package ships, the KeyRing re-signs it, and any other change stays refused
-# (the Magistrate, 2026-11-01: "Re-sign shipped defaults"). A test holds these to the files beside this module.
+# when its bytes equal what this package ships, the KeyRing re-signs it, and any other change stays refused.
+# A test holds these to the files beside this module.
 SHIPPED_DEFAULTS = {
     "permissions.json": ("cfkr_permissions.json",
                          "bcd050e02ceb94ef0a6359387770ded3c529837c8f157cb584eb85552676bb17"),
@@ -353,7 +353,7 @@ def _sign(targets: list[tuple[str, str]]) -> list[str]:
 
 
 def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | None:
-    """The first-run adoption (DEC-005): only when neither the signing key nor the registry exists
+    """The first-run adoption: only when neither the signing key nor the registry exists
     yet, sign every control file that is present, as it is, and return the list signed. In any other
     state return ``None`` and leave the files to :func:`verify`, so a removed registry or a lost key
     is refused, never silently re-adopted."""

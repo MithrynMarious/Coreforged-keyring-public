@@ -644,8 +644,8 @@ def cmd_remove(args) -> int:
 
 def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
     """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: each
-    proxy, CA-bundle, host or endpoint value it pins in env_mapping, shown as it is signed (DEC-008; "Pin, don't
-    inherit"), and each such name it declares in inherit_env, which validate refuses."""
+    proxy, CA-bundle, host or endpoint value it pins in env_mapping, shown as it is signed, and each such name it
+    declares in inherit_env, which validate refuses."""
     import cfkr_cli_bridge as cli_bridge
     traffic = "It decides where that CLI's traffic goes, or which certificates it trusts."
     host = "It decides which host or endpoint that CLI talks to."
@@ -680,7 +680,7 @@ def _shown(value) -> str:
 
 
 def cmd_sign_control(args) -> int:
-    """Sign (or re-sign) the KeyRing's own control files, at a real terminal only (S-02 / DEC-005).
+    """Sign (or re-sign) the KeyRing's own control files, at a real terminal only.
 
     The grants, host bindings, caller map and CLI adapters are plain JSON the server re-reads on
     every call; signing them lets the KeyRing refuse an edit made on disk. This is the one way to

@@ -1993,7 +1993,7 @@ _SERVICE_RECIPES = {
 
 
 def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
-    """First run after the upgrade: sign the existing control files as they are and say so (DEC-005).
+    """First run after the upgrade: sign the existing control files as they are and say so.
     Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
     Returns what it signed, or None when the files were already adopted (or signing was skipped).
     ``report_at_exit`` holds the report until the process ends, for a route whose stderr must open with
