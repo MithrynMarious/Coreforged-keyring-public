@@ -46,7 +46,9 @@ import stat
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Iterable
 
 from coreforged_mcp import cfmcp_docked, cfmcp_identity
@@ -1260,14 +1262,21 @@ def _check_in_url() -> str:
 
 
 def _post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
-    """POST ``body`` as JSON to ``url`` and give the status and the answer's bytes, through http.client (the stdlib's
-    HTTP client, the one urllib uses for verify-shard), with its default certificate checks. The whole call, from the
-    name lookup and the connection through the status line to the answer's last byte, ends by ``timeout``: it runs in
-    a worker thread, and at the deadline the caller raises TimeoutError at once and shuts the call's connection, so a
-    trickle ends there and its thread with it. A name lookup can't be interrupted, so its thread waits for the
-    resolver and then ends without connecting; it is a daemon and never holds the process open. An answer larger than
-    _MAX_ANSWER is refused. Raises OSError (TimeoutError among them), or http.client's own errors, when CoreForged
-    can't be reached or doesn't answer in time."""
+    """POST ``body`` as JSON to ``url`` by the route verify-shard takes, and give the status and the answer's bytes.
+
+    The call goes through urllib's own opener and proxy lookup (urllib.request.getproxies, and proxy_bypass per
+    host): the environment's HTTP(S)_PROXY and NO_PROXY and, on Windows, its Internet Settings. A password in a
+    proxy's address is sent the way urllib sends it; a proxy that wants one it wasn't given answers 407, which comes
+    back as an answer. https keeps the default context, so certificates and hostnames are verified, and crosses a
+    proxy by CONNECT.
+
+    The whole call, from the name lookup and the connection through the status line to the answer's last byte, ends
+    by ``timeout``. It runs in a worker thread, and at the deadline the caller raises TimeoutError at once and shuts
+    every socket the call made, so a trickle ends there and its thread with it, and an answer that comes later reaches
+    nobody. Each connection looks its host up before connecting, so a call abandoned while its lookup ran never
+    connects. A lookup can't be interrupted, so that thread waits for the resolver and then ends; it is a daemon and
+    never holds the process open. An answer larger than _MAX_ANSWER is refused. Raises OSError (TimeoutError among
+    them), or urllib's and http.client's own errors, when CoreForged can't be reached or doesn't answer in time."""
     call = _Call(url, body, timeout)
     worker = threading.Thread(target=call.run, name="coreforged-meter-check-in", daemon=True)
     worker.start()
@@ -1281,13 +1290,12 @@ def _post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
 
 
 class _Call:
-    """One POST, run by _post's worker thread, which _post abandons at its deadline."""
+    """One POST, run by _post's worker thread through urllib's opener, which _post abandons at its deadline."""
 
     def __init__(self, url: str, body: bytes, timeout: float):
         self.url, self.body, self.timeout = url, body, timeout
         self.answer, self.error = None, None
-        self._lock, self._abandoned = threading.Lock(), False
-        self._connection, self._socket = None, None  # the socket kept apart: a response that closes takes it over
+        self._lock, self._abandoned, self._sockets = threading.Lock(), False, []
 
     def run(self) -> None:
         try:
@@ -1296,53 +1304,120 @@ class _Call:
             self.error = error
         finally:
             with self._lock:
-                connection, sock, self._connection, self._socket = self._connection, self._socket, None, None
-            for thing in (connection, sock):
-                if thing is not None:
-                    with contextlib.suppress(Exception):
-                        thing.close()
+                sockets, self._sockets = self._sockets, []
+            for sock in sockets:
+                with contextlib.suppress(Exception):
+                    sock.close()
 
     def _exchange(self) -> tuple[int, bytes]:
-        parts = urllib.parse.urlsplit(self.url)
-        if parts.scheme == "https":
-            connection = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=self.timeout,
-                                                     context=ssl.create_default_context())
-        else:
-            connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=self.timeout)
-        with self._lock:
-            if self._abandoned:
-                raise TimeoutError("the check-in was abandoned")
-            self._connection = connection
-        connection.connect()  # the name lookup, the connection and, for https, the TLS handshake
-        with self._lock:
-            self._socket = connection.sock
-            if self._abandoned:
-                raise TimeoutError("the check-in was abandoned")
-        path = parts.path + (f"?{parts.query}" if parts.query else "")
-        connection.request("POST", path, body=self.body, headers={"Content-Type": "application/json"})
-        with contextlib.closing(connection.getresponse()) as response:
+        request = urllib.request.Request(self.url, data=self.body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        # This computer's own loopback is never behind a proxy, which couldn't reach it; every other host takes
+        # urllib's proxy lookup, as verify-shard does.
+        proxies = {} if _loopback(urllib.parse.urlsplit(self.url).hostname or "") else urllib.request.getproxies()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _PlainHandler(self),
+                                             _SecureHandler(self))
+        try:
+            response = opener.open(request, timeout=self.timeout)
+        except urllib.error.HTTPError as error:  # a status urllib counts as an error is still an answer
+            response = error
+        with contextlib.closing(response):
             chunks, size = [], 0
             while not self._abandoned:
                 chunk = response.read(16 * 1024)
                 if not chunk:
-                    return response.status, b"".join(chunks)
+                    return response.getcode(), b"".join(chunks)
                 size += len(chunk)
                 if size > _MAX_ANSWER:
                     raise OSError("the check-in's answer was too large")
                 chunks.append(chunk)
         raise TimeoutError("the check-in was abandoned")
 
+    def connection(self, base: type) -> type:
+        """``base``, one of http.client's connection classes, making its sockets through this call."""
+        call = self
+
+        class Connection(base):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._create_connection = call.connect
+
+        return Connection
+
+    def connect(self, address, timeout=None, source_address=None) -> socket.socket:
+        """socket.create_connection for this call's connections, the lookup first: a call abandoned while its lookup
+        ran never connects. Each socket and a duplicate of it are kept, so abandon can shut the connection whichever
+        object reads it by then, as TLS takes the first over."""
+        host, port = address
+        found = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        failure = None
+        for family, kind, proto, _name, target in found:
+            sock = socket.socket(family, kind, proto)
+            with self._lock:
+                if self._abandoned:
+                    sock.close()
+                    raise TimeoutError("the check-in was abandoned before it connected")
+                self._sockets.append(sock)
+            try:
+                if isinstance(timeout, (int, float)):
+                    sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+            except OSError as error:
+                failure = error
+                continue
+            spare = sock.dup()
+            with self._lock:
+                self._sockets.append(spare)
+                if self._abandoned:
+                    raise TimeoutError("the check-in was abandoned")
+            return sock
+        raise failure if failure is not None else OSError("the check-in's host has no address")
+
     def abandon(self) -> None:
-        """At the deadline: no more work, and the call's socket shut, so a read blocked on it ends at once, whether the
-        connection or the response holds it by then."""
+        """At the deadline: no more work, and every socket the call made shut, so a read blocked on one ends at once."""
         with self._lock:
             self._abandoned = True
-            sockets = {id(s): s for s in (self._socket, getattr(self._connection, "sock", None)) if s is not None}
-        for sock in sockets.values():
+            sockets = list(self._sockets)
+        for sock in sockets:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
             with contextlib.suppress(OSError):
                 sock.close()
+
+
+def _loopback(host: str) -> bool:
+    """Whether ``host`` is this computer itself: localhost, or a loopback address."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _PlainHandler(urllib.request.HTTPHandler):
+    """urllib's http handler, its connections made through a _Call."""
+
+    def __init__(self, call: _Call):
+        super().__init__()
+        self._call = call
+
+    def http_open(self, req):
+        return self.do_open(self._call.connection(http.client.HTTPConnection), req)
+
+
+class _SecureHandler(urllib.request.HTTPSHandler):
+    """urllib's https handler, its connections made through a _Call, with the default context: certificates and
+    hostnames verified."""
+
+    def __init__(self, call: _Call):
+        super().__init__(context=ssl.create_default_context())
+        self._call = call
+
+    def https_open(self, req):
+        return self.do_open(self._call.connection(http.client.HTTPSConnection), req, context=self._context)
 
 
 _transport = _post  # admit's default transport; tests give their own, never the network
