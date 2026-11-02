@@ -33,18 +33,20 @@ import dataclasses
 import datetime
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
+import ssl
 import stat
+import threading
 import time
 import unicodedata
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Iterable
 
 from coreforged_mcp import cfmcp_docked, cfmcp_identity
@@ -463,8 +465,9 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
     """Keep CoreForged's answer for the product's license: its count, its allowance and when, now unless ``at`` (an
     aware time) is given. The newest answer is kept, by its time: an older one never replaces it (the result is then
     the kept answer, marked stale). A kept answer dated more than _SKEW ahead of this machine's clock, as a clock that
-    ran fast or a hand edit would date it, gives way to any later answer, and no answer is refused for its date. From
-    then on CoreForged's allowance rules, and the count is the larger of the
+    ran fast or a hand edit would date it, gives way to any later answer, and no answer is refused for its date. An
+    answer CoreForged ordered by its seq, as admit's check-in keeps one, is never replaced here, so its acknowledged
+    ids still rule what is known; the call then only marks synced ids, and comes back stale. From then on CoreForged's allowance rules, and the count is the larger of the
     ledger's and CoreForged's. The cases in ``synced``, the ones CoreForged has acknowledged, are marked synced, from
     an older answer too, and an id the ledger doesn't hold is skipped. S-17's client calls this; nothing here talks to
     CoreForged. Raises MeterError for a bad slug or answer, without a shard, or when the ledger is held or can't be
@@ -486,7 +489,8 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
             data, restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
             kept = license_.get("coreforged")
-            stale = kept is not None and _outranks(kept["at"], stamp)
+            # An answer CoreForged ordered by its seq (S-18's check-in) outranks any answer noted here without one.
+            stale = kept is not None and (_whole(kept.get("seq")) or _outranks(kept["at"], stamp))
             if not stale:
                 license_["coreforged"] = {"count": count, "allowance": allowance, "at": stamp}
             marked = 0
@@ -854,6 +858,9 @@ STOPS = {
     "licence_refused": "CoreForged doesn't recognise this licence, so a new {one} can't start. Write to {support}.",
     "unclaimed": ("This product isn't claimed on this computer, so a new {one} can't start. Claim it with your "
                   "licence's shard first."),
+    "shard_unreadable": ("This computer can't read the licence's shard just now, so a new {one} can't start. The "
+                         "licence is still claimed here. If this keeps happening, update CoreforgedMCP or write to "
+                         "{support}."),
 }
 
 _TRIED: dict[str, float] = {}  # slug: when this process last tried a due check-in for a known case (monotonic)
@@ -872,9 +879,13 @@ class Admission:
       CoreForged couldn't be asked, by this computer's ledger (``source`` "local"), to sync later.
     - "over_allowance": a new case past the allowance (stop "over_allowance").
     - "overdue": a new case after more than DUE plus GRACE with no check-in, when none succeeds now (stop "overdue").
-    - "licence_refused": CoreForged doesn't recognise the licence (its 404; stop "licence_refused").
-    - "busy" or "unwritable": this computer's ledger couldn't be read or written (stop "try_again").
-    - "unclaimed" or "shard_unreadable": the product has no shard here (stop "unclaimed").
+    - "licence_refused": CoreForged doesn't recognise the licence (its 404; stop "licence_refused"). The refusal is
+      kept on the license, so new cases stop so until a check-in gets a 200, whatever later check-ins come to.
+    - "busy" or "unwritable": this computer's ledger couldn't be read or written (stop "try_again"), including when
+      CoreForged let a new case start but the ledger couldn't record it: every case that starts is in the ledger, and
+      the next try gets CoreForged's "known".
+    - "unclaimed": the product has no shard here (stop "unclaimed").
+    - "shard_unreadable": the shard can't be read just now, though the product is claimed (stop "shard_unreadable").
 
     ``message`` is the stop's words (stop_words). ``stopped`` names the cases CoreForged refused at this sync, past
     twice the allowance, which halt like a new case past it, and ``notice`` is their words. ``checked_in`` says
@@ -898,11 +909,13 @@ class Admission:
 @dataclasses.dataclass(frozen=True)
 class _Outcome:
     """What a check-in came to: CoreForged's last answer, or why there is none ("refused" for its 404, or a code for
-    an answer it couldn't give), whether any answer was noted, and the ids it refused."""
+    an answer it couldn't give), whether any answer was noted, the ids it refused, and why the answer to the ask
+    couldn't be noted ("busy" or "unwritable"), when it couldn't."""
     answer: dict | None = None
     failure: str | None = None
     noted: bool = False
     stopped: tuple[str, ...] = ()
+    unnoted: str | None = None
 
 
 def stop_words(stop: str, kind: str) -> str:
@@ -929,7 +942,7 @@ def admit(slug: str, terms: Terms | None, raw, *, transport=None) -> Admission:
     key = case_key(terms.kind, raw)
     shard, problem = _shard(slug)
     if problem:
-        return _stopped(terms, "unclaimed", problem)
+        return _stopped(terms, "shard_unreadable" if problem == "shard_unreadable" else "unclaimed", problem)
     if _is_local(terms.kind, key):
         return Admission(True, "local")
     send = transport or _transport
@@ -944,13 +957,15 @@ def admit(slug: str, terms: Terms | None, raw, *, transport=None) -> Admission:
                          count, allowance)
     outcome = _sync(slug, shard, fingerprint, case, send)
     if outcome.answer is not None:
-        return _by_coreforged(terms, case, outcome)
+        return _by_coreforged(slug, fingerprint, terms, case, outcome)
     if outcome.failure == "refused":
         return _stopped(terms, "licence_refused", "licence_refused", case)
     license_ = _license_view(slug, fingerprint)
     if _known_here(license_, case):
         count, allowance, _source = _measure(license_, terms)
         return Admission(True, "known", case, "local", count, allowance)
+    if license_ is not None and license_.get("licence_refused") is True:  # CoreForged's 404, until a 200
+        return _stopped(terms, "licence_refused", "licence_refused", case)
     age = _since_check_in(license_)
     if age is not None and age > DUE + GRACE:
         return _stopped(terms, "overdue", "overdue", case)
@@ -967,8 +982,10 @@ def _stopped(terms: Terms, stop: str, reason: str, case: str | None = None) -> A
     return Admission(False, reason, case, stop=stop, message=stop_words(stop, terms.kind))
 
 
-def _by_coreforged(terms: Terms, case: str, outcome: _Outcome) -> Admission:
-    """admit's answer from CoreForged's: its ask's result rules, and the cases it refused at the sync are named."""
+def _by_coreforged(slug: str, fingerprint: str, terms: Terms, case: str, outcome: _Outcome) -> Admission:
+    """admit's answer from CoreForged's: its ask's result rules, and the cases it refused at the sync are named. A
+    case CoreForged lets start that this computer's ledger couldn't record, and doesn't already hold, waits as
+    try_again, so it can't stop offline later; the next try gets CoreForged's known, and the ledger records it."""
     answer = outcome.answer
     if not answer["metered"]:
         return Admission(True, "unmetered", case, "coreforged", checked_in=True)
@@ -976,6 +993,11 @@ def _by_coreforged(terms: Terms, case: str, outcome: _Outcome) -> Admission:
     notice = stop_words("stopped_at_sync", terms.kind) if stopped else None
     count, allowance = answer["count"], answer["allowance"]
     if answer["ask"] in ("recorded", "known"):
+        if outcome.unnoted is not None:
+            license_ = _license_view(slug, fingerprint)
+            if license_ is None or case not in license_["cases"]:
+                return Admission(False, outcome.unnoted, case, "coreforged", count, allowance, "try_again",
+                                 stop_words("try_again", terms.kind), stopped, notice, True)
         return Admission(True, answer["ask"], case, "coreforged", count, allowance, stopped=stopped, notice=notice,
                          checked_in=True)
     return Admission(False, "over_allowance", case, "coreforged", count, allowance, "over_allowance",
@@ -1060,31 +1082,64 @@ def _to_send(license_: dict | None) -> list[dict]:
 
 
 def _sync(slug: str, shard: str, fingerprint: str, ask: str | None, send) -> _Outcome:
-    """One check-in: the license's unsynced cases, oldest first, in batches of BATCH, with ``ask`` in the last. Each
-    answer is noted as it comes, and an answer CoreForged couldn't give ends it there."""
+    """One check-in: the license's unsynced cases, oldest first, in batches of BATCH, with ``ask`` in the last, all
+    within one TIMEOUT. Each answer is noted as it comes; an answer CoreForged couldn't give, or the deadline, ends it
+    there. Its 404 is kept on the license until a check-in gets a 200."""
     email = _email()
     if email is None:
         log.info("the %s meter has no email on file to check in with, so this computer's ledger decides", slug)
         return _Outcome(failure="no_email")
     pending = _to_send(_license_view(slug, fingerprint))
     batches = [pending[start:start + BATCH] for start in range(0, len(pending), BATCH)] or [[]]
-    url, answer, noted, stopped = _check_in_url(), None, False, []
+    url, deadline = _check_in_url(), time.monotonic() + TIMEOUT
+    answer, noted, stopped, unnoted = None, False, [], None
     for place, batch in enumerate(batches):
         asking = ask if place == len(batches) - 1 else None
+        remaining = deadline - time.monotonic()
         body = json.dumps({"shard": shard, "email": email, "product": slug, "cases": batch, "ask": asking})
         try:
-            answer, failure = _read_answer(*send(url, body.encode("utf-8"), TIMEOUT), asked=asking is not None)
-        except Exception:  # unreachable, timed out, reset, or nothing like an answer: CoreForged couldn't give one
+            if remaining <= 0:
+                raise TimeoutError("the check-in's time ran out between batches")
+            answer, failure = _read_answer(*send(url, body.encode("utf-8"), remaining), asked=asking is not None)
+        except TimeoutError:
+            answer, failure = None, "timeout"
+        except Exception:  # unreachable, reset, or nothing like an answer: CoreForged couldn't give one
             answer, failure = None, "unreachable"
         if answer is None:
+            if failure == "refused":
+                _mark_refused(slug, fingerprint, True)
             log.info("the %s meter's check-in got no answer it could use (%s)", slug, failure)
             return _Outcome(failure=failure, noted=noted, stopped=tuple(stopped))
         if not answer["metered"]:
+            _mark_refused(slug, fingerprint, False)
             return _Outcome(answer, noted=noted, stopped=tuple(stopped))
-        noted = _note_answer(slug, fingerprint, answer, asking) or noted
+        problem = _note_answer(slug, fingerprint, answer, asking)
+        noted = noted or problem is None
+        if asking is not None:
+            unnoted = problem
         stopped += [case for case in answer["refused"] if case not in stopped]
     log.info("the %s meter checked in: %d of %d, seq %d", slug, answer["count"], answer["allowance"], answer["seq"])
-    return _Outcome(answer, noted=noted, stopped=tuple(stopped))
+    return _Outcome(answer, noted=noted, stopped=tuple(stopped), unnoted=unnoted)
+
+
+def _mark_refused(slug: str, fingerprint: str, refused: bool) -> None:
+    """Keep CoreForged's 404 on the license (``refused``), or drop it after a 200, under the ledger's lock. A ledger
+    that can't take it is logged; the next check-in tries again."""
+    license_ = _license_view(slug, fingerprint)
+    if not refused and (license_ is None or license_.get("licence_refused") is not True):
+        return  # nothing to drop, so nothing is written
+    path = ledger_path(slug)
+    try:
+        with _held(path):
+            data, _restored = _load_for_write(path, slug)
+            license_ = _license(data, fingerprint)
+            if refused:
+                license_["licence_refused"] = True
+            else:
+                license_.pop("licence_refused", None)
+            _write(path, data)
+    except (_Busy, _Unwritable, OSError, cfmcp_docked.DockedListRefused):
+        log.warning("the %s meter could not keep CoreForged's %s just now", slug, "refusal" if refused else "200")
 
 
 def _read_answer(status_code, body, asked: bool) -> tuple[dict | None, str | None]:
@@ -1112,17 +1167,18 @@ def _read_answer(status_code, body, asked: bool) -> tuple[dict | None, str | Non
             "acknowledged": list(acknowledged), "refused": list(refused), "ask": ask, "at": data["at"]}, None
 
 
-def _note_answer(slug: str, fingerprint: str, answer: dict, ask: str | None) -> bool:
+def _note_answer(slug: str, fingerprint: str, answer: dict, ask: str | None) -> str | None:
     """Keep a check-in's answer, under the ledger's lock. The answer with the higher seq is kept, and with equal seqs
     the kept one stays: CoreForged orders its answers, never this computer's clock, and its at is kept as given. The
     ids an answer acknowledges are marked synced, from any answer; the ids the kept answer refused are marked refused,
-    so they aren't sent again; and a case it took for ``ask`` is recorded here as synced, first seen at its at. False
-    when the ledger couldn't take it, which the next check-in mends."""
+    so they aren't sent again; a case it took for ``ask`` is recorded here as synced, first seen at its at; and a
+    kept 404 is dropped, as this is a 200. None when the ledger took it, else "busy" or "unwritable"."""
     path = ledger_path(slug)
     try:
         with _held(path):
             data, _restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
+            license_.pop("licence_refused", None)
             kept = license_.get("coreforged")
             kept_seq = kept.get("seq") if isinstance(kept, dict) else None
             newest = not _whole(kept_seq) or answer["seq"] > kept_seq
@@ -1142,10 +1198,14 @@ def _note_answer(slug: str, fingerprint: str, answer: dict, ask: str | None) -> 
             if ask is not None and answer["ask"] in ("recorded", "known") and ask not in cases:
                 cases[ask] = {"first_seen": _stamp(_instant(answer["at"])), "synced": True}
             _write(path, data)
-        return True
-    except (_Busy, _Unwritable, OSError, cfmcp_docked.DockedListRefused):
-        log.warning("the %s meter could not note CoreForged's answer just now; the next check-in brings it", slug)
-        return False
+        return None
+    except (_Busy, cfmcp_docked.DockedListRefused):
+        problem = "busy"
+    except (_Unwritable, OSError):
+        problem = "unwritable"
+    log.warning("the %s meter could not note CoreForged's answer just now (%s); the next check-in brings it", slug,
+                problem)
+    return problem
 
 
 def _admit_locally(slug: str, terms: Terms, fingerprint: str, case: str) -> Decision:
@@ -1200,31 +1260,89 @@ def _check_in_url() -> str:
 
 
 def _post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
-    """POST ``body`` as JSON to ``url`` with urllib, as the gateway calls verify-shard, and give the status and the
-    answer's bytes. The whole call, the answer's reading included, ends by ``timeout``; an answer larger than
-    _MAX_ANSWER is refused. Raises OSError (TimeoutError among them) when CoreForged can't be reached in time."""
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-    deadline = time.monotonic() + timeout
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, _read_within(response, deadline)
-    except urllib.error.HTTPError as error:
-        with error:
-            return error.code, _read_within(error, deadline)
+    """POST ``body`` as JSON to ``url`` and give the status and the answer's bytes, through http.client (the stdlib's
+    HTTP client, the one urllib uses for verify-shard), with its default certificate checks. The whole call, from the
+    name lookup and the connection through the status line to the answer's last byte, ends by ``timeout``: it runs in
+    a worker thread, and at the deadline the caller raises TimeoutError at once and shuts the call's connection, so a
+    trickle ends there and its thread with it. A name lookup can't be interrupted, so its thread waits for the
+    resolver and then ends without connecting; it is a daemon and never holds the process open. An answer larger than
+    _MAX_ANSWER is refused. Raises OSError (TimeoutError among them), or http.client's own errors, when CoreForged
+    can't be reached or doesn't answer in time."""
+    call = _Call(url, body, timeout)
+    worker = threading.Thread(target=call.run, name="coreforged-meter-check-in", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        call.abandon()
+        raise TimeoutError("the check-in took longer than its timeout")
+    if call.error is not None:
+        raise call.error
+    return call.answer
 
 
-def _read_within(stream, deadline: float) -> bytes:
-    chunks, size = [], 0
-    while True:
-        if time.monotonic() > deadline:
-            raise TimeoutError("the check-in's answer took too long")
-        chunk = stream.read(16 * 1024)
-        if not chunk:
-            return b"".join(chunks)
-        size += len(chunk)
-        if size > _MAX_ANSWER:
-            raise OSError("the check-in's answer was too large")
-        chunks.append(chunk)
+class _Call:
+    """One POST, run by _post's worker thread, which _post abandons at its deadline."""
+
+    def __init__(self, url: str, body: bytes, timeout: float):
+        self.url, self.body, self.timeout = url, body, timeout
+        self.answer, self.error = None, None
+        self._lock, self._abandoned = threading.Lock(), False
+        self._connection, self._socket = None, None  # the socket kept apart: a response that closes takes it over
+
+    def run(self) -> None:
+        try:
+            self.answer = self._exchange()
+        except BaseException as error:  # handed to _post, which raises it
+            self.error = error
+        finally:
+            with self._lock:
+                connection, sock, self._connection, self._socket = self._connection, self._socket, None, None
+            for thing in (connection, sock):
+                if thing is not None:
+                    with contextlib.suppress(Exception):
+                        thing.close()
+
+    def _exchange(self) -> tuple[int, bytes]:
+        parts = urllib.parse.urlsplit(self.url)
+        if parts.scheme == "https":
+            connection = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=self.timeout,
+                                                     context=ssl.create_default_context())
+        else:
+            connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=self.timeout)
+        with self._lock:
+            if self._abandoned:
+                raise TimeoutError("the check-in was abandoned")
+            self._connection = connection
+        connection.connect()  # the name lookup, the connection and, for https, the TLS handshake
+        with self._lock:
+            self._socket = connection.sock
+            if self._abandoned:
+                raise TimeoutError("the check-in was abandoned")
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        connection.request("POST", path, body=self.body, headers={"Content-Type": "application/json"})
+        with contextlib.closing(connection.getresponse()) as response:
+            chunks, size = [], 0
+            while not self._abandoned:
+                chunk = response.read(16 * 1024)
+                if not chunk:
+                    return response.status, b"".join(chunks)
+                size += len(chunk)
+                if size > _MAX_ANSWER:
+                    raise OSError("the check-in's answer was too large")
+                chunks.append(chunk)
+        raise TimeoutError("the check-in was abandoned")
+
+    def abandon(self) -> None:
+        """At the deadline: no more work, and the call's socket shut, so a read blocked on it ends at once, whether the
+        connection or the response holds it by then."""
+        with self._lock:
+            self._abandoned = True
+            sockets = {id(s): s for s in (self._socket, getattr(self._connection, "sock", None)) if s is not None}
+        for sock in sockets.values():
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                sock.close()
 
 
 _transport = _post  # admit's default transport; tests give their own, never the network
