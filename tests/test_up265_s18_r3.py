@@ -188,6 +188,15 @@ def test_no_proxy_sends_the_check_in_direct(names, monkeypatch):
     assert proxy.requests == [] and len(endpoint.requests) == 1
 
 
+def test_a_loopback_endpoint_never_goes_through_a_proxy(names, monkeypatch):
+    with served(lambda request: _http(200, b'{"via": "proxy"}')) as proxy, \
+            served(lambda request: _http(200, b'{"via": "direct"}')) as endpoint:
+        monkeypatch.setenv("HTTP_PROXY", proxy.url)
+        assert cfmcp_meter._post(endpoint.url + "/functions/v1/license-check-in", b"{}", 3.0) \
+            == (200, b'{"via": "direct"}')
+    assert proxy.requests == [] and len(endpoint.requests) == 1
+
+
 def test_a_trickling_proxy_still_ends_at_the_deadline_and_its_thread_ends(names, monkeypatch):
     with served(lambda request: _http(200, b"{}"), trickle=0.2) as proxy:
         monkeypatch.setenv("HTTP_PROXY", proxy.url)
