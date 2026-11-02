@@ -7,16 +7,21 @@ A block this gateway can't read is refused, and never taken for no block.
 
 A case is known by its id, an HMAC-SHA256 keyed with the product's identity shard over a version label, the product's
 slug, the kind and the case's key. One site has one id on every machine its license runs on, and another id under any
-other license or product. The ledger, ~/.coreforged/cfmcp_meter_<slug>.json, holds ids and never a case. It keeps each
-license's cases under a fingerprint of its shard, never the shard, so a claim with another shard counts on its own.
-Each case keeps when it was first seen and whether CoreForged has it yet ("synced"), and each license keeps
-CoreForged's last answer. Every write holds the OS lock beside the ledger and lands in one replace, so a reader never
-sees half a file.
+other license or product. A website is read the way a browser reads it, and an address a browser could read another
+way is refused rather than guessed. localhost, names under .localhost, and the loopback and unspecified addresses are
+not cases: they pass for every product without being counted or recorded. Every other address is a case.
+
+The ledger, ~/.coreforged/cfmcp_meter_<slug>.json, holds ids and never a case. It keeps each license's cases under a
+fingerprint of its shard, never the shard, so a claim with another shard counts on its own. Each case keeps when it
+was first seen and whether CoreForged has it yet ("synced"), and each license keeps CoreForged's newest answer. Every
+write holds the OS lock beside the ledger, goes through one fixed temporary name and lands in one replace; the same
+content is then kept beside it as its last good copy, <ledger>.bak. A ledger that can't be opened just now refuses a
+new case as "busy" and is left alone. One that reads but doesn't parse is set aside under a new name and its last
+good copy restored. If it can't be set aside, nothing is changed and the new case is refused.
 
 The allowance is the manifest's "included" until CoreForged has answered, then CoreForged's, and the count is the
 larger of the ledger's cases and CoreForged's count. A known case always passes, even over the allowance: only a new
-case past it is refused, and that case isn't written. An unreadable ledger is set aside under a new name and a fresh
-one begins.
+case past it is refused, and that case isn't written.
 
 Nothing here talks to CoreForged: S-17's client calls note_coreforged with its answer. Nothing logged, and no error,
 carries a case, a shard or an email. A case id may appear in a log line, shortened.
@@ -33,7 +38,6 @@ import os
 import re
 import secrets
 import stat
-import tempfile
 import unicodedata
 import urllib.parse
 from collections.abc import Iterable
@@ -53,21 +57,43 @@ _SEPARATOR = "\x1f"  # no slug, kind or case key can hold it, so the fields can'
 _SHORT = 12  # the characters of a case id a log line carries
 
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
-_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+_PORT_NEXT = re.compile(r"[0-9]+(?:[/?#]|\Z)")
+_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp", "file"})  # a browser reads these without //
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _AD_ACCOUNT = re.compile(r"[0-9]{10}")
 _CASE_ID = re.compile(r"[0-9a-f]{64}")
 _FINGERPRINT = re.compile(r"[0-9a-f]{32}")
+_UNOPENABLE = "unopenable"  # the one read problem that may clear by itself: the file is there but can't be opened now
+_HELD_UP = {"busy": "was held by another program or couldn't be opened just now",
+            "unwritable": "could not be locked, set aside or written"}
 
 
 class MeterError(ValueError):
     """A call the meter can't answer. ``code`` names what was wrong: bad_slug, bad_manifest, bad_meter_block,
     unknown_kind, bad_included, bad_terms, empty_case, bad_host, bad_ad_account, unclaimed, shard_unreadable,
-    bad_answer, busy or unwritable. The message never carries the case, a shard or an email."""
+    bad_answer, busy or unwritable. Neither the message nor the args carry the case, a shard or an email, and a
+    MeterError about a case never chains the parser's own error."""
 
     def __init__(self, code: str, detail: str = ""):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
+
+
+class _Refused(Exception):
+    """A case the parser refused. It becomes a MeterError outside any handler, so nothing chains to it."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(code)
+        self.code, self.detail = code, detail
+
+
+class _Busy(Exception):
+    """The ledger, or its last good copy, is there but can't be opened just now. Nothing was changed."""
+
+
+class _Unwritable(Exception):
+    """A damaged ledger, or a damaged copy, couldn't be set aside. Nothing was written over it."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,14 +118,17 @@ class Decision:
     - "fits" (check only): a new case the allowance has room for. Nothing was written.
     - "recorded" (record only): a new case that fit, now in the ledger.
     - "over_allowance": a new case past the allowance. It is refused and not written.
+    - "local": localhost by any name. It passes for every product and is neither counted nor recorded.
     - "unclaimed" or "shard_unreadable": the product has no shard here, so it has no allowance.
-    - "busy" or "unwritable" (record only): a new case that fit but couldn't be recorded, because another program held
-      the ledger or it couldn't be written. It waits; a known case still passes.
+    - "busy": a new case that would fit, while another program holds the ledger or it can't be opened just now. Try
+      again; a known case still passes.
+    - "unwritable" (record only): a new case that would fit, but the ledger couldn't be locked, set aside or written.
+      A known case still passes.
     - "unmetered": the product has no meter block, so every case passes.
 
     ``count`` is the count the decision used, after this call: the larger of the ledger's and CoreForged's.
     ``allowance`` is the allowance, and ``source`` where it came from: "manifest" until CoreForged has answered, then
-    "coreforged". Both are None without a shard or a meter."""
+    "coreforged". Both are None without a shard or a meter, and for a local case."""
     allowed: bool
     reason: str
     case_id: str | None = None
@@ -117,7 +146,8 @@ class Status:
     """Where a product's license stands: whether it is metered and claimed (claimed is looked up for a metered product
     only), the count used, the allowance and its source, the ledger's own count, CoreForged's last count and when it
     answered, how many cases CoreForged doesn't have yet, and ``problem``: "unclaimed", "shard_unreadable", or why the
-    ledger couldn't be read. An unreadable ledger counts as empty until a record or a noted answer sets it aside."""
+    ledger itself couldn't be used ("unopenable" while it can't be opened just now). The counts then come from its last
+    good copy, or are empty without one."""
     metered: bool
     claimed: bool
     count: int = 0
@@ -135,17 +165,20 @@ class Status:
 
 @dataclasses.dataclass(frozen=True)
 class Answer:
-    """CoreForged's answer as the ledger keeps it (``at`` in UTC, to the second), and how many cases it marked synced."""
+    """CoreForged's answer as the ledger keeps it (``at`` in UTC, to the second), how many cases this call marked
+    synced, and ``stale``: True when the answer given was older than the one kept, which then stays."""
     count: int
     allowance: int
     at: str
     marked: int = 0
+    stale: bool = False
 
     def as_dict(self) -> dict:
         return dataclasses.asdict(self)
 
 
 _UNMETERED = Decision(True, "unmetered")
+_LOCAL = Decision(True, "local")
 
 
 # --- the manifest's block -----------------------------------------------------------------------------------------
@@ -176,39 +209,110 @@ def case_key(kind: str, raw) -> str:
 
 
 def _website_key(raw) -> str:
-    """A website's key, its host name. A bare domain or a URL is taken. The scheme, user info, port, path, query and
-    one trailing dot are dropped, the name is lowercased and IDNA-encoded, and one leading "www." is folded when a
-    domain stays behind it. A subdomain is a case of its own, and an IP address keys as its usual written form. The
-    www. and subdomain rules are open to correction, and changing either changes the ids of the sites it touches."""
+    """A website's key, its host name, read as a browser reads it. A bare domain (with a port or a path, or neither)
+    or a URL whose scheme is followed by // is taken. The scheme, port, path, query and one trailing dot are dropped,
+    the name is lowercased and IDNA-encoded, and one leading "www." is folded when a domain stays behind it. A
+    subdomain is a case of its own. An IPv4 address in any form a browser reads (127.1, 2130706433, 0x7f.0.0.1, octal
+    parts) keys as its dotted form, an IPv6 address as its compressed form, and an IPv4-mapped one as the IPv4 address.
+
+    Refused, never guessed: a backslash anywhere, user info, a scheme not followed by //, an IPv6 zone id, and a host
+    that ends in a number but isn't an IPv4 address. The www. and subdomain rules are open to correction, and changing
+    either changes the ids of the sites it touches."""
+    try:
+        return _host_key(raw)
+    except _Refused as refused:
+        code, detail = refused.code, refused.detail
+    except Exception:  # a parser's own error can quote the address, so it is replaced, and never chained
+        code, detail = "bad_host", "the address could not be read as a domain or a URL"
+    raise MeterError(code, detail)
+
+
+def _host_key(raw) -> str:
     if not isinstance(raw, str):
-        raise MeterError("bad_host", "a website is given as text")
+        raise _Refused("bad_host", "a website is given as text")
     text = raw.strip()
     if not text:
-        raise MeterError("empty_case", "a website is a domain or a URL")
-    if any(ch.isspace() or unicodedata.category(ch).startswith("C") for ch in text):
-        raise MeterError("bad_host", "a website's address holds no spaces or control characters")
-    try:
-        parts = urllib.parse.urlsplit(text if _SCHEME.match(text) else "//" + text)
-        host = parts.hostname or ""
-        parts.port  # a port that isn't a number means the address isn't one
-    except ValueError:
-        raise MeterError("bad_host", "the address could not be read as a domain or a URL") from None
+        raise _Refused("empty_case", "a website is a domain or a URL")
+    if any(ch.isspace() or ch == "\\" or unicodedata.category(ch).startswith("C") for ch in text):
+        raise _Refused("bad_host", "a website's address holds no spaces, backslashes or control characters")
+    scheme = _SCHEME.match(text)
+    if scheme and text.startswith("//", scheme.end()):
+        url = text
+    elif scheme and (scheme.group(1).lower() in _SPECIAL_SCHEMES or not _PORT_NEXT.match(text, scheme.end())):
+        raise _Refused("bad_host", "a URL's scheme is followed by //")
+    else:
+        url = "//" + text  # a bare domain, with a port or a path or neither
+    parts = urllib.parse.urlsplit(url)
+    if "@" in parts.netloc:
+        raise _Refused("bad_host", "a website's address carries no user name or password")
+    host = parts.hostname or ""
+    parts.port  # a port that isn't a number means the address isn't one
+    return _address_key(host) if "[" in parts.netloc else _name_key(host)
+
+
+def _address_key(host: str) -> str:
+    """A host in brackets: an IPv6 address with no zone id, keyed in its compressed form, or as the IPv4 address it
+    maps when it is one (::ffff:a.b.c.d)."""
+    if "%" in host:
+        raise _Refused("bad_host", "an IPv6 address carries no zone id")
+    address = ipaddress.IPv6Address(host)
+    mapped = address.ipv4_mapped
+    return str(mapped) if mapped is not None else address.compressed
+
+
+def _name_key(host: str) -> str:
     if host.endswith("."):
         host = host[:-1]
-    if not host:
-        raise MeterError("bad_host", "the address names no host")
-    with contextlib.suppress(ValueError):
-        return ipaddress.ip_address(host).compressed
-    try:
-        host = host.encode("idna").decode("ascii")
-    except UnicodeError:
-        raise MeterError("bad_host", "the host name could not be IDNA-encoded") from None
+    if not host or host.endswith("."):
+        raise _Refused("bad_host", "the address names no host")
+    host = host.encode("idna").decode("ascii")
+    if _ends_in_a_number(host):
+        address = _ipv4(host)
+        if address is None:
+            raise _Refused("bad_host", "a host that ends in a number is an IPv4 address")
+        return address
     labels = host.split(".")
     if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
-        raise MeterError("bad_host", "a host name is labels of letters, digits and inner hyphens")
+        raise _Refused("bad_host", "a host name is labels of letters, digits and inner hyphens")
     if labels[0] == "www" and len(labels) > 2:
         return host[len("www."):]
     return host
+
+
+def _ends_in_a_number(host: str) -> bool:
+    """Whether a browser reads the host as an IPv4 address: its last label is all digits, or a hex number (0x...)."""
+    last = host.rsplit(".", 1)[-1]
+    return bool(last) and ((last.isascii() and last.isdigit()) or _ipv4_number(last) is not None)
+
+
+def _ipv4_number(part: str) -> int | None:
+    """One part of an IPv4 address as a browser reads it: hex after 0x, octal after a leading 0, decimal otherwise.
+    None when it isn't one."""
+    if not part:
+        return None
+    radix = 10
+    if part[:2] in ("0x", "0X"):
+        part, radix = part[2:], 16
+    elif len(part) > 1 and part[0] == "0":
+        part, radix = part[1:], 8
+    if not part:
+        return 0
+    if any(ch not in "0123456789abcdef"[:radix] for ch in part.lower()):
+        return None
+    return int(part, radix)
+
+
+def _ipv4(host: str) -> str | None:
+    """The host as a browser reads an IPv4 address of one to four parts, in dotted form, or None when it can't be one.
+    Every part but the last is a byte, and the last fills the bytes that remain."""
+    parts = host.split(".")
+    if len(parts) > 4:
+        return None
+    numbers = [_ipv4_number(part) for part in parts]
+    if None in numbers or any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    value = numbers[-1] + sum(n * 256 ** (3 - place) for place, n in enumerate(numbers[:-1]))
+    return str(ipaddress.IPv4Address(value))
 
 
 def _ad_account_key(raw) -> str:
@@ -220,6 +324,21 @@ def _ad_account_key(raw) -> str:
 
 
 _NORMALISERS = {"website": _website_key, "ad_account": _ad_account_key}
+
+
+def _is_local(kind: str, key: str) -> bool:
+    """Whether a website's key is localhost by any name: localhost, a name under .localhost, a loopback address
+    (127.0.0.0/8 or ::1, an IPv4-mapped one keying as IPv4) or an unspecified one (0.0.0.0 or ::). Those pass for every
+    product without being counted. Every other address, a LAN address included, is a case."""
+    if kind != "website":
+        return False
+    if key == "localhost" or key.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(key)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
 
 
 # --- case ids -----------------------------------------------------------------------------------------------------
@@ -270,8 +389,9 @@ def ledger_path(slug: str) -> str:
 
 
 def check(slug: str, terms: Terms | None, raw) -> Decision:
-    """Whether the case would pass: a known case always does, and a new one when the allowance has room. It reads the
-    ledger without its lock, as every write lands in one replace, and writes nothing."""
+    """Whether the case would pass: a known case always does, a local one always does, and a new one when the
+    allowance has room. It reads the ledger without its lock, as every write lands in one replace, and writes nothing.
+    While the ledger can't be opened just now, its last good copy answers, and a new case that would fit is "busy"."""
     slug = _checked(slug)
     if _terms(terms) is None:
         return _UNMETERED
@@ -279,14 +399,17 @@ def check(slug: str, terms: Terms | None, raw) -> Decision:
     shard, problem = _shard(slug)
     if problem:
         return Decision(False, problem)
+    if _is_local(terms.kind, key):
+        return _LOCAL
     return _read_decision(slug, _fingerprint(shard, slug), _case_id(shard, slug, terms.kind, key), terms)
 
 
 def record(slug: str, terms: Terms | None, raw) -> Decision:
     """Check the case and, when it is new and fits, record it, in one step under the ledger's lock, so two records at
-    once never both take the last place. A known case always passes and is never counted twice. A new case past the
-    allowance is refused and not written. When the lock can't be had or the ledger can't be written, a known case
-    still passes and a new one that would fit is refused ("busy", "unwritable"), as it couldn't be counted."""
+    once never both take the last place. A known case always passes and is never counted twice; a local one passes and
+    is never recorded. A new case past the allowance is refused and not written. When the lock can't be had, the ledger
+    can't be opened just now ("busy"), or it can't be set aside or written ("unwritable"), a known case still passes
+    and a new one that would fit is refused, as it couldn't be counted."""
     slug = _checked(slug)
     if _terms(terms) is None:
         return _UNMETERED
@@ -294,27 +417,34 @@ def record(slug: str, terms: Terms | None, raw) -> Decision:
     shard, problem = _shard(slug)
     if problem:
         return Decision(False, problem)
+    if _is_local(terms.kind, key):
+        return _LOCAL
     fingerprint, case = _fingerprint(shard, slug), _case_id(shard, slug, terms.kind, key)
     path = ledger_path(slug)
     try:
         with _held(path):
-            data = _load_or_set_aside(path, slug)
+            data, restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
             decision = _decide(license_, case, terms)
-            if decision.reason != "fits":
-                if decision.reason == "over_allowance":
-                    log.info("the %s meter refused a new case, %s: %d of %d (%s)", slug, case[:_SHORT],
-                             decision.count, decision.allowance, decision.source)
+            if decision.reason == "over_allowance":
+                log.info("the %s meter refused a new case, %s: %d of %d (%s)", slug, case[:_SHORT],
+                         decision.count, decision.allowance, decision.source)
+            if decision.reason == "fits":
+                license_["cases"][case] = {"first_seen": _stamp(_now()), "synced": False}
+            elif not restored:
                 return decision
-            license_["cases"][case] = {"first_seen": _stamp(_now()), "synced": False}
             try:
                 _write(path, data)
             except OSError:
+                if decision.reason != "fits":
+                    return decision  # a restore that couldn't be written: readers still find the last good copy
                 log.warning("the %s meter could not write its ledger, so a new case waits", slug)
                 return dataclasses.replace(decision, allowed=False, reason="unwritable")
-    except cfmcp_docked.DockedListRefused:
+            if decision.reason != "fits":
+                return decision
+    except (_Busy, cfmcp_docked.DockedListRefused):
         return _held_up(slug, fingerprint, case, terms, "busy")
-    except OSError:
+    except (_Unwritable, OSError):
         return _held_up(slug, fingerprint, case, terms, "unwritable")
     count, allowance, source = _measure(license_, terms)
     log.info("the %s meter recorded case %s: %d of %d (%s)", slug, case[:_SHORT], count, allowance, source)
@@ -324,10 +454,12 @@ def record(slug: str, terms: Terms | None, raw) -> Decision:
 def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datetime | None = None,
                     synced: Iterable[str] = ()) -> Answer:
     """Keep CoreForged's answer for the product's license: its count, its allowance and when, now unless ``at`` (an
-    aware time) is given. From then on CoreForged's allowance rules, and the count is the larger of the ledger's and
-    CoreForged's. The cases in ``synced``, the ones CoreForged has acknowledged, are marked synced, and an id the
-    ledger doesn't hold is skipped. S-17's client calls this; nothing here talks to CoreForged. Raises MeterError for a
-    bad slug or answer, without a shard, or when the ledger is held ("busy") or can't be written ("unwritable")."""
+    aware time) is given. The newest answer is kept, by its time: an older one never replaces it (the result is then
+    the kept answer, marked stale). From then on CoreForged's allowance rules, and the count is the larger of the
+    ledger's and CoreForged's. The cases in ``synced``, the ones CoreForged has acknowledged, are marked synced, from
+    an older answer too, and an id the ledger doesn't hold is skipped. S-17's client calls this; nothing here talks to
+    CoreForged. Raises MeterError for a bad slug or answer, without a shard, or when the ledger is held or can't be
+    opened just now ("busy") or can't be set aside or written ("unwritable")."""
     slug = _checked(slug)
     if not (_whole(count) and count >= 0 and _whole(allowance) and allowance >= 0):
         raise MeterError("bad_answer", "CoreForged's count and allowance are whole numbers, 0 or more")
@@ -342,32 +474,38 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
     fingerprint, path = _fingerprint(shard, slug), ledger_path(slug)
     try:
         with _held(path):
-            data = _load_or_set_aside(path, slug)
+            data, restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
-            license_["coreforged"] = {"count": count, "allowance": allowance, "at": stamp}
+            kept = license_.get("coreforged")
+            stale = kept is not None and _older(stamp, kept["at"])
+            if not stale:
+                license_["coreforged"] = {"count": count, "allowance": allowance, "at": stamp}
             marked = 0
             for case, entry in license_["cases"].items():
                 if case in acknowledged and not entry["synced"]:
                     entry["synced"] = True
                     marked += 1
-            _write(path, data)
-    except cfmcp_docked.DockedListRefused:
-        raise MeterError("busy", "another program held the meter's ledger") from None
-    except OSError:
-        raise MeterError("unwritable", "the meter's ledger could not be written") from None
-    log.info("the %s meter noted CoreForged's answer: %d of %d at %s, %d case(s) now synced", slug, count, allowance,
-             stamp, marked)
-    return Answer(count, allowance, stamp, marked)
+            if restored or marked or not stale:
+                _write(path, data)
+            answer = dict(license_["coreforged"])
+    except (_Busy, cfmcp_docked.DockedListRefused):
+        raise MeterError("busy", "the meter's ledger is held or can't be opened just now; try again") from None
+    except (_Unwritable, OSError):
+        raise MeterError("unwritable", "the meter's ledger could not be set aside or written") from None
+    log.info("the %s meter noted CoreForged's answer: %d of %d at %s, %d case(s) now synced%s", slug, count,
+             allowance, stamp, marked, "; a newer answer is kept" if stale else "")
+    return Answer(answer["count"], answer["allowance"], answer["at"], marked, stale)
 
 
 def unsynced_cases(slug: str) -> list[str]:
     """The ids of the license's cases CoreForged doesn't have yet, in the order they were first seen, for S-17 and S-18
-    to send. Raises MeterError for a bad slug or without a shard."""
+    to send. While the ledger itself can't be used, its last good copy answers. Raises MeterError for a bad slug or
+    without a shard."""
     slug = _checked(slug)
     shard, problem = _shard(slug)
     if problem:
         raise MeterError(problem, "the product has no shard here, so it has no cases")
-    data, _problem = _load(ledger_path(slug), slug)
+    data, _problem = _view(slug)
     license_ = data["licenses"].get(_fingerprint(shard, slug)) if data else None
     return [case for case, entry in license_["cases"].items() if not entry["synced"]] if license_ else []
 
@@ -380,7 +518,7 @@ def status(slug: str, terms: Terms | None) -> Status:
     shard, problem = _shard(slug)
     if problem:
         return Status(metered=True, claimed=False, problem=problem)
-    data, problem = _load(ledger_path(slug), slug)
+    data, problem = _view(slug)
     license_ = data["licenses"].get(_fingerprint(shard, slug)) if data else None
     count, allowance, source = _measure(license_, terms)
     cases = license_["cases"] if license_ else {}
@@ -412,19 +550,22 @@ def _measure(license_: dict | None, terms: Terms) -> tuple[int, int, str]:
 
 
 def _read_decision(slug: str, fingerprint: str, case: str, terms: Terms) -> Decision:
-    """The decision on the ledger as it is on disk, read without the lock. One that can't be read counts as empty."""
-    data, _problem = _load(ledger_path(slug), slug)
-    return _decide(data["licenses"].get(fingerprint) if data else None, case, terms)
+    """The decision on the ledger as a reader finds it (_view), without the lock. While the ledger can't be opened just
+    now, a new case that would fit is "busy"."""
+    data, problem = _view(slug)
+    decision = _decide(data["licenses"].get(fingerprint) if data else None, case, terms)
+    if problem == _UNOPENABLE and decision.reason == "fits":
+        return dataclasses.replace(decision, allowed=False, reason="busy")
+    return decision
 
 
 def _held_up(slug: str, fingerprint: str, case: str, terms: Terms, why: str) -> Decision:
-    """record's answer when the ledger couldn't be locked or written: a known case passes, and a new one past the
-    allowance is refused as ever, both read without the lock. A new one that would fit waits, as ``why``."""
+    """record's answer when the ledger couldn't be locked, opened, set aside or written: a known case passes, a new one
+    past the allowance is refused as ever, and a new one that would fit waits, as ``why``. Read without the lock."""
     decision = _read_decision(slug, fingerprint, case, terms)
-    if decision.reason in ("known", "over_allowance"):
+    if decision.reason != "fits":
         return decision
-    log.warning("the %s meter's ledger %s, so a new case waits", slug,
-                "was held by another program" if why == "busy" else "could not be locked or written")
+    log.warning("the %s meter's ledger %s, so a new case waits", slug, _HELD_UP[why])
     return dataclasses.replace(decision, allowed=False, reason=why)
 
 
@@ -455,12 +596,27 @@ def _stamp(moment: datetime.datetime) -> str:
     return moment.astimezone(datetime.timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _older(stamp: str, kept: str) -> bool:
+    """Whether the answer dated ``stamp`` is older than the one kept, dated ``kept``. A kept date that can't be read
+    gives way."""
+    try:
+        kept_at = datetime.datetime.fromisoformat(kept)
+        return kept_at.utcoffset() is not None and datetime.datetime.fromisoformat(stamp) < kept_at
+    except (TypeError, ValueError):
+        return False
+
+
 def _fresh(slug: str) -> dict:
     return {"version": VERSION, "product": slug, "licenses": {}}
 
 
 def _license(data: dict, fingerprint: str) -> dict:
     return data["licenses"].setdefault(fingerprint, {"cases": {}, "coreforged": None})
+
+
+def _backup(path: str) -> str:
+    """The ledger's last good copy, written after the ledger at every write."""
+    return path + ".bak"
 
 
 @contextlib.contextmanager
@@ -474,21 +630,22 @@ def _held(path: str):
 
 
 def _load(path: str, slug: str) -> tuple[dict | None, str | None]:
-    """The ledger at ``path`` and None when it is one this gateway wrote for ``slug``; None and None when there is
-    none; None and why it can't be used otherwise. It opens without waiting, so a pipe in its place holds nothing up."""
+    """The file at ``path`` and None when it is a ledger this gateway wrote for ``slug``; None and None when there is
+    none; None and why it can't be used otherwise. "unopenable" means it is there but can't be opened or read just now,
+    which may clear by itself; every other reason means it read but isn't a ledger. It opens without waiting, so a
+    pipe in its place holds nothing up."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None, "not_a_file"
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        return None, None
-    except OSError:
-        return None, "unopenable"
-    try:
         with open(fd, "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None, "not_a_file"
             raw = f.read(MAX_BYTES + 1)
+    except FileNotFoundError:
+        return None, None
     except OSError:
-        return None, "unopenable"
+        return None, _UNOPENABLE
     if len(raw) > MAX_BYTES:
         return None, "too_big"
     try:
@@ -533,39 +690,85 @@ def _an_answer(answer) -> bool:
                               and isinstance(answer.get("at"), str))
 
 
-def _load_or_set_aside(path: str, slug: str) -> dict:
-    """The ledger for a writer, under the lock: the one on disk, or a fresh one when there is none or it can't be read.
-    One that can't be read is set aside first, under a new name beside it, with one line logged: a damaged file never
-    crashes the meter and never locks the buyer out."""
+def _view(slug: str) -> tuple[dict | None, str | None]:
+    """The ledger as a reader finds it, without the lock: the ledger when it reads, else its last good copy, with why
+    the ledger itself couldn't be used. (None, None) when there is neither."""
+    path = ledger_path(slug)
     data, problem = _load(path, slug)
-    if problem:
-        _set_aside(path, slug, problem)
-    return data if data is not None else _fresh(slug)
+    if data is not None:
+        return data, None
+    backup, _backup_problem = _load(_backup(path), slug)
+    return backup, problem
 
 
-def _set_aside(path: str, slug: str, problem: str) -> None:
+def _load_for_write(path: str, slug: str) -> tuple[dict, bool]:
+    """The ledger for a writer, under the lock, and whether it came from the last good copy, which the writer then
+    writes back. Raises _Busy while the ledger or its copy can't be opened just now, and _Unwritable when a damaged one
+    can't be set aside; either way nothing was changed. A damaged ledger is set aside and its last good copy restored,
+    or a fresh ledger begins without one. A damaged copy is set aside before the ledger, and neither a fresh ledger nor
+    a restored one is ever written over a damaged file that wasn't set aside first. (A good ledger's next write does
+    replace a damaged copy: the ledger is the record, and the copy only follows it.)"""
+    data, problem = _load(path, slug)
+    if data is not None:
+        return data, False
+    if problem == _UNOPENABLE:
+        raise _Busy()
+    backup_path = _backup(path)
+    backup, backup_problem = _load(backup_path, slug)
+    if backup_problem == _UNOPENABLE:
+        raise _Busy()
+    if backup_problem is not None:
+        aside = _set_aside(backup_path, slug, backup_problem)
+        log.warning("the %s meter's last good copy could not be read (%s), so it was set aside as %s", slug,
+                    backup_problem, aside)
+    if problem is not None:
+        aside = _set_aside(path, slug, problem)
+        log.warning("the %s meter's ledger could not be read (%s), so it was set aside as %s and %s", slug, problem,
+                    aside, "its last good copy is restored" if backup is not None else "a fresh one begins")
+    elif backup is not None:
+        log.warning("the %s meter's ledger was missing, so its last good copy is restored", slug)
+    return (backup, True) if backup is not None else (_fresh(slug), False)
+
+
+def _set_aside(path: str, slug: str, problem: str) -> str:
+    """Move the damaged file at ``path`` aside under a new name beside it, and give that name. Raises _Unwritable when
+    it can't be moved, and then nothing is written over it."""
     aside = f"{path}.unreadable-{_now().strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     try:
         cfmcp_docked._replace(path, aside)
     except OSError:
-        log.warning("the %s meter's ledger could not be read (%s) or set aside, so a fresh one replaces it", slug,
-                    problem)
-        return
-    log.warning("the %s meter's ledger could not be read (%s), so it was set aside as %s and a fresh one begins", slug,
-                problem, os.path.basename(aside))
+        log.warning("the %s meter's %s could not be read (%s) or set aside, so nothing was changed", slug,
+                    "last good copy" if path.endswith(".bak") else "ledger", problem)
+        raise _Unwritable() from None
+    return os.path.basename(aside)
 
 
 def _write(path: str, data: dict) -> None:
-    """The ledger through a temporary file of its own in the same folder and one replace (cfmcp_docked's, which retries
-    briefly on Windows), so a failure leaves the earlier file as it was and no temporary file behind. mkstemp makes the
-    file 0o600 on POSIX and the replace keeps that mode; on Windows the profile folder's access list applies."""
-    fd, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))
+    """The ledger, then its last good copy, each through the fixed temporary file beside the ledger (<ledger>.tmp) and
+    one replace, under the ledger's lock. Raises OSError when the ledger can't be written, leaving it as it was. A copy
+    that can't be written is logged, and the ledger stands."""
+    content = json.dumps(data, indent=1).encode("ascii")
+    _put(path, content, path + ".tmp")
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(json.dumps(data, indent=1).encode("ascii"))
+        _put(_backup(path), content, path + ".tmp")
+    except OSError:
+        log.warning("the %s meter wrote its ledger but not its last good copy", data.get("product"))
+
+
+def _put(target: str, content: bytes, temporary: str) -> None:
+    """``content`` in ``target`` through ``temporary`` and one replace (cfmcp_docked's, which retries briefly on
+    Windows). The temporary file is made new (O_EXCL) under that one fixed name, never retried under another, so a
+    folder that refuses new files refuses at once. It is 0o600 on POSIX, and the replace keeps that; on Windows the
+    profile folder's access list applies. A failure leaves ``target`` as it was and no temporary file behind."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(temporary)  # one a crash left; under the lock nothing else writes it
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with open(fd, "wb") as f:
+            f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        cfmcp_docked._replace(temporary, path)
+        cfmcp_docked._replace(temporary, target)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temporary)

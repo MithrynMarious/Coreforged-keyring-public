@@ -24,6 +24,7 @@ import threading
 
 import pytest
 
+from checkout_fixtures import child_env
 from coreforged_mcp import cfmcp_docked, cfmcp_identity, cfmcp_meter
 from coreforged_mcp.cfmcp_meter import MeterError
 
@@ -90,7 +91,8 @@ def test_a_folder_that_refuses_new_files_refuses_the_new_case_at_once(claimed, m
 
 
 def _my_sid():
-    out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True,
+                         env=child_env()).stdout
     return out.strip().split(",")[-1].strip().strip('"')
 
 
@@ -103,14 +105,14 @@ def test_a_real_deny_on_the_folder_refuses_the_new_case_at_once_and_a_known_case
         answers["new"] = cfmcp_meter.record(DAM, WEBSITES, SITES[1])
         answers["known"] = cfmcp_meter.record(DAM, WEBSITES, SITES[0])
 
-    subprocess.run(["icacls", folder, "/deny", f"*{sid}:(WD,AD)"], capture_output=True, check=True)
+    subprocess.run(["icacls", folder, "/deny", f"*{sid}:(WD,AD)"], capture_output=True, check=True, env=child_env())
     try:
         worker = threading.Thread(target=both, daemon=True)
         worker.start()
         worker.join(10)
         assert not worker.is_alive(), "record gave no answer within 10 s"
     finally:
-        subprocess.run(["icacls", folder, "/remove:d", f"*{sid}"], capture_output=True, check=True)
+        subprocess.run(["icacls", folder, "/remove:d", f"*{sid}"], capture_output=True, check=True, env=child_env())
     assert (answers["new"].allowed, answers["new"].reason) == (False, "unwritable")
     assert answers["known"].reason == "known"
 
