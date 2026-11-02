@@ -193,7 +193,9 @@ def _standing_verifies(path: str) -> bool:
     edited on disk is no standing yes, so the agent is asked."""
     signing = _signing()
     if signing is None:
-        return True
+        log.warning("the standing yes for the agent's docks can't be checked: the KeyRing's signing could not be "
+                    "loaded, so it counts as no standing yes and the agent asks")
+        return False
     try:
         signing.verify(path, STANDING_FILE)
         return True

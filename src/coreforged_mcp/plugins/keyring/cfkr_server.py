@@ -609,7 +609,9 @@ def _holds_grants(caller: str) -> bool:
 def caller_refusal(caller: str | None) -> str | None:
     """Why this run may not use ``caller``'s keys, or None when it may: the one place that decides it. Nothing is
     refused before the control files are signed, as on a fresh install."""
-    if (caller is None or not isinstance(caller, str) or caller.lower() in _DEFAULTS or _is_product(caller)
+    # A product's principal the launch names is a caller like any other here. A product's own tools run as its
+    # principal through the gateway's wrapper, which never comes through this launch-caller path.
+    if (caller is None or not isinstance(caller, str) or caller.lower() in _DEFAULTS
             or not control_signing.adopted() or not _holds_grants(caller)):
         return None
     callers = signed_callers()
@@ -635,8 +637,11 @@ def _approved(caller: str | None) -> str | None:
 
 
 def _no_principal() -> tuple[str, str]:
-    """(reason code, message) for a call that runs as no principal: the launch's caller refused, or none at all."""
-    refusal = caller_refusal(_launch_caller())
+    """(reason code, message) for a call that runs as no principal: the launch's caller refused by the caller check,
+    or no principal at all (a call no wrapper gave one, or a launch naming a product's principal it didn't launch)."""
+    on_launch_path = not _managed() or cfmcp_principal.principal.get() is cfmcp_principal.LAUNCH_CALLER
+    candidate = _launch_candidate() if on_launch_path else None
+    refusal = caller_refusal(candidate) if candidate is not None else None
     return ("caller_not_allowed", refusal) if refusal else ("no_principal", _NO_PRINCIPAL)
 
 
@@ -654,11 +659,18 @@ def _served_launch_caller() -> str | None:
     """The launch caller, as this KeyRing's own tools run as it in a gateway that manages principals: read at each
     call, and None when the name the launch gives, or the principal it maps to, is a product's principal, unless it is
     the one the loadout named at launch runs them as (LAUNCHED_PRODUCT). Only a product's own tools run as its
-    principal otherwise, so code that changes the environment while the gateway runs gains nothing by naming one."""
+    principal otherwise, so code that changes the environment while the gateway runs gains nothing by naming one. The
+    caller that is left, a product's principal included, is served only as caller_refusal allows."""
+    return _approved(_launch_candidate())
+
+
+def _launch_candidate() -> str | None:
+    """The launch caller before the caller check: None in a gateway that manages principals when the launch names a
+    product's principal other than the one the loadout launched (LAUNCHED_PRODUCT)."""
     caller = _launch_caller()
-    if (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
+    if _managed() and (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
         return None
-    return _approved(caller)
+    return caller
 
 
 def _is_product(caller_id) -> bool:
@@ -2102,6 +2114,17 @@ def _first_run_default_caller() -> str | None:
     return name
 
 
+def _callers_report(named: str | None) -> str:
+    """What the first run signed of the callers: the default caller and each standing caller with its limit, read
+    from the signed file whoever wrote it, so the person sees what was signed."""
+    callers = signed_callers()
+    origin = ("the caller this launch serves" if named and callers["default"] == named
+              else f"from the {CALLERS_FILE} that was already there")
+    standing = ", ".join(f"'{name}' ({'until ' + str(callers['until'][name]) if name in callers['until'] else 'no limit'})"
+                         for name in callers["standing"]) or "none"
+    return f". The default caller is '{callers['default']}', {origin}. Standing callers: {standing}"
+
+
 def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
     """First run after the upgrade: sign the existing control files as they are and say so.
     Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
@@ -2116,8 +2139,8 @@ def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
         return None
     if signed:
         report = f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}"
-        if named and CALLERS_FILE in signed:
-            report += f". The default caller is '{named}', the caller this launch serves"
+        if CALLERS_FILE in signed:
+            report += _callers_report(named)
         if report_at_exit:
             import atexit
             atexit.register(_say, report)
