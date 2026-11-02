@@ -255,8 +255,8 @@ _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
-# A standing yes's since, in UTC to the second, and its by, the menu's switch, Claude's dialog or a terminal's y, as
-# cfmcp_docked keeps them: the only shapes the page passes on.
+# A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
+# given before this version, the menu's old switch or Claude's old dialog. The only shapes the page passes on.
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
 _STANDING_BY = ("menu", "elicitation", "terminal")
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")

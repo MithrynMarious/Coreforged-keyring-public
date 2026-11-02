@@ -20,9 +20,11 @@ read and every read-and-write holds an OS lock on docked.json.lock beside it.
 
 The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by the same code: {"version": 2,
 "products": {"paid-media": {"since": "2026-10-18T19:35:03+00:00", "by": "menu"}}}, each product the agent may dock with
-no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given, on the menu or
-in the dialog coreforged_dock shows ("elicitation"). read_standing (the names) and read_standing_records (with since
-and by) read it afresh each time, and only allow and disallow write it, each with a line in the KeyRing's ledger: the
+no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given: typed at a
+terminal ("terminal", or "terminal-once" for one dock), or, for a yes given before this version, by the menu's old
+switch ("menu") or in the client's old dialog ("elicitation"), which still count. read_standing (the names) and
+read_standing_records (with since and by) read it afresh each time, and only allow_at_a_terminal, allow and disallow
+write it, each with a line in the KeyRing's ledger: the
 same lock, temporary file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows
 kept, a newer gateway's file never written over (_FORMS says which file is which and how its entries are held). A
 claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
@@ -60,8 +62,8 @@ MAX_ENTRIES = 64
 # Each file of products kept here, by its name: the version it is written at, the key that holds its entries, and what
 # holds them, a list of names (docked.json) or an object of each name's record (agent_dock.json).
 _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, "products", dict)}
-# How a standing yes is given, the "by" of its record and of its ledger line: the menu's switch, or the user's "from now
-# on" in the dialog coreforged_dock shows.
+# How a standing yes is given, the "by" of its record and of its ledger line. "menu" and "elicitation" are yeses given
+# before this version, by the menu's old switch or a "from now on" in the client's old dialog, and they still count.
 # "terminal" and "terminal-once": a yes the person typed at a real console (cfmcp_dock_request), standing or for
 # one dock. A record may carry "until", the time it ends by the system clock.
 STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once")
@@ -217,9 +219,10 @@ def _sign_standing(path: str) -> None:
 
 def allow(name: str, by: str) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
-    then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
-    now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
-    dialog. Returns whether the file changed: False when the yes was there already, which keeps its first since and by.
+    then on, recording since when and ``by`` what (STANDING_BY), and a line in the ledger. Before this version the
+    menu's old switch ("menu") and the client's old dialog ("elicitation") called it, and the yeses they gave still
+    count; now the yes is typed at a terminal (allow_at_a_terminal). Returns whether the file changed: False when the
+    yes was there already, which keeps its first since and by.
 
     ``by`` has no default (CipherWard's C-7): each caller says how the yes was given, and a call without it is a
     TypeError, as Python raises it, before anything is written.

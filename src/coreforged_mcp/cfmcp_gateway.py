@@ -771,7 +771,7 @@ def _as_principal(fn, who, tool_name: str):
 def _ledger_docking(name: str, principal: str, docked: bool) -> None:
     """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
     asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
-    (_consent: "claim", "menu", "standing", "elicited" or "tty"), which the gateway decides, never a caller."""
+    (_consent: "claim", "menu", "standing" or "tty"), which the gateway decides, never a caller."""
     said = {"by": _changed_by} if _changed_by else {}
     if docked and _consent:
         said["consent"] = _consent
@@ -1595,7 +1595,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
     A claim is the user's own act, and the ledger's line says so ("claim"); the menu's Dock ("menu") goes on only on
     the user's standing yes (``consent`` "standing"). An agent's dock goes on only on the yes ``consent`` names, checked
     again here, inside the lock, with X-6's gate (_the_agents_yes_holds): "standing", the user's standing yes, or
-    "elicited" or "tty", the yes they gave just now in the dialog or at the terminal."""
+    "tty", the yes they typed at the terminal just now. A dock that names no consent doesn't go on."""
     if _docked_now(name):
         return _dock_result("already_docked")
     if _busy(by):
@@ -1753,7 +1753,7 @@ def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> st
     return _product_refusal(plugin_name) or _not_from_the_list(plugin_name, registry, claimed)
 
 
-async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str = "elicited") -> dict:
+async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str | None = None) -> dict:
     """Dock a product by its name while the gateway runs, the one way the menu's Dock (``by`` "menu") and the agent's
     coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
     (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
@@ -1761,7 +1761,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     while another dock or undock holds the lock, which makes the answer busy. The menu's Dock docks only on the user's
     standing yes, read inside the lock (no_standing_yes without one); the agent's docks only on the user's yes
     (_the_agents_dock), and ``ask``, given only on the terminal route, asks them
-    for it at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent``.
+    for it at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent`` ("tty"). A call that names
+    no consent docks nothing, whatever ``ask`` answers.
 
     Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
     docked, else the gate's code (keyring, unknown_product, claims_unreadable, not_claimed, not_installed, proxied),
@@ -1813,7 +1814,7 @@ def _spend_the_yes_for_one_dock(plugin_name: str) -> None:
 
 
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
-                           consent: str) -> tuple[dict, str | None]:
+                           consent: str | None) -> tuple[dict, str | None]:
     """The agent's dock of a product that passed the gate, on the user's yes and nothing else, the same steps every
     time: first on their standing yes, read inside the lock (_dock_on_the_loop), which also answers a product docked
     already, a lock another holds and a refusal of _refusal's, as it always has, with nothing asked. With no standing
@@ -1843,16 +1844,17 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent), None
 
 
-# The yes the user has just given for an agent's dock: in the dialog coreforged_dock shows, or at the terminal.
-_YES_JUST_GIVEN = ("elicited", "tty")
+# The yes the user has just given for an agent's dock, typed at the terminal (dock_for_the_terminal). No other consent
+# is a yes just given, so a dock that names none docks nothing.
+_YES_JUST_GIVEN = ("tty",)
 
 
 async def _the_agents_yes_holds(name: str, consent: str | None) -> str | None:
     """Inside the lock, just before an agent's dock: None when it may go on, else why not. With ``consent`` "standing"
     the user's standing yes is read here, so one taken back before this dock holds for it (_NO_STANDING_YES when there
-    is none); "elicited" or "tty" is the yes the user gave a moment ago, and any other consent is no yes. Then X-6's
-    gate runs again, so a product that stopped passing it while the user was asked isn't docked, and its code is the
-    answer."""
+    is none); "tty" is the yes the user typed at the terminal a moment ago, and any other consent, None too, is no
+    yes. Then X-6's gate runs again, so a product that stopped passing it while the user was asked isn't docked, and
+    its code is the answer."""
     if consent == "standing":
         if name not in await asyncio.to_thread(_standing_yes):
             return _NO_STANDING_YES
