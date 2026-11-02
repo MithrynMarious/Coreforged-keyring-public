@@ -1125,8 +1125,25 @@ INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your 
                        "Claude.")
 
 
+def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | None:
+    """The warning install-plugin prints when the copy it just installed will dock in place of the one the gateway
+    ships (cfmcp_plugin_copy.shadow_note), or None."""
+    from coreforged_mcp.cfmcp_kit_signature import shadow_note
+
+    bundled_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", plugin_name, "plugin.json")
+    if not os.path.isfile(bundled_json):
+        return None
+    try:
+        with open(bundled_json, encoding="utf-8") as f:
+            bundled = json.load(f)
+    except (OSError, ValueError):
+        bundled = {}
+    return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+
+
 def cmd_install_plugin(args):
-    """Install a plugin from a zip file."""
+    """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
+    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
     import zipfile
     import shutil
 
@@ -1148,6 +1165,17 @@ def cmd_install_plugin(args):
         manifest_path = manifest_candidates[0]
         manifest_data = json.loads(zf.read(manifest_path))
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
+
+        from coreforged_mcp import cfmcp_kit_signature as kit_signature
+        kit = kit_signature.is_kit(plugin_name)
+        if kit and not kit_signature.enforcing():
+            print(kit_signature.unchecked_note(plugin_name, zip_path, "installed"), file=sys.stderr)
+        elif kit:  # before the licence check and before any earlier copy is touched
+            try:
+                kit_signature.check_archive(zf, plugin_name)
+            except kit_signature.KitRefused as refused:
+                print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+                sys.exit(1)
 
         if args.key:
             manifest_data["license_key"] = args.key
@@ -1203,6 +1231,12 @@ def cmd_install_plugin(args):
             manifest_out = os.path.join(dest, "plugin.json")
             with open(manifest_out, "w", encoding="utf-8") as f:
                 json.dump(manifest_data, f, indent=2)
+
+        if kit:
+            kit_signature.keep_record(zf, dest)
+        shadow = _shadow_on_install(plugin_name, manifest_data, dest)
+        if shadow:
+            print(shadow, file=sys.stderr)
 
         skills_installed = []
         if not getattr(args, "no_skills", False):
@@ -1780,6 +1814,22 @@ def cmd_setup(args):
     run_setup(auto=args.auto)
 
 
+def _check_kit_before_setup(plugin_name: str, copy: dict) -> None:
+    """Before an installed copy's setup is imported: once a release key is pinned (cfmcp_kit_signature.enforcing), a
+    CoreForged kit whose files aren't the ones the key signed is refused, by name and with the way to fetch the signed
+    copy, and the setup never runs (exit 1). With no key pinned, or for a plugin that isn't a kit, nothing changes."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if not kit_signature.is_kit(plugin_name) or not kit_signature.enforcing():
+        return
+    plugin_dir = copy.get("_plugin_dir", "")
+    try:
+        kit_signature.check_installed(plugin_dir, plugin_name)
+    except kit_signature.KitRefused as refused:
+        print(kit_signature.setup_refusal(plugin_name, plugin_dir, refused.code), file=sys.stderr)
+        sys.exit(1)
+
+
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
     """Dispatch setup to a plugin's own setup module: the one of the copy with the higher version.
 
@@ -1802,6 +1852,8 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     loss = setup_note(plugin_name, bundled, installed)
     if loss:
         print(loss)
+    if used is not None and used is not bundled:
+        _check_kit_before_setup(plugin_name, used)
     with _replace_unencodable_output():
         mod = None
         if used is not None and used is bundled:
@@ -1916,7 +1968,11 @@ def _load_setup_at(plugin_dir: str, plugin_name: str):
     if not os.path.isfile(setup_path):
         return None
     safe = re.sub(r"[^A-Za-z0-9_]", "_", plugin_name)
-    spec = importlib.util.spec_from_file_location(f"_coreforged_user_plugin_{safe}_setup", setup_path)
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    if kit_signature.is_kit(plugin_name):  # its setup, and every module it imports from the kit, read the source
+        kit_signature.load_from_source(plugin_dir)
+    name = f"_coreforged_user_plugin_{safe}_setup"
+    spec = importlib.util.spec_from_file_location(name, setup_path, loader=kit_signature.loader_for(name, setup_path))
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)

@@ -43,6 +43,7 @@ from typing import Callable
 from coreforged_mcp import cfmcp_docked as docked
 from coreforged_mcp import cfmcp_email_on_file as email_on_file
 from coreforged_mcp import cfmcp_identity as identity
+from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_download as download
 from coreforged_mcp import cfmcp_product_install as products
 from coreforged_mcp.cfmcp_welcome_page import ClaimRequest, Steps
@@ -72,11 +73,12 @@ _claim_locks: dict[str, threading.Lock] = {}  # by plugin: held while a claim of
 
 
 class _Stop(Exception):
-    """A claim that ends in the page's stop ``state``. ``why`` is a code or a status for the log, never a secret."""
+    """A claim that ends in the page's stop ``state``. ``why`` is a code or a status for the log, never a secret.
+    ``refusal`` is the sentence the page shows for kit_refused (cfmcp_kit_signature.menu_refusal), None otherwise."""
 
-    def __init__(self, state: str, why: str | None = None):
+    def __init__(self, state: str, why: str | None = None, refusal: str | None = None):
         super().__init__(state)
-        self.state, self.why = state, why
+        self.state, self.why, self.refusal = state, why, refusal
 
 
 class _Abandoned(Exception):
@@ -160,7 +162,10 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
         _say(level, "Claim stopped: %s%s", stop.state, f" ({stop.why})" if stop.why else "")
         if step:
             steps.step(step, "failed")
-        steps.fail(stop.state, masked_email=masked if stop.state == "email_check" else None)
+        if stop.refusal is not None:
+            steps.fail(stop.state, refusal=stop.refusal)
+        else:
+            steps.fail(stop.state, masked_email=masked if stop.state == "email_check" else None)
     except Exception as error:  # its message can quote what it was handed, so only its type and code are logged
         _say(logging.WARNING, "Claim stopped: server_error (%s)", _kind(error))
         if step:
@@ -275,9 +280,19 @@ def _download_stop(refused: download.DownloadRefused) -> _Stop:
 
 
 def _check_package_signature(path: str, product: products.Product) -> None:
-    """Refuse a downloaded package that the download service didn't sign, before it is installed. The service doesn't
-    sign its packages yet, so nothing is checked."""
-    # debt: the downloaded package's signature is not checked | revisit: when the download service signs its packages
+    """Refuse a downloaded package that the release key didn't sign as it stands, before it is installed, once a key
+    is pinned (cfmcp_kit_signature.enforcing). With none pinned, as in a development build, check nothing and leave
+    ``path`` untouched. A refusal is logged and shown on the page by the product's name, with the one command that
+    gets the signed copy (menu_refusal), and the claim stops in kit_refused."""
+    if not kit_signature.enforcing():
+        return None
+    try:
+        kit_signature.check_zip(path, product.plugin)
+    except kit_signature.KitRefused as refused:
+        refusal = kit_signature.menu_refusal(product.plugin, refused.code)
+        log.warning("%s", refusal)
+        raise _Stop("kit_refused", f"package {refused.code}", refusal) from None
+    return None
 
 
 def _open_guides(installed: products.Installed, steps: Steps) -> None:

@@ -115,6 +115,12 @@ WORDS: dict[str, str] = {
                        "sort it out."),
     "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
+    # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
+    # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
+    # words stand in only for a refusal that came without one. Added in S-03, on the product owner's word.
+    "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
+                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the shard from "
+                    "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
     "email_check": ("That email doesn't look like the one on your licence ({masked}). Check it and send again. If "
@@ -237,7 +243,7 @@ STEP_IDS = ("identity", "download", "guides", "tools", "next")
 STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
 RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
 PIPELINE_STOPS = ("wrong_shard", "not_found", "revoked", "download_limit", "network_error", "server_error",
-                  "email_needed", "email_check", "email_mismatch")
+                  "email_needed", "email_check", "email_mismatch", "kit_refused")
 STATES = ("ready", *RUNNING, "done", *PIPELINE_STOPS, "wrong_email", "expired", "too_many_tries")
 EMAIL_ANSWERS = ("saved", "email_check", "not_saved", "server_error")
 
@@ -318,15 +324,19 @@ class Steps:
             raise ValueError("notice takes a key of WORDS")
         self._page._notice(self._number, key)
 
-    def fail(self, state: str, masked_email: str | None = None) -> None:
+    def fail(self, state: str, masked_email: str | None = None, refusal: str | None = None) -> None:
         """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
         refused the address. wrong_shard, not_found and email_mismatch each take a try. ``masked_email``, an
-        already-masked form and never the email itself, fills {masked}; email_check needs it."""
+        already-masked form and never the email itself, fills {masked}; email_check needs it. ``refusal`` is the
+        sentence kit_refused shows in place of its own words (cfmcp_kit_signature.menu_refusal), and only it takes one."""
         if state not in _FAILS or not (masked_email is None or isinstance(masked_email, str)):
             raise ValueError("fail takes a stop state and a masked email or None")
+        if refusal is not None and (state != "kit_refused" or not isinstance(refusal, str) or not refusal.strip()
+                                    or len(refusal) > 1000 or not refusal.isprintable()):
+            raise ValueError("only kit_refused takes a refusal, as one short line of printable text")
         if masked_email is None and "{masked}" in WORDS[state]:
             raise ValueError(f"{state} needs the masked email")
-        self._page._fail(self._number, state, masked_email)
+        self._page._fail(self._number, state, masked_email, refusal)
 
     def finish(self, product_name: str | None = None) -> None:
         """End the try in done. ``product_name`` fills the done sentence's {product}."""
@@ -552,6 +562,8 @@ class _Page:
         self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
         self._notices: list[str] = []
         self._masked: str | None = None
+        # The sentence kit_refused shows, from the claim that ended in it. Not _refusal: that is the page's own method.
+        self._kit_refusal: str | None = None
         self._try = 0
         self._try_open = False
         self._claim_email: str | None = None
@@ -656,7 +668,7 @@ class _Page:
                 return refusal
             self._steps = dict.fromkeys(STEP_IDS, "pending")
             self._notes = dict.fromkeys(STEP_IDS)
-            self._notices, self._masked, self.product = [], None, None
+            self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
             shard = _shard(raw_shard)
             if shard is None:
                 self._stop_in("wrong_shard")
@@ -797,7 +809,7 @@ class _Page:
             if self._is_open(number) and key not in self._notices:
                 self._notices.append(key)
 
-    def _fail(self, number: int, state: str, masked: str | None) -> None:
+    def _fail(self, number: int, state: str, masked: str | None, refusal: str | None = None) -> None:
         with self._lock:
             if not self._is_open(number):
                 return
@@ -805,6 +817,7 @@ class _Page:
                 raise ValueError("the masked email is the email itself")
             self._end_try()
             self._masked = masked
+            self._kit_refusal = refusal
             self._stop_in(state)
 
     def _finish(self, number: int, product: str | None) -> None:
@@ -901,6 +914,8 @@ class _Page:
             return ""
         if self.state == "done":
             return _fill(WORDS["done"], product=self.product) if self.product else WORDS["done_no_product"]
+        if self.state == "kit_refused" and self._kit_refusal:
+            return self._kit_refusal
         return _fill(WORDS[self.state], masked=self._masked)
 
 
