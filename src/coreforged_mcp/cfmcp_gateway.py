@@ -1225,27 +1225,26 @@ def _docked_list(registry: dict) -> dict:
     return found
 
 
-def _standing_yes() -> list[str]:
+def _standing_yes(wait: float | None = None) -> list[str]:
     """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing). A file that can't be used
     whole is no standing yes, and the log says why, by its code."""
     from coreforged_mcp.cfmcp_docked import read_standing
-    names, problem = read_standing()
+    names, problem = read_standing() if wait is None else read_standing(wait)
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
     return names
 
 
-def _agent_dock() -> dict:
+def _agent_dock(wait: float | None = None) -> dict:
     """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
     names in the product table's order, read afresh."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
-    standing = set(_standing_yes())
+    standing = set(_standing_yes(wait))
     plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
     return {"standing_yes": [name for name in plugins if name in standing]}
 
 
-@gateway.tool()
-def coreforged_status() -> dict:
+def coreforged_status(agent_dock: dict | None = None) -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
     total_tools = sum(
         p.get("tools", 0) for p in _plugin_status.values() if p["status"] == "docked"
@@ -1262,7 +1261,7 @@ def coreforged_status() -> dict:
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
-    result["agent_dock"] = _agent_dock()
+    result["agent_dock"] = _agent_dock() if agent_dock is None else agent_dock
     missing = _not_installed_now(registry)
     if missing:
         result["not_installed"] = missing
@@ -1279,6 +1278,19 @@ def coreforged_status() -> dict:
             "info": "https://coreforged.com/products/keyring",
         }
     return result
+
+
+# How long the tool coreforged_status waits for agent_dock.json's lock, which another program may hold, before it shows
+# no standing yes, as it does for a file it can't read. It reads in a thread, so the event loop goes on meanwhile.
+_STATUS_LOCK_WAIT = 0.5
+
+
+@gateway.tool(name="coreforged_status", description=coreforged_status.__doc__)
+async def _coreforged_status_off_the_loop() -> dict:
+    """coreforged_status as the gateway's tool. agent_dock.json is read off the event loop, so a lock another program
+    holds never holds up the loop, and with it every MCP call. Called as a function, coreforged_status reads it
+    itself."""
+    return coreforged_status(await asyncio.to_thread(_agent_dock, _STATUS_LOCK_WAIT))
 
 
 @gateway.tool()
@@ -1868,8 +1880,7 @@ def forget_the_no(plugin_name: str) -> None:
 
 
 # What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
-# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's changed when the yes moved to a terminal, and
-# waits for the wording pass.
+# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's wording was approved on 2026-11-01.
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
                    "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
@@ -2112,6 +2123,7 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 # reads, for CipherWard's final review (X-8). Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
 # before each tool's first use, was approved on 2026-10-19.
+# Its middle, on the user's yes and the two whys, was approved on 2026-11-01.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -2122,17 +2134,15 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
     stay as they are whether it is docked or not. ready_to_dock, in coreforged_status's docked_list, lists the products
     this takes: each one claimed on this computer, installed as the buyer's own copy and not docked yet.
 
-    It docks a product only on the user's own yes: one they gave for it from now on, or the one it asks them for in a
-    dialog their client shows, when the client can show one, one question at a time. Nothing you pass gives that yes,
-    and a yes in the conversation doesn't either.
+    It docks a product only on the user's own yes, which they type at a real terminal: for one dock, from now on, or
+    for a set time. It never asks the user itself. Nothing you pass gives that yes, and a yes in the conversation
+    doesn't either.
 
     Returns name, docked (whether it is docked now), code (null once it has docked, else why not; busy means another
     dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked). The code
     needs_your_yes means it isn't docked because the user's yes is missing, and comes with why and note, what to tell
-    the user and what not to do. why is cannot_ask (the client can't show the dialog), declined (the user said no, and
-    they aren't asked about it again until they act on it on their CoreForged menu), cancelled (they closed the
-    dialog), not_yes (they sent it without the yes), no_answer (no answer came in time), already_asking (another
-    question to them is still open) or error (the answer couldn't be read).
+    the user and what not to do. why is cannot_ask (no yes stands for it, and the note says how the user gives one) or
+    declined (the user said no, and the no stands until they act on it on their CoreForged menu).
 
     If the user's app asks before each tool's first use, as Claude Desktop does, tell them it asks once per tool, and
     that Always allow stops the question for that tool."""

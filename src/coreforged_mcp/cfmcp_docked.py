@@ -134,20 +134,21 @@ def remove_docked(name: str) -> bool:
     return _remove(FILE_NAME, name)
 
 
-def read_standing() -> tuple[list[str], str | None]:
+def read_standing(wait: float | None = None) -> tuple[list[str], str | None]:
     """The products the user's standing yes covers, by plugin name in the file's order, read afresh, and None; or no
     names and a code for why the file can't be used whole, as read_standing_records says. Never raises."""
-    records, problem = read_standing_records()
+    records, problem = (read_standing_records() if wait is None else read_standing_records(wait))
     return list(records), problem
 
 
-def read_standing_records() -> tuple[dict[str, dict], str | None]:
+def read_standing_records(wait: float | None = None) -> tuple[dict[str, dict], str | None]:
     """The user's standing yes, read afresh under the lock: each product it covers, by plugin name in the file's order,
     with its record, {"since", "by"}, and None; or nothing and a code for why the file can't be used whole
     (_FILE_REASONS's codes, "locked" or "unreadable"; "no_list" when its products aren't an object of records), which
     counts as no standing yes. No file is nothing and None. An entry counts only when its name is exactly a product's
     plugin name and its record is one allow writes: since in UTC to the second, and by one of STANDING_BY. Any other
-    entry is passed over. Never raises, and nothing of it is kept.
+    entry is passed over. Never raises, and nothing of it is kept. ``wait`` is how long it waits for another's
+    lock, _LOCK_WAIT when None.
 
     It reads through the lock and the load docked.json's readers are bound to, under their own names (_lock_beside,
     _load_file), so docked.json's readers (read_docked, _read, _load, _kept, _locked) are only ever asked about
@@ -157,7 +158,7 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
     try:
         if not os.path.lexists(path):
             return {}, None
-        with _lock_beside(path):
+        with _lock_beside(path, wait):
             data, problem = _load_file(path)
     except DockedListRefused:
         return {}, "locked"
@@ -547,14 +548,14 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
 # this file depends on nothing of the KeyRing's.
 
 @contextlib.contextmanager
-def _lock_beside(path: str):
+def _lock_beside(path: str, wait: float | None = None):
     """Hold the OS lock on the .lock file beside ``path`` (docked.json.lock beside docked.json), waiting up to
-    _LOCK_WAIT seconds for another holder before raising DockedListRefused("busy"). Each holder opens the lock file for
+    _LOCK_WAIT seconds, or ``wait`` when given, for another holder before raising DockedListRefused("busy"). Each holder opens the lock file for
     itself, so the lock holds across processes and across threads, and it lets go if its holder dies. Don't nest it: a
     second hold in one thread waits for the first."""
     fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        deadline = time.monotonic() + _LOCK_WAIT
+        deadline = time.monotonic() + (_LOCK_WAIT if wait is None else wait)
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise DockedListRefused("busy")

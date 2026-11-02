@@ -28,9 +28,37 @@ _SHOWS_THE_X64_NOTE = ("claim", "status", "run")
 
 def cmd_dock_yes(args) -> int:
     """`dock`, `dock-allow [--for]` and `dock-revoke`: the person's yes for an agent's dock, at a real terminal only
-    (cfmcp_dock_request)."""
-    from coreforged_mcp.cfmcp_dock_request import ask_and_write
-    return ask_and_write(args.command, args.product, getattr(args, "duration", None))
+    (cfmcp_dock_request). In a window the menu opened (--wait-for-enter) it waits for Enter after its last line,
+    whatever that line was, since such a window closes the moment its command ends."""
+    from coreforged_mcp import cfmcp_dock_request as request
+    asked = (args.command, args.product, getattr(args, "duration", None))
+    if not getattr(args, "wait_for_enter", False):
+        return request.ask_and_write(*asked)
+    try:
+        return request.ask_and_write(*asked)
+    except Exception:  # its last line is then the error, which the window holds as well
+        import traceback
+        traceback.print_exc()
+        return 1
+    finally:
+        request.wait_for_enter()
+
+
+def _add_dock_commands(sub) -> None:
+    """dock, dock-allow and dock-revoke. --wait-for-enter, which only a window the menu opens passes, stays out of
+    their help."""
+    # The help for dock, dock-allow and dock-revoke was approved on 2026-11-01.
+    for kind, text in (
+            ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
+            ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
+                           "(a real terminal only)"),
+            ("dock-revoke", "End PRODUCT's standing yes, so an agent needs a new one (a real terminal only)")):
+        dock_parser = sub.add_parser(kind, help=text, description=text)
+        dock_parser.add_argument("product", metavar="PRODUCT", help="the product's plugin name, such as paid-media")
+        if kind == "dock-allow":
+            dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
+                                     help="keep the yes only this long, such as 8h, 30m or 2d")
+        dock_parser.add_argument("--wait-for-enter", action="store_true", help=argparse.SUPPRESS)
 
 
 def _show_x64_note() -> None:
@@ -2275,16 +2303,7 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
-    for kind, text in (
-            ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
-            ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
-                           "(a real terminal only)"),
-            ("dock-revoke", "End PRODUCT's standing yes, so an agent needs a new one (a real terminal only)")):
-        dock_parser = sub.add_parser(kind, help=text, description=text)
-        dock_parser.add_argument("product", metavar="PRODUCT", help="the product's plugin name, such as paid-media")
-        if kind == "dock-allow":
-            dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
-                                     help="keep the yes only this long, such as 8h, 30m or 2d")
+    _add_dock_commands(sub)
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")

@@ -24,6 +24,10 @@ ONCE_FOR = datetime.timedelta(minutes=10)
 _DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 _MAX_FOR = datetime.timedelta(days=366)
 KINDS = ("dock", "dock-allow", "dock-revoke")
+# A window the menu opened closes the moment its command ends, on Windows and on Linux, so it waits for Enter after
+# its last line, whatever that line was (WAIT_FLAG). A person's own terminal never does.
+WAIT_LINE = "Press Enter to close this window."
+WAIT_FLAG = "--wait-for-enter"
 
 
 def _now() -> datetime.datetime:
@@ -52,11 +56,12 @@ def command_for(args: list[str]) -> str:
 
 def open_terminal(args: list[str]) -> dict:
     """Open a terminal window on the person's desktop running `coreforged-mcp <args>`: {"opened", "command"}, where
-    command is what to run when no window opened. Nothing a test runs opens a window (COREFORGED_NO_BROWSER=1)."""
+    command is what to run when no window opened. Nothing a test runs opens a window (COREFORGED_NO_BROWSER=1). The
+    window waits for Enter after its last line (WAIT_FLAG); the command shown is the one a person runs, which doesn't."""
     shown = command_for(args)
     if os.environ.get("COREFORGED_NO_BROWSER") == "1":
         return {"opened": False, "command": shown}
-    argv = [sys.executable, "-m", "coreforged_mcp.cfmcp_cli", *args]
+    argv = [sys.executable, "-m", "coreforged_mcp.cfmcp_cli", *args, WAIT_FLAG]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
         if os.name == "nt":
@@ -80,6 +85,16 @@ def _load_the_ledger() -> None:
     from coreforged_mcp import cfmcp_gateway  # noqa: F401  (booting the gateway docks the KeyRing)
 
 
+def wait_for_enter() -> None:
+    """Hold a window the menu opened on its last line until the person presses Enter."""
+    print(WAIT_LINE, flush=True)
+    try:
+        input()
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+# Every line the window prints, its errors and WAIT_LINE were approved on 2026-11-01.
 def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_terminal=None, read=input) -> int:
     """One of KINDS, for ``plugin``: shown, then written on y at a real console. Returns the exit status."""
     from coreforged_mcp import cfmcp_docked as docked

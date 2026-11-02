@@ -102,6 +102,8 @@ _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
 # --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
+# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
+# approved on 2026-11-01.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
     "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
