@@ -40,8 +40,11 @@ import os
 import re
 import secrets
 import stat
+import time
 import unicodedata
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Iterable
 
 from coreforged_mcp import cfmcp_docked, cfmcp_identity
@@ -806,3 +809,422 @@ def _put(target: str, content: bytes, temporary: str) -> None:
         with contextlib.suppress(OSError):
             os.remove(temporary)
         raise
+
+
+def unsynced_with_first_seen(slug: str) -> list[dict]:
+    """The same cases as unsynced_cases, in the same order, each as its id and first_seen, the way S-17's check-in
+    takes them. Raises MeterError for a bad slug or without a shard."""
+    slug = _checked(slug)
+    shard, problem = _shard(slug)
+    if problem:
+        raise MeterError(problem, "the product has no shard here, so it has no cases")
+    data, _problem = _view(slug)
+    license_ = data["licenses"].get(_fingerprint(shard, slug)) if data else None
+    return ([{"id": case, "first_seen": entry["first_seen"]} for case, entry in license_["cases"].items()
+             if not entry["synced"]] if license_ else [])
+
+
+# --- the mid-stream check: admit, and the check-in it makes (S-18) -----------------------------------------------
+
+SUPPORT = "support@coreforged.com"  # the gateway's support contact, as its welcome page gives it
+EXTENSION_LINK = ""  # where an extension is bought; empty until extensions are on sale (S-19), so stops send to support
+CHECK_IN = "license-check-in"  # S-17's endpoint, on the Supabase functions base the gateway calls verify-shard on
+TIMEOUT = 5.0  # seconds a check-in may take in all, so a slow CoreForged never holds a product up
+BATCH = 50  # cases per check-in, as many as the endpoint takes
+DUE = datetime.timedelta(days=30)  # a check-in falls due this long after CoreForged last answered
+GRACE = datetime.timedelta(days=14)  # and new cases keep starting offline for this long after that
+RETRY = 600.0  # seconds between this process's tries of a due check-in for a known case
+_MAX_ANSWER = 256 * 1024  # an answer larger than this isn't one the endpoint gives
+_ASKS = ("known", "recorded", "over_allowance")
+_NOUNS = {"website": ("website", "websites"), "ad_account": ("Google Ads account", "Google Ads accounts")}
+
+# Every sentence the meter says to a buyer, word for word: {one} and {many} are the product's kind of case.
+STOPS = {
+    "over_allowance": ("This licence's {many} are all in use, so this new {one} can't start. The {many} already set "
+                       "up keep working. To add more, for you or your team, write to {support}."),
+    "over_allowance_extension": ("This licence's {many} are all in use, so this new {one} can't start. The {many} "
+                                 "already set up keep working. To add more, buy an extension at {link}. For a team "
+                                 "that needs more than that, write to {support}."),
+    "stopped_at_sync": ("Some {many} set up while this computer was offline went past what this licence holds, so "
+                        "they stopped when it checked in."),
+    "try_again": "This computer's record of the licence is busy or couldn't be saved just now. Try again in a moment.",
+    "overdue": ("This computer hasn't checked in with CoreForged for more than {days} days, so a new {one} can't "
+                "start until it does. Connect to the internet once and try again. The {many} already set up keep "
+                "working."),
+    "licence_refused": "CoreForged doesn't recognise this licence, so a new {one} can't start. Write to {support}.",
+    "unclaimed": ("This product isn't claimed on this computer, so a new {one} can't start. Claim it with your "
+                  "licence's shard first."),
+}
+
+_TRIED: dict[str, float] = {}  # slug: when this process last tried a due check-in for a known case (monotonic)
+
+
+@dataclasses.dataclass(frozen=True)
+class Admission:
+    """Whether work on a case may begin, and why (admit). ``reason`` is one of:
+
+    - "known": CoreForged holds the case by its last answer or, before CoreForged has answered, this computer recorded
+      it. It passes, whatever the count. When CoreForged can't be asked, a case recorded here since its last answer,
+      and not refused by it, passes too.
+    - "local": localhost by any name. It passes uncounted.
+    - "unmetered": the product has no meter block, or CoreForged says it isn't metered.
+    - "recorded": a new case within the allowance, recorded by CoreForged (``source`` "coreforged") or, when
+      CoreForged couldn't be asked, by this computer's ledger (``source`` "local"), to sync later.
+    - "over_allowance": a new case past the allowance (stop "over_allowance").
+    - "overdue": a new case after more than DUE plus GRACE with no check-in, when none succeeds now (stop "overdue").
+    - "licence_refused": CoreForged doesn't recognise the licence (its 404; stop "licence_refused").
+    - "busy" or "unwritable": this computer's ledger couldn't be read or written (stop "try_again").
+    - "unclaimed" or "shard_unreadable": the product has no shard here (stop "unclaimed").
+
+    ``message`` is the stop's words (stop_words). ``stopped`` names the cases CoreForged refused at this sync, past
+    twice the allowance, which halt like a new case past it, and ``notice`` is their words. ``checked_in`` says
+    whether CoreForged answered this call."""
+    allowed: bool
+    reason: str
+    case_id: str | None = None
+    source: str | None = None
+    count: int | None = None
+    allowance: int | None = None
+    stop: str | None = None
+    message: str | None = None
+    stopped: tuple[str, ...] = ()
+    notice: str | None = None
+    checked_in: bool = False
+
+    def as_dict(self) -> dict:
+        return dataclasses.asdict(self)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Outcome:
+    """What a check-in came to: CoreForged's last answer, or why there is none ("refused" for its 404, or a code for
+    an answer it couldn't give), whether any answer was noted, and the ids it refused."""
+    answer: dict | None = None
+    failure: str | None = None
+    noted: bool = False
+    stopped: tuple[str, ...] = ()
+
+
+def stop_words(stop: str, kind: str) -> str:
+    """A stop's words for the buyer (STOPS), for a product that meters ``kind``. The past-the-allowance stop offers the
+    extension once EXTENSION_LINK is set, and sends the buyer to support until then."""
+    if stop == "over_allowance" and EXTENSION_LINK:
+        stop = "over_allowance_extension"
+    one, many = _NOUNS[kind]
+    return STOPS[stop].format(one=one, many=many, support=SUPPORT, link=EXTENSION_LINK, days=(DUE + GRACE).days)
+
+
+def admit(slug: str, terms: Terms | None, raw, *, transport=None) -> Admission:
+    """Whether work on the case may begin: the step every product calls first (S-18). A known case passes whatever the
+    count, and so does localhost. A new case asks CoreForged first, in one check-in that carries the unsynced cases,
+    and CoreForged's answer rules, so an extension bought a minute earlier counts at once. When CoreForged can't be
+    reached, answers 503 or 429, or gives an answer this meter can't read, this computer's ledger decides within the
+    allowance and the case syncs later, unless more than DUE plus GRACE have passed with no check-in. A check-in due
+    after DUE is tried at the next call, even for a known case; nothing runs in the background. ``transport`` is
+    ``(url, body, timeout) -> (status, body)``, the gateway's HTTP POST by default. Raises MeterError for a bad slug,
+    terms or case, as record does."""
+    slug = _checked(slug)
+    if _terms(terms) is None:
+        return Admission(True, "unmetered")
+    key = case_key(terms.kind, raw)
+    shard, problem = _shard(slug)
+    if problem:
+        return _stopped(terms, "unclaimed", problem)
+    if _is_local(terms.kind, key):
+        return Admission(True, "local")
+    send = transport or _transport
+    fingerprint, case = _fingerprint(shard, slug), _case_id(shard, slug, terms.kind, key)
+    license_ = _license_view(slug, fingerprint)
+    if _known(license_, case):
+        age = _since_check_in(license_)
+        if age is not None and age >= DUE and _may_try(slug):
+            _sync(slug, shard, fingerprint, None, send)  # a failure leaves the known case passing
+        count, allowance, _source = _measure(license_, terms)
+        return Admission(True, "known", case, "coreforged" if _acknowledged(license_) is not None else "local",
+                         count, allowance)
+    outcome = _sync(slug, shard, fingerprint, case, send)
+    if outcome.answer is not None:
+        return _by_coreforged(terms, case, outcome)
+    if outcome.failure == "refused":
+        return _stopped(terms, "licence_refused", "licence_refused", case)
+    license_ = _license_view(slug, fingerprint)
+    if _known_here(license_, case):
+        count, allowance, _source = _measure(license_, terms)
+        return Admission(True, "known", case, "local", count, allowance)
+    age = _since_check_in(license_)
+    if age is not None and age > DUE + GRACE:
+        return _stopped(terms, "overdue", "overdue", case)
+    decision = _admit_locally(slug, terms, fingerprint, case)
+    if decision.reason in ("busy", "unwritable"):
+        return _stopped(terms, "try_again", decision.reason, case)
+    if not decision.allowed:
+        return Admission(False, decision.reason, case, "local", decision.count, decision.allowance, "over_allowance",
+                         stop_words("over_allowance", terms.kind))
+    return Admission(True, decision.reason, case, "local", decision.count, decision.allowance)
+
+
+def _stopped(terms: Terms, stop: str, reason: str, case: str | None = None) -> Admission:
+    return Admission(False, reason, case, stop=stop, message=stop_words(stop, terms.kind))
+
+
+def _by_coreforged(terms: Terms, case: str, outcome: _Outcome) -> Admission:
+    """admit's answer from CoreForged's: its ask's result rules, and the cases it refused at the sync are named."""
+    answer = outcome.answer
+    if not answer["metered"]:
+        return Admission(True, "unmetered", case, "coreforged", checked_in=True)
+    stopped = outcome.stopped
+    notice = stop_words("stopped_at_sync", terms.kind) if stopped else None
+    count, allowance = answer["count"], answer["allowance"]
+    if answer["ask"] in ("recorded", "known"):
+        return Admission(True, answer["ask"], case, "coreforged", count, allowance, stopped=stopped, notice=notice,
+                         checked_in=True)
+    return Admission(False, "over_allowance", case, "coreforged", count, allowance, "over_allowance",
+                     stop_words("over_allowance", terms.kind), stopped, notice, True)
+
+
+def _license_view(slug: str, fingerprint: str) -> dict | None:
+    data, _problem = _view(slug)
+    return data["licenses"].get(fingerprint) if data else None
+
+
+def _acknowledged(license_: dict | None) -> set[str] | None:
+    """The ids CoreForged holds by its last answer, or None before it has answered with them."""
+    answer = license_.get("coreforged") if license_ else None
+    listed = answer.get("acknowledged") if isinstance(answer, dict) else None
+    return set(listed) if _ids(listed) else None
+
+
+def _known(license_: dict | None, case: str) -> bool:
+    """Known: held by CoreForged by its last answer, once it has answered with the ids it holds, or, before that,
+    recorded on this computer. A local entry CoreForged doesn't hold isn't known, whatever its flags say."""
+    if license_ is None:
+        return False
+    acknowledged = _acknowledged(license_)
+    return case in acknowledged if acknowledged is not None else case in license_["cases"]
+
+
+def _known_here(license_: dict | None, case: str) -> bool:
+    """Known when CoreForged can't be asked: as _known, or recorded here since CoreForged's last answer and not
+    refused by it, since a case recorded offline keeps working."""
+    if _known(license_, case):
+        return True
+    entry = license_["cases"].get(case) if license_ else None
+    return entry is not None and not entry["synced"] and not entry.get("refused")
+
+
+def _instant(text) -> datetime.datetime | None:
+    """``text`` as an aware time, or None when it isn't one."""
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.utcoffset() is not None else None
+
+
+def _since_check_in(license_: dict | None) -> datetime.timedelta | None:
+    """How long since CoreForged last answered, by its own at, or, before it has, since this computer's first case;
+    None with neither."""
+    if license_ is None:
+        return None
+    answer = license_.get("coreforged")
+    reference = _instant(answer.get("at")) if isinstance(answer, dict) else None
+    if reference is None:
+        reference = min((moment for moment in (_instant(entry.get("first_seen")) for entry in license_["cases"].values())
+                         if moment is not None), default=None)
+    return None if reference is None else _now() - reference
+
+
+def _may_try(slug: str) -> bool:
+    """Whether a due check-in for a known case may be tried now: once per RETRY in this process, so an offline buyer
+    isn't held up by a timeout at every call."""
+    now, last = time.monotonic(), _TRIED.get(slug)
+    if last is not None and now - last < RETRY:
+        return False
+    _TRIED[slug] = now
+    return True
+
+
+def _ids(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and _CASE_ID.fullmatch(item) for item in value)
+
+
+def _to_send(license_: dict | None) -> list[dict]:
+    """The license's cases CoreForged doesn't have yet, oldest first, without those it refused. Cases first seen in
+    the same second keep the order this computer saw them in, the ledger's own order, as the sort is stable."""
+    if license_ is None:
+        return []
+    pending = [(_instant(entry["first_seen"]), case, entry["first_seen"]) for case, entry in license_["cases"].items()
+               if not entry["synced"] and not entry.get("refused")]
+    pending = sorted((item for item in pending if item[0] is not None), key=lambda item: item[0])
+    return [{"id": case, "first_seen": first_seen} for _moment, case, first_seen in pending]
+
+
+def _sync(slug: str, shard: str, fingerprint: str, ask: str | None, send) -> _Outcome:
+    """One check-in: the license's unsynced cases, oldest first, in batches of BATCH, with ``ask`` in the last. Each
+    answer is noted as it comes, and an answer CoreForged couldn't give ends it there."""
+    email = _email()
+    if email is None:
+        log.info("the %s meter has no email on file to check in with, so this computer's ledger decides", slug)
+        return _Outcome(failure="no_email")
+    pending = _to_send(_license_view(slug, fingerprint))
+    batches = [pending[start:start + BATCH] for start in range(0, len(pending), BATCH)] or [[]]
+    url, answer, noted, stopped = _check_in_url(), None, False, []
+    for place, batch in enumerate(batches):
+        asking = ask if place == len(batches) - 1 else None
+        body = json.dumps({"shard": shard, "email": email, "product": slug, "cases": batch, "ask": asking})
+        try:
+            answer, failure = _read_answer(*send(url, body.encode("utf-8"), TIMEOUT), asked=asking is not None)
+        except Exception:  # unreachable, timed out, reset, or nothing like an answer: CoreForged couldn't give one
+            answer, failure = None, "unreachable"
+        if answer is None:
+            log.info("the %s meter's check-in got no answer it could use (%s)", slug, failure)
+            return _Outcome(failure=failure, noted=noted, stopped=tuple(stopped))
+        if not answer["metered"]:
+            return _Outcome(answer, noted=noted, stopped=tuple(stopped))
+        noted = _note_answer(slug, fingerprint, answer, asking) or noted
+        stopped += [case for case in answer["refused"] if case not in stopped]
+    log.info("the %s meter checked in: %d of %d, seq %d", slug, answer["count"], answer["allowance"], answer["seq"])
+    return _Outcome(answer, noted=noted, stopped=tuple(stopped))
+
+
+def _read_answer(status_code, body, asked: bool) -> tuple[dict | None, str | None]:
+    """CoreForged's answer as S-17's handler gives it, or None and why not: "refused" for its 404, "http_<status>" for
+    any other status but 200 (its 429 and 503 among them), and "garbage" for a 200 this meter can't read."""
+    if status_code == 404:
+        return None, "refused"
+    if status_code != 200:
+        return None, (f"http_{status_code}" if _whole(status_code) else "garbage")
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError, RecursionError):
+        return None, "garbage"
+    if not isinstance(data, dict) or _instant(data.get("at")) is None:
+        return None, "garbage"
+    if data.get("metered") is False:  # an unmetered product's answer carries no seq
+        return {"metered": False, "at": data["at"]}, None
+    count, allowance, seq, ask = (data.get(field) for field in ("count", "allowance", "seq", "ask"))
+    acknowledged, refused = data.get("acknowledged"), data.get("refused", [])
+    if not (data.get("metered") is True and data.get("kind") in KINDS and _whole(count) and count >= 0
+            and _whole(allowance) and allowance >= 0 and _whole(seq) and seq >= 1 and _ids(acknowledged)
+            and _ids(refused) and (ask in _ASKS if asked else ask is None or ask in _ASKS)):
+        return None, "garbage"
+    return {"metered": True, "kind": data["kind"], "count": count, "allowance": allowance, "seq": seq,
+            "acknowledged": list(acknowledged), "refused": list(refused), "ask": ask, "at": data["at"]}, None
+
+
+def _note_answer(slug: str, fingerprint: str, answer: dict, ask: str | None) -> bool:
+    """Keep a check-in's answer, under the ledger's lock. The answer with the higher seq is kept, and with equal seqs
+    the kept one stays: CoreForged orders its answers, never this computer's clock, and its at is kept as given. The
+    ids an answer acknowledges are marked synced, from any answer; the ids the kept answer refused are marked refused,
+    so they aren't sent again; and a case it took for ``ask`` is recorded here as synced, first seen at its at. False
+    when the ledger couldn't take it, which the next check-in mends."""
+    path = ledger_path(slug)
+    try:
+        with _held(path):
+            data, _restored = _load_for_write(path, slug)
+            license_ = _license(data, fingerprint)
+            kept = license_.get("coreforged")
+            kept_seq = kept.get("seq") if isinstance(kept, dict) else None
+            newest = not _whole(kept_seq) or answer["seq"] > kept_seq
+            if newest:
+                license_["coreforged"] = {"count": answer["count"], "allowance": answer["allowance"],
+                                          "at": answer["at"], "seq": answer["seq"],
+                                          "acknowledged": answer["acknowledged"]}
+                if answer["refused"]:
+                    license_["coreforged"]["refused"] = answer["refused"]
+            cases, acknowledged = license_["cases"], set(answer["acknowledged"])
+            for case, entry in cases.items():
+                if case in acknowledged:
+                    entry["synced"] = True
+                    entry.pop("refused", None)
+                elif newest and case in answer["refused"]:
+                    entry["refused"] = True
+            if ask is not None and answer["ask"] in ("recorded", "known") and ask not in cases:
+                cases[ask] = {"first_seen": _stamp(_instant(answer["at"])), "synced": True}
+            _write(path, data)
+        return True
+    except (_Busy, _Unwritable, OSError, cfmcp_docked.DockedListRefused):
+        log.warning("the %s meter could not note CoreForged's answer just now; the next check-in brings it", slug)
+        return False
+
+
+def _admit_locally(slug: str, terms: Terms, fingerprint: str, case: str) -> Decision:
+    """This computer's decision on a new case when CoreForged can't be asked, under the ledger's lock, as record makes
+    it: recorded, unsynced, when the allowance has room. A case already here that CoreForged doesn't hold, or refused,
+    is taken as new: within the allowance it is marked unsynced again, so it syncs as a new case."""
+    path = ledger_path(slug)
+    try:
+        with _held(path):
+            data, restored = _load_for_write(path, slug)
+            license_ = _license(data, fingerprint)
+            count, allowance, source = _measure(license_, terms)
+            if _known_here(license_, case):
+                decision = Decision(True, "known", case, False, count, allowance, source)
+            elif count >= allowance:
+                decision = Decision(False, "over_allowance", case, False, count, allowance, source)
+            else:
+                entry = license_["cases"].get(case)
+                if entry is None:
+                    license_["cases"][case] = {"first_seen": _stamp(_now()), "synced": False}
+                else:
+                    entry["synced"] = False
+                    entry.pop("refused", None)
+                _write(path, data)
+                count, allowance, source = _measure(license_, terms)
+                log.info("the %s meter recorded case %s offline: %d of %d (%s)", slug, case[:_SHORT], count,
+                         allowance, source)
+                return Decision(True, "recorded", case, True, count, allowance, source)
+            if restored:
+                with contextlib.suppress(OSError):
+                    _write(path, data)
+            return decision
+    except (_Busy, cfmcp_docked.DockedListRefused):
+        return Decision(False, "busy", case)
+    except (_Unwritable, OSError):
+        return Decision(False, "unwritable", case)
+
+
+def _email() -> str | None:
+    """The email on file, as the gateway keeps it, or None when there is none or its store can't answer just now."""
+    try:
+        from coreforged_mcp import cfmcp_email_on_file
+        email = cfmcp_email_on_file.load_email()
+    except Exception:
+        return None
+    return email if isinstance(email, str) and email else None
+
+
+def _check_in_url() -> str:
+    """license-check-in, on the Supabase functions base the gateway already calls verify-shard on."""
+    return cfmcp_identity.VERIFY_ENDPOINT.rsplit("/", 1)[0] + "/" + CHECK_IN
+
+
+def _post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
+    """POST ``body`` as JSON to ``url`` with urllib, as the gateway calls verify-shard, and give the status and the
+    answer's bytes. The whole call, the answer's reading included, ends by ``timeout``; an answer larger than
+    _MAX_ANSWER is refused. Raises OSError (TimeoutError among them) when CoreForged can't be reached in time."""
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    deadline = time.monotonic() + timeout
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, _read_within(response, deadline)
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, _read_within(error, deadline)
+
+
+def _read_within(stream, deadline: float) -> bytes:
+    chunks, size = [], 0
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError("the check-in's answer took too long")
+        chunk = stream.read(16 * 1024)
+        if not chunk:
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > _MAX_ANSWER:
+            raise OSError("the check-in's answer was too large")
+        chunks.append(chunk)
+
+
+_transport = _post  # admit's default transport; tests give their own, never the network
