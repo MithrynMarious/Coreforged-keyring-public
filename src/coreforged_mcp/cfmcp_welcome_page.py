@@ -205,6 +205,8 @@ WORDS: dict[str, str] = {
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
     "confirm_in_terminal": "A terminal window opened. Type y there to confirm; nothing changes until you do.",
     "run_in_terminal": "To confirm, open a terminal yourself and run:",
+    "waiting_for_terminal": "Waiting for your y in the terminal window. The dock finishes by itself once you type it.",
+    "terminal_wait_over": "No yes came from the terminal within 10 minutes. Press Dock to try again.",
     # Under the products list wherever it offers Dock and Undock (the gateway's page, until it ends): Claude Desktop
     # asks once for each of a product's tools, the first time Claude uses it.
     "desktop_asks_once": ("In Claude Desktop, the first use of each of a product's tools asks you once. Always "

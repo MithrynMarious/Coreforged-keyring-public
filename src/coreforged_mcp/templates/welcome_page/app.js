@@ -457,7 +457,28 @@
     } else {
       if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
       tell(row, ...outcome(answer, undocking));
+      if (!undocking && WAITING_CODES.includes(answer.code)) waitForTheTerminal(row, Date.now() + WAIT_MS);
     }
+  }
+
+  // After the person's y in the terminal the Dock opened, the pending Dock finishes by itself: the page presses Dock
+  // again every few seconds, which opens no second terminal, until the dock is done or the yes's ten minutes are up.
+  const WAITING_CODES = ["confirm_in_terminal", "waiting_for_terminal"];
+  const WAIT_MS = 10 * 60 * 1000;
+  const WAIT_STEP_MS = 3000;
+  function waitForTheTerminal(row, deadline) {
+    setTimeout(async () => {
+      if (row.busy || pageEnded()) return;
+      if (Date.now() >= deadline) {
+        tell(row, WORDS.terminal_wait_over, "failed");
+        return;
+      }
+      const answer = await post("/dock", { name: row.product.name }, [200, 409, 410]);
+      if (answer === null || answer.error) return;
+      if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
+      if (WAITING_CODES.includes(answer.code)) waitForTheTerminal(row, deadline);
+      else tell(row, ...outcome(answer, false));
+    }, WAIT_STEP_MS);
   }
 
   function showDocked(row, docked) {
@@ -480,6 +501,7 @@
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
     if (answer.code === "confirm_in_terminal") return [confirmWords(answer), null];
+    if (answer.code === "waiting_for_terminal") return [WORDS.waiting_for_terminal, null];
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
     if (answer.code === "busy") return [WORDS.product_busy, "failed"];
