@@ -194,6 +194,23 @@ def test_the_timeout_bounds_every_batch_of_a_check_in_together(claimed, clock, m
     assert [len(call["cases"]) for call in fake.calls] == [50] and fake.calls[0]["timeout"] <= 1.0
 
 
+def test_a_later_batch_gets_only_what_is_left_of_the_timeout(claimed, clock, monkeypatch):
+    monkeypatch.setattr(cfmcp_meter, "TIMEOUT", 1.0)
+    big = cfmcp_meter.Terms("website", 60)
+    for minute, site in enumerate(SITES[:55]):
+        clock["at"] = T0 + datetime.timedelta(minutes=minute)
+        cfmcp_meter.admit(DAM, big, site, transport=offline)
+    fake = FakeCoreForged(allowance=60)
+
+    def slow(url, body, timeout):
+        time.sleep(0.6)
+        return fake(url, body, timeout)
+
+    cfmcp_meter.admit(DAM, big, SITES[55], transport=slow)
+    first, second = (call["timeout"] for call in fake.calls)
+    assert first > 0.9 and second <= 0.45  # the second batch is given what the first left, never a fresh TIMEOUT
+
+
 # --- LOW 2: a 404 is remembered until a 200 ---------------------------------------------------------------------
 
 def test_after_a_404_new_cases_stop_until_a_check_in_gets_a_200(claimed, clock):
