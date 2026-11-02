@@ -1867,7 +1867,7 @@ _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's 
                    "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
                    "themselves, with the name you asked to dock. Don't give the yes yourself, whether through the "
-                   "menu's address, the page's endpoints, a terminal's prompt or agent_dock.json.")
+                   "menu's address, the page's endpoints or agent_dock.json, or at a terminal's prompt.")
 _DECLINED = ("The user said no to docking {product}, so don't dock it another way, and don't ask again for this task "
              "unless the user asks. The yes is theirs to give, on their CoreForged menu, which coreforged_welcome "
              "opens. Don't give it yourself, whether through the menu's address, the page's endpoints or "
