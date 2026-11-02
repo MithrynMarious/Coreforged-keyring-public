@@ -341,13 +341,14 @@ def test_coreforged_saying_the_product_is_not_metered_passes_and_keeps_no_answer
     assert cfmcp_meter.status(DAM, WEBSITES).coreforged_count is None
 
 
-def test_coreforgeds_yes_stands_when_this_computers_ledger_is_busy(claimed, clock, monkeypatch):
+def test_coreforgeds_yes_waits_when_this_computers_ledger_is_busy(claimed, clock, monkeypatch):
     fake = FakeCoreForged()
     admit(SITES[0], fake)
     monkeypatch.setattr(cfmcp_docked, "_LOCK_WAIT", 0.2)
     with cfmcp_docked._lock_beside(cfmcp_meter.ledger_path(DAM)):
         decision = admit(SITES[1], fake)
-    assert (decision.allowed, decision.reason, decision.source) == (True, "recorded", "coreforged")
+    assert (decision.allowed, decision.reason, decision.stop, decision.source) \
+        == (False, "busy", "try_again", "coreforged")
     assert admit(SITES[1], fake).reason == "known"
 
 
