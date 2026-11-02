@@ -1575,10 +1575,10 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
     change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
     for it, and the menu and the agent (``by``) answer busy at once.
 
-    A claim and the menu's Dock are the user's own acts, and the ledger's line says so ("claim", "menu"). An agent's
-    dock goes on only on the yes ``consent`` names, checked again here, inside the lock, with X-6's gate
-    (_the_agents_yes_holds): "standing", the user's standing yes, or "elicited" or "tty", the yes they gave just now in
-    the dialog or at the terminal."""
+    A claim is the user's own act, and the ledger's line says so ("claim"); the menu's Dock ("menu") goes on only on
+    the user's standing yes (``consent`` "standing"). An agent's dock goes on only on the yes ``consent`` names, checked
+    again here, inside the lock, with X-6's gate (_the_agents_yes_holds): "standing", the user's standing yes, or
+    "elicited" or "tty", the yes they gave just now in the dialog or at the terminal."""
     if _docked_now(name):
         return _dock_result("already_docked")
     if _busy(by):
@@ -1590,7 +1590,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             _plugin_status[name] = _with_upgrade(name, manifest, refusal)
             log.warning("  %s: not docked: %s", name, refusal["status"])
             return _dock_result(refusal["status"])
-        if by == "agent":
+        if by == "agent" or consent == "standing":
             held = await _the_agents_yes_holds(name, consent)
             if held is not None:
                 return _dock_result(held)
@@ -1741,8 +1741,9 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
     (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
     a licence can take a while, so each runs in a thread of its own while the loop goes on; the licence isn't checked
-    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock is the user's own act; the
-    agent's docks only on the user's yes (_the_agents_dock), and ``ask``, given only on the terminal route, asks them
+    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock docks only on the user's
+    standing yes, read inside the lock (no_standing_yes without one); the agent's docks only on the user's yes
+    (_the_agents_dock), and ``ask``, given only on the terminal route, asks them
     for it at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent``.
 
     Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
@@ -1762,7 +1763,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
         if by == "agent":
             result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
         else:
-            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by)
+            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by,
+                                             "standing" if by == "menu" else None)
         code = result["reason"]
         if result["docked"]:  # by this call or before it: either way, the list names it
             try:
@@ -1999,28 +2001,25 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     Answers the page's {"docked", "code", "restart_needed"}: docked is whether it is docked now, and code is
     _dock_by_name's, or no_session or timeout when the dock couldn't reach the event loop (_from_the_page).
     restart_needed is False: a product docks when a task needs it, and one docked already has its tools. Pressing it is
-    the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no)."""
+    the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no).
+    Like the agent's dock, it docks only on the user's yes, read after every other check. Without one it opens a
+    terminal where they type it (confirm_in_terminal), and while the page presses again it answers waiting_for_terminal
+    until the yes lands, within its ten minutes. A yes for one dock is spent by the dock it was for."""
     forget_the_no(plugin_name)
-    from coreforged_mcp.cfmcp_docked import read_standing_records
-    code = _product_refusal(plugin_name)  # a name that can't dock here asks for no yes, as the switch's on does
-    if code is None:
-        claimed = _claimed_plugins()
-        code = "claims_unreadable" if claimed is None else None if plugin_name in claimed else "not_claimed"
-    if code is not None:
-        return {"docked": _docked_now(plugin_name), "code": code, "restart_needed": False}
-    if not _docked_now(plugin_name) and plugin_name not in read_standing_records()[0]:  # its yes: typed in a terminal
-        if _WAITING_FOR_THE_TERMINAL.get(plugin_name, 0.0) > time.monotonic():
-            return {"docked": False, "code": "waiting_for_terminal", "restart_needed": False}
-        from coreforged_mcp.cfmcp_dock_request import ONCE_FOR, open_terminal
-        _WAITING_FOR_THE_TERMINAL[plugin_name] = time.monotonic() + ONCE_FOR.total_seconds()
-        request = open_terminal(["dock", plugin_name])
-        return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
-                **request}
+    if (_WAITING_FOR_THE_TERMINAL.get(plugin_name, 0.0) > time.monotonic() and not _docked_now(plugin_name)
+            and plugin_name not in _standing_yes()):  # the page presses again while the terminal waits for the y
+        return {"docked": False, "code": "waiting_for_terminal", "restart_needed": False}
     _WAITING_FOR_THE_TERMINAL.pop(plugin_name, None)
-    if _a_yes_for_one_dock(plugin_name):
-        _spend_the_yes_for_one_dock(plugin_name)
+    once = _a_yes_for_one_dock(plugin_name)
     answer = _from_the_page(plugin_name, "dock", lambda session: _dock_by_name(plugin_name, session, "menu"),
                             {"code": "no_session"}, {"code": "timeout"})
+    if answer["code"] == _NO_STANDING_YES:  # every other check passed: its yes is typed in a terminal, never here
+        from coreforged_mcp.cfmcp_dock_request import ONCE_FOR, open_terminal
+        _WAITING_FOR_THE_TERMINAL[plugin_name] = time.monotonic() + ONCE_FOR.total_seconds()
+        return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
+                **open_terminal(["dock", plugin_name])}
+    if once and answer["code"] not in ("busy", "no_session", "timeout"):
+        _spend_the_yes_for_one_dock(plugin_name)
     return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
 
 
