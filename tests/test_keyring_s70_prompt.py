@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -505,5 +506,6 @@ def test_coreforged_mcp_keyring_add_prompt_delegates_to_intake(home, keyboard, m
                                       "cf-gads-customer-id", "--prompt", "--grant", "pmm"])
     cli.main()
     out = capsys.readouterr().out
-    assert "added 'cf-gads-customer-id'" in out and "987" not in out
+    shown = re.sub(r"\S*pytest-\d+\S*", "<temp>", out)  # the test's own temp-folder path, whose number can hold 987
+    assert "added 'cf-gads-customer-id'" in out and "987" not in shown
     assert _server()._get_secret("cf-gads-customer-id") == "9876543210"
