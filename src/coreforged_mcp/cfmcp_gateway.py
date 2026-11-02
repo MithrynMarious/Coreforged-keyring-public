@@ -2066,6 +2066,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
                 code = "claims_unreadable"
             elif plugin_name not in claimed:
                 code = "not_claimed"
+    if code is None and on and read_standing_records()[0].get(plugin_name, {}).get("by") not in (None, "terminal-once"):
+        return {**_standing_state(None), "code": None}  # the standing yes is there already: nothing to ask
     if code is None and on:
         # The yes is typed in a terminal the menu opens, never written by the page (cfmcp_dock_request).
         from coreforged_mcp.cfmcp_dock_request import open_terminal
