@@ -13,11 +13,13 @@ not cases: they pass for every product without being counted or recorded. Every 
 
 The ledger, ~/.coreforged/cfmcp_meter_<slug>.json, holds ids and never a case. It keeps each license's cases under a
 fingerprint of its shard, never the shard, so a claim with another shard counts on its own. Each case keeps when it
-was first seen and whether CoreForged has it yet ("synced"), and each license keeps CoreForged's newest answer. Every
-write holds the OS lock beside the ledger, goes through one fixed temporary name and lands in one replace; the same
-content is then kept beside it as its last good copy, <ledger>.bak. A ledger that can't be opened just now refuses a
-new case as "busy" and is left alone. One that reads but doesn't parse is set aside under a new name and its last
-good copy restored. If it can't be set aside, nothing is changed and the new case is refused.
+was first seen and whether CoreForged has it yet ("synced"), and each license keeps CoreForged's newest answer; one
+dated more than five minutes ahead of this machine's clock gives way to the next. Every write holds the OS lock
+beside the ledger, goes through one fixed temporary name and lands in one replace; the same content is then kept
+beside it as its last good copy, <ledger>.bak. When the copy can't be written, the ledger is put back as it was and
+the new case refused, so the copy never leads the ledger and never silently trails it. A ledger that can't be opened
+just now refuses a new case as "busy" and is left alone. One that reads but doesn't parse is set aside under a new
+name and its last good copy restored. If it can't be set aside, nothing is changed and the new case is refused.
 
 The allowance is the manifest's "included" until CoreForged has answered, then CoreForged's, and the count is the
 larger of the ledger's cases and CoreForged's count. A known case always passes, even over the allowance: only a new
@@ -65,6 +67,7 @@ _AD_ACCOUNT = re.compile(r"[0-9]{10}")
 _CASE_ID = re.compile(r"[0-9a-f]{64}")
 _FINGERPRINT = re.compile(r"[0-9a-f]{32}")
 _UNOPENABLE = "unopenable"  # the one read problem that may clear by itself: the file is there but can't be opened now
+_SKEW = datetime.timedelta(minutes=5)  # how far ahead of this machine's clock a kept answer may be dated and still rank
 _HELD_UP = {"busy": "was held by another program or couldn't be opened just now",
             "unwritable": "could not be locked, set aside or written"}
 
@@ -166,7 +169,8 @@ class Status:
 @dataclasses.dataclass(frozen=True)
 class Answer:
     """CoreForged's answer as the ledger keeps it (``at`` in UTC, to the second), how many cases this call marked
-    synced, and ``stale``: True when the answer given was older than the one kept, which then stays."""
+    synced, and ``stale``: True when the answer given was older than the one kept, which then stays. A kept answer
+    dated more than five minutes ahead of this machine's clock never makes a later one stale."""
     count: int
     allowance: int
     at: str
@@ -438,7 +442,7 @@ def record(slug: str, terms: Terms | None, raw) -> Decision:
             except OSError:
                 if decision.reason != "fits":
                     return decision  # a restore that couldn't be written: readers still find the last good copy
-                log.warning("the %s meter could not write its ledger, so a new case waits", slug)
+                log.warning("the %s meter could not write its ledger or its last good copy, so a new case waits", slug)
                 return dataclasses.replace(decision, allowed=False, reason="unwritable")
             if decision.reason != "fits":
                 return decision
@@ -455,7 +459,9 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
                     synced: Iterable[str] = ()) -> Answer:
     """Keep CoreForged's answer for the product's license: its count, its allowance and when, now unless ``at`` (an
     aware time) is given. The newest answer is kept, by its time: an older one never replaces it (the result is then
-    the kept answer, marked stale). From then on CoreForged's allowance rules, and the count is the larger of the
+    the kept answer, marked stale). A kept answer dated more than _SKEW ahead of this machine's clock, as a clock that
+    ran fast or a hand edit would date it, gives way to any later answer, and no answer is refused for its date. From
+    then on CoreForged's allowance rules, and the count is the larger of the
     ledger's and CoreForged's. The cases in ``synced``, the ones CoreForged has acknowledged, are marked synced, from
     an older answer too, and an id the ledger doesn't hold is skipped. S-17's client calls this; nothing here talks to
     CoreForged. Raises MeterError for a bad slug or answer, without a shard, or when the ledger is held or can't be
@@ -477,7 +483,7 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
             data, restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
             kept = license_.get("coreforged")
-            stale = kept is not None and _older(stamp, kept["at"])
+            stale = kept is not None and _outranks(kept["at"], stamp)
             if not stale:
                 license_["coreforged"] = {"count": count, "allowance": allowance, "at": stamp}
             marked = 0
@@ -596,12 +602,16 @@ def _stamp(moment: datetime.datetime) -> str:
     return moment.astimezone(datetime.timezone.utc).replace(microsecond=0).isoformat()
 
 
-def _older(stamp: str, kept: str) -> bool:
-    """Whether the answer dated ``stamp`` is older than the one kept, dated ``kept``. A kept date that can't be read
-    gives way."""
+def _outranks(kept: str, stamp: str) -> bool:
+    """Whether the kept answer, dated ``kept``, outranks a new one dated ``stamp``: it does when it is the newer of the
+    two, unless it is dated more than _SKEW ahead of this machine's clock, as a clock that ran fast or a hand edit
+    would date it. That one gives way to any later answer, whatever its date. A kept date that can't be read gives
+    way too."""
     try:
         kept_at = datetime.datetime.fromisoformat(kept)
-        return kept_at.utcoffset() is not None and datetime.datetime.fromisoformat(stamp) < kept_at
+        if kept_at.utcoffset() is None or kept_at > _now() + _SKEW:
+            return False
+        return datetime.datetime.fromisoformat(stamp) < kept_at
     except (TypeError, ValueError):
         return False
 
@@ -745,14 +755,37 @@ def _set_aside(path: str, slug: str, problem: str) -> str:
 
 def _write(path: str, data: dict) -> None:
     """The ledger, then its last good copy, each through the fixed temporary file beside the ledger (<ledger>.tmp) and
-    one replace, under the ledger's lock. Raises OSError when the ledger can't be written, leaving it as it was. A copy
-    that can't be written is logged, and the ledger stands."""
+    one replace, under the ledger's lock. Both are written, or the ledger is put back as it was (removed again, when
+    there was none) and OSError raised. So the copy never leads the ledger, and while the copy can't be kept nothing
+    new is recorded. Only when the ledger can't be put back either does it keep the change, with its copy a write
+    behind; that is logged, and nothing is raised, since the ledger holds the change."""
     content = json.dumps(data, indent=1).encode("ascii")
-    _put(path, content, path + ".tmp")
+    temporary = path + ".tmp"
+    previous = _raw(path)
+    _put(path, content, temporary)
     try:
-        _put(_backup(path), content, path + ".tmp")
-    except OSError:
-        log.warning("the %s meter wrote its ledger but not its last good copy", data.get("product"))
+        _put(_backup(path), content, temporary)
+    except OSError as failure:
+        try:
+            if previous is None:
+                os.remove(path)
+            else:
+                _put(path, previous, temporary)
+        except OSError:
+            log.warning("the %s meter could not write its last good copy or put its ledger back, so the ledger keeps "
+                        "the change and its copy is a write behind", data.get("product"))
+            return
+        raise failure
+
+
+def _raw(path: str) -> bytes | None:
+    """The ledger's bytes as they are on disk now, or None when there is no ledger. A writer reads them under the lock,
+    after any set-aside, to put the ledger back if its copy can't be written."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
 
 
 def _put(target: str, content: bytes, temporary: str) -> None:
