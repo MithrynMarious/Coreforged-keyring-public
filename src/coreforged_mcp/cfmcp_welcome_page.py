@@ -218,6 +218,7 @@ WORDS: dict[str, str] = {
     "standing_switch": "Claude may dock this when a task needs it",
     "standing_on_menu": "On since {since}, set on this menu.",
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
+    "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
     "standing_off": "Off: Claude asks for your yes before it docks this.",
     "standing_saving": "Saving…",

@@ -358,7 +358,8 @@
   function standingSaid(row) {
     if (!row.on) return WORDS.standing_off;
     const when = Date.parse(row.since);
-    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog" : null;
+    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog"
+      : row.by === "terminal" ? "standing_on_terminal" : null;
     if (!Number.isFinite(when) || how === null) return WORDS.standing_on;
     const shown = new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
     return WORDS[how].replace("{since}", shown);

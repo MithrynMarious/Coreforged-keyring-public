@@ -1863,6 +1863,8 @@ def forget_the_no(plugin_name: str) -> None:
 
 
 # What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
+# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's changed when the yes moved to a terminal, and
+# waits for the wording pass.
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
                    "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
@@ -2041,7 +2043,10 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
     the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
     only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
-    it no longer stands (forget_the_no).
+    it no longer stands (forget_the_no). Turning it on writes nothing here: with no standing yes it opens a terminal
+    running dock-allow, where the user types the y (confirm_in_terminal, with command and opened); with one there
+    already it answers it; with the file newer, or locked by another program, it answers newer or busy and opens
+    nothing.
 
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
@@ -2065,9 +2070,13 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
                 code = "claims_unreadable"
             elif plugin_name not in claimed:
                 code = "not_claimed"
-    if code is None and on and read_standing_records()[0].get(plugin_name, {}).get("by") not in (None, "terminal-once"):
-        return {**_standing_state(None), "code": None}  # the standing yes is there already: nothing to ask
     if code is None and on:
+        records, unusable = read_standing_records()
+        record = records.get(plugin_name)
+        if record is not None and record["by"] != "terminal-once":
+            return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to ask
+        if unusable in ("newer", "locked"):  # no terminal's yes could be written now either, so nothing opens
+            return {"on": None, "since": None, "by": None, "code": "busy" if unusable == "locked" else unusable}
         # The yes is typed in a terminal the menu opens, never written by the page (cfmcp_dock_request).
         from coreforged_mcp.cfmcp_dock_request import open_terminal
         request = open_terminal(["dock-allow", plugin_name])
