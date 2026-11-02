@@ -214,7 +214,7 @@ def _sign_standing(path: str) -> None:
         signing.record_write(path)
 
 
-def allow(name: str, by: str, until: str | None = None) -> bool:
+def allow(name: str, by: str) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
     then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
     now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
@@ -237,10 +237,22 @@ def allow(name: str, by: str, until: str | None = None) -> bool:
     _check_by(by)
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     try:
-        record = {"since": since, "by": by, **({"until": until} if until else {})}
-        # A yes typed at a terminal replaces the one before it, so a new time limit or a yes for one dock lands.
-        return _set_record(STANDING_FILE, name, record, lambda: _line_first(name, by),
-                           replace=by in ("terminal", "terminal-once"))
+        return _set_record(STANDING_FILE, name, {"since": since, "by": by}, lambda: _line_first(name, by))
+    except DockedListRefused as refused:
+        raise StandingYesRefused(refused.code) from None
+
+
+def allow_at_a_terminal(name: str, *, once: bool, until: str | None) -> bool:
+    """The yes a person typed at a real console (cfmcp_dock_request): standing ("terminal"), or for one dock
+    ("terminal-once"), until ``until`` when it has one. It replaces the yes before it, so a new time limit lands. Its
+    line goes in the ledger first, and it refuses as allow does."""
+    if _a_products_own_call():
+        raise StandingYesRefused("not_the_users")
+    by = "terminal-once" if once else "terminal"
+    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    record = {"since": since, "by": by, **({"until": until} if until else {})}
+    try:
+        return _set_record(STANDING_FILE, name, record, lambda: _line_first(name, by), replace=True)
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
 

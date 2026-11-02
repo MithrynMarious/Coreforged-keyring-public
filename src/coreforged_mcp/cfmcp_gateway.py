@@ -1871,9 +1871,9 @@ _FROM_NOW_ON_TITLE = "Don't ask again for this product"
 _FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
                    "real terminal: on their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
-                   "it, which opens a terminal to confirm, or they run `coreforged-mcp dock {plugin}` in a terminal "
-                   "themselves. Don't give the yes yourself, whether through the menu's address, the page's "
-                   "endpoints, a terminal's prompt or agent_dock.json.")
+                   "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
+                   "themselves, with the name you asked to dock. Don't give the yes yourself, whether through the "
+                   "menu's address, the page's endpoints, a terminal's prompt or agent_dock.json.")
 _DECLINED = ("The user said no to docking {product}, so don't dock it another way, and don't ask again for this task "
              "unless the user asks. The yes is theirs to give, on their CoreForged menu, which coreforged_welcome "
              "opens. Don't give it yourself, whether through the menu's address, the page's endpoints or "
@@ -1979,8 +1979,7 @@ async def _keep_the_standing_yes(plugin_name: str) -> None:
 
 def _needs_your_yes_note(plugin_name: str, why: str) -> str:
     """The sentence coreforged_dock's needs_your_yes gives the agent to relay."""
-    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name),
-                                                                          plugin=plugin_name)
+    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name))
 
 
 def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -> dict:

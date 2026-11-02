@@ -118,8 +118,8 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
         if kind == "dock-revoke":
             docked.disallow(plugin, by="terminal")
         else:
-            docked.allow(plugin, "terminal-once" if kind == "dock" else "terminal",
-                         until=until.isoformat(timespec="seconds") if until else None)
+            docked.allow_at_a_terminal(plugin, once=kind == "dock",
+                                       until=until.isoformat(timespec="seconds") if until else None)
     except (docked.StandingYesRefused, ValueError, OSError) as e:
         print(f"error: the yes wasn't written ({getattr(e, 'code', type(e).__name__)}). Nothing was changed.",
               file=sys.stderr)
