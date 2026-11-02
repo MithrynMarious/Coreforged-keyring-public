@@ -1448,8 +1448,13 @@ def _standing_yes_for_page() -> dict:
     records, problem = read_standing_records()
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off", problem)
-    return {product.plugin: _standing_state(records.get(product.plugin)) for product in catalog()
+    return {product.plugin: _standing_state(_a_standing_record(records.get(product.plugin))) for product in catalog()
             if not product.bundled and product.plugin in claimed}
+
+
+def _a_standing_record(record: dict | None) -> dict | None:
+    """``record`` when it is a standing yes, which the switch shows on; a yes typed for one dock is none."""
+    return None if record is None or record.get("by") == "terminal-once" else record
 
 
 def _standing_state(record: dict | None) -> dict:
@@ -2072,8 +2077,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
                 code = "not_claimed"
     if code is None and on:
         records, unusable = read_standing_records()
-        record = records.get(plugin_name)
-        if record is not None and record["by"] != "terminal-once":
+        record = _a_standing_record(records.get(plugin_name))
+        if record is not None:
             return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to ask
         if unusable in ("newer", "locked"):  # no terminal's yes could be written now either, so nothing opens
             return {"on": None, "since": None, "by": None, "code": "busy" if unusable == "locked" else unusable}
