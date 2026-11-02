@@ -2002,10 +2002,13 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no)."""
     forget_the_no(plugin_name)
     from coreforged_mcp.cfmcp_docked import read_standing_records
-    if plugin_name not in read_standing_records()[0]:  # no yes yet: it is typed in a terminal the menu opens
-        if plugin_name in _WAITING_FOR_THE_TERMINAL and _docked_now(plugin_name):  # the agent's dock spent it
-            _WAITING_FOR_THE_TERMINAL.pop(plugin_name, None)
-            return {"docked": True, "code": "already_docked", "restart_needed": False}
+    code = _product_refusal(plugin_name)  # a name that can't dock here asks for no yes, as the switch's on does
+    if code is None:
+        claimed = _claimed_plugins()
+        code = "claims_unreadable" if claimed is None else None if plugin_name in claimed else "not_claimed"
+    if code is not None:
+        return {"docked": _docked_now(plugin_name), "code": code, "restart_needed": False}
+    if not _docked_now(plugin_name) and plugin_name not in read_standing_records()[0]:  # its yes: typed in a terminal
         if _WAITING_FOR_THE_TERMINAL.get(plugin_name, 0.0) > time.monotonic():
             return {"docked": False, "code": "waiting_for_terminal", "restart_needed": False}
         from coreforged_mcp.cfmcp_dock_request import ONCE_FOR, open_terminal
