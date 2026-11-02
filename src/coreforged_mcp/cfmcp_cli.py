@@ -1604,7 +1604,8 @@ def cmd_keyring(args):
     elif args.keyring_command == "sign-control":
         _cmd_keyring_sign_control(args)
     elif args.keyring_command in ("set-caller", "allow-caller", "revoke-caller"):
-        _run_intake("cmd_" + args.keyring_command.replace("-", "_"), argparse.Namespace(name=args.name))
+        _run_intake("cmd_" + args.keyring_command.replace("-", "_"),
+                    argparse.Namespace(name=args.name, duration=getattr(args, "duration", None)))
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -2386,9 +2387,14 @@ def main():
     for command, text in (
             ("set-caller", "Make NAME the KeyRing's default caller, the one a launch may name without asking "
                            "(a real terminal only)"),
-            ("allow-caller", "Let a launch that names NAME use its keys without asking (a real terminal only)"),
+            ("allow-caller", "Let a launch that names NAME use its keys, for good or, with --for, for a set time "
+                             "(a real terminal only)"),
             ("revoke-caller", "End NAME's standing yes (a real terminal only)")):
-        keyring_sub.add_parser(command, help=text, description=text).add_argument("name", metavar="NAME")
+        caller_parser = keyring_sub.add_parser(command, help=text, description=text)
+        caller_parser.add_argument("name", metavar="NAME")
+        if command == "allow-caller":
+            caller_parser.add_argument("--for", dest="duration", metavar="DURATION",
+                                       help="keep the yes only this long, such as 8h, 30m or 2d")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")

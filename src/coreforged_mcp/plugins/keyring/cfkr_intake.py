@@ -682,7 +682,7 @@ def _shown(value) -> str:
 def _callers_doc() -> tuple[str, dict]:
     """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default"."""
     path = os.path.join(user_keyring_dir(), "callers.json")
-    doc = {"default": "default", "standing": []}
+    doc = {"default": "default", "standing": [], "until": {}}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -692,7 +692,45 @@ def _callers_doc() -> tuple[str, dict]:
         pass
     if not isinstance(doc["standing"], list):
         doc["standing"] = []
+    if not isinstance(doc["until"], dict):
+        doc["until"] = {}
     return path, doc
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+_DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+_MAX_FOR = datetime.timedelta(days=366)
+
+
+def _parse_duration(text) -> datetime.timedelta:
+    """A time like 8h, 30m, 2d or 1h30m, more than none and at most a year."""
+    match = _DURATION.fullmatch((text or "").strip().lower())
+    if not match or not any(match.groups()):
+        raise IntakeError(f"--for takes a time like 8h, 30m, 2d or 1h30m, not '{text}'; nothing was changed.")
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    span = datetime.timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+    if not datetime.timedelta(0) < span <= _MAX_FOR:
+        raise IntakeError(f"--for takes a time more than none and at most {_MAX_FOR.days} days; nothing was changed.")
+    return span
+
+
+def _left(until, now: datetime.datetime) -> str:
+    """How sign-control shows a standing caller's time: no limit, the time left, or when it ran out."""
+    if until is None:
+        return "no limit"
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return "a time limit that can't be read, so it counts as run out"
+    end = end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)
+    shown = end.strftime("%Y-%m-%d %H:%M UTC")
+    if now >= end:
+        return f"time ran out at {shown}"
+    minutes = int((end - now).total_seconds() // 60)
+    return f"{minutes // 60}h {minutes % 60}m left, until {shown}"
 
 
 def _caller_principal(name) -> str:
@@ -713,15 +751,23 @@ def cmd_set_caller(args) -> int:
 
 
 def cmd_allow_caller(args) -> int:
-    """Make a caller standing, at a real terminal only: a launch that names it gets its keys without asking."""
+    """Make a caller standing, at a real terminal only: a launch that names it gets its keys, for good or, with
+    --for, until a set time by the system clock."""
     _require_terminal("letting a launch use another caller's keys")
+    duration = getattr(args, "duration", None)
+    span = _parse_duration(duration) if duration is not None else None
     path, doc = _callers_doc()
     caller = _caller_principal(args.name)
     if caller not in doc["standing"]:
         doc["standing"].append(caller)
+    if span is None:
+        doc["until"].pop(caller, None)
+    else:
+        doc["until"][caller] = (_now() + span).isoformat(timespec="seconds")
     _write_json(path, doc)
-    print(f"'{caller}' is a standing caller: a launch that names it gets its keys without asking. "
-          f"End that with: coreforged-mcp keyring revoke-caller {caller}")
+    limit = _left(doc["until"][caller], _now()) if span is not None else "with no time limit"
+    print(f"'{caller}' is a standing caller ({limit}): a launch that names it gets its keys. "
+          f"End that sooner with: coreforged-mcp keyring revoke-caller {caller}")
     return 0
 
 
@@ -734,6 +780,7 @@ def cmd_revoke_caller(args) -> int:
         print(f"'{caller}' is not a standing caller; nothing was changed.")
         return 0
     doc["standing"] = [c for c in doc["standing"] if c != caller]
+    doc["until"].pop(caller, None)
     _write_json(path, doc)
     print(f"'{caller}' is no longer a standing caller.")
     return 0
@@ -759,8 +806,10 @@ def cmd_sign_control(args) -> int:
             print(f"  {identity}")
         for identity, what in _network_declarations(signed):
             print(f"  Warning: {identity} {what}")
-        callers = _callers_doc()[1]
+        callers, now = _callers_doc()[1], _now()
         print(f"Default caller: {callers['default']}. Standing callers: {', '.join(callers['standing']) or 'none'}.")
+        for caller in callers["standing"]:
+            print(f"  {caller}: {_left(callers['until'].get(caller), now)}")
         print("Any later edit to one of these is refused until you re-sign it here.")
     else:
         print("No KeyRing control files are present to sign yet.")
@@ -805,6 +854,9 @@ def main(argv: list[str] | None = None) -> int:
                           ("revoke-caller", cmd_revoke_caller)):
         caller_cmd = sub.add_parser(command, help=func.__doc__.splitlines()[0])
         caller_cmd.add_argument("name")
+        if command == "allow-caller":
+            caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
+                                    help="keep the yes only this long, such as 8h, 30m or 2d")
         caller_cmd.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:

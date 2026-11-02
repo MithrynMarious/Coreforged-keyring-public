@@ -10,6 +10,7 @@ Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 
 import base64
 import hashlib
+import datetime
 import json
 import os
 import re
@@ -548,13 +549,17 @@ def _managed() -> bool:
 
 # Which caller a run may use. The launch names its caller (COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER), and an
 # agent that can write the client's config or the environment can name any caller. So once the control files are
-# signed, a caller that holds grants of its own is served only when it is the signed default caller (callers.json),
-# a standing caller there (keyring allow-caller, at a terminal), or one a person said yes to in this run. A caller
-# with no grants of its own, the KeyRing's default names and a product's principal are served as before.
+# signed, a caller that holds grants of its own is served only when it is the signed default caller (callers.json)
+# or a standing caller there, which a person makes at a real terminal (keyring allow-caller), for good or until a
+# set time. A caller with no grants of its own, the KeyRing's default names and a product's principal are served
+# as before. The time comes from the system clock (_now), never from anything a launch or a file names.
 CALLERS_FILE = "callers.json"
 
-# The callers a person said yes to in this run, kept for the run only.
-_YES_THIS_RUN: set[str] = set()
+_ALLOW_FIX = "coreforged-mcp keyring allow-caller {name} [--for 8h]"
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 def _callers_path() -> str:
@@ -562,21 +567,38 @@ def _callers_path() -> str:
 
 
 def signed_callers() -> dict:
-    """{"default": the signed default caller, or None when the file was refused; "standing": the standing callers}.
-    No file means the KeyRing's own default, "default", and no standing caller."""
+    """{"default": the signed default caller, or None when the file was refused; "standing": the standing callers;
+    "until": each time-limited standing caller's end, as written}. No file means the KeyRing's own default,
+    "default", and no standing caller."""
     path = _callers_path()
     if not os.path.exists(path):
-        return {"default": "default", "standing": []}
+        return {"default": "default", "standing": [], "until": {}}
     try:
         control_signing.verify(path, CALLERS_FILE)
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (control_signing.ControlFileRefused, OSError, ValueError):
-        return {"default": None, "standing": []}
+        return {"default": None, "standing": [], "until": {}}
     data = data if isinstance(data, dict) else {}
     default = data.get("default") if isinstance(data.get("default"), str) else "default"
     standing = data.get("standing") if isinstance(data.get("standing"), list) else []
-    return {"default": default, "standing": [s for s in standing if isinstance(s, str)]}
+    until = data.get("until") if isinstance(data.get("until"), dict) else {}
+    return {"default": default, "standing": [s for s in standing if isinstance(s, str)],
+            "until": {k: v for k, v in until.items() if isinstance(k, str)}}
+
+
+def _ran_out(until) -> bool:
+    """Whether a standing caller's time limit has passed by the system clock. No limit never runs out; a limit that
+    can't be read has run out."""
+    if until is None:
+        return False
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return True
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=datetime.timezone.utc)
+    return _now() >= end
 
 
 def _holds_grants(caller: str) -> bool:
@@ -592,14 +614,20 @@ def caller_refusal(caller: str | None) -> str | None:
         return None
     callers = signed_callers()
     names = {caller, _launch_name()}  # as the launch names it, and the principal it is served as
-    if callers["default"] in names or names & set(callers["standing"]) or names & _YES_THIS_RUN:
+    if callers["default"] in names:
         return None
+    standing = sorted(names & set(callers["standing"]))
+    if any(not _ran_out(callers["until"].get(name)) for name in standing):
+        return None
+    fix = (f"run this yourself at a real terminal: {_ALLOW_FIX.format(name=caller)} (or coreforged-mcp keyring "
+           f"set-caller {caller} to make it the default)")
+    if standing:
+        return (f"This launch names the caller '{caller}', whose standing yes ran out at "
+                f"{callers['until'].get(standing[0])}, so this run gets none of its keys. To allow it again, {fix}.")
     default = (f"the default caller is '{callers['default']}'" if callers["default"]
                else f"the KeyRing's {CALLERS_FILE} was refused, so no caller is the default")
     return (f"This launch names the caller '{caller}', which holds grants, but {default} and '{caller}' is not a "
-            f"standing caller, so this run gets none of its keys. If you meant to use it, run this yourself at a "
-            f"terminal: coreforged-mcp keyring allow-caller {caller} (or keyring set-caller {caller} to make it the "
-            f"default).")
+            f"standing caller, so this run gets none of its keys. If you meant to use it, {fix}.")
 
 
 def _approved(caller: str | None) -> str | None:
