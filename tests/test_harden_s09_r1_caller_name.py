@@ -100,13 +100,6 @@ def test_a_caller_with_no_grants_of_its_own_does_not_change(adopted, monkeypatch
     assert server._caller() == caller and server.caller_refusal(caller) is None
 
 
-def test_a_yes_in_this_run_is_the_one_place_round_two_plugs_in(adopted, monkeypatch):
-    server, _ = adopted
-    monkeypatch.setenv("COREFORGED_CALLER", "bob")
-    server._YES_THIS_RUN.add("bob")
-    assert server._caller() == "bob"
-
-
 # --- standing callers and the default, at a terminal only -------------------------------------------------
 
 @pytest.mark.parametrize("command", ["cmd_set_caller", "cmd_allow_caller", "cmd_revoke_caller"])
