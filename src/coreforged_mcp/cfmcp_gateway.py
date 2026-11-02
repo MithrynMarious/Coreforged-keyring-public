@@ -1864,7 +1864,7 @@ def forget_the_no(plugin_name: str) -> None:
 
 # What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
-                   "real terminal: on their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
+                   "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
                    "themselves, with the name you asked to dock. Don't give the yes yourself, whether through the "
                    "menu's address, the page's endpoints, a terminal's prompt or agent_dock.json.")
