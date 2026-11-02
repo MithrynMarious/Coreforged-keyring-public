@@ -26,6 +26,13 @@ _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
 _SHOWS_THE_X64_NOTE = ("claim", "status", "run")
 
 
+def cmd_dock_yes(args) -> int:
+    """`dock`, `dock-allow [--for]` and `dock-revoke`: the person's yes for an agent's dock, at a real terminal only
+    (cfmcp_dock_request)."""
+    from coreforged_mcp.cfmcp_dock_request import ask_and_write
+    return ask_and_write(args.command, args.product, getattr(args, "duration", None))
+
+
 def _show_x64_note() -> None:
     """Print the note for an ARM64 Python on Windows to the error stream; under any other Python, print nothing."""
     from coreforged_mcp.cfmcp_python_build import x64_note
@@ -2268,6 +2275,16 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
+    for kind, text in (
+            ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
+            ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
+                           "(a real terminal only)"),
+            ("dock-revoke", "End PRODUCT's standing yes, so an agent needs a new one (a real terminal only)")):
+        dock_parser = sub.add_parser(kind, help=text, description=text)
+        dock_parser.add_argument("product", metavar="PRODUCT", help="the product's plugin name, such as paid-media")
+        if kind == "dock-allow":
+            dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
+                                     help="keep the yes only this long, such as 8h, 30m or 2d")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
@@ -2432,6 +2449,7 @@ def main():
         "status": cmd_status,
         "tools": cmd_tools,
         "call": cmd_call,
+        **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
         "init": cmd_init,
         "setup": cmd_setup,
         "install-plugin": cmd_install_plugin,

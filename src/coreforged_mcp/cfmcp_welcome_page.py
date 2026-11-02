@@ -203,6 +203,8 @@ WORDS: dict[str, str] = {
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
+    "confirm_in_terminal": "A terminal window opened. Type y there to confirm; nothing changes until you do.",
+    "run_in_terminal": "To confirm, open a terminal yourself and run:",
     # Under the products list wherever it offers Dock and Undock (the gateway's page, until it ends): Claude Desktop
     # asks once for each of a product's tools, the first time Claude uses it.
     "desktop_asks_once": ("In Claude Desktop, the first use of each of a product's tools asks you once. Always "

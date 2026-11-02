@@ -395,10 +395,17 @@
     }
   }
 
+  // The yes is typed in a terminal: the one the page asked the computer to open, or, with none, the command to run.
+  function confirmWords(answer) {
+    if (answer.opened === true) return WORDS.confirm_in_terminal;
+    return WORDS.run_in_terminal + " " + (typeof answer.command === "string" ? answer.command : "");
+  }
+
   // What the line under a switch says after a click, and whether that is a failure: nothing once the server has done
   // it, else why not.
   function switchOutcome(answer) {
     if (answer.code === null) return ["", false];
+    if (answer.code === "confirm_in_terminal") return [confirmWords(answer), false];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
     if (answer.code === "busy") return [WORDS.product_busy, true];
     if (answer.code === "newer") return [WORDS.standing_newer, true];
@@ -472,6 +479,7 @@
     if (answer.code === "docked_list_not_written") {
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
+    if (answer.code === "confirm_in_terminal") return [confirmWords(answer), null];
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
     if (answer.code === "busy") return [WORDS.product_busy, "failed"];

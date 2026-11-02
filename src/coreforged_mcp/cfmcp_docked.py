@@ -62,7 +62,9 @@ MAX_ENTRIES = 64
 _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, "products", dict)}
 # How a standing yes is given, the "by" of its record and of its ledger line: the menu's switch, or the user's "from now
 # on" in the dialog coreforged_dock shows.
-STANDING_BY = ("menu", "elicitation")
+# "terminal" and "terminal-once": a yes the person typed at a real console (cfmcp_dock_request), standing or for
+# one dock. A record may carry "until", the time it ends by the system clock.
+STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once")
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
 _PRODUCT_PACKAGE = "_coreforged_product_"
@@ -168,8 +170,9 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
     holds = _products()[0]
     found = {}
     for name, record in list(data[_form(path)[1]].items())[:MAX_ENTRIES]:
-        if name in holds and _a_record(record):
-            found[name] = {"since": record["since"], "by": record["by"]}
+        if name in holds and _a_record(record) and not _ran_out(record.get("until")):
+            found[name] = {"since": record["since"], "by": record["by"],
+                           **({"until": record["until"]} if record.get("until") else {})}
     return found, None
 
 
@@ -211,7 +214,7 @@ def _sign_standing(path: str) -> None:
         signing.record_write(path)
 
 
-def allow(name: str, by: str) -> bool:
+def allow(name: str, by: str, until: str | None = None) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
     then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
     now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
@@ -234,7 +237,10 @@ def allow(name: str, by: str) -> bool:
     _check_by(by)
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     try:
-        return _set_record(STANDING_FILE, name, {"since": since, "by": by}, lambda: _line_first(name, by))
+        record = {"since": since, "by": by, **({"until": until} if until else {})}
+        # A yes typed at a terminal replaces the one before it, so a new time limit or a yes for one dock lands.
+        return _set_record(STANDING_FILE, name, record, lambda: _line_first(name, by),
+                           replace=by in ("terminal", "terminal-once"))
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
 
@@ -263,7 +269,20 @@ def _check_by(by) -> None:
 def _a_record(record) -> bool:
     """Whether ``record`` is a standing yes's record as allow writes it."""
     return (isinstance(record, dict) and isinstance(record.get("since"), str)
-            and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY)
+            and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY
+            and (record.get("until") is None or isinstance(record.get("until"), str)))
+
+
+def _ran_out(until) -> bool:
+    """Whether a record's time is up by the system clock; no time never runs out, and one that can't be read has."""
+    if until is None:
+        return False
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return True
+    end = end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc) >= end
 
 
 def _line_first(name: str, by: str) -> None:
@@ -333,7 +352,7 @@ def _remove(file_name: str, name: str) -> bool:
     return True
 
 
-def _set_record(file_name: str, name: str, record: dict, first: Callable[[], None]) -> bool:
+def _set_record(file_name: str, name: str, record: dict, first: Callable[[], None], replace: bool = False) -> bool:
     """``record`` kept for ``name`` in ``file_name``'s object of records, under the lock, unless a record allow writes
     is there already. ``first`` runs under the lock just before the write, once nothing else refuses it, and refuses it
     by raising. Returns whether the file changed. Raises as add_docked does, and as ``first`` does."""
@@ -342,7 +361,7 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with _locked(path):
         kept = _kept(path)
-        if _a_record(kept.get(name)):
+        if _a_record(kept.get(name)) and not replace:
             return False
         if name not in kept and len(kept) >= MAX_ENTRIES:
             raise DockedListRefused("full")

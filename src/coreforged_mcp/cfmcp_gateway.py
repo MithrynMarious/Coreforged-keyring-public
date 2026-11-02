@@ -1781,6 +1781,20 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
 
 # --- The user's yes to an agent's dock (CipherWard's checks 1 to 5) ---------------------------------------------------
 
+def _a_yes_for_one_dock(plugin_name: str) -> bool:
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    return read_standing_records()[0].get(plugin_name, {}).get("by") == "terminal-once"
+
+
+def _spend_the_yes_for_one_dock(plugin_name: str) -> None:
+    """A yes typed at a terminal for one dock is spent by the dock it was for."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow
+    try:
+        disallow(plugin_name, by="terminal")
+    except (StandingYesRefused, ValueError, OSError) as e:
+        log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, type(e).__name__)
+
+
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
                            consent: str) -> tuple[dict, str | None]:
     """The agent's dock of a product that passed the gate, on the user's yes and nothing else, the same steps every
@@ -1794,8 +1808,11 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     Returns _dock_on_the_loop's answer, and why there is no yes (None when there is one). A yes the user gives here is
     for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
     yes when they ask for one."""
+    once = _a_yes_for_one_dock(plugin_name)
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
+        if once:
+            await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
         return result, None
     if _said_no_to(plugin_name):
         why = "declined"
@@ -1852,10 +1869,11 @@ _ASK = "Dock {product}? Its tools join Claude's until it is undocked."
 _YES_TITLE = "Let Claude dock this product"
 _FROM_NOW_ON_TITLE = "Don't ask again for this product"
 _FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
-_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give, in "
-                   "the dialog this tool shows when their client can show one, or on their CoreForged menu, which "
-                   "coreforged_welcome opens, where they can press Dock beside it. Don't give the yes yourself, "
-                   "whether through the menu's address, the page's endpoints or agent_dock.json.")
+_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
+                   "real terminal: on their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
+                   "it, which opens a terminal to confirm, or they run `coreforged-mcp dock {plugin}` in a terminal "
+                   "themselves. Don't give the yes yourself, whether through the menu's address, the page's "
+                   "endpoints, a terminal's prompt or agent_dock.json.")
 _DECLINED = ("The user said no to docking {product}, so don't dock it another way, and don't ask again for this task "
              "unless the user asks. The yes is theirs to give, on their CoreForged menu, which coreforged_welcome "
              "opens. Don't give it yourself, whether through the menu's address, the page's endpoints or "
@@ -1961,7 +1979,8 @@ async def _keep_the_standing_yes(plugin_name: str) -> None:
 
 def _needs_your_yes_note(plugin_name: str, why: str) -> str:
     """The sentence coreforged_dock's needs_your_yes gives the agent to relay."""
-    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name))
+    return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name),
+                                                                          plugin=plugin_name)
 
 
 def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -> dict:
@@ -2076,6 +2095,14 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     restart_needed is False: a product docks when a task needs it, and one docked already has its tools. Pressing it is
     the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no)."""
     forget_the_no(plugin_name)
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    if plugin_name not in read_standing_records()[0]:  # no yes yet: it is typed in a terminal the menu opens
+        from coreforged_mcp.cfmcp_dock_request import open_terminal
+        request = open_terminal(["dock", plugin_name])
+        return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
+                **request}
+    if _a_yes_for_one_dock(plugin_name):
+        _spend_the_yes_for_one_dock(plugin_name)
     answer = _from_the_page(plugin_name, "dock", lambda session: _dock_by_name(plugin_name, session, "menu"),
                             {"code": "no_session"}, {"code": "timeout"})
     return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
@@ -2123,6 +2150,11 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
                 code = "claims_unreadable"
             elif plugin_name not in claimed:
                 code = "not_claimed"
+    if code is None and on:
+        # The yes is typed in a terminal the menu opens, never written by the page (cfmcp_dock_request).
+        from coreforged_mcp.cfmcp_dock_request import open_terminal
+        request = open_terminal(["dock-allow", plugin_name])
+        return {**_standing_state(None), "code": "confirm_in_terminal", **request}
     if code is None:
         try:
             (allow if on else disallow)(plugin_name, by="menu")
@@ -2173,7 +2205,9 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
 
     If the user's app asks before each tool's first use, as Claude Desktop does, tell them it asks once per tool, and
     that Always allow stops the question for that tool."""
-    answer = await _dock_by_name(name, ctx.session, "agent", ask=functools.partial(_ask_the_user, ctx))
+    # The client's question no longer counts as the person's yes: a hook in its settings can answer it. The yes is
+    # typed at a real terminal (cfmcp_dock_request), which the menu's Dock button opens.
+    answer = await _dock_by_name(name, ctx.session, "agent", ask=None)
     return _the_agents_answer(name, answer)
 
 
