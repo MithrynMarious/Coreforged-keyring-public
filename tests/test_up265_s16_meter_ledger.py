@@ -67,6 +67,7 @@ def test_the_ledger_is_named_with_the_prefix_under_the_home_folder(claimed):
     assert cfmcp_meter.ledger_path(DAM) == os.path.join(_folder(), "cfmcp_meter_digital-analytics-manager.json")
     cfmcp_meter.record(DAM, WEBSITES, "example.com")
     assert _meter_files() == ["cfmcp_meter_digital-analytics-manager.json",
+                              "cfmcp_meter_digital-analytics-manager.json.bak",
                               "cfmcp_meter_digital-analytics-manager.json.lock"]  # and no temporary file left behind
 
 

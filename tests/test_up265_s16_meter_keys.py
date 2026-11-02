@@ -48,7 +48,7 @@ def _meter_files():
     ("https://www.Example.com/a?b", "example.com"),
     ("EXAMPLE.COM.", "example.com"),
     ("  example.com  ", "example.com"),
-    ("http://user:secret@Shop.Example.com:8443/cart?x=1#top", "shop.example.com"),
+    ("http://Shop.Example.com:8443/cart?x=1#top", "shop.example.com"),
     ("example.com:8080/path", "example.com"),
     ("ftp://example.com/", "example.com"),
     ("www.blog.example.com", "blog.example.com"),
@@ -72,6 +72,7 @@ def test_a_subdomain_counts_on_its_own():
     "", "   ", None, 42, b"example.com", "https://", "//", ".", "http://:8080/", "http://exa mple.com",
     "exa\tmple.com", "example.com\x00", "exa_mple.com", "a..b.com", "example.com..", "-bad.com", "bad-.com",
     "*.example.com", "x" * 64 + ".com", "https://example.com:port/", "http://[::1", "https://ex%61mple.com/",
+    "http://user:secret@Shop.Example.com:8443/cart",  # user info is refused, never dropped
 ])
 def test_a_website_that_is_empty_or_unparsable_is_refused(raw):
     with pytest.raises(MeterError) as refused:
