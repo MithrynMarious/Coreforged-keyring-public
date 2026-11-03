@@ -464,14 +464,12 @@ _GATE_PLUGINS = ("digital-analytics", "paid-media")  # the plugins whose journey
 def _gate_owner(gate_name: str) -> tuple[object, str] | None:
     """The gate this name stands for and the journey file its step is recorded in, or None for a name no plugin
     declares. The page's payload names the gate and nothing else: which file the verdict lands in is the gateway's to
-    say, and it is the file the product's own advance() reads."""
-    import importlib
+    say, and it is the file the product's own advance() reads. The product is found where the buyer has it: docked in this
+    gateway, else installed in their home, else in the source tree (cfmcp_gate.product_journey)."""
+    from coreforged_mcp.cfmcp_gate import product_journey
     for plugin in _GATE_PLUGINS:
-        try:
-            journey = importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
-        except ImportError:
-            continue
-        gate = getattr(journey, "GATES", {}).get(gate_name)
+        journey = product_journey(plugin)
+        gate = journey.GATES.get(gate_name) if journey is not None else None
         if gate is not None:
             return gate, journey.JOURNEY_PATH
     return None

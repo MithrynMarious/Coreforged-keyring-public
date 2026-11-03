@@ -531,6 +531,45 @@ def resolve_page_path(gate: Gate, journey_state: dict) -> str:
     return next(iter(gate.paths), picked)
 
 
+def product_journey(plugin: str):
+    """The journey module of a product that declares gates, found where this process can reach it, or None.
+
+    The wheel carries neither DAM nor Paid Media, so a buyer's install has no coreforged_mcp.plugins.<plugin>. The
+    buyer's copy is in ~/.coreforged/plugins/<plugin>, and the gateway docks it as a package of its own. So, in order:
+    the journey the docked product's own server imported (the gateway registers the server as _coreforged_plugin_<plugin>),
+    which is the copy its tools use; else the installed folder's journey.py, loaded for this call alone and left out of
+    sys.modules, which is how the buyer's own terminal, a process with nothing docked, reaches it; else the copy in the
+    source tree, which a source checkout has. ``plugin`` is a plugin's name from the caller's own list, never a
+    payload's.
+    """
+    import importlib
+    import importlib.util
+    import sys
+
+    def holds_gates(module) -> bool:
+        return (module is not None and isinstance(getattr(module, "GATES", None), dict)
+                and isinstance(getattr(module, "JOURNEY_PATH", None), str))
+
+    docked = getattr(sys.modules.get(f"_coreforged_plugin_{plugin}"), "journey", None)
+    if holds_gates(docked):
+        return docked
+    installed = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin, "journey.py")
+    if os.path.isfile(installed):
+        try:
+            spec = importlib.util.spec_from_file_location(f"_coreforged_gate_journey_{plugin}", installed)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:
+            module = None
+        if holds_gates(module):
+            return module
+    try:
+        module = importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
+    except ImportError:
+        return None
+    return module if holds_gates(module) else None
+
+
 async def walk_gate(ctx, gate: Gate, journey_path: str,
                     start_path: str = "") -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths

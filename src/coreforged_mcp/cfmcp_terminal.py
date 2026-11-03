@@ -687,12 +687,16 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 def _load_product_gates(product: str) -> dict:
     """Load a product's GATES dict by its slug."""
     import importlib
+    from coreforged_mcp.cfmcp_gate import product_journey
     if product in ("dam", "digital-analytics"):
-        mod = importlib.import_module("coreforged_mcp.plugins.digital-analytics.journey")
+        plugin = "digital-analytics"
     elif product in ("pmm", "paid-media"):
-        mod = importlib.import_module("coreforged_mcp.plugins.paid-media.journey")
+        plugin = "paid-media"
     else:
         raise KeyError(f"Unknown product {product!r}. Use 'dam' or 'pmm'.")
+    # Where the buyer has the product: docked, or installed in their home (this terminal is a process of its own, with
+    # nothing docked), or in the source tree. A product found nowhere raises the import's own error, as it always did.
+    mod = product_journey(plugin) or importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
     gates = getattr(mod, "GATES", None)
     if gates is None:
         raise AttributeError(f"Product {product!r} has no GATES declared.")
