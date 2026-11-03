@@ -48,7 +48,7 @@ try:
 except ImportError:  # run without the gateway's package, or beside one that predates it
     cfmcp_principal = None
 try:
-    from coreforged_mcp import cfmcp_meter  # the licence meter, for a product docked beside this KeyRing
+    from coreforged_mcp import cfmcp_meter  # the license meter, for a product docked beside this KeyRing
 except ImportError:  # as above; then no docked product's case can start here
     cfmcp_meter = None
 
@@ -1019,9 +1019,9 @@ def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
 
 
 _PAID_MEDIA = "paid-media"  # the plugin whose cases this route counts, while it is docked
-_PAID_MEDIA_NO_TERMS = ("Paid Media's licence terms in its plugin.json couldn't be read, so nothing was sent. "
+_PAID_MEDIA_NO_TERMS = ("Paid Media's license terms in its plugin.json couldn't be read, so nothing was sent. "
                         "Reinstall Paid Media, or write to support@coreforged.com.")
-_PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's licence meter, so nothing was sent. Upgrade the gateway "
+_PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's license meter, so nothing was sent. Upgrade the gateway "
                         "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart Claude.")
 
 
@@ -1068,7 +1068,7 @@ def _docked_terms(product, unreadable: str):
 
 _DAM = "digital-analytics"  # the plugin whose GA4 and Search Console work the DAM route counts, while it is docked
 DAM_ONLY_THROUGH_DAM = ("While DAM is docked, its GA4 and Search Console requests go only through DAM's own tools, "
-                        "which count each website on its licence. Nothing was sent.")
+                        "which count each website on its license. Nothing was sent.")
 
 
 def _dam_gate(ga, service: str, endpoint: str) -> str | None:

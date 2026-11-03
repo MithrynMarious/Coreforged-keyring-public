@@ -914,22 +914,22 @@ _NOUNS = {"website": ("website", "websites"), "ad_account": ("Google Ads account
 
 # Every sentence the meter says to a buyer, word for word: {one} and {many} are the product's kind of case.
 STOPS = {
-    "over_allowance": ("This licence's {many} are all in use, so this new {one} can't start. The {many} already set "
+    "over_allowance": ("This license's {many} are all in use, so this new {one} can't start. The {many} already set "
                        "up keep working. To add more, for you or your team, write to {support}."),
-    "over_allowance_extension": ("This licence's {many} are all in use, so this new {one} can't start. The {many} "
+    "over_allowance_extension": ("This license's {many} are all in use, so this new {one} can't start. The {many} "
                                  "already set up keep working. To add more, buy an extension at {link}. For a team "
                                  "that needs more than that, write to {support}."),
-    "stopped_at_sync": ("Some {many} set up while this computer was offline went past what this licence holds, so "
+    "stopped_at_sync": ("Some {many} set up while this computer was offline went past what this license holds, so "
                         "they stopped when it checked in."),
-    "try_again": "This computer's record of the licence is busy or couldn't be saved just now. Try again in a moment.",
+    "try_again": "This computer's record of the license is busy or couldn't be saved just now. Try again in a moment.",
     "overdue": ("This computer hasn't checked in with CoreForged for more than {days} days, so a new {one} can't "
                 "start until it does. Connect to the internet once and try again. The {many} already set up keep "
                 "working."),
-    "licence_refused": "CoreForged doesn't recognise this licence, so a new {one} can't start. Write to {support}.",
+    "licence_refused": "CoreForged doesn't recognize this license, so a new {one} can't start. Write to {support}.",
     "unclaimed": ("This product isn't claimed on this computer, so a new {one} can't start. Claim it with your "
-                  "licence's shard first."),
-    "shard_unreadable": ("This computer can't read the licence's shard just now, so a new {one} can't start. The "
-                         "licence is still claimed here. If this keeps happening, update CoreforgedMCP or write to "
+                  "license's shard first."),
+    "shard_unreadable": ("This computer can't read the license's shard just now, so a new {one} can't start. The "
+                         "license is still claimed here. If this keeps happening, update CoreforgedMCP or write to "
                          "{support}."),
 }
 
