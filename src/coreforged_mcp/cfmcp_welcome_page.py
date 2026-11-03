@@ -475,6 +475,26 @@ def _gate_owner(gate_name: str) -> tuple[object, str] | None:
     return None
 
 
+def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
+    """The page's answer to one confirm for all (HUMANGATE-279 S-02, his D4): {"gate": "reopened", "product": <plugin>,
+    "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
+    journey file where the buyer has it, as for a gate. The answer goes to confirm_reopened with the page as its
+    source."""
+    if not isinstance(plugin, str) or plugin not in _GATE_PLUGINS:
+        return 400, {"error": "bad_request"}
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import confirm_reopened, product_journey
+    journey = product_journey(plugin)
+    if journey is None:
+        return 400, {"error": "bad_request"}
+    try:
+        result = asyncio.run(confirm_reopened(None, journey.JOURNEY_PATH, journey.GATES,
+                                              getattr(journey, "STEP_LABELS", None), page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
 def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
@@ -492,6 +512,9 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_answer(payload.get("product"), answer)
     owner = _gate_owner(gate_name)
     if owner is None:
         return 400, {"error": "bad_request"}

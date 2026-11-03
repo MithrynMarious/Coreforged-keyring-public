@@ -616,6 +616,10 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_at_terminal(product, gates)
+
     if gate_name not in gates:
         print(f'{display} has no step called "{gate_name}". '
               f"Its steps are: {", ".join(gates)}.",
@@ -684,6 +688,40 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         print(f"\n{assumption}")
 
     return 0 if verdict == "pass" else 1
+
+
+def _confirm_at_terminal(product: str, gates: dict) -> int:
+    """`coreforged-mcp gate <product> reopened`: one confirm for all (HUMANGATE-279 S-02, his D4), typed at the buyer's
+    own terminal. It asks the confirm's question, and a yes counts every human step the journey finished before S-02.
+    Its other lines are run_gate's. Returns 0 on pass, 1 otherwise."""
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import (
+        NOTHING_TO_CONFIRM_DRAFT, confirm_check, confirm_reopened, product_journey, reopen_on_read, reopened_waiting,
+    )
+    journey_path = _get_product_journey_path(product)
+    covered = reopened_waiting(reopen_on_read(journey_path, gates)) if journey_path else []
+    if not covered:
+        print(NOTHING_TO_CONFIRM_DRAFT)
+        return 1
+    plugin = "digital-analytics" if product in ("dam", "digital-analytics") else "paid-media"
+    labels = getattr(product_journey(plugin), "STEP_LABELS", None)
+    answer = asyncio.run(_ask_the_terminal(f"\n  {confirm_check(covered, labels).buyer_does}\n\n  Your answer: ", 300.0))
+    answer = answer.strip() if answer else ""
+    if not answer:
+        print("\nNot yet. Run this again when it's ready.")
+        return 1
+    result = asyncio.run(confirm_reopened(None, journey_path, gates, labels, tty_answer=answer))
+    if result["verdict"] == "pass":
+        print(f"\n{result['assumption']}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
+        return 0
+    if result["verdict"] == "refuse":
+        print("\nGot it. We'll take another way.")
+    elif result["verdict"] == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    else:
+        print(f"\n{result['assumption']}")
+    return 1
 
 
 def _load_product_gates(product: str) -> dict:

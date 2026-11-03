@@ -444,6 +444,127 @@ def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
     return "waiting"
 
 
+# --- A journey saved before S-02 reopens waiting, and one confirm covers it (S-02, his D4) ---
+
+REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on the gate tool, the page and the terminal
+
+# DRAFT: the four sentences below need his yes before release (HUMANGATE-279 S-02). They are listed word for word in
+# claudecode's .claude/scratch/golive/hg-s02-words-for-his-read.md, and each carries "DRAFT: " until he approves it.
+WAITING_LINE_DRAFT = "DRAFT: This step is done on our side. It counts once you answer its question."
+REOPEN_MESSAGE_DRAFT = ("DRAFT: You finished {count} steps before this update that now need your own yes. "
+                        "Confirm once, and they all count.")
+CONFIRM_QUESTION_DRAFT = ("DRAFT: Before this update, you finished these steps: {steps}. "
+                          "Did you do each of them yourself? Type yes or no.")
+NOTHING_TO_CONFIRM_DRAFT = "DRAFT: Nothing is waiting on your confirm."
+
+
+def reopen_on_read(path: str, gates: dict[str, Gate]) -> dict:
+    """Read a journey, writing its reopen record the first time it's read after S-02, in one hold of the journey lock.
+
+    A journey with no ``reopened`` key was saved before S-02 or has never been read since. Its record lists the human
+    steps it marks done with no recorded pass, which then show as waiting until the buyer confirms them (his D4). The
+    record is written once, so a second read writes nothing, and a step marked done later is never added to it. Step
+    records and their proof are left as they are. If the write fails, the old file stays whole (the backup and the
+    atomic replace see to that), the record is still returned in memory, and a later read writes it.
+    """
+    with _lock_beside(path):
+        state = _read_journey_unlocked(path)
+        if not state.get("version") or REOPENED in state:
+            return state
+        by_step = {g.step: g for g in gates.values()}
+        steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
+        state[REOPENED] = {
+            "steps": [s for s in steps if s in by_step and human_step_state(state, s, by_step[s]) == "waiting"],
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        try:
+            _write_journey_unlocked(path, state)
+        except OSError:
+            pass
+        return state
+
+
+def reopened_waiting(state: dict) -> list[str]:
+    """The steps a journey's reopen record lists that are still marked done with no recorded pass: what one confirm
+    would count."""
+    record = state.get(REOPENED) if isinstance(state, dict) else None
+    listed = record.get("steps") if isinstance(record, dict) else None
+    if not isinstance(listed, list):
+        return []
+    steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
+    verdicts = state.get("gate_verdicts") if isinstance(state.get("gate_verdicts"), dict) else {}
+    waiting = []
+    for s in listed:
+        if not isinstance(s, str):
+            continue
+        marked, recorded = steps.get(s), verdicts.get(s)
+        if (isinstance(marked, dict) and marked.get("status") == "done"
+                and not (isinstance(recorded, dict) and recorded.get("verdict") == "pass")):
+            waiting.append(s)
+    return waiting
+
+
+def confirm_check(steps: list[str], labels: dict | None = None) -> Check:
+    """The confirm's question, naming the steps it covers, asked on the buyer's side as a gate's is."""
+    named = "; ".join((labels or {}).get(s, f"step {s}") for s in steps)
+    return Check(buyer_does=CONFIRM_QUESTION_DRAFT.format(steps=named), sources=("elicit", "page", "tty"),
+                 expects=("yes",))
+
+
+def _record_confirm(journey_path: str, source: str, words: str | None) -> list[str]:
+    """Record a pass for every step the reopen record still covers, with the buyer's words under gate_words, in one
+    hold of the journey lock. Returns the steps it counted."""
+    said = words.strip() if isinstance(words, str) else ""
+    counted: list[str] = []
+
+    def _updater(state: dict) -> dict:
+        counted[:] = reopened_waiting(state)
+        if not counted:
+            return state
+        verdicts = state.setdefault("gate_verdicts", {})
+        kept = state.get("gate_words")
+        if said and not isinstance(kept, dict):
+            kept = state["gate_words"] = {}
+        for s in counted:
+            verdicts[s] = {"verdict": "pass", "source": source}
+            if said:
+                kept[s] = said
+            elif isinstance(kept, dict):
+                kept.pop(s, None)
+        state[REOPENED]["confirmed"] = {"steps": list(counted), "source": source}
+        return state
+    update_journey(journey_path, _updater)
+    return counted
+
+
+async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], labels: dict | None = None, *,
+                           page_answer: str | None = None, tty_answer: str | None = None) -> dict:
+    """One confirm for all (his D4): the buyer says once that they did the human steps they finished before S-02.
+
+    The answer comes from the buyer's side only, as a gate's does. The page route hands over ``page_answer``, the
+    terminal command ``tty_answer``, and otherwise the buyer is asked through ``ctx`` if their app elicits. No tool
+    takes an answer. On a yes it records a pass for each step the reopen record still covers, with the buyer's words.
+    Any other answer records nothing, and the steps stay waiting.
+    """
+    covered = reopened_waiting(reopen_on_read(journey_path, gates))
+    if not covered:
+        return {"verdict": "error", "assumption": NOTHING_TO_CONFIRM_DRAFT, "source": None, "waiting": False,
+                "steps": []}
+    check = confirm_check(covered, labels)
+    if page_answer is not None:
+        answer, source = page_answer, "page"
+    elif tty_answer is not None:
+        answer, source = tty_answer, "tty"
+    else:
+        answer, source = await _try_elicit(ctx, check), "elicit"
+    if not isinstance(answer, str) or not answer.strip():
+        return {"verdict": "not_yet", "assumption": "Waiting on the buyer.", "source": None, "waiting": True,
+                "steps": covered}
+    verdict, assumption = read_answer(answer, check.expects)
+    counted = _record_confirm(journey_path, source, answer) if verdict == "pass" else covered
+    return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False, "steps": counted}
+
+
 async def answer_from_buyer(
     ctx,
     gate: Gate,
