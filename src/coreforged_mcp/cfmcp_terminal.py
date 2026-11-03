@@ -710,13 +710,17 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
     if not answer:
         print("\nNot yet. Run this again when it's ready.")
         return 1
-    result = asyncio.run(confirm_reopened(None, journey_path, gates, labels, tty_answer=answer))
+    try:
+        result = asyncio.run(confirm_reopened(None, journey_path, gates, labels, tty_answer=answer))
+    except OSError as e:  # the passes didn't reach the disk, so nothing counts and this never says it does
+        print(f"\nThat didn't work: {e.strerror or e}")
+        return 1
     if result["verdict"] == "pass":
         print(f"\n{result['assumption']}")
         print('That counts. Now go back to your AI chat and say "carry on".')
         return 0
     if result["verdict"] == "refuse":
-        print("\nGot it. We'll take another way.")
+        print("\nGot it. Those steps stay waiting until you confirm them.")  # his words, 2026-11-03
     elif result["verdict"] == "not_yet":
         print("\nNot yet. Run this again when it's ready.")
     else:

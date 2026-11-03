@@ -448,14 +448,36 @@ def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
 
 REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on the gate tool, the page and the terminal
 
-# DRAFT: the four sentences below need his yes before release (HUMANGATE-279 S-02). They are listed word for word in
-# claudecode's .claude/scratch/golive/hg-s02-words-for-his-read.md, and each carries "DRAFT: " until he approves it.
-WAITING_LINE_DRAFT = "DRAFT: This step is done on our side. It counts once you answer its question."
-REOPEN_MESSAGE_DRAFT = ("DRAFT: You finished {count} steps before this update that now need your own yes. "
-                        "Confirm once, and they all count.")
-CONFIRM_QUESTION_DRAFT = ("DRAFT: Before this update, you finished these steps: {steps}. "
-                          "Did you do each of them yourself? Type yes or no.")
-NOTHING_TO_CONFIRM_DRAFT = "DRAFT: Nothing is waiting on your confirm."
+# His words: he approved these four sentences first-hand on 2026-11-03 (HUMANGATE-279 S-02), and a change to their words
+# goes back to him. The names keep _DRAFT because tests read them by name.
+WAITING_LINE_DRAFT = "This step is marked done. It counts once you answer its question."
+REOPEN_MESSAGE_DRAFT = ("Steps you finished before this update now need your own yes. "
+                        "Confirm once, and each one counts.")
+CONFIRM_QUESTION_DRAFT = "Before this update, you finished: {steps}. Did you do each one yourself? Type yes or no."
+NOTHING_TO_CONFIRM_DRAFT = "Nothing is waiting on your confirm."
+
+# His words, approved first-hand on 2026-11-03 (his ruling on Gauge's first MEDIUM): an answer given through elicit is
+# answered in the AI app, so the reply says only how the answer was read and never quotes the buyer. The page and the
+# terminal keep read_yes's quoting lines, on the buyer's own screen. A change to their words goes back to him.
+_ELICIT_REPLIES: dict[str, str] = {
+    "pass": "I'm taking your answer as Done. Tell me if that's wrong.",
+    "refuse": "I'm taking your answer as a no.",
+    "not_yet": "I'm taking your answer as not yet, so I'm waiting.",
+    "unclear": "I couldn't tell if your answer meant yes or no. Which did you mean?",
+}
+
+
+def _elicit_reply(verdict: str) -> str:
+    """The reply to an answer given through elicit: how it was read, without the buyer's words."""
+    return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
+
+
+def _reopen_record(state: dict, gates: dict[str, Gate]) -> dict:
+    """The reopen record for a journey saved before S-02: the human steps it marks done with no recorded pass."""
+    by_step = {g.step: g for g in gates.values()}
+    steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
+    return {"steps": [s for s in steps if s in by_step and human_step_state(state, s, by_step[s]) == "waiting"],
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def reopen_on_read(path: str, gates: dict[str, Gate]) -> dict:
@@ -471,12 +493,7 @@ def reopen_on_read(path: str, gates: dict[str, Gate]) -> dict:
         state = _read_journey_unlocked(path)
         if not state.get("version") or REOPENED in state:
             return state
-        by_step = {g.step: g for g in gates.values()}
-        steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
-        state[REOPENED] = {
-            "steps": [s for s in steps if s in by_step and human_step_state(state, s, by_step[s]) == "waiting"],
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
+        state[REOPENED] = _reopen_record(state, gates)
         try:
             _write_journey_unlocked(path, state)
         except OSError:
@@ -511,13 +528,19 @@ def confirm_check(steps: list[str], labels: dict | None = None) -> Check:
                  expects=("yes",))
 
 
-def _record_confirm(journey_path: str, source: str, words: str | None) -> list[str]:
+def _record_confirm(journey_path: str, gates: dict[str, Gate], source: str, words: str | None) -> list[str]:
     """Record a pass for every step the reopen record still covers, with the buyer's words under gate_words, in one
-    hold of the journey lock. Returns the steps it counted."""
+    hold of the journey lock. Returns the steps it counted.
+
+    If the reopen record never reached the disk (the read's own write failed), it's written here, in the same write as
+    the passes, so the passes land with it (Gauge's LOW 5). If this write fails, the error is raised and nothing counts.
+    """
     said = words.strip() if isinstance(words, str) else ""
     counted: list[str] = []
 
     def _updater(state: dict) -> dict:
+        if state.get("version") and REOPENED not in state:
+            state[REOPENED] = _reopen_record(state, gates)
         counted[:] = reopened_waiting(state)
         if not counted:
             return state
@@ -561,8 +584,15 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
         return {"verdict": "not_yet", "assumption": "Waiting on the buyer.", "source": None, "waiting": True,
                 "steps": covered}
     verdict, assumption = read_answer(answer, check.expects)
-    counted = _record_confirm(journey_path, source, answer) if verdict == "pass" else covered
-    return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False, "steps": counted}
+    if source == "elicit":
+        assumption = _elicit_reply(verdict)
+    if verdict != "pass":
+        return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False, "steps": covered}
+    counted = _record_confirm(journey_path, gates, source, answer)
+    if not counted:  # nothing was left to count by the time the passes were written
+        return {"verdict": "error", "assumption": NOTHING_TO_CONFIRM_DRAFT, "source": None, "waiting": False,
+                "steps": []}
+    return {"verdict": "pass", "assumption": assumption, "source": source, "waiting": False, "steps": counted}
 
 
 async def answer_from_buyer(
@@ -612,9 +642,9 @@ async def answer_from_buyer(
         if source == "elicit":
             answer = await _try_elicit(ctx, check)
             if answer is not None:
-                verdict, assumption = read_answer(answer, check.expects)
+                verdict, _quoted = read_answer(answer, check.expects)
                 _record_verdict(journey_path, gate.step, verdict, "elicit", words=answer)
-                return {"verdict": verdict, "assumption": assumption,
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict),
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None:
