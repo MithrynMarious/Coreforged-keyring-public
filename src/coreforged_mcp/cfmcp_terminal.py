@@ -629,15 +629,18 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     gate = gates[gate_name] if gate_name in gates else questions[gate_name]
 
-    if not path_name:
-        journey_state = _read_product_journey(product)
-        from coreforged_mcp.cfmcp_gate import waiting_on_question
-        waiting = waiting_on_question(gate, journey_state)
-        if waiting is not None:  # its way follows an answer not given yet: ask for that, never default to Cloud
-            print(f"\n  {waiting['assumption']}\n")
-            print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
-                  f"coreforged-mcp gate {product} {waiting['asking'][0]}")
-            return 1
+    journey_state = _read_product_journey(product)
+    from coreforged_mcp.cfmcp_gate import waiting_on_question
+    waiting = waiting_on_question(gate, journey_state)
+    if waiting is not None:
+        # Its way follows an answer not given yet, so it asks for that, whatever way is named: no way passes the gate
+        # before the answer is recorded (S-06, Gauge's HIGH on round 1).
+        print(f"\n  {waiting['assumption']}\n")
+        print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
+              f"coreforged-mcp gate {product} {waiting['asking'][0]}")
+        return 1
+    if not path_name or (path_name == "default" and "default" not in gate.paths):
+        # cmd_gate names the way "default" when the buyer names none; the journey picks it then
         path_name = resolve_gate_path(gate, journey_state)
 
     if path_name not in gate.paths:
