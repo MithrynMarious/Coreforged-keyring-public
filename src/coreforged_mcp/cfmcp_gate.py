@@ -48,6 +48,9 @@ class Gate:
     on_refuse: Literal["next_path", "human_guide"] = "next_path"
     paths: dict[str, Check] = field(default_factory=dict)
     placeholder: bool = False
+    # Picks the path from the journey's state, for a gate whose path follows a discovery answer rather than a name in
+    # active_paths. It returns a path name; one the gate doesn't declare is ignored. (resolve_gate_path)
+    pick_path: Callable[[dict], str | None] | None = None
 
 
 class GateError(Exception):
@@ -503,10 +506,15 @@ async def _try_elicit(ctx, check: Check) -> str | None:
 def resolve_gate_path(gate: Gate, journey_state: dict) -> str:
     """Pick the gate path from the buyer's discovery answers.
 
-    Looks at ``active_paths`` in the journey state. Returns the first of the gate's
-    declared paths that appears in active_paths, or ``"default"`` when nothing matches.
-    The caller never picks the path — the journey state does.
+    A gate that declares ``pick_path`` is asked first: the path it names, if the gate has it,
+    is the one. Otherwise this looks at ``active_paths`` in the journey state and returns the
+    first of the gate's declared paths that appears there, or ``"default"`` when nothing
+    matches. The caller never picks the path — the journey state does.
     """
+    if gate.pick_path is not None:
+        picked = gate.pick_path(journey_state)
+        if picked in gate.paths:
+            return picked
     active = journey_state.get("active_paths", [])
     for path_name in gate.paths:
         if path_name in active:
