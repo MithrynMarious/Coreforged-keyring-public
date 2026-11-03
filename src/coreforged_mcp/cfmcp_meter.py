@@ -29,6 +29,7 @@ Nothing here talks to CoreForged: S-17's client calls note_coreforged with its a
 carries a case, a shard or an email. A case id may appear in a log line, shortened.
 """
 import contextlib
+import contextvars
 import dataclasses
 import datetime
 import hashlib
@@ -366,6 +367,42 @@ def _ad_account_key(raw) -> str:
 
 
 _NORMALISERS = {"website": _website_key, "ad_account": _ad_account_key}
+
+
+def is_local(kind: str, raw) -> bool:
+    """Whether ``raw`` is a case admit passes uncounted as local (_is_local), by its key. Raises MeterError as
+    case_key does."""
+    return _is_local(kind, case_key(kind, raw))
+
+
+# --- a product's pass: its own admitted call, on its way to the KeyRing ------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class Pass:
+    """A product's word, inside this process, that the KeyRing request now being made is its own and was admitted:
+    the product's plugin, the KeyRing service and the endpoint, as the product sends them. It lives in a context
+    variable, so no tool's argument can carry one, and a call an agent makes to the KeyRing's tool has none."""
+    plugin: str
+    service: str
+    endpoint: str
+
+
+_PASS: contextvars.ContextVar = contextvars.ContextVar("coreforged_meter_pass", default=None)
+
+
+@contextlib.contextmanager
+def passing(plugin: str, service: str, endpoint: str):
+    """Make the KeyRing request inside this block under ``plugin``'s pass for that one service and endpoint."""
+    token = _PASS.set(Pass(plugin, service, endpoint))
+    try:
+        yield
+    finally:
+        _PASS.reset(token)
+
+
+def current_pass() -> Pass | None:
+    """The pass of the request now being made in this context, or None."""
+    return _PASS.get()
 
 
 def _is_local(kind: str, key: str) -> bool:

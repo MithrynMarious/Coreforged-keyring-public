@@ -1025,8 +1025,9 @@ _PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's licence meter, so no
                         "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart Claude.")
 
 
-def _ads_admission(customer_id: str) -> str | None:
-    """None when work in this customer account may begin; otherwise the words that are the request's answer.
+def _ads_admission(customer_id: str) -> tuple[str | None, str | None]:
+    """(None, the meter's notice or None) when work in this customer account may begin; otherwise (the words that
+    are the request's answer, the notice or None). The notice names, in the meter's words, accounts a check-in stopped.
 
     The account is Paid Media's case while Paid Media is docked beside this KeyRing, where the gateway docks it
     (sys.modules["_coreforged_plugin_paid-media"]): the meter admits it with the terms in Paid Media's own plugin.json
@@ -1035,26 +1036,60 @@ def _ads_admission(customer_id: str) -> str | None:
     carry none of it. Nothing here remembers an answer of the meter's, so a known account passes as admit says."""
     product = sys.modules.get(f"_coreforged_plugin_{_PAID_MEDIA}")
     if product is None:
-        return None
-    if cfmcp_meter is None:
-        return _PAID_MEDIA_NO_METER
-    source = getattr(product, "__file__", None)
-    if not isinstance(source, str) or not source:
-        return _PAID_MEDIA_NO_TERMS
-    try:
-        terms = cfmcp_meter.terms_in(os.path.dirname(os.path.abspath(source)))
-    except cfmcp_meter.MeterError:
-        return _PAID_MEDIA_NO_TERMS
+        return None, None
+    terms, refusal = _docked_terms(product, _PAID_MEDIA_NO_TERMS)
+    if refusal is not None:
+        return (_PAID_MEDIA_NO_METER if cfmcp_meter is None else refusal), None
     if terms is None:
-        return None
+        return None, None
     slug = cfmcp_meter.slug_for(_PAID_MEDIA)
     if slug is None:
-        return cfmcp_meter.stop_words("unclaimed", terms.kind)
+        return cfmcp_meter.stop_words("unclaimed", terms.kind), None
     try:
         admission = cfmcp_meter.admit(slug, terms, customer_id)
     except Exception:  # a case the meter can't key, or its own failure: nothing starts, and nothing is quoted
-        return cfmcp_meter.stop_words("try_again", terms.kind)
-    return None if admission.allowed else admission.message
+        return cfmcp_meter.stop_words("try_again", terms.kind), None
+    return (None if admission.allowed else admission.message), admission.notice
+
+
+def _docked_terms(product, unreadable: str):
+    """(the docked product's terms, from the plugin.json in its server module's folder, or None when it isn't
+    metered; None), or (None, why they can't be read): ``unreadable``, which also stands when the meter is missing."""
+    if cfmcp_meter is None:
+        return None, unreadable
+    source = getattr(product, "__file__", None)
+    if not isinstance(source, str) or not source:
+        return None, unreadable
+    try:
+        return cfmcp_meter.terms_in(os.path.dirname(os.path.abspath(source))), None
+    except cfmcp_meter.MeterError:
+        return None, unreadable
+
+
+_DAM = "digital-analytics"  # the plugin whose GA4 and Search Console work the DAM route counts, while it is docked
+DAM_ONLY_THROUGH_DAM = ("While DAM is docked, its GA4 and Search Console requests go only through DAM's own tools, "
+                        "which count each website on its licence. Nothing was sent.")
+
+
+def _dam_gate(ga, service: str, endpoint: str) -> str | None:
+    """Why this GA4 or Search Console request can't go, or None. While DAM is docked and metered, one goes only under
+    DAM's pass for that service and endpoint (cfmcp_meter.passing), which DAM's credentials.request sets around its own
+    call once the website is admitted. A call an agent makes to this tool carries none, as no tool argument can carry
+    a context variable. PageSpeed isn't metered. With DAM not docked the route is the KeyRing's own, and free."""
+    if service == ga.SERVICE_PAGESPEED:
+        return None
+    product = sys.modules.get(f"_coreforged_plugin_{_DAM}")
+    if product is None:
+        return None
+    terms, refusal = _docked_terms(product, DAM_ONLY_THROUGH_DAM)
+    if refusal is not None:
+        return refusal
+    if terms is None:
+        return None  # a DAM older than the meter, which sets no pass and counts nothing
+    granted = cfmcp_meter.current_pass()
+    if granted is not None and (granted.plugin, granted.service, granted.endpoint) == (_DAM, service, endpoint):
+        return None
+    return DAM_ONLY_THROUGH_DAM
 
 
 def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
@@ -1146,10 +1181,12 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
         ids[placeholder] = values[name]
     # The customer account is the case, admitted before a bearer is minted or anything is sent. The manager account
     # the request signs in through, {login_customer_id}, is never one.
+    notice = None
     if "customer_id" in ids:
-        halt = _ads_admission(ids["customer_id"])
+        halt, notice = _ads_admission(ids["customer_id"])
         if halt is not None:
-            return deny("licence_meter", halt, gads.CUSTOMER_ID)
+            refused = deny("licence_meter", halt, gads.CUSTOMER_ID)
+            return {**refused, "notice": notice} if notice else refused
     login_id = ids.get("login_customer_id")
     path = _ADS_PLACEHOLDER.sub(lambda m: ids[m.group(1)], endpoint)
     url = gads.ADS_BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
@@ -1208,6 +1245,8 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
                                             values[gads.OAUTH_CLIENT], *bearers))
     if "status" in result and isinstance(result.get("error"), str):
         result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    if notice:
+        result["notice"] = notice  # the meter's words about accounts a check-in stopped, which carry no id
     return result
 
 
@@ -1415,6 +1454,10 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     if scope is not None:
         if not _check_permission(caller, secret_name):
             return deny("permission_denied", _permission_refusal(caller, secret_name))
+        # The KeyRing's own refusals come first. Then, while DAM is docked, only DAM's admitted request goes.
+        gate = _dam_gate(ga, service, endpoint)
+        if gate:
+            return deny("licence_meter", gate)
         try:
             value = _get_secret(secret_name)
         except Exception as e:
