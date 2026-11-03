@@ -4,13 +4,18 @@ His D5 (2026-11-03): "One shared buyer file", structured to grow. It holds what 
 a later product, or a bundle, reads it instead of asking again: discovery's answers first, and later a business plan,
 patents or a logo brief, each a document of its own.
 
-Where it lives, on the buyer's computer only (his D2), in ~/.coreforged/buyer/:
+Where it lives, on the buyer's computer only (his D2), in ~/.coreforged/buyer/ (the folder 0o700, its files 0o600
+where the platform allows):
 - ``manifest.json``: {"version": 1, "documents": {<name>: {"file": "<name>.json", "added_by": <product>, "at": <utc>}}}
 - ``<name>.json``: {"version": 1, "facts": {<key>: {"value": ..., "source": ..., "product": ..., "at": <utc>}}}
 
 A product or bundle adds a document by recording into a new name: the manifest lists it, and nothing else changes, so
 the shape never needs a migration. Each fact keeps where it came from (elicit, page or tty for the buyer's own answer,
-discover for a product's own record, journey for one carried over from an old journey), as gate verdicts do.
+discover for a product's own record), as gate verdicts do, and a reader may ask for it (``with_source``).
+
+It fails safe, not stale (CipherWard, round 2b): a document is read and rewritten from itself alone, never from a
+backup, so one that won't parse counts as unknown and the buyer is asked again. Writes are atomic, so a backup buys
+nothing. Only the manifest, which holds no facts, may heal from its own backup.
 
 What it never holds or does:
 - No person's name (D4: roles only). Names, for a buyer who wants them kept, are Pinax's, later.
@@ -26,16 +31,18 @@ docks runs in the gateway's own Python process, so a plugin that means to can op
 another product when it calls. This check keeps a product the buyer doesn't own from being served the buyer's facts
 through the gateway; it doesn't fence a plugin that sets out to read around it. An at-rest key wouldn't fence it
 either, because the key would sit in the same process. A product in a process of its own, which the gateway reaches
-as a proxied plugin with its own principal, is what would close it.
+as a proxied plugin with its own principal, is what would close it. His KILL line (2026-11-03): if a third-party
+plugin is ever allowed to dock, each product runs in its own program before it ships.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 import time
 
-from coreforged_mcp.cfmcp_gate import read_journey_unlocked, update_journey
+from coreforged_mcp.cfmcp_gate import journey_lock, update_journey
 
 # The gateway sets this as it starts serving (cfmcp_cli and cfmcp_gateway, before gateway.run()). load_gateway() alone
 # never does, so a test that builds a gateway is still the buyer's own process here.
@@ -45,7 +52,10 @@ GATEWAY_SERVES = False
 # never served, and never names a document's owner.
 PRODUCTS = ("digital-analytics", "paid-media")
 
+BUYER_SOURCES = ("elicit", "page", "tty")  # the buyer's own channels
+
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")  # a document's name: never a path, never a separator
+_DEVICES = frozenset({"con", "nul", "aux", "prn"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
 _cache: dict[str, tuple[int, int, dict]] = {}
 
 
@@ -55,8 +65,10 @@ def buyer_dir() -> str:
 
 
 def _document_path(name: str) -> str:
-    if not isinstance(name, str) or not _NAME.fullmatch(name) or name == "manifest":
-        raise ValueError("a document's name is lowercase letters, digits and hyphens, and not the manifest's")
+    if (not isinstance(name, str) or not _NAME.fullmatch(name) or name == "manifest"
+            or name.split(".")[0].casefold() in _DEVICES):
+        raise ValueError("a document's name is lowercase letters, digits and hyphens, and not the manifest's or a "
+                         "device's")
     return os.path.join(buyer_dir(), f"{name}.json")
 
 
@@ -64,8 +76,26 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _private(path: str, mode: int) -> None:
+    """Make the folder or a file private to the buyer's account, where the platform allows it."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _read_strict(path: str) -> dict:
+    """A document as it is on disk, or {} for one missing or unreadable: never its backup (fails safe, not stale)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _load(name: str) -> dict:
-    """A document as it is on disk, or {} for one not written yet. Writes are atomic, so a read needs no lock."""
+    """A document, read from itself alone. Writes are atomic, so a read needs no lock."""
     path = _document_path(name)
     try:
         stat = os.stat(path)
@@ -74,10 +104,29 @@ def _load(name: str) -> dict:
     cached = _cache.get(path)
     if cached and cached[:2] == (stat.st_mtime_ns, stat.st_size):
         return cached[2]
-    data = read_journey_unlocked(path)
-    data = data if isinstance(data, dict) else {}
+    data = _read_strict(path)
     _cache[path] = (stat.st_mtime_ns, stat.st_size, data)
     return data
+
+
+def _write_document(path: str, data: dict) -> None:
+    """Write a document atomically, private to the buyer's account, with no backup beside it."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    for attempt in range(40):  # Windows refuses a replace while another reader has the file open
+        try:
+            os.replace(tmp, path)
+            break
+        except PermissionError:
+            if attempt == 39:
+                os.remove(tmp)
+                raise
+            time.sleep(0.05)
+    _private(path, 0o600)
 
 
 def _docked(product: str) -> bool:
@@ -94,38 +143,73 @@ def owned(product: str) -> bool:
     return _docked(product) if GATEWAY_SERVES else True
 
 
-def facts_for(product: str, document: str) -> dict | None:
-    """The one way a product reads the buyer's facts: {key: value} from ``document`` for a product the buyer owns, None
-    for any other caller. A document not written yet is {}."""
+def facts_for(product: str, document: str, *, with_source: bool = False) -> dict | None:
+    """The one way a product reads the buyer's facts: {key: value} from ``document`` for a product the buyer owns, or,
+    with ``with_source``, {key: {"value", "source"}}, so a reader can honour only the buyer's own answer. None for any
+    other caller. A document not written yet, or one that won't parse, is {}."""
     if not owned(product):
         return None
     facts = _load(document).get("facts")
     if not isinstance(facts, dict):
         return {}
+    if with_source:
+        return {key: {"value": fact.get("value"), "source": fact.get("source")}
+                for key, fact in facts.items() if isinstance(fact, dict)}
     return {key: fact.get("value") for key, fact in facts.items() if isinstance(fact, dict)}
 
 
 def record(document: str, key: str, value, *, source: str | None, product: str) -> None:
-    """Record one fact in ``document``: the buyer's own answer through their channel, a product's own record, or one
-    carried over from an old journey. The manifest lists the document from its first fact on. ``product`` names the
-    product whose question it answered, and must be on the list. Writes are locked and atomic, as journeys' are."""
+    """Record one fact in ``document``: the buyer's own answer through their channel, or a product's own record. The
+    manifest lists the document from its first fact on. ``product`` names the product whose question it answered, and
+    must be on the list. The document is locked, read from itself alone and written atomically (a corrupt one starts
+    fresh rather than from its backup); the manifest heals from its own backup, as journeys do."""
     path = _document_path(document)
     if product not in PRODUCTS:
         raise ValueError("only a product on the list records a buyer's fact")
     if not isinstance(key, str) or not key:
         raise ValueError("a fact needs a key")
-    os.makedirs(buyer_dir(), exist_ok=True)
+    folder = buyer_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    _private(folder, 0o700)
     at = _now()
-
-    def _fact(state: dict) -> dict:
+    with journey_lock(path):
+        state = _read_strict(path)
         facts = state.get("facts") if isinstance(state.get("facts"), dict) else {}
         facts[key] = {"value": value, "source": source, "product": product, "at": at}
-        return {**state, "version": state.get("version", 1), "facts": facts}
+        _write_document(path, {**state, "version": state.get("version", 1), "facts": facts})
 
     def _listed(manifest: dict) -> dict:
         documents = manifest.get("documents") if isinstance(manifest.get("documents"), dict) else {}
         documents.setdefault(document, {"file": f"{document}.json", "added_by": product, "at": at})
         return {**manifest, "version": manifest.get("version", 1), "documents": documents}
 
-    update_journey(path, _fact)
-    update_journey(os.path.join(buyer_dir(), "manifest.json"), _listed)
+    manifest_path = os.path.join(folder, "manifest.json")
+    update_journey(manifest_path, _listed)
+    _private(manifest_path, 0o600)
+
+
+def under_coreforged(path: str) -> bool:
+    """Whether ``path``, once resolved (its "..", its links and its case), lies inside ~/.coreforged, where the
+    buyer's own files are kept: this store and the products' journeys. A path that won't resolve counts as inside."""
+    root = os.path.join(os.path.expanduser("~"), ".coreforged")
+    try:
+        resolved = os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+        real_root = os.path.realpath(root)
+    except (OSError, ValueError, TypeError):
+        return True
+    folded, top = resolved.casefold(), real_root.rstrip("\\/").casefold()
+    if folded == top or folded.startswith(top + os.sep) or folded.startswith(top + "/"):
+        return True
+    if not os.path.exists(real_root):
+        return False
+    current = resolved
+    while True:  # a case-blind file system or a link the names don't show: compare the folders themselves
+        try:
+            if os.path.exists(current) and os.path.samefile(current, real_root):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
