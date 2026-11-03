@@ -507,6 +507,10 @@ _CHOICE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
 )
 
 
+_NEGATION = re.compile(r"\b(not|no|never|nobody|none|isnt|wasnt)\b|n't\b")
+_CLAUSES = re.compile(r"[,;.!?]|\bbut\b")
+
+
 def read_choice(text: str, choices: tuple) -> str | None:
     """The choice's key a typed answer names: its number, its label, or words that point to one choice. None when it
     names none of them."""
@@ -520,9 +524,17 @@ def read_choice(text: str, choices: tuple) -> str | None:
     for key, label in choices:
         if raw in (key, label.casefold(), label.casefold().rstrip(".")):
             return key
-    for key, words in _CHOICE_WORDS:
-        if key in keys and words.search(raw):
+    for key, words in _CHOICE_WORDS:  # "I don't know" and "not sure" carry their own negation, so they're read whole
+        if key == "unknown" and key in keys and words.search(raw):
             return key
+    # Any other role counts only in a clause with no negation in it, so "not me" is never Me and "I'm not the admin"
+    # is never the admin (Gauge's MEDIUM, round 3). A role named after the negation still counts ("not me, our agency").
+    for clause in _CLAUSES.split(raw):
+        if not clause.strip() or _NEGATION.search(clause):
+            continue
+        for key, words in _CHOICE_WORDS:
+            if key != "unknown" and key in keys and words.search(clause):
+                return key
     return None
 
 
@@ -544,7 +556,10 @@ _CHOICE_UNCLEAR_DRAFT = "DRAFT: I couldn't match your answer to one of the choic
 def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
     """The reply to a question's answer: how it was read, without the buyer's words."""
     if gate.choices:
-        return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value]) if value else _CHOICE_UNCLEAR_DRAFT
+        if value:
+            return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
+        numbered = " ".join(f"{i}. {label}" for i, (_key, label) in enumerate(gate.choices, 1))
+        return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again (round 3c)
     return _elicit_reply(verdict, (), True)
 
 
