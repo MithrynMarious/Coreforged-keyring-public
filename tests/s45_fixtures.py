@@ -338,3 +338,24 @@ def scratch_ring(monkeypatch, home: Path, caller: str = "dam") -> Ring:
     else:
         monkeypatch.setenv("COREFORGED_CALLER", caller)
     return Ring(home, store)
+
+
+def s20_meter_ready(monkeypatch, home: Path, sites=("example.com",)) -> None:
+    """For DAM's tests written before the licence meter (UPGRADEPATH-265 S-20): DAM is claimed here, the meter decides
+    offline, the GA4 properties these tests name have a web stream in DAM's cache, and their site is already a known
+    case. So a test's own count of requests, ledger lines and files under HOME is what it was before the meter."""
+    from coreforged_mcp import cfmcp_email_on_file, cfmcp_identity, cfmcp_meter
+    records = {"digital-analytics-manager": {"shard": "s20-fixture-shard-0123456789abcdef"}}
+    monkeypatch.setattr(cfmcp_identity, "load_all_identities", lambda write_back=True: dict(records))
+    monkeypatch.setattr(cfmcp_email_on_file, "load_email", lambda *a, **k: "buyer@example.com")
+
+    def offline(url, body, timeout):
+        raise OSError("tests never reach CoreForged")
+    monkeypatch.setattr(cfmcp_meter, "_transport", offline)
+    monkeypatch.setattr(cfmcp_meter, "_TRIED", {})
+    cache = home / ".coreforged" / "dam" / "ga4_web_streams.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"properties": {p: ["https://example.com/"] for p in ("123", "123456789")}}),
+                     encoding="utf-8")
+    for site in sites:
+        assert cfmcp_meter.admit("digital-analytics-manager", cfmcp_meter.Terms("website", 5), site).allowed
