@@ -644,6 +644,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     journey_state = _read_product_journey(product)
     result = gate_wait(gate, path_name, journey_state)
+    words = None  # what the buyer typed at the prompt, kept beside the verdict in their journey file only
 
     if result["waiting"]:
         import asyncio
@@ -655,12 +656,13 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         if answer:
             verdict, assumption = read_answer(answer, check.expects)
             result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
+            words = answer
 
     if result["verdict"] in ("pass", "refuse", "error"):
         from coreforged_mcp.cfmcp_gate import _record_verdict
         journey_path = _get_product_journey_path(product)
         if journey_path:
-            _record_verdict(journey_path, gate.step, result["verdict"], result.get("source"))
+            _record_verdict(journey_path, gate.step, result["verdict"], result.get("source"), words=words)
 
     verdict = result["verdict"]
     assumption = result.get("assumption", "")

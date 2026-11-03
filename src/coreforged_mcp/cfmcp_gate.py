@@ -379,16 +379,69 @@ def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
 
 # --- answer_from_buyer: shared by docks and gates ---
 
-def _record_verdict(journey_path: str, step: str, verdict: str, source: str | None) -> None:
+_BUYER_SOURCES: frozenset[str] = frozenset({"elicit", "page", "tty"})
+
+
+def _record_verdict(journey_path: str, step: str, verdict: str, source: str | None,
+                    words: str | None = None) -> None:
     """Write a gate verdict to the journey file. Only final verdicts (pass, refuse, error)
-    should be recorded — not_yet is transient."""
+    should be recorded — not_yet is transient.
+
+    ``words`` is the buyer's own answer text, handed over by the channel they typed it in (elicit, page or tty). It is
+    kept beside the verdict, under the journey's ``gate_words``, so the verdict entry itself stays {verdict, source}.
+    His D2 (2026-11-03): the words stay in the buyer's journey file on their own computer, never in a log, a URL, an
+    error's message or anything sent, so nothing here logs, raises or returns them. A product's own read has no words,
+    so a verdict from any other source keeps none, and each verdict replaces the words of the one before it.
+    """
     if verdict not in ("pass", "refuse", "error"):
         return
+    said = words.strip() if source in _BUYER_SOURCES and isinstance(words, str) else ""
+
     def _updater(state: dict) -> dict:
         vd = state.setdefault("gate_verdicts", {})
         vd[step] = {"verdict": verdict, "source": source}
+        kept = state.get("gate_words")
+        if said:
+            if not isinstance(kept, dict):
+                kept = state["gate_words"] = {}
+            kept[step] = said
+        elif isinstance(kept, dict):
+            kept.pop(step, None)
+            if not kept:
+                del state["gate_words"]
         return state
     update_journey(journey_path, _updater)
+
+
+# --- Whether a human step counts (S-02) ---
+
+StepState = Literal["done", "waiting", "pending"]
+
+
+def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
+    """Whether ``step`` counts: "done", "waiting" or "pending". It reads ``state`` and changes nothing.
+
+    A step with a gate is done only when the journey holds a recorded pass for it, in gate_verdicts, which only the
+    gateway writes, from the buyer's side. The step's status and proof text are the record of what the agent did, never
+    the gate: a step marked done with no recorded pass is "waiting" on the buyer, which is how a journey saved before
+    S-02 reopens. A step that isn't marked done is "pending", with or without a pass. A step with no gate (``gate`` is
+    None) is done when its status says so and pending otherwise, and never waiting.
+
+    A gate for another step is a caller's mistake, and raises ValueError.
+    """
+    if gate is not None and gate.step != step:
+        raise ValueError(f"the gate passed in guards step {gate.step!r}, not step {step!r}")
+    steps = state.get("steps") if isinstance(state, dict) else None
+    record = steps.get(step) if isinstance(steps, dict) else None
+    if not (isinstance(record, dict) and record.get("status") == "done"):
+        return "pending"
+    if gate is None:
+        return "done"
+    verdicts = state.get("gate_verdicts")
+    recorded = verdicts.get(step) if isinstance(verdicts, dict) else None
+    if isinstance(recorded, dict) and recorded.get("verdict") == "pass":
+        return "done"
+    return "waiting"
 
 
 async def answer_from_buyer(
@@ -405,7 +458,7 @@ async def answer_from_buyer(
     ``elicit`` uses MCP elicitation if the client supports it, ``page`` reads the answer
     the welcome page's gate route passes as ``page_answer``, ``tty`` prompts at the
     terminal behind ``_at_a_terminal()``. Records the verdict in the journey file on pass,
-    refuse, or error.
+    refuse, or error, with the buyer's own words when they typed an answer (elicit or page).
 
     This is the single entry point for both the gateway's gate tool and the
     welcome page's POST handler. The agent never passes the buyer's answer text:
@@ -439,13 +492,13 @@ async def answer_from_buyer(
             answer = await _try_elicit(ctx, check)
             if answer is not None:
                 verdict, assumption = read_answer(answer, check.expects)
-                _record_verdict(journey_path, gate.step, verdict, "elicit")
+                _record_verdict(journey_path, gate.step, verdict, "elicit", words=answer)
                 return {"verdict": verdict, "assumption": assumption,
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)
-            _record_verdict(journey_path, gate.step, verdict, "page")
+            _record_verdict(journey_path, gate.step, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": "page", "waiting": False}
 
