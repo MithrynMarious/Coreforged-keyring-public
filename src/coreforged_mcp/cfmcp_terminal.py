@@ -620,16 +620,24 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if gate_name == REOPENED:
         return _confirm_at_terminal(product, gates)
 
-    if gate_name not in gates:
+    questions = _load_product_questions(product)  # discovery's questions answer here as gates do (S-06)
+    if gate_name not in gates and gate_name not in questions:
         print(f'{display} has no step called "{gate_name}". '
               f"Its steps are: {", ".join(gates)}.",
               file=sys.stderr)
         return 1
 
-    gate = gates[gate_name]
+    gate = gates[gate_name] if gate_name in gates else questions[gate_name]
 
     if not path_name:
         journey_state = _read_product_journey(product)
+        from coreforged_mcp.cfmcp_gate import waiting_on_question
+        waiting = waiting_on_question(gate, journey_state)
+        if waiting is not None:  # its way follows an answer not given yet: ask for that, never default to Cloud
+            print(f"\n  {waiting['assumption']}\n")
+            print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
+                  f"coreforged-mcp gate {product} {waiting['asking'][0]}")
+            return 1
         path_name = resolve_gate_path(gate, journey_state)
 
     if path_name not in gate.paths:
@@ -663,10 +671,10 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
             words = answer
 
     if result["verdict"] in ("pass", "refuse", "error"):
-        from coreforged_mcp.cfmcp_gate import _record_verdict
+        from coreforged_mcp.cfmcp_gate import _record
         journey_path = _get_product_journey_path(product)
-        if journey_path:
-            _record_verdict(journey_path, gate.step, result["verdict"], result.get("source"), words=words)
+        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer under answers (S-06)
+            _record(journey_path, gate, result["verdict"], result.get("source"), words=words)
 
     verdict = result["verdict"]
     assumption = result.get("assumption", "")
@@ -745,6 +753,16 @@ def _load_product_gates(product: str) -> dict:
     if gates is None:
         raise AttributeError(f"Product {product!r} has no GATES declared.")
     return gates
+
+
+def _load_product_questions(product: str) -> dict:
+    """A product's discovery questions (HUMANGATE-279 S-06), found where its gates are; {} for a product, or an
+    installed copy from before S-06, that declares none."""
+    from coreforged_mcp.cfmcp_gate import product_journey
+    plugin = {"dam": "digital-analytics", "digital-analytics": "digital-analytics",
+              "pmm": "paid-media", "paid-media": "paid-media"}.get(product)
+    questions = getattr(product_journey(plugin), "QUESTIONS", None) if plugin else None
+    return questions if isinstance(questions, dict) else {}
 
 
 def _get_product_journey_path(product: str) -> str | None:

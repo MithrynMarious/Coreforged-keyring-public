@@ -51,6 +51,12 @@ class Gate:
     # Picks the path from the journey's state, for a gate whose path follows a discovery answer rather than a name in
     # active_paths. It returns a path name; one the gate doesn't declare is ignored. (resolve_gate_path)
     pick_path: Callable[[dict], str | None] | None = None
+    # A discovery question the buyer answers, not a step they do (HUMANGATE-279 S-06): its yes and its no are both
+    # answers, recorded under the journey's "answers" by its name (``step``), so a no never routes to another way.
+    question: bool = False
+    # The question whose answer pick_path reads. Until the buyer answers it, the gate takes no way: every channel waits
+    # with that question, and none falls back to the gate's first way (waiting_on_question).
+    asks: "Gate | None" = None
 
 
 class GateError(Exception):
@@ -472,11 +478,55 @@ _ELICIT_REPLIES: dict[str, str] = {
 _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number do you see?"
 
 
-def _elicit_reply(verdict: str, expects: tuple = ()) -> str:
+# A yes to a discovery question isn't a step done, so the gates' "as Done" line doesn't fit it (S-06). Its no, not yet
+# and unclear lines are the approved ones above.
+_QUESTION_YES_DRAFT = "DRAFT: I'm taking your answer as a yes."
+
+
+def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
     if verdict == "unclear" and "number" in expects:
         return _ELICIT_NUMBER_UNCLEAR
+    if question and verdict == "pass":
+        return _QUESTION_YES_DRAFT
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
+
+
+def _record_answer(journey_path: str, name: str, verdict: str, source: str | None) -> None:
+    """Record the buyer's answer to a discovery question (S-06): a pass is "yes" and a refuse is "no", under the
+    journey's "answers" by the question's name, with the channel it came through. Anything else records nothing, so
+    the question stays asked. No words are kept: the choice is the whole answer (his D2 keeps them off CoreForged's
+    side anyway). The product's own discover() is the only other writer, and no tool hands it an answer (his D1)."""
+    if verdict not in ("pass", "refuse"):
+        return
+
+    def _updater(state: dict) -> dict:
+        answers = state.get("answers") if isinstance(state.get("answers"), dict) else {}
+        answers[name] = {"answer": "yes" if verdict == "pass" else "no", "source": source}
+        state["answers"] = answers
+        return state
+    update_journey(journey_path, _updater)
+
+
+def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None) -> None:
+    """Record a channel's verdict where the gate keeps it: a question's under "answers", a step's under
+    "gate_verdicts"."""
+    if gate.question:
+        _record_answer(journey_path, gate.step, verdict, source)
+    else:
+        _record_verdict(journey_path, gate.step, verdict, source, words=words)
+
+
+def waiting_on_question(gate: "Gate", journey_state: dict) -> dict | None:
+    """The waiting result for a gate whose way follows a question the buyer hasn't answered yet (S-06), else None.
+
+    It carries the question itself, so the AI app, the page and the terminal all ask it rather than fall back to the
+    gate's first way, which for DAM's tag gate is Cloud's."""
+    if gate.asks is None or gate.pick_path is None or gate.pick_path(journey_state) in gate.paths:
+        return None
+    question = next(iter(gate.asks.paths.values())).buyer_does
+    return {"verdict": "not_yet", "assumption": question, "source": None, "waiting": True,
+            "asking": [gate.asks.step]}
 
 
 def _reopen_record(state: dict, gates: dict[str, Gate]) -> dict:
@@ -646,12 +696,12 @@ async def answer_from_buyer(
             verdict = check.passes(journey_state)
             if isinstance(verdict, str):
                 if verdict == "pass":
-                    _record_verdict(journey_path, gate.step, "pass", "read")
+                    _record(journey_path, gate, "pass", "read")
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
                             "source": "read", "waiting": False}
                 if verdict in ("error", "refuse"):
                     assumption = "The product found an error." if verdict == "error" else "I checked, and it isn't showing yet."
-                    _record_verdict(journey_path, gate.step, verdict, "read")
+                    _record(journey_path, gate, verdict, "read")
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
                 # not_yet falls through to the next source
@@ -660,13 +710,13 @@ async def answer_from_buyer(
             answer = await _try_elicit(ctx, check)
             if answer is not None:
                 verdict, _quoted = read_answer(answer, check.expects)
-                _record_verdict(journey_path, gate.step, verdict, "elicit", words=answer)
-                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects),
+                _record(journey_path, gate, verdict, "elicit", words=answer)
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)
-            _record_verdict(journey_path, gate.step, verdict, "page", words=page_answer)
+            _record(journey_path, gate, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": "page", "waiting": False}
 
@@ -754,6 +804,8 @@ def resolve_page_path(gate: Gate, journey_state: dict) -> str:
     picked = resolve_gate_path(gate, journey_state)
     if picked in gate.paths:
         return picked
+    if waiting_on_question(gate, journey_state) is not None:
+        return ""  # no way yet: the buyer answers the gate's question first (S-06), never the first way by default
     for path_name, check in gate.paths.items():
         if "page" in check.sources:
             return path_name
@@ -812,6 +864,9 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
     """
     if not start_path:
         journey_state = read_journey(journey_path)
+        waiting = waiting_on_question(gate, journey_state)
+        if waiting is not None:  # the way follows an answer the buyer hasn't given: ask that, never default (S-06)
+            return waiting
         start_path = resolve_gate_path(gate, journey_state)
 
     paths = list(gate.paths)
@@ -823,7 +878,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
         path_name = paths[i]
         result = await answer_from_buyer(ctx, gate, path_name, journey_path)
         result["path"] = path_name
-        if result["verdict"] != "refuse":
+        if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
                 result["stage_after"] = gate.stage_after
             return result

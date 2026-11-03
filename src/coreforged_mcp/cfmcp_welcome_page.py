@@ -470,6 +470,9 @@ def _gate_owner(gate_name: str) -> tuple[object, str] | None:
     for plugin in _GATE_PLUGINS:
         journey = product_journey(plugin)
         gate = journey.GATES.get(gate_name) if journey is not None else None
+        if gate is None and journey is not None:  # discovery's questions answer here as gates do (S-06)
+            questions = getattr(journey, "QUESTIONS", None)
+            gate = questions.get(gate_name) if isinstance(questions, dict) else None
         if gate is not None:
             return gate, journey.JOURNEY_PATH
     return None
@@ -520,9 +523,14 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         return 400, {"error": "bad_request"}
     gate, journey_path = owner
     import asyncio
-    from coreforged_mcp.cfmcp_gate import answer_from_buyer, read_journey, resolve_page_path
+    from coreforged_mcp.cfmcp_gate import answer_from_buyer, read_journey, resolve_page_path, waiting_on_question
     try:
-        path = resolve_page_path(gate, read_journey(journey_path))
+        state = read_journey(journey_path)
+        waiting = waiting_on_question(gate, state)
+        if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that (S-06)
+            return 200, {"verdict": waiting["verdict"], "assumption": waiting["assumption"], "source": None,
+                         "asking": waiting["asking"]}
+        path = resolve_page_path(gate, state)
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
         return 500, {"error": "server_error"}
