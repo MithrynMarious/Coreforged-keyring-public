@@ -47,6 +47,10 @@ try:
     from coreforged_mcp import cfmcp_principal  # the variable the gateway's wrapper sets, by the name it uses too
 except ImportError:  # run without the gateway's package, or beside one that predates it
     cfmcp_principal = None
+try:
+    from coreforged_mcp import cfmcp_meter  # the licence meter, for a product docked beside this KeyRing
+except ImportError:  # as above; then no docked product's case can start here
+    cfmcp_meter = None
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
@@ -1014,6 +1018,45 @@ def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
     return f"The Google Ads access token could not be minted: {e}."
 
 
+_PAID_MEDIA = "paid-media"  # the plugin whose cases this route counts, while it is docked
+_PAID_MEDIA_NO_TERMS = ("Paid Media's licence terms in its plugin.json couldn't be read, so nothing was sent. "
+                        "Reinstall Paid Media, or write to support@coreforged.com.")
+_PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's licence meter, so nothing was sent. Upgrade the gateway "
+                        "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart Claude.")
+
+
+def _ads_admission(customer_id: str) -> str | None:
+    """None when work in this customer account may begin; otherwise the words that are the request's answer.
+
+    The account is Paid Media's case while Paid Media is docked beside this KeyRing, where the gateway docks it
+    (sys.modules["_coreforged_plugin_paid-media"]): the meter admits it with the terms in Paid Media's own plugin.json
+    and the slug Paid Media is claimed under here. With Paid Media not docked the route is the KeyRing's own, and the
+    KeyRing is free. The id goes to the meter and nowhere else, as the meter keeps a keyed digest of it; the words
+    carry none of it. Nothing here remembers an answer of the meter's, so a known account passes as admit says."""
+    product = sys.modules.get(f"_coreforged_plugin_{_PAID_MEDIA}")
+    if product is None:
+        return None
+    if cfmcp_meter is None:
+        return _PAID_MEDIA_NO_METER
+    source = getattr(product, "__file__", None)
+    if not isinstance(source, str) or not source:
+        return _PAID_MEDIA_NO_TERMS
+    try:
+        terms = cfmcp_meter.terms_in(os.path.dirname(os.path.abspath(source)))
+    except cfmcp_meter.MeterError:
+        return _PAID_MEDIA_NO_TERMS
+    if terms is None:
+        return None
+    slug = cfmcp_meter.slug_for(_PAID_MEDIA)
+    if slug is None:
+        return cfmcp_meter.stop_words("unclaimed", terms.kind)
+    try:
+        admission = cfmcp_meter.admit(slug, terms, customer_id)
+    except Exception:  # a case the meter can't key, or its own failure: nothing starts, and nothing is quoted
+        return cfmcp_meter.stop_words("try_again", terms.kind)
+    return None if admission.allowed else admission.message
+
+
 def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
     """service='google-ads' with secret_name='cf-gads-refresh-token' (S-72).
 
@@ -1101,6 +1144,12 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
                         "so nothing was sent. Replace it in your own terminal: coreforged-mcp "
                         f"keyring add {name} --prompt --grant {caller} --replace.", name)
         ids[placeholder] = values[name]
+    # The customer account is the case, admitted before a bearer is minted or anything is sent. The manager account
+    # the request signs in through, {login_customer_id}, is never one.
+    if "customer_id" in ids:
+        halt = _ads_admission(ids["customer_id"])
+        if halt is not None:
+            return deny("licence_meter", halt, gads.CUSTOMER_ID)
     login_id = ids.get("login_customer_id")
     path = _ADS_PLACEHOLDER.sub(lambda m: ids[m.group(1)], endpoint)
     url = gads.ADS_BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
@@ -1394,7 +1443,8 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
                             "nothing was sent. Replace it in your own terminal: coreforged-mcp keyring "
                             f"add {secret_name} --prompt --grant {caller} --replace.")
             query["key"] = api_key
-    url = ga.BASES[service] + endpoint + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
+    base = ga.SHAPE_BASES.get(shape, ga.BASES[service])
+    url = base + endpoint + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
 
     # One ledger line per call, on a ledger opened before anything is sent: the name, the service,
     # the request's shape and the purpose. Never a value, a token, an assertion or an ID.

@@ -159,6 +159,11 @@ def product_for(slug: str) -> Product | None:
     return _PRODUCTS.get(slug.lower()) if isinstance(slug, str) else None
 
 
+def slugs_for(plugin: str) -> tuple[str, ...]:
+    """The slugs ``plugin``'s product sells under, in the table's order, and none for a plugin that isn't a product."""
+    return tuple(slug for slug, product in _PRODUCTS.items() if product.plugin == plugin)
+
+
 def catalog() -> list[Product]:
     """The products the menu lists, whether or not a copy is installed: one for each plugin in the table, however many
     slugs it sells under, the KeyRing first and the others in the table's order. Nothing else is a product."""

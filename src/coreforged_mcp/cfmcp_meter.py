@@ -208,6 +208,37 @@ def read_terms(manifest) -> Terms | None:
     return Terms(block.get("case"), block.get("included"))
 
 
+def terms_in(plugin_dir: str) -> Terms | None:
+    """read_terms over the plugin.json in ``plugin_dir``, a product's folder. Raises MeterError when the file can't be
+    read as a JSON object, as for a block this gateway can't read, so a product whose terms can't be read is never
+    taken for one that isn't metered. The file's own error is never repeated, as it can quote a path."""
+    try:
+        with open(os.path.join(plugin_dir, "plugin.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError, TypeError):
+        raise MeterError("bad_manifest", "a product's plugin.json couldn't be read") from None
+    return read_terms(manifest)
+
+
+def slug_for(plugin: str) -> str | None:
+    """The slug ``plugin``'s cases are metered under, as admit takes it: of the slugs its product sells under, in the
+    product table's order, the first one claimed on this computer with a shard. That is how the gateway pairs shards
+    with slugs (records_of over cfmcp_identity's records, read with nothing written back). With none claimed it is the
+    first slug, which admit answers "unclaimed" for, or "shard_unreadable" when the records can't be read just now.
+    None for a plugin that isn't a product. It is never a name a buyer types."""
+    from coreforged_mcp.cfmcp_guidebook_decode import records_of
+    from coreforged_mcp.cfmcp_product_install import slugs_for
+    slugs = slugs_for(plugin)
+    if not slugs:
+        return None
+    try:
+        identities = cfmcp_identity.load_all_identities(write_back=False)
+        claimed = {slug for _shard, slug in records_of(identities)} if isinstance(identities, dict) else set()
+    except Exception:
+        return slugs[0]
+    return next((slug for slug in slugs if slug in claimed), slugs[0])
+
+
 # --- case keys ----------------------------------------------------------------------------------------------------
 
 def case_key(kind: str, raw) -> str:
