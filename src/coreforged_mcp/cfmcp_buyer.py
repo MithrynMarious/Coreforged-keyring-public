@@ -36,6 +36,7 @@ plugin is ever allowed to dock, each product runs in its own program before it s
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -55,7 +56,7 @@ PRODUCTS = ("digital-analytics", "paid-media")
 BUYER_SOURCES = ("elicit", "page", "tty")  # the buyer's own channels
 
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")  # a document's name: never a path, never a separator
-_DEVICES = frozenset({"con", "nul", "aux", "prn"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
+_DEVICES = frozenset({"con", "nul", "aux", "prn"} | {f"com{i}" for i in range(10)} | {f"lpt{i}" for i in range(10)})
 _cache: dict[str, tuple[int, int, dict]] = {}
 
 
@@ -173,6 +174,11 @@ def record(document: str, key: str, value, *, source: str | None, product: str) 
     _private(folder, 0o700)
     at = _now()
     with journey_lock(path):
+        for leftover in glob.glob(glob.escape(path) + ".*.tmp"):  # a crashed write's; none is live under the lock
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
         state = _read_strict(path)
         facts = state.get("facts") if isinstance(state.get("facts"), dict) else {}
         facts[key] = {"value": value, "source": source, "product": product, "at": at}

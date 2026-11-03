@@ -60,6 +60,8 @@ class Gate:
     # For a question: the product that asks it. Its answer is a fact in the buyer's own store (cfmcp_buyer), under
     # "discovery", and this names the fact's product (S-06 round 2).
     owner: str = ""
+    # For a choice question: its choices, (key, label) in order. Empty for a yes-or-no question (S-06 round 3).
+    choices: tuple = ()
 
 
 class GateError(Exception):
@@ -495,23 +497,74 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> 
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
 
 
-def _record_answer(gate: "Gate", verdict: str, source: str | None) -> None:
-    """Record the buyer's answer to a discovery question (S-06): a pass is "yes" and a refuse is "no", as a fact in the
-    buyer's own store (cfmcp_buyer, document "discovery") under the question's name, with the channel it came through
-    and the product that asked. Anything else records nothing, so the question stays asked. No words are kept: the
-    choice is the whole answer. The journey keeps no copy (round 2: written once). The product's own discover() is the
-    only other writer, and no tool hands it an answer (his D1)."""
-    if verdict not in ("pass", "refuse"):
+# A role choice read loosely, no model (S-06 round 3). Checked in this order, so "someone who works with me" is staff,
+# not me, and "I don't know" is unknown, not "I do".
+_CHOICE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
+    ("unknown", re.compile(r"\b(don'?t know|not sure|no idea|unsure|dunno)\b")),
+    ("staff", re.compile(r"\b(works with me|work with me|my team|staff|employee|colleague|co-?worker|partner|family)\b")),
+    ("outside", re.compile(r"\b(agency|designer|developer|freelancer|contractor|consultant|web guy|it company)\b")),
+    ("me", re.compile(r"\b(me|myself|mine|i did|i do|i am|i'm)\b")),
+)
+
+
+def read_choice(text: str, choices: tuple) -> str | None:
+    """The choice's key a typed answer names: its number, its label, or words that point to one choice. None when it
+    names none of them."""
+    raw = (text or "").strip().casefold()
+    keys = [key for key, _label in choices]
+    if not raw:
+        return None
+    if raw.rstrip(".").isdigit():
+        number = int(raw.rstrip("."))
+        return keys[number - 1] if 1 <= number <= len(keys) else None
+    for key, label in choices:
+        if raw in (key, label.casefold(), label.casefold().rstrip(".")):
+            return key
+    for key, words in _CHOICE_WORDS:
+        if key in keys and words.search(raw):
+            return key
+    return None
+
+
+def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
+    """A discovery question's answer as (verdict, value): a choice question reads one of its choices, and a yes-or-no
+    question reads yes or no. The value is None unless the verdict is pass, or refuse for a no."""
+    if gate.choices:
+        value = read_choice(text, gate.choices)
+        return ("pass", value) if value else ("unclear", None)
+    verdict, _quoted = read_yes(text)
+    return verdict, {"pass": "yes", "refuse": "no"}.get(verdict)
+
+
+# A choice question's replies name the choice, in the product's words, never the buyer's (his D2).
+_CHOICE_READ_DRAFT = "DRAFT: I'm taking your answer as: {label}."
+_CHOICE_UNCLEAR_DRAFT = "DRAFT: I couldn't match your answer to one of the choices. Which number fits best?"
+
+
+def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
+    """The reply to a question's answer: how it was read, without the buyer's words."""
+    if gate.choices:
+        return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value]) if value else _CHOICE_UNCLEAR_DRAFT
+    return _elicit_reply(verdict, (), True)
+
+
+def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
+    """Record the buyer's answer to a discovery question (S-06) as a fact in the buyer's own store (cfmcp_buyer,
+    document "discovery") under the question's name, with the channel it came through and the product that asked.
+    No value records nothing, so the question stays asked. No words are kept: the choice is the whole answer, and the
+    journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer (his D1)."""
+    if value is None:
         return
     from coreforged_mcp.cfmcp_buyer import record
-    record("discovery", gate.step, "yes" if verdict == "pass" else "no", source=source, product=gate.owner)
+    record("discovery", gate.step, value, source=source, product=gate.owner)
 
 
-def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None) -> None:
+def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None,
+            value: str | None = None) -> None:
     """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
     under the journey's "gate_verdicts"."""
     if gate.question:
-        _record_answer(gate, verdict, source)
+        _record_answer(gate, value if value is not None else {"pass": "yes", "refuse": "no"}.get(verdict), source)
     else:
         _record_verdict(journey_path, gate.step, verdict, source, words=words)
 
@@ -707,11 +760,22 @@ async def answer_from_buyer(
 
         if source == "elicit":
             answer = await _try_elicit(ctx, check)
+            if answer is not None and gate.question:  # a discovery question: its choice, never the buyer's words
+                verdict, value = read_question(gate, answer)
+                _record_answer(gate, value, "elicit")
+                return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+                        "source": "elicit", "waiting": False}
             if answer is not None:
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record(journey_path, gate, verdict, "elicit", words=answer)
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
                         "source": "elicit", "waiting": False}
+
+        if source == "page" and page_answer is not None and gate.choices:  # a choice question, answered on the page
+            verdict, value = read_question(gate, page_answer)
+            _record_answer(gate, value, "page")
+            return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+                    "source": "page", "waiting": False}
 
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)

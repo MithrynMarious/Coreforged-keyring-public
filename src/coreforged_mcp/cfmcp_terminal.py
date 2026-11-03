@@ -668,7 +668,12 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
-        if answer:
+        if answer and gate.question:  # a discovery question: its choice or its yes or no (S-06 round 3)
+            from coreforged_mcp.cfmcp_gate import question_reply, read_question
+            verdict, value = read_question(gate, answer)
+            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
+                      "waiting": False, "value": value}
+        elif answer:
             verdict, assumption = read_answer(answer, check.expects)
             result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
             words = answer
@@ -676,8 +681,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if result["verdict"] in ("pass", "refuse", "error"):
         from coreforged_mcp.cfmcp_gate import _record
         journey_path = _get_product_journey_path(product)
-        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer under answers (S-06)
-            _record(journey_path, gate, result["verdict"], result.get("source"), words=words)
+        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store (S-06)
+            _record(journey_path, gate, result["verdict"], result.get("source"), words=words, value=result.get("value"))
 
     verdict = result["verdict"]
     assumption = result.get("assumption", "")
