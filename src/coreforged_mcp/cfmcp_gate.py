@@ -467,8 +467,15 @@ _ELICIT_REPLIES: dict[str, str] = {
 }
 
 
-def _elicit_reply(verdict: str) -> str:
+# His words, approved first-hand on 2026-11-03 ("Ask for the number (Recommended)"): a question that expects a number
+# asks for the number when the answer held none. Yes-or-no questions keep the unclear line above.
+_ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number do you see?"
+
+
+def _elicit_reply(verdict: str, expects: tuple = ()) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
+    if verdict == "unclear" and "number" in expects:
+        return _ELICIT_NUMBER_UNCLEAR
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
 
 
@@ -501,6 +508,13 @@ def reopen_on_read(path: str, gates: dict[str, Gate]) -> dict:
         return state
 
 
+def _confirmed_steps(record: object) -> list[str]:
+    """The steps a reopen record's confirm has already counted."""
+    confirmed = record.get("confirmed") if isinstance(record, dict) else None
+    steps = confirmed.get("steps") if isinstance(confirmed, dict) else None
+    return [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else []
+
+
 def reopened_waiting(state: dict) -> list[str]:
     """The steps a journey's reopen record lists that are still marked done with no recorded pass: what one confirm
     would count."""
@@ -508,11 +522,14 @@ def reopened_waiting(state: dict) -> list[str]:
     listed = record.get("steps") if isinstance(record, dict) else None
     if not isinstance(listed, list):
         return []
+    # The confirm is asked once (CipherWard's LOW): a step it already counted is left out, so a step the buyer later
+    # refuses at its own gate waits on that gate, never on a second confirm.
+    confirmed = set(_confirmed_steps(record))
     steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
     verdicts = state.get("gate_verdicts") if isinstance(state.get("gate_verdicts"), dict) else {}
     waiting = []
     for s in listed:
-        if not isinstance(s, str):
+        if not isinstance(s, str) or s in confirmed:
             continue
         marked, recorded = steps.get(s), verdicts.get(s)
         if (isinstance(marked, dict) and marked.get("status") == "done"
@@ -554,7 +571,7 @@ def _record_confirm(journey_path: str, gates: dict[str, Gate], source: str, word
                 kept[s] = said
             elif isinstance(kept, dict):
                 kept.pop(s, None)
-        state[REOPENED]["confirmed"] = {"steps": list(counted), "source": source}
+        state[REOPENED]["confirmed"] = {"steps": _confirmed_steps(state[REOPENED]) + list(counted), "source": source}
         return state
     update_journey(journey_path, _updater)
     return counted
@@ -585,7 +602,7 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
                 "steps": covered}
     verdict, assumption = read_answer(answer, check.expects)
     if source == "elicit":
-        assumption = _elicit_reply(verdict)
+        assumption = _elicit_reply(verdict, check.expects)
     if verdict != "pass":
         return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False, "steps": covered}
     counted = _record_confirm(journey_path, gates, source, answer)
@@ -644,7 +661,7 @@ async def answer_from_buyer(
             if answer is not None:
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record_verdict(journey_path, gate.step, verdict, "elicit", words=answer)
-                return {"verdict": verdict, "assumption": _elicit_reply(verdict),
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects),
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None:
