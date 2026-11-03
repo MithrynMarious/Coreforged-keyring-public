@@ -273,7 +273,7 @@ def test_each_stop_has_its_own_words_and_none_uses_anothers():
     assert "extension" not in again.lower() and "connect" not in again.lower()
     assert "connect" in overdue.lower() and "try again" in overdue.lower() and "44 days" in overdue
     assert support not in overdue and "in use" not in overdue and "extension" not in overdue.lower()
-    assert "recognise" in refused and support in refused and "try again" not in refused.lower()
+    assert "recognize" in refused and support in refused and "try again" not in refused.lower()
     assert "in use" not in refused and "extension" not in refused.lower()
     assert "Google Ads accounts" in words("over_allowance", "ad_account") and "website" not in words(
         "over_allowance", "ad_account")
