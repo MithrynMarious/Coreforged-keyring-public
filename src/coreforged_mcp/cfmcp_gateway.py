@@ -2244,4 +2244,6 @@ if __name__ == "__main__" and __spec__ is not None and getattr(sys.modules.get(_
 load_gateway()
 
 if __name__ == "__main__":
+    from coreforged_mcp import cfmcp_buyer
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked (S-06)
     gateway.run()

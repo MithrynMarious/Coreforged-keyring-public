@@ -29,6 +29,8 @@ def cmd_run(args):
     if rc:
         return rc
     from coreforged_mcp.cfmcp_gateway import gateway
+    from coreforged_mcp import cfmcp_buyer
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked (S-06)
     gateway.run()
 
 

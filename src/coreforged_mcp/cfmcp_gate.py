@@ -57,6 +57,9 @@ class Gate:
     # The question whose answer pick_path reads. Until the buyer answers it, the gate takes no way: every channel waits
     # with that question, and none falls back to the gate's first way (waiting_on_question).
     asks: "Gate | None" = None
+    # For a question: the product that asks it. Its answer is a fact in the buyer's own store (cfmcp_buyer), under
+    # "discovery", and this names the fact's product (S-06 round 2).
+    owner: str = ""
 
 
 class GateError(Exception):
@@ -492,27 +495,23 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> 
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
 
 
-def _record_answer(journey_path: str, name: str, verdict: str, source: str | None) -> None:
-    """Record the buyer's answer to a discovery question (S-06): a pass is "yes" and a refuse is "no", under the
-    journey's "answers" by the question's name, with the channel it came through. Anything else records nothing, so
-    the question stays asked. No words are kept: the choice is the whole answer (his D2 keeps them off CoreForged's
-    side anyway). The product's own discover() is the only other writer, and no tool hands it an answer (his D1)."""
+def _record_answer(gate: "Gate", verdict: str, source: str | None) -> None:
+    """Record the buyer's answer to a discovery question (S-06): a pass is "yes" and a refuse is "no", as a fact in the
+    buyer's own store (cfmcp_buyer, document "discovery") under the question's name, with the channel it came through
+    and the product that asked. Anything else records nothing, so the question stays asked. No words are kept: the
+    choice is the whole answer. The journey keeps no copy (round 2: written once). The product's own discover() is the
+    only other writer, and no tool hands it an answer (his D1)."""
     if verdict not in ("pass", "refuse"):
         return
-
-    def _updater(state: dict) -> dict:
-        answers = state.get("answers") if isinstance(state.get("answers"), dict) else {}
-        answers[name] = {"answer": "yes" if verdict == "pass" else "no", "source": source}
-        state["answers"] = answers
-        return state
-    update_journey(journey_path, _updater)
+    from coreforged_mcp.cfmcp_buyer import record
+    record("discovery", gate.step, "yes" if verdict == "pass" else "no", source=source, product=gate.owner)
 
 
 def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None) -> None:
-    """Record a channel's verdict where the gate keeps it: a question's under "answers", a step's under
-    "gate_verdicts"."""
+    """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
+    under the journey's "gate_verdicts"."""
     if gate.question:
-        _record_answer(journey_path, gate.step, verdict, source)
+        _record_answer(gate, verdict, source)
     else:
         _record_verdict(journey_path, gate.step, verdict, source, words=words)
 
