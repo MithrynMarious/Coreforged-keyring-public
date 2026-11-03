@@ -458,24 +458,54 @@ def _dock_outcome(name: str, answer: object) -> dict:
     return _dock_answer(name, None, "server_error", False)
 
 
+_GATE_PLUGINS = ("digital-analytics", "paid-media")  # the plugins whose journey.py declares GATES
+
+
+def _gate_owner(gate_name: str) -> tuple[object, str] | None:
+    """The gate this name stands for and the journey file its step is recorded in, or None for a name no plugin
+    declares. The page's payload names the gate and nothing else: which file the verdict lands in is the gateway's to
+    say, and it is the file the product's own advance() reads."""
+    import importlib
+    for plugin in _GATE_PLUGINS:
+        try:
+            journey = importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
+        except ImportError:
+            continue
+        gate = getattr(journey, "GATES", {}).get(gate_name)
+        if gate is not None:
+            return gate, journey.JOURNEY_PATH
+    return None
+
+
 def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
-    The page cards themselves are S-08. This stub accepts the POST, reads the answer loosely,
-    and returns the verdict. The payload is {"gate": str, "path": str, "answer": str}.
+    The payload is {"gate": str, "answer": str}. A "path" is accepted and ignored: the gateway picks the gate from its
+    name, the journey file from the gate, and the path from the journey (resolve_page_path). The answer goes to
+    answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its source;
+    only this route hands it a typed answer, and no tool can. The page cards themselves are S-08.
     """
     if payload is None:
         return 400, {"error": "bad_request"}
     gate_name = payload.get("gate")
-    path_name = payload.get("path", "default")
+    path_name = payload.get("path", "default")  # accepted for the old payload; never used
     answer = payload.get("answer")
     if not isinstance(gate_name, str) or not isinstance(path_name, str):
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import read_answer
-    verdict, assumption = read_answer(answer, ("yes", "number", "id"))
-    return 200, {"verdict": verdict, "assumption": assumption, "source": "page"}
+    owner = _gate_owner(gate_name)
+    if owner is None:
+        return 400, {"error": "bad_request"}
+    gate, journey_path = owner
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import answer_from_buyer, read_journey, resolve_page_path
+    try:
+        path = resolve_page_path(gate, read_journey(journey_path))
+        result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
 def _standing_fields(payload: dict | None) -> tuple[str, bool] | None:

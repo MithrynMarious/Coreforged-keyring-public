@@ -393,16 +393,21 @@ async def answer_from_buyer(
     gate: Gate,
     path_name: str,
     journey_path: str,
+    *,
+    page_answer: str | None = None,
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
     Tries sources in order: ``read`` runs the check function against journey state,
-    ``elicit`` uses MCP elicitation if the client supports it, ``page`` posts through
-    the welcome page's gate route, ``tty`` prompts at the terminal behind
-    ``_at_a_terminal()``. Records the verdict in the journey file on pass, refuse, or error.
+    ``elicit`` uses MCP elicitation if the client supports it, ``page`` reads the answer
+    the welcome page's gate route passes as ``page_answer``, ``tty`` prompts at the
+    terminal behind ``_at_a_terminal()``. Records the verdict in the journey file on pass,
+    refuse, or error.
 
     This is the single entry point for both the gateway's gate tool and the
-    welcome page's POST handler. The agent never passes the buyer's answer text.
+    welcome page's POST handler. The agent never passes the buyer's answer text:
+    ``page_answer`` is for the page route alone, no tool takes it, and a path that
+    doesn't declare ``page`` among its sources ignores it.
     """
     if path_name not in gate.paths:
         return {"verdict": "error",
@@ -435,8 +440,11 @@ async def answer_from_buyer(
                 return {"verdict": verdict, "assumption": assumption,
                         "source": "elicit", "waiting": False}
 
-        if source == "page":
-            pass
+        if source == "page" and page_answer is not None:
+            verdict, assumption = read_answer(page_answer, check.expects)
+            _record_verdict(journey_path, gate.step, verdict, "page")
+            return {"verdict": verdict, "assumption": assumption,
+                    "source": "page", "waiting": False}
 
         if source == "tty":
             pass
@@ -504,6 +512,23 @@ def resolve_gate_path(gate: Gate, journey_state: dict) -> str:
         if path_name in active:
             return path_name
     return "default"
+
+
+def resolve_page_path(gate: Gate, journey_state: dict) -> str:
+    """Pick the path a page answer is for.
+
+    The journey picks it, as for any gate (``resolve_gate_path``). When the journey names
+    none of the gate's paths, it is the first path that takes a page answer, else the
+    gate's first path. The page's payload never names it. ``answer_from_buyer`` then
+    reads the answer only if that path declares ``page`` among its sources.
+    """
+    picked = resolve_gate_path(gate, journey_state)
+    if picked in gate.paths:
+        return picked
+    for path_name, check in gate.paths.items():
+        if "page" in check.sources:
+            return path_name
+    return next(iter(gate.paths), picked)
 
 
 async def walk_gate(ctx, gate: Gate, journey_path: str,
