@@ -27,7 +27,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal"]
+Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url"]
 
 
 @dataclass(frozen=True)
@@ -108,15 +108,10 @@ _OBSERVABLE_BY_SOURCE: dict[Source, frozenset[str]] = {
         "ua_id", "unpublished_container", "preview_only", "preview_bleed",
         "wrong_account", "no_events", "missing_permission",
     }),
-    "elicit": frozenset({
-        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
-    }),
-    "page": frozenset({
-        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
-    }),
-    "tty": frozenset({
-        "ua_id", "unpublished_container", "preview_only", "preview_bleed",
-    }),
+    # The buyer's own words decide one failure only: a UA- ID they type (S-07 round 1). The rest need a product read.
+    "elicit": frozenset({"ua_id"}),
+    "page": frozenset({"ua_id"}),
+    "tty": frozenset({"ua_id"}),
 }
 
 
@@ -278,6 +273,12 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = check.passes(journey_state)
+            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
+                condition = verdict.split(":", 1)[1]
+                if condition in check.fails_on:
+                    return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
+                            "assumption": FAILS_ON_DRAFT.get(condition, "The product found an error.")}
+                verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
@@ -733,6 +734,9 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     if gate.choices:
         value = read_choice(text, gate.choices)
         return ("pass", value) if value else ("unclear", None)
+    if _asks_url(gate):  # the site's address (S-07 round 1)
+        value = read_url(text)
+        return ("pass", value) if value else ("unclear", None)
     verdict, _quoted = read_yes(text)
     return verdict, {"pass": "yes", "refuse": "no"}.get(verdict)
 
@@ -749,6 +753,8 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
             return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
         numbered = " ".join(f"{i}. {label}" for i, (_key, label) in enumerate(gate.choices, 1))
         return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again (round 3c)
+    if _asks_url(gate):  # the address read, never quoted back (his D2)
+        return _URL_READ_DRAFT if value else _URL_UNCLEAR_DRAFT
     if verdict == "pass" and gate.yes_reply:
         return gate.yes_reply
     return _elicit_reply(verdict, (), True)
@@ -1012,6 +1018,55 @@ def pause_check(check: Check) -> Check:
     return Check(buyer_does=check.pause, sources=check.sources, expects=("yes", "number"))
 
 
+# --- The four failures (S-07 round 1) ---
+# A product read decides unpublished_container and preview_only, and the site scan or a typed UA- ID decides ua_id. The
+# buyer's own words decide nothing else (his D1). Each failure stops the gate with its line.
+FAILS_ON_DRAFT = {
+    "ua_id": ("DRAFT: Your site still uses an old Universal Analytics ID (UA-), which stopped collecting data in 2023. "
+              "Your GA4 tag, with its G- ID, needs to replace it. Then we'll check again."),
+    "unpublished_container": ("DRAFT: Your site loads a Tag Manager container that was never published, so its tags "
+                              "don't run for visitors. In Tag Manager, click Submit, then Publish, and we'll check "
+                              "again."),
+    "preview_only": ("DRAFT: Your Tag Manager container is live, but the GA4 tag isn't in its published version, so it "
+                     "only fires in Preview. Publish the container with the tag in it, and we'll check again."),
+}
+
+
+def typed_ua(check: Check, text: str | None) -> bool:
+    """Whether the buyer typed a UA- ID at a way that fails on one: the one failure their own words decide."""
+    return bool(text) and "ua_id" in check.fails_on and bool(_UA_ID.search(text))
+
+
+def _typed_failure(path_name: str, journey_path: str, gate: "Gate", check: Check, text: str | None,
+                   source: str) -> dict | None:
+    """A typed UA- ID fails the way, recorded with the buyer's words like any verdict, else None."""
+    if not typed_ua(check, text):
+        return None
+    _record_on(path_name, journey_path, gate, "error", source, words=text)
+    return {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": source, "waiting": False}
+
+
+# --- The site's address, typed by the buyer (S-07 round 1): the only URL the site scan reads (his D1) ---
+_URL_READ_DRAFT = "DRAFT: Thanks. I'll check your site from that address."
+_URL_UNCLEAR_DRAFT = "DRAFT: That doesn't look like a web address. Type it starting with https://."
+
+
+def read_url(text: str | None) -> str | None:
+    """A web address: http or https, with a host, no spaces, and no user name or password in it, else None."""
+    import urllib.parse
+    url = (text or "").strip()
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    return url
+
+
+def _asks_url(gate: "Gate") -> bool:
+    return any("url" in check.expects for check in gate.paths.values())
+
+
 async def answer_from_buyer(
     ctx,
     gate: Gate,
@@ -1045,6 +1100,13 @@ async def answer_from_buyer(
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = check.passes(journey_state)
+            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
+                condition = verdict.split(":", 1)[1]
+                if condition in check.fails_on:
+                    _record_on(path_name, journey_path, gate, "error", "read")
+                    return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
+                            "assumption": FAILS_ON_DRAFT.get(condition, "The product found an error.")}
+                verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
                     _record_on(path_name, journey_path, gate, "pass", "read")
@@ -1059,6 +1121,9 @@ async def answer_from_buyer(
 
         if source == "elicit" and paused:  # the first prompt; a yes asks the way's own next, and a number is the count
             answer = await _try_elicit(ctx, pause_check(check))
+            failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
+            if failed:
+                return failed
             reading = read_pause(answer) if answer is not None else None
             if reading in ("no", "unclear"):
                 verdict = "not_yet" if reading == "no" else "unclear"
@@ -1068,6 +1133,9 @@ async def answer_from_buyer(
                 pause_passed(journey_path, gate, "elicit")
                 answer = await _try_elicit(ctx, check)
             if answer is not None:
+                failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
+                if failed:
+                    return failed
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
@@ -1081,18 +1149,24 @@ async def answer_from_buyer(
                 return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
                         "source": "elicit", "waiting": False}
             if answer is not None:
+                failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
+                if failed:
+                    return failed
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
                         "source": "elicit", "waiting": False}
 
-        if source == "page" and page_answer is not None and gate.choices:  # a choice question, answered on the page
+        if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate)):  # a choice or address
             verdict, value = read_question(gate, page_answer)
             _record_answer(gate, value, "page")
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
                     "source": "page", "waiting": False}
 
         if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
+            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, "page")
+            if failed:
+                return failed
             reading = read_pause(page_answer)
             if reading == "yes":
                 pause_passed(journey_path, gate, "page")
@@ -1103,6 +1177,9 @@ async def answer_from_buyer(
                 return {"verdict": "unclear", "assumption": check.pause_again or check.pause,
                         "source": "page", "waiting": False}
         if source == "page" and page_answer is not None:
+            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, "page")
+            if failed:
+                return failed
             verdict, assumption = read_answer(page_answer, check.expects)
             _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,

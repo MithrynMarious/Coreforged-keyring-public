@@ -664,13 +664,16 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if result["waiting"]:
         import asyncio
         _GATE_TERMINAL_WAIT_S = 300.0
-        from coreforged_mcp.cfmcp_gate import asked_as, pause_passed, pause_pending, read_pause
+        from coreforged_mcp.cfmcp_gate import FAILS_ON_DRAFT, asked_as, pause_passed, pause_pending, read_pause, typed_ua
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
         prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
+        if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide (S-07)
+            result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
+            words, answer = answer, None
         if answer and paused:  # yes asks the way's own prompt next, a number is the count, and no is not yet
             reading = read_pause(answer)
             if reading == "yes" and _get_product_journey_path(product):  # a yes ends the pause; a number is the count
