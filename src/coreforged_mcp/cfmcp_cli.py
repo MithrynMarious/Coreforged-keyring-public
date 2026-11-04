@@ -1187,17 +1187,28 @@ def cmd_install_plugin(args):
     import shutil
     import zipfile
 
+    from coreforged_mcp import cfmcp_product_install as package
     from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
     if not os.path.isfile(zip_path):
         print(f"Error: {zip_path} not found", file=sys.stderr)
         sys.exit(1)
+    if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
+        _install_refused(f"{zip_path} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
+        # The package installer's caps, from the zip's own directory, before anything is read out of it.
+        entries = zf.infolist()
+        if len(entries) > package.MAX_ENTRIES:
+            _install_refused(f"the zip has more than {package.MAX_ENTRIES} entries")
+        if (any(info.file_size > package.MAX_ENTRY_BYTES for info in entries)
+                or sum(info.file_size for info in entries) > package.MAX_UNPACKED_BYTES):
+            _install_refused(f"the zip unpacks to more than the installer allows ({package.MAX_ENTRY_BYTES // 2**20} MB "
+                             f"a file, {package.MAX_UNPACKED_BYTES // 2**20} MB in all)")
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
@@ -1205,6 +1216,8 @@ def cmd_install_plugin(args):
             sys.exit(1)
 
         manifest_path = manifest_candidates[0]
+        if zf.getinfo(manifest_path).file_size > package.MAX_MANIFEST_BYTES:
+            _install_refused(f"{manifest_path} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
         try:
             manifest_data = json.loads(zf.read(manifest_path))
         except ValueError:
@@ -1301,6 +1314,7 @@ def cmd_install_plugin(args):
         os.mkdir(staging)
         try:
             root = os.path.normcase(os.path.realpath(staging)) + os.sep
+            unpacked = 0
             for member, rel in members:
                 if args.key and rel == "plugin.json":
                     continue  # written below, owner-only, with the key
@@ -1309,8 +1323,16 @@ def cmd_install_plugin(args):
                     print(f"  Rejected: path escape in '{rel}'. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                with open(target, "wb") as out:
-                    out.write(zf.read(member))
+                size = 0
+                with zf.open(member) as source, open(target, "wb") as out:  # streamed, counting what is written
+                    while chunk := source.read(64 * 1024):
+                        size += len(chunk)
+                        unpacked += len(chunk)
+                        if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
+                            print(f"  Rejected: {rel!r:.120} unpacks to more than the installer allows. Nothing was "
+                                  "installed.", file=sys.stderr)
+                            sys.exit(1)
+                        out.write(chunk)
 
             if args.key:  # the gateway reads the key here at each dock, so it is kept here, readable by its owner only
                 with open(os.path.join(staging, "plugin.json"), "x", encoding="utf-8", opener=_owner_only) as f:
