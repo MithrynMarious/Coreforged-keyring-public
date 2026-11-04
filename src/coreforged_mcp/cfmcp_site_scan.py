@@ -1,0 +1,244 @@
+"""What a buyer's site shows of its Google tag, and the read of GA4 Realtime, for every channel (HUMANGATE-279 S-07).
+
+The scan lives in the gateway, so every channel has it. That includes an installed product copy loaded on its own at
+the buyer's terminal, which can't import its own files (round 1c). A product passes its own door to the KeyRing as
+`creds`, which PageSpeed's lab run and Realtime need. With no door, the scan reads the HTML alone, and Realtime is no
+answer. The scan never touches the KeyRing itself: the door adds the key, and nothing here sees, logs or returns it.
+
+The scan reads two things: the site's HTML, and the requests PageSpeed's lab run makes (his D2, "PageSpeed plus
+HTML (Recommended)"). Its URL comes only from the buyer's own answer, never from an AI argument (his D1).
+
+A read fails the gate only on a failure it positively sees, and passes it only on proof that's the buyer's own (round
+1b). Anything less is "unknown", and the buyer is asked. The scan's result is one of:
+- "tag_fires": a GA4 hit (/g/collect) for the buyer's own recorded measurement ID fires in the lab run. A tag hidden
+  from the buyer's own browser, by an ad blocker or by consent denied by default, still fires there. With no ID
+  recorded, or with a hit for anyone else's ID, the scan never passes;
+- "ua_id": the site still runs Universal Analytics (a UA- hit, analytics.js or ga.js, or a UA- snippet with no
+  container beside it), and no G- ID shows anywhere;
+- "unpublished_container": Tag Manager's gtm.js answers the container's own 404, as it does for one never published;
+- "preview_only": the container loads with preview parameters (gtm_auth, gtm_preview or gtm_debug), or Tag Assistant
+  loads;
+- "unknown": anything else. A tag that waits for consent, or fires on a trigger other than page view, sends no hit in
+  the lab run, and a missing hit is never a failure.
+
+With no lab run, the scan reads the HTML alone. It sees a tag's snippet, not whether the tag fires, so it catches a UA-
+snippet but can't tell an unpublished container or a preview-only tag from a working one.
+
+Every fetch and every KeyRing call has a deadline, and none of them raises: a slow, broken or odd answer is no answer.
+The scan refuses localhost and literal loopback, private, link-local and reserved addresses, at every hop.
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+FETCH_TIMEOUT_S = 8.0  # each socket read
+FETCH_DEADLINE_S = 8.0  # the whole page, however slowly it drips
+PAGESPEED_DEADLINE_S = 30.0  # PageSpeed's lab run, through the KeyRing
+REALTIME_DEADLINE_S = 5.0  # GA4 Realtime, through the KeyRing
+_MAX_HTML_BYTES = 2_000_000
+_UA_ID = re.compile(r"\bUA-\d{4,12}-\d{1,4}\b")
+_G_ID = re.compile(r"\bG-[A-Z0-9]{4,14}\b")
+_GTM_ID = re.compile(r"\bGTM-[A-Z0-9]{4,12}\b")
+_UA_LIBRARY = re.compile(r"google-analytics\.com/(?:analytics|ga)\.js", re.I)
+_UA_HIT = re.compile(r"google-analytics\.com/(?:r/|j/)?collect\?[^\s\"']*\btid=UA-", re.I)
+_GTM_JS = re.compile(r"googletagmanager\.com/gtm\.js\?[^\s\"']*\bid=GTM-", re.I)
+_PREVIEW_MARK = re.compile(r"[?&](?:gtm_auth|gtm_preview|gtm_debug)=", re.I)
+_TAG_ASSISTANT = re.compile(r"^https?://tagassistant\.google\.com/", re.I)
+HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone. It sees a tag's snippet, not whether the "
+                  "tag fires, so it can't tell an unpublished container or a preview-only tag from a working one.")
+
+
+def _private_host(host: str) -> bool:
+    """Whether the host is localhost, or a literal loopback, private, link-local, reserved or unspecified address, in
+    any form the resolver takes, such as 2130706433 for 127.0.0.1."""
+    host = (host or "").strip("[]").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False  # a name, not an address
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return not address.is_global or address.is_multicast
+
+
+def safe_url(url) -> str | None:
+    """The URL if the scan may fetch it: http or https, with a public host, and no user name or password in it."""
+    if not isinstance(url, str) or not url.strip() or any(ch.isspace() for ch in url.strip()):
+        return None
+    url = url.strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018  (a bad port raises)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not host or "@" in parts.netloc or _private_host(host):
+        return None
+    return url
+
+
+class _WebRedirectsOnly(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to a public http or https address, and never from https down to http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url).scheme, urllib.parse.urlsplit(newurl).scheme
+        if new not in ("http", "https") or (old == "https" and new == "http") or safe_url(newurl) is None:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_html(url: str, deadline: float | None = None) -> str | None:
+    """The page's HTML, or None when it can't all be fetched by the deadline, however slowly it drips."""
+    ends = time.monotonic() + (FETCH_DEADLINE_S if deadline is None else deadline)
+    opener = urllib.request.build_opener(_WebRedirectsOnly)
+    request = urllib.request.Request(url, headers={"User-Agent": "CoreForged-DAM-site-scan"})
+    try:
+        with opener.open(request, timeout=FETCH_TIMEOUT_S) as reply:
+            read = reply.read1 if hasattr(reply, "read1") else reply.read
+            chunks, size = [], 0
+            while size < _MAX_HTML_BYTES:
+                if time.monotonic() > ends:
+                    return None
+                chunk = read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            return b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace")
+    except Exception:  # an unreachable, refused or redirected-away page: the scan reads nothing from it
+        return None
+
+
+def _within(seconds: float, call, *args, **kwargs):
+    """The call's answer, or None when it raises or isn't back by the deadline, so a KeyRing call never stalls or
+    breaks the scan. It runs in a daemon thread, so a call that never returns can't hold the process open."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["answer"] = call(*args, **kwargs)
+        except Exception:  # not yet; the KeyRing's error carries no key, and none is kept here
+            pass
+
+    worker = threading.Thread(target=run, name="site-scan", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return box.get("answer")
+
+
+def pagespeed_requests(url: str, creds=None, deadline: float | None = None) -> list[dict] | None:
+    """The requests PageSpeed's lab run made, as {url, status}, through the product's KeyRing door, or None with no
+    door, no key, no answer or an odd one. The address goes to Google without its query or fragment, so a pasted
+    preview token never leaves (CipherWard)."""
+    if creds is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    page = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    reply = _within(PAGESPEED_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_PAGESPEED,
+                    "GET", "pagespeedonline/v5/runPagespeed",
+                    params={"url": page, "strategy": "desktop", "category": ["performance"]},
+                    purpose="dam_tag_gate_scan")
+    try:
+        if not reply.get("ok"):
+            return None
+        audits = reply["data"].get("lighthouseResult", {}).get("audits", {})
+        items = audits.get("network-requests", {}).get("details", {}).get("items", [])
+        if not isinstance(items, list):
+            return None
+        return [{"url": str(item.get("url", "")), "status": item.get("statusCode")} for item in items
+                if isinstance(item, dict)]
+    except (AttributeError, KeyError, TypeError):  # an odd reply from Google is no answer
+        return None
+
+
+def _hit_ids(urls) -> set[str]:
+    """The measurement IDs that the lab run's GA4 hits (/g/collect) carry, by their tid."""
+    ids = set()
+    for url in urls:
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        if parts.path.endswith("/g/collect"):
+            for tid in urllib.parse.parse_qs(parts.query).get("tid", []):
+                tid = tid.strip().upper()
+                if _G_ID.fullmatch(tid):
+                    ids.add(tid)
+    return ids
+
+
+def _found(result: str, by: str = "pagespeed", cannot_see: str | None = None) -> dict:
+    return {"result": result, "by": by, "cannot_see": cannot_see}
+
+
+def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> dict | None:
+    """What the site shows of its Google tag, as {"result", "by", "cannot_see"}, or None for a URL it won't fetch.
+
+    measurement_id is the buyer's own recorded G- ID; with none, the scan can fail the gate but never pass it. fetch
+    reads the page (this module's fetch_html unless a product passes its own), and lab_run gives PageSpeed's requests
+    through the product's KeyRing door (none here, so the HTML alone)."""
+    url = safe_url(url)
+    if url is None:
+        return None
+    html = (fetch or fetch_html)(url) or ""
+    requests = lab_run(url) if lab_run is not None else None
+    if requests is None:  # the HTML alone
+        ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
+        result = "ua_id" if ua and not _G_ID.search(html) and not _GTM_ID.search(html) else "unknown"
+        return _found(result, "html", HTML_ONLY_NOTE)
+    urls = [item["url"] for item in requests]
+    mine = (measurement_id or "").strip().upper()
+    if mine and mine in _hit_ids(urls):  # the buyer's own GA4 hit fires
+        return _found("tag_fires")
+    seen = "\n".join(urls + [html])
+    ua_fired = any(_UA_HIT.search(u) or _UA_LIBRARY.search(u) for u in urls)
+    ua_snippet = bool(_UA_ID.search(html)) and not _GTM_ID.search(seen)
+    if (ua_fired or ua_snippet) and not _G_ID.search(seen):
+        return _found("ua_id")
+    containers = [item for item in requests if _GTM_JS.search(item["url"])]
+    if any(item["status"] == 404 for item in containers):  # the container's own 404: never published
+        return _found("unpublished_container")
+    if any(_PREVIEW_MARK.search(item["url"]) for item in containers) or any(_TAG_ASSISTANT.search(u) for u in urls):
+        return _found("preview_only")
+    return _found("unknown")  # a hit that never fires in the lab run is never a failure
+
+
+def realtime_users(property_id, creds=None, deadline: float | None = None) -> int | None:
+    """GA4 Realtime's active users for the buyer's numeric property ID, through the product's KeyRing door, or None
+    with no door, no property, no answer by the deadline, or an odd one."""
+    if creds is None or not property_id:
+        return None
+    try:
+        prop = creds.validate_property_id(str(property_id))
+    except Exception:
+        return None
+    reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
+                    f"v1beta/properties/{prop}:runRealtimeReport",
+                    body={"metrics": [{"name": "activeUsers"}]}, purpose="dam_tag_gate_realtime")
+    if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
+        return None
+    rows = reply["data"].get("rows", [])  # GA4 leaves rows out when no one is there
+    if not isinstance(rows, list):
+        return None
+    total = 0
+    for row in rows:
+        values = row.get("metricValues") if isinstance(row, dict) else None
+        if not isinstance(values, list):
+            return None
+        for value in values:
+            try:
+                total += int(value["value"])
+            except (KeyError, TypeError, ValueError):
+                return None
+    return total
