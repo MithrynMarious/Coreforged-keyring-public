@@ -51,11 +51,15 @@ _UA_LIBRARY = re.compile(r"google-analytics\.com/(?:analytics|ga)\.js", re.I)
 _UA_HIT = re.compile(r"google-analytics\.com/(?:r/|j/)?collect\?[^\s\"']*\btid=UA-", re.I)
 _GTM_JS = re.compile(r"googletagmanager\.com/gtm\.js\?[^\s\"']*\bid=GTM-", re.I)
 _ENVIRONMENT = re.compile(r"[?&](?:gtm_auth|gtm_preview)=", re.I)  # an environment's snippet, not the live one
-_DEBUG_MARK = re.compile(r"[?&]gtm_debug=", re.I)
-_TAG_ASSISTANT = re.compile(r"^https?://tagassistant\.google\.com/", re.I)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)  # an HTML comment names nothing the page runs (round 1f)
+_SNIPPET_IDS = (  # the snippet's own forms: its gtm.js or noscript address, and the canonical snippet's call
+    re.compile(r"googletagmanager\.com/(?:gtm\.js|ns\.html)\?(?:[^\s\"'<>]*&)?id=(GTM-[A-Z0-9]{4,12})\b"),
+    re.compile(r"\(\s*window\s*,\s*document\s*,\s*['\"]script['\"]\s*,\s*['\"][\w$]+['\"]\s*,\s*['\"]"
+               r"(GTM-[A-Z0-9]{4,12})['\"]\s*\)"),
+)
 HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone, and the live containers it names. It sees "
-                  "a tag's snippet and a container never published, not whether the tag fires. Until your GA4 "
-                  "measurement ID is on record, it can't tell a preview-only tag from a working one.")
+                  "a tag's snippet and a container never published, not whether the tag fires. Until the buyer's "
+                  "GA4 measurement ID is on record, it can't tell a preview-only tag from a working one.")
 
 
 class Page(str):
@@ -118,16 +122,23 @@ def _refuse_private_peer(sock) -> None:
         raise OSError("the site scan fetches public addresses only")
 
 
+def _public_connection(address, *args, **kwargs):
+    """socket.create_connection, refusing a private peer before a byte goes out, not even a TLS hello (round 1f)."""
+    sock = socket.create_connection(address, *args, **kwargs)
+    _refuse_private_peer(sock)
+    return sock
+
+
 class _PublicHTTPConnection(http.client.HTTPConnection):
-    def connect(self):
-        super().connect()
-        _refuse_private_peer(self.sock)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _public_connection
 
 
 class _PublicHTTPSConnection(http.client.HTTPSConnection):
-    def connect(self):
-        super().connect()
-        _refuse_private_peer(self.sock)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _public_connection  # the peer is checked before the TLS wrap
 
 
 class _PublicHTTPHandler(urllib.request.HTTPHandler):
@@ -283,7 +294,13 @@ def _seen(mine: str, texts) -> bool:
     return bool(mine) and any(re.search(rf"\b{re.escape(mine)}\b", text, re.I) for text in texts)
 
 
-def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool) -> tuple[str, str] | None:
+def _snippet_ids(html: str) -> list[str]:
+    """The containers the page's own Tag Manager snippet names. An ID anywhere else, in the text or a script, names
+    nothing (round 1f)."""
+    return sorted({match.group(1) for pattern in _SNIPPET_IDS for match in pattern.finditer(html)})
+
+
+def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
     """What the live containers say, each read from Google's own address (his word on preview-only, part a). A
     container's own 404 is ("unpublished_container", its ID). With the buyer's ID on record and missing from the page,
     the lab run's requests and every container, it's ("preview_only", their IDs) (round 1e). Anything else is None, and
@@ -293,7 +310,9 @@ def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool) -> tuple[str, 
         body = fetch(_google_container(cid))
         status = getattr(body, "status", None)
         if status == 404:
-            return "unpublished_container", cid
+            if loaded is None or cid in loaded:  # in the lab run, only a container it loaded (round 1f)
+                return "unpublished_container", cid
+            continue
         if not body or status not in (None, 200):
             readable = False
         elif _seen(mine, [body]):
@@ -314,10 +333,10 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     if url is None:
         return None
     fetch = fetch or fetch_html
-    html = fetch(url) or ""
+    html = _COMMENT.sub("", fetch(url) or "")
     requests = lab_run(url) if lab_run is not None else None
     mine = (measurement_id or "").strip().upper()
-    snippet_ids = sorted(set(_GTM_ID.findall(html)))
+    snippet_ids = _snippet_ids(html)
     if requests is None:  # the HTML alone, and the live containers its snippet names
         ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
         if ua and not _G_ID.search(html) and not snippet_ids:
@@ -339,18 +358,15 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     for item, cid, google in containers:
         if google and item["status"] == 404:  # Google's 404 for the container: never published
             return _found("unpublished_container", container=cid)
-    if not hits:  # a marker counts only while no GA4 hit fires (round 1d)
+    if not hits:  # an environment's snippet counts only while no GA4 hit fires (round 1d)
         for item, cid, _google in containers:
             if _ENVIRONMENT.search(item["url"]):
                 return _found("preview_only", detail="environment", container=cid)
-        for item, cid, _google in containers:
-            if _DEBUG_MARK.search(item["url"]):
-                return _found("preview_only", container=cid)
-        if any(_TAG_ASSISTANT.search(u) for u in urls):
-            return _found("preview_only", container="|".join(sorted({cid for _i, cid, _g in containers})) or None)
+    # A debug marker or Tag Assistant alone is no proof the tag is unpublished: only the rule below can say so (1f).
     if mine:
-        ids = sorted({cid for _item, cid, _google in containers} | set(snippet_ids))
-        live = _live_containers(fetch, ids, mine, _seen(mine, urls + [html]))
+        loaded = {cid for _item, cid, _google in containers}
+        ids = sorted(loaded | set(snippet_ids))
+        live = _live_containers(fetch, ids, mine, _seen(mine, urls + [html]), loaded=loaded)
         if live:
             return _found(live[0], container=live[1])
     return _found("unknown")  # a hit that never fires in the lab run is never a failure

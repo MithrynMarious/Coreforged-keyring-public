@@ -1081,6 +1081,7 @@ FAILS_ON_DRAFT = {
 # The buyer's own word resolving a failure a read saw, worded as theirs and recorded from their channel (round 1e).
 RESOLVED_DRAFT = {
     "published": "DRAFT: You told us you published it, so we're taking your word and going on.",
+    "swapped": "DRAFT: You told us you put the live snippet on, so we're taking your word and going on.",
 }
 
 
