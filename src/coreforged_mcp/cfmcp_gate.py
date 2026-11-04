@@ -27,7 +27,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty"]
-Shape = Literal["yes", "number", "id", "choice", "text"]
+Shape = Literal["yes", "number", "id", "choice", "text", "refusal"]
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,13 @@ class Gate:
     owner: str = ""
     # For a choice question: its choices, (key, label) in order. Empty for a yes-or-no question (S-06 round 3).
     choices: tuple = ()
+    # S-06 round 4, the refusals. on_refused_way(way, source) runs when the buyer's own channel refuses one of this
+    # gate's ways. For a question, on_answer(value, source) acts on the answer instead of storing it, and yes_reply is
+    # its reply to a yes. guide_section names the step's own part of the human guide, for when every way is refused.
+    on_refused_way: Callable[[str, str | None], None] | None = None
+    on_answer: Callable[[str, str | None], None] | None = None
+    yes_reply: str = ""
+    guide_section: str = ""
 
 
 class GateError(Exception):
@@ -190,10 +197,20 @@ def read_number(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
 
 
+def read_refusal(text: str) -> tuple[Verdict, str]:
+    """A plain refusal of a way ("no", "nope", "I won't"), for a question that otherwise wants a number or an
+    ID (S-06 round 4). Anything else is unclear, so the way's own reader speaks."""
+    raw = (text or "").strip().lower().rstrip(".!")
+    if raw in _NO_WORDS or raw in ("i won't", "i will not", "i can't", "i cannot", "skip it"):
+        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
+    return "unclear", ""
+
+
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "yes": read_yes,
     "id": read_id,
     "number": read_number,
+    "refusal": read_refusal,
 }
 
 
@@ -411,6 +428,11 @@ def _record_verdict(journey_path: str, step: str, verdict: str, source: str | No
     def _updater(state: dict) -> dict:
         vd = state.setdefault("gate_verdicts", {})
         vd[step] = {"verdict": verdict, "source": source}
+        guide = state.get("human_guide")
+        if verdict == "pass" and isinstance(guide, dict) and step in guide:  # done the buyer's own way (S-06 r4)
+            del guide[step]
+            if not guide:
+                del state["human_guide"]
         kept = state.get("gate_words")
         if said:
             if not isinstance(kept, dict):
@@ -589,6 +611,8 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
             return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
         numbered = " ".join(f"{i}. {label}" for i, (_key, label) in enumerate(gate.choices, 1))
         return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again (round 3c)
+    if verdict == "pass" and gate.yes_reply:
+        return gate.yes_reply
     return _elicit_reply(verdict, (), True)
 
 
@@ -599,18 +623,28 @@ def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
     journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer (his D1)."""
     if value is None:
         return
+    if gate.on_answer is not None:  # a question that acts on its answer, such as stopping Cloud (S-06 round 4)
+        gate.on_answer(value, source)
+        return
     from coreforged_mcp.cfmcp_buyer import record
     record("discovery", gate.step, value, source=source, product=gate.owner)
 
 
 def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None,
-            value: str | None = None) -> None:
+            value: str | None = None, path: str | None = None) -> None:
     """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
-    under the journey's "gate_verdicts"."""
+    under the journey's "gate_verdicts". A way the buyer's own channel refuses goes to the gate's on_refused_way."""
     if gate.question:
         _record_answer(gate, value if value is not None else {"pass": "yes", "refuse": "no"}.get(verdict), source)
-    else:
-        _record_verdict(journey_path, gate.step, verdict, source, words=words)
+        return
+    _record_verdict(journey_path, gate.step, verdict, source, words=words)
+    if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
+        gate.on_refused_way(path, source)
+
+
+def _record_on(path: str, journey_path: str, gate: "Gate", verdict: str, source: str | None,
+               words: str | None = None) -> None:
+    _record(journey_path, gate, verdict, source, words=words, path=path)
 
 
 def waiting_on_question(gate: "Gate", journey_state: dict) -> dict | None:
@@ -792,12 +826,12 @@ async def answer_from_buyer(
             verdict = check.passes(journey_state)
             if isinstance(verdict, str):
                 if verdict == "pass":
-                    _record(journey_path, gate, "pass", "read")
+                    _record_on(path_name, journey_path, gate, "pass", "read")
                     return {"verdict": "pass", "assumption": "The product confirmed it.",
                             "source": "read", "waiting": False}
                 if verdict in ("error", "refuse"):
                     assumption = "The product found an error." if verdict == "error" else "I checked, and it isn't showing yet."
-                    _record(journey_path, gate, verdict, "read")
+                    _record_on(path_name, journey_path, gate, verdict, "read")
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
                 # not_yet falls through to the next source
@@ -811,7 +845,7 @@ async def answer_from_buyer(
                         "source": "elicit", "waiting": False}
             if answer is not None:
                 verdict, _quoted = read_answer(answer, check.expects)
-                _record(journey_path, gate, verdict, "elicit", words=answer)
+                _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
                         "source": "elicit", "waiting": False}
 
@@ -823,7 +857,7 @@ async def answer_from_buyer(
 
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)
-            _record(journey_path, gate, verdict, "page", words=page_answer)
+            _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": "page", "waiting": False}
 
@@ -958,6 +992,21 @@ def product_journey(plugin: str):
     return module if holds_gates(module) else None
 
 
+# His approved line for when every way has been tried (2026-10-22).
+HUMAN_GUIDE_LINE = "None of the ways worked, so here's how to do this step by hand."
+
+
+def _route_to_the_guide(journey_path: str, gate: Gate) -> None:
+    """Record that a gate's step went to the human guide, with its section (S-06 round 4, his D6). A later pass on the
+    gate clears it (_record_verdict), so the walk resumes."""
+    def _updater(state: dict) -> dict:
+        guide = state.get("human_guide") if isinstance(state.get("human_guide"), dict) else {}
+        guide[gate.step] = {"section": gate.guide_section, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        state["human_guide"] = guide
+        return state
+    update_journey(journey_path, _updater)
+
+
 async def walk_gate(ctx, gate: Gate, journey_path: str,
                     start_path: str = "") -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
@@ -991,7 +1040,9 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
             return result
         if gate.on_refuse != "next_path":
             result["routed_to"] = "human_guide"
+            _route_to_the_guide(journey_path, gate)
             return result
 
-    return {"verdict": "refuse", "assumption": "None of the ways worked, so here's how to do this step by hand.",
+    _route_to_the_guide(journey_path, gate)
+    return {"verdict": "refuse", "assumption": HUMAN_GUIDE_LINE,
             "source": None, "waiting": False, "routed_to": "human_guide"}

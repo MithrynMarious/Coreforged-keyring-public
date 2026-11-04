@@ -682,7 +682,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         from coreforged_mcp.cfmcp_gate import _record
         journey_path = _get_product_journey_path(product)
         if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store (S-06)
-            _record(journey_path, gate, result["verdict"], result.get("source"), words=words, value=result.get("value"))
+            _record(journey_path, gate, result["verdict"], result.get("source"), words=words,
+                    value=result.get("value"), path=path_name)
 
     verdict = result["verdict"]
     assumption = result.get("assumption", "")
