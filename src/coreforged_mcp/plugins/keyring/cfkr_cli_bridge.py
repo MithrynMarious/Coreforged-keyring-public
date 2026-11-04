@@ -39,6 +39,18 @@ if _KEYRING_DIR not in sys.path:
 
 import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
 
+try:
+    from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
+except ImportError:  # run without the gateway's package, or beside one that predates it: the sentence alone
+    def tool_error(category, message, *, retryable=None, tried=None, partial=None, **detail):
+        return {"error": message, **detail}
+
+
+def _program_name(command) -> str:
+    """The program a command runs, by its file name alone: no arguments and no folder."""
+    first = str(command[0]) if command else ""
+    return first.replace("\\", "/").rsplit("/", 1)[-1] or first
+
 log = logging.getLogger("keyring.cli_bridge")
 
 _IS_WINDOWS = os.name == "nt"
@@ -630,13 +642,12 @@ def run_cli(
     """
     err = _check_command_allowed(command, adapter_cfg, working_dir)
     if err:
-        return {"error": err, "exit_code": -1}
+        return tool_error("business", err, exit_code=-1)
     argv, launcher, err = _launch_argv(command, adapter_cfg, working_dir)
     if err:
-        return {"error": err, "exit_code": -1, "command": _redact_command(command)}
+        return tool_error("business", err, exit_code=-1, program=_program_name(command))
     if not os.path.isdir(working_dir):
-        return {"error": f"working_dir '{working_dir}' is not a directory", "exit_code": -1,
-                "command": _redact_command(command)}
+        return tool_error("validation", f"working_dir '{working_dir}' is not a directory", exit_code=-1, program=_program_name(command))
     # The report names the command the caller ran; when a pinned binary or a Node install
     # launched it, the report names that too, so a swap can't go unseen.
     shown = {"launcher": launcher} if launcher else {}
@@ -654,11 +665,9 @@ def run_cli(
     try:
         code, out, errb, timed_out = _run_bounded(argv, env, working_dir, timeout, stdin_bytes)
     except FileNotFoundError:
-        return {"error": f"Command not found: {command[0]}", "exit_code": -1,
-                "command": _redact_command(command), **shown}
+        return tool_error("validation", f"Command not found: {command[0]}", exit_code=-1, program=_program_name(command), **shown)
     except OSError as e:
-        return {"error": f"Failed to run command ({type(e).__name__})", "exit_code": -1,
-                "command": _redact_command(command), **shown}
+        return tool_error("internal", f"Failed to run command ({type(e).__name__})", exit_code=-1, program=_program_name(command), **shown)
 
     # Scrub before truncating, so a cut can't leave part of the secret unmatched.
     needles = _secret_needles(secret)
@@ -668,15 +677,11 @@ def run_cli(
     stderr = stderr[-2000:] if len(stderr) > 2000 else stderr
 
     if timed_out:
-        return {
-            "error": f"Command timed out after {timeout}s; it and the processes it started were killed",
-            "exit_code": -1,
-            "timed_out": True,
-            "stdout": stdout,
-            "stderr": stderr,
-            "command": _redact_command(command),
-            **shown,
-        }
+        return tool_error(
+            "transient", f"Command timed out after {timeout}s; it and the processes it started were killed",
+            retryable=False, exit_code=-1, timed_out=True, partial={"stdout": stdout, "stderr": stderr},
+            program=_program_name(command), **shown,
+        )
     return {
         "exit_code": code,
         "stdout": stdout,

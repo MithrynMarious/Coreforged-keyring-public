@@ -41,15 +41,42 @@ INTERNAL_SENTENCE = ("DRAFT: {tool} stopped on an unexpected fault inside CoreFo
 
 _OWN_KEYS = frozenset({"error", "errorCategory", "isRetryable", "tried", "partial"})
 
-# A detail key made of one of these words would hold a credential, a request's contents or a stack
-# trace, so the helper refuses it. A key that ends in a label word names a thing without holding it
-# ("secret_name"), so it stays.
+# A detail key made of one of these words would hold a credential, a request's contents, a program's
+# output or a stack trace, so the helper refuses it, at any depth of the detail. A key that ends in a
+# label word names a thing without holding it ("secret_name"), so it stays; an id is no label. The
+# keys of ``partial`` are results, so they aren't checked.
 _REFUSED_WORDS = frozenset({
-    "secret", "password", "passwd", "passphrase", "token", "authorization", "auth", "bearer", "cookie",
-    "cookies", "credential", "credentials", "apikey", "key", "params", "parameters", "arguments", "args",
-    "kwargs", "headers", "header", "body", "payload", "traceback", "stack", "stacktrace",
+    "secret", "password", "passwd", "passphrase", "passcode", "pwd", "otp", "token", "jwt", "session",
+    "authorization", "auth", "bearer", "cookie", "cookies", "credential", "credentials", "apikey", "key",
+    "signature", "dsn", "params", "parameters", "arguments", "args", "argv", "kwargs", "command", "cmd", "env",
+    "url", "query", "headers", "header", "body", "payload", "response", "output", "stdout", "stderr",
+    "exception", "traceback", "stack", "stacktrace",
 })
-_LABEL_WORDS = frozenset({"name", "names", "id", "ids", "kind", "type", "count"})
+_REFUSED_PHRASES = (("connection", "string"), ("private", "pem"))
+_LABEL_WORDS = frozenset({"name", "names", "kind", "type", "count"})
+
+# Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out.
+_KEY_SHAPES = [re.compile(shape) for shape in (
+    r"sk-ant-[A-Za-z0-9_-]{20,}",
+    r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{50,}",
+    r"\bxox[baprs]-[A-Za-z0-9-]{10,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+    r"\bAIza[0-9A-Za-z_-]{35}",
+    r"\bGOCSPX-[A-Za-z0-9_-]{28}",
+    r"\b(?:sk|rk)_live_[0-9A-Za-z]{24,}|\bwhsec_[A-Za-z0-9]{24,}",
+    r"\bre_[A-Za-z0-9_]{20,}",
+    r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
+    r"\bnpm_[A-Za-z0-9]{36}\b",
+    r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+    r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b",
+    r"\bsb_secret_[A-Za-z0-9_-]{20,}",
+    r"\b1//0[A-Za-z0-9_-]{30,}",
+    r"(?i)developer[_-]token[\"']?\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9_-]{20,40})(?![A-Za-z0-9_-])",
+    r"(?i)(?:password|passwd|pwd)[\"']?\s*[:=]\s*(?P<q>[\"'])(?P<value>(?:(?!(?P=q))\S){8,})(?P=q)",
+    r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})",
+)]
 
 
 def _words(key: str) -> list[str]:
@@ -61,7 +88,36 @@ def _refused(key: str) -> bool:
     words = _words(key)
     if len(words) > 1 and words[-1] in _LABEL_WORDS:
         return False
-    return any(word in _REFUSED_WORDS for word in words)
+    if any(word in _REFUSED_WORDS for word in words):
+        return True
+    return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _REFUSED_PHRASES for i in range(len(words)))
+
+
+def _refused_keys(value: Any, path: str = "") -> list[str]:
+    """Every key in ``value``, at any depth, that the helper refuses, by its path: names, never values."""
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            here = f"{path}.{key}" if path else str(key)
+            if _refused(str(key)):
+                found.append(here)
+            found += _refused_keys(inner, here)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            found += _refused_keys(inner, path)
+    return found
+
+
+def _scrub(text: str) -> str:
+    """``text`` with every key shape cut out (for a shape with a value part, the value alone)."""
+    def cut(match: re.Match) -> str:
+        if "value" not in match.re.groupindex:
+            return "[cut]"
+        start, end = match.start("value") - match.start(), match.end("value") - match.start()
+        return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
+    for shape in _KEY_SHAPES:
+        text = shape.sub(cut, text)
+    return text
 
 
 def tool_error(category: str, message: str, *, retryable: bool | None = None,
@@ -89,7 +145,7 @@ def tool_error(category: str, message: str, *, retryable: bool | None = None,
     taken = sorted(set(detail) & _OWN_KEYS)
     if taken:
         raise ValueError("detail can't set the body's own keys: " + ", ".join(taken))
-    refused = sorted(key for key in detail if _refused(key))
+    refused = _refused_keys(detail)
     if refused:
         raise ValueError("detail keys that would hold a credential, a request or a stack trace: "
                          + ", ".join(refused))
@@ -106,9 +162,26 @@ def tool_error(category: str, message: str, *, retryable: bool | None = None,
     return body
 
 
-def _flag(result: Any) -> Any:
-    """A failure's body as MCP's error result; anything else as it came."""
+def _log(text: str) -> None:
+    """One entry in the server's log, which is stderr."""
+    stream = sys.stderr
+    if stream is None:  # with no stderr, print would fall back to stdout, which carries the protocol
+        return
+    try:
+        print(text.rstrip("\n"), file=stream)
+    except (OSError, ValueError):  # a broken stderr must not stop the answer
+        pass
+
+
+def _flag(result: Any, tool: str = "tool") -> Any:
+    """A failure's body as MCP's error result; anything else as it came. A failure dict holding a key the helper
+    refuses goes out as the internal shape instead, and the log names the keys, never their values."""
     if isinstance(result, dict) and "errorCategory" in result:
+        refused = _refused_keys({key: value for key, value in result.items() if key not in _OWN_KEYS})
+        if refused:
+            _log(f"{tool} answered a failure holding {', '.join(refused)}, which never goes out; "
+                 "the internal shape went instead.")
+            result = tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault="a key it may not send"))
         text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
         return CallToolResult(isError=True, content=[TextContent(type="text", text=text)],
                               structuredContent=json.loads(text))
@@ -116,15 +189,11 @@ def _flag(result: Any) -> Any:
 
 
 def _fault(tool: str, exc: Exception) -> CallToolResult:
-    """The internal shape for an exception, with its traceback sent to stderr only."""
-    stream = sys.stderr
-    if stream is not None:  # with no stderr, print would fall back to stdout, which carries the protocol
-        try:
-            print(f"{tool} stopped on {type(exc).__name__}; its traceback follows.", file=stream)
-            traceback.print_exception(type(exc), exc, exc.__traceback__, file=stream)
-        except (OSError, ValueError):  # a broken stderr must not stop the answer
-            pass
-    return _flag(tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault=type(exc).__name__)))
+    """The internal shape for an exception. Its traceback goes to stderr, the AI app's MCP log, with every key
+    shape cut out: the frames and the type stay, and a key the message quoted doesn't."""
+    trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    _log(f"{tool} stopped on {type(exc).__name__}; its traceback follows.\n" + _scrub(trace))
+    return _flag(tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault=type(exc).__name__)), tool)
 
 
 def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Callable[..., Any]:
@@ -147,7 +216,7 @@ def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Calla
                 result = await fn(*args, **kwargs)
             except Exception as exc:
                 return _fault(tool, exc)
-            return _flag(result)
+            return _flag(result, tool)
     else:
         @functools.wraps(fn)
         def flagged(*args: Any, **kwargs: Any) -> Any:
@@ -155,5 +224,5 @@ def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Calla
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 return _fault(tool, exc)
-            return _flag(result)
+            return _flag(result, tool)
     return flagged
