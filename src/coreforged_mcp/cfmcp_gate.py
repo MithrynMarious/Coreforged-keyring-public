@@ -308,6 +308,12 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = _read_within(check, journey_state)  # with a deadline (S-07 round 1b)
+            if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
+                _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
+                if source in ("elicit", "page", "tty"):
+                    return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
+                            "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
+                verdict = "not_yet"
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
                 condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
@@ -1072,6 +1078,11 @@ FAILS_ON_DRAFT = {
                                  "again."),
 }
 
+# The buyer's own word resolving a failure a read saw, worded as theirs and recorded from their channel (round 1e).
+RESOLVED_DRAFT = {
+    "published": "DRAFT: You told us you published it, so we're taking your word and going on.",
+}
+
 
 def typed_ua(check: Check, text: str | None) -> bool:
     """Whether the buyer typed a UA- ID at a way that fails on one: the one failure their own words decide."""
@@ -1141,6 +1152,13 @@ async def answer_from_buyer(
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = await _read_off_loop(check, journey_state)  # off the loop (S-07 round 1b)
+            if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
+                _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
+                if source in ("elicit", "page", "tty"):
+                    _record_on(path_name, journey_path, gate, "pass", source)
+                    return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
+                            "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
+                verdict = "not_yet"
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
                 condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
