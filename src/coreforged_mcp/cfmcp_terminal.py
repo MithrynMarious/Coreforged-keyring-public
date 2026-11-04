@@ -664,11 +664,27 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if result["waiting"]:
         import asyncio
         _GATE_TERMINAL_WAIT_S = 300.0
-        from coreforged_mcp.cfmcp_gate import asked_as
-        prompt = f"\n  {asked_as(check)}\n\n  Your answer: "  # a discovery question carries his line
+        from coreforged_mcp.cfmcp_gate import asked_as, pause_passed, pause_pending, read_pause
+        paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
+        first = check.pause if paused else asked_as(check)
+        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
+        if answer and paused:  # yes asks the way's own prompt next, a number is the count, and no is not yet
+            reading = read_pause(answer)
+            if reading == "yes" and _get_product_journey_path(product):  # a yes ends the pause; a number is the count
+                pause_passed(_get_product_journey_path(product), gate, "tty")
+            if reading == "yes":
+                answer = asyncio.run(_ask_the_terminal(f"\n  {asked_as(check)}\n\n  Your answer: ",
+                                                       _GATE_TERMINAL_WAIT_S))
+                answer = answer.strip() if answer is not None else None
+            elif reading in ("no", "unclear"):
+                if reading == "no":
+                    print(f"\n{check.pause_help}")  # the help line, then the not-yet line below
+                result = {"verdict": "not_yet" if reading == "no" else "unclear", "source": "tty", "waiting": False,
+                          "assumption": check.pause_help if reading == "no" else read_answer(answer, check.expects)[1]}
+                answer = None
         if answer and gate.question:  # a discovery question: its choice or its yes or no (S-06 round 3)
             from coreforged_mcp.cfmcp_gate import question_reply, read_question
             verdict, value = read_question(gate, answer)

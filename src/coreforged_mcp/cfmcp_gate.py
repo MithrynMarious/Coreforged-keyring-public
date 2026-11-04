@@ -39,6 +39,8 @@ class Check:
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
     remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry his line once (3f, 3h)
+    pause: str | None = None  # a first prompt the way asks before its own, such as the count's (S-06 round 5c)
+    pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
 
 
 @dataclass(frozen=True)
@@ -925,6 +927,45 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
     return {"verdict": "pass", "assumption": assumption, "source": source, "waiting": False, "steps": counted}
 
 
+# --- A way's first prompt (S-06 round 5c) ---
+# His words, first-hand (2026-11-03): "Separate it with another question. "Do you see the dashboard?" Or a "we are
+# almost done" statement to force a pause", and on a count typed straight away, "A number counts too (Recommended)".
+# A way with a pause asks it first, on every channel. Its answer reads only yes, no or a number: a number is the count
+# itself, a yes moves to the way's own prompt, a bare no is not yet with the help line, and anything else asks again.
+# It never reads a refusal; refusals count only at the way's own prompt. Only a yes ends the pause.
+
+def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
+    """Whether a way's first prompt still stands before its own: the way has one, and the buyer hasn't said yes to
+    it."""
+    check = gate.paths.get(path_name)
+    passed = journey_state.get("pauses") if isinstance(journey_state.get("pauses"), dict) else {}
+    return bool(check is not None and check.pause) and gate.step not in passed
+
+
+def read_pause(text: str) -> str:
+    """An answer at a way's first prompt: "count" for a number, "yes", "no" for a bare no, else "unclear"."""
+    if read_number(text)[0] != "unclear":
+        return "count"
+    if (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!") in _BARE_NOS:
+        return "no"
+    return "yes" if read_yes(text)[0] == "pass" else "unclear"
+
+
+def pause_passed(journey_path: str, gate: "Gate", source: str | None) -> None:
+    """A yes at a way's first prompt, so the way's own prompt comes next."""
+    def _passed(state: dict) -> dict:
+        passed = state.get("pauses") if isinstance(state.get("pauses"), dict) else {}
+        passed[gate.step] = {"source": source, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        state["pauses"] = passed
+        return state
+    update_journey(journey_path, _passed)
+
+
+def pause_check(check: Check) -> Check:
+    """The first prompt as a check to ask with: its own words, through the way's channels."""
+    return Check(buyer_does=check.pause, sources=check.sources, expects=("yes", "number"))
+
+
 async def answer_from_buyer(
     ctx,
     gate: Gate,
@@ -953,6 +994,7 @@ async def answer_from_buyer(
 
     check = gate.paths[path_name]
     journey_state = read_journey(journey_path)
+    paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
@@ -969,6 +1011,22 @@ async def answer_from_buyer(
                             "source": "read", "waiting": False}
                 # not_yet falls through to the next source
 
+        if source == "elicit" and paused:  # the first prompt; a yes asks the way's own next, and a number is the count
+            answer = await _try_elicit(ctx, pause_check(check))
+            reading = read_pause(answer) if answer is not None else None
+            if reading in ("no", "unclear"):
+                verdict = "not_yet" if reading == "no" else "unclear"
+                reply = check.pause_help if reading == "no" else _elicit_reply("unclear", check.expects, gate.question)
+                return {"verdict": verdict, "assumption": reply, "source": "elicit", "waiting": False}
+            if reading == "yes":  # a yes ends the pause; a number is read as the count, with no pause record
+                pause_passed(journey_path, gate, "elicit")
+                answer = await _try_elicit(ctx, check)
+            if answer is not None:
+                verdict, _quoted = read_answer(answer, check.expects)
+                _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
+                        "source": "elicit", "waiting": False}
+            continue
         if source == "elicit":
             answer = await _try_elicit(ctx, check)
             if answer is not None and gate.question:  # a discovery question: its choice, never the buyer's words
@@ -988,6 +1046,16 @@ async def answer_from_buyer(
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
                     "source": "page", "waiting": False}
 
+        if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
+            reading = read_pause(page_answer)
+            if reading == "yes":
+                pause_passed(journey_path, gate, "page")
+                return {"verdict": "not_yet", "assumption": check.buyer_does, "source": "page", "waiting": True}
+            if reading == "no":
+                return {"verdict": "not_yet", "assumption": check.pause_help, "source": "page", "waiting": False}
+            if reading == "unclear":
+                return {"verdict": "unclear", "assumption": read_answer(page_answer, check.expects)[1],
+                        "source": "page", "waiting": False}
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)
             _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
