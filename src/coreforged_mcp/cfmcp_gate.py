@@ -211,14 +211,24 @@ def read_number(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
 
 
-def read_refusal(text: str) -> tuple[Verdict, str]:
-    """A plain refusal of a way ("no", "nope", "I won't"), for a question that otherwise wants a number or an
-    ID (S-06 round 4). Anything else is unclear, so the way's own reader speaks."""
-    raw = (text or "").strip().lower().rstrip(".!")
-    if raw in _NO_WORDS or raw in ("i won't", "i will not", "i can't", "i cannot", "skip it"):
-        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
-    return "unclear", ""
+# Round 3g (Gauge on round 4): the no-Cloud way asks how many users the buyer sees, so a bare "no" or "nope" most likely
+# means none. It reads as not yet, like "0", and a refusal there needs words that clearly refuse. Unsure words, such as
+# "I can't", ask again, so being sent to the human guide never comes from a reading of "none".
+_CLEAR_REFUSALS = frozenset({
+    "refuse", "refused", "i refuse", "decline", "declined", "i decline", "i won't", "i will not", "i won't do it",
+    "i will not do it", "skip it", "skip this", "skip this step", "i don't want to", "i'd rather not"})
 
+
+def read_refusal(text: str) -> tuple[Verdict, str]:
+    """A refusal of a way that otherwise wants a number or an ID (S-06 round 4), in words that clearly refuse (round
+    3g). A bare "no" or "nope" reads as not yet, the zero it most likely means. Anything else is unclear, so the way's
+    own reader speaks."""
+    raw = (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!")
+    if raw in _CLEAR_REFUSALS:
+        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
+    if raw in _NO_WORDS or raw == "nah":
+        return "not_yet", "That's 0 \u2014 not yet."
+    return "unclear", ""
 
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "yes": read_yes,
@@ -551,8 +561,15 @@ _BETWEEN = re.compile(r"[\s'\"():]*")  # all that may sit between a clause's wor
 _FILLERS = frozenset((
     "the a an it it's its was is just yes at did does do and or with who that that's of one my our web "
     "set up website google account accounts has have phone get gets 2-step verification code codes admin "
-    "setup money time cloud tools"
+    "setup money time cloud tools "
+    "hired marketing business built site handles really lol probably think"  # Gauge's list (round 3g)
 ).split())
+_FILLER_PHRASES = ("of course", "i think")  # "I think" is a hedge, so its "I" names no one (round 3g)
+# Never known (Gauge's list, round 3g): "we" and "us" name the buyer's side, so "we and our agency" would read as
+# one role; "too", "also" and "all" add someone; "years ago", "used to", "former" and "anymore" move a role into
+# the past; and "use" and "browser" never name a choice on their own. Each asks again wherever it stands, unless
+# a known phrase, such as a choice's own label, holds it.
+_NEVER = ("we", "us", "too", "also", "all", "years ago", "used to", "former", "anymore", "use", "browser")
 # Words a concern question's labels share with the fillers, and the buyer's own pronouns: they never name a choice.
 _NEUTRAL = _FILLERS | frozenset("i i'm i've i'll me my myself mine to them".split())
 _ROLE_PHRASES = {
@@ -562,11 +579,11 @@ _ROLE_PHRASES = {
     "me": ("me", "myself", "mine", "i", "i'm", "i am", "i did", "i do"),  # "I do" and "I'm the admin" answer as Me
 }
 # "I don't know" and its kin, read whole with their own subject, so their "I'm" or "I do" never names Me (round 3e).
-_UNKNOWN_PHRASES = tuple(
-    [f"{i}{neg} know" for i in ("", "i ") for neg in ("don't", "dont", "do not")]
-    + [f"{i}{sure}" for i in ("", "i'm ", "i am ") for sure in ("not sure", "unsure")]
-    + [f"{i}{have}no idea" for i in ("", "i ") for have in ("", "have ")]
-    + [f"{i}dunno" for i in ("", "i ")])
+_UNKNOWN_PHRASES = tuple(  # "really" may stand after the subject: "I really don't know" (round 3g)
+    [f"{i}{neg} know" for i in ("", "i ", "i really ") for neg in ("don't", "dont", "do not")]
+    + [f"{i}{sure}" for i in ("", "i'm ", "i am ", "i'm really ", "i am really ") for sure in ("not sure", "unsure")]
+    + [f"{i}{have}no idea" for i in ("", "i ", "i really ") for have in ("", "have ")]
+    + [f"{i}dunno" for i in ("", "i ", "i really ")])
 # The cues: negations, the n't contractions written without their apostrophe (a word ending in n't is one too), and
 # the exclusions. "but" is a cue, not a clause break, so "anyone but me" stays one clause.
 _CUE_PHRASES = tuple(
@@ -578,18 +595,24 @@ _APOSTROPHES = str.maketrans({c: "'" for c in "\u2019\u2018\u02bc\u02b9`\u00b4\u
 _LONGEST = 5  # the words in the longest known phrase, "someone who works with me"
 
 
+class ExactOnly(str):
+    """A choice's label that reads only by its number or its exact words, never by its key or by its words inside
+    another answer: consent that can mean nothing else, such as letting the AI use the buyer's browser (round 3g)."""
+
+
 @functools.lru_cache(maxsize=32)
-def _lexicon(choices: tuple) -> dict:
+def _lexicon(choices: tuple, exact: tuple = ()) -> dict:
     """Every phrase the reader knows for these choices, as a tuple of words, with what it names: a choice's key, a
-    cue, the unknown answer, or nothing (a filler)."""
+    cue, the unknown answer, a word that's never known, or nothing (a filler). The keys in exact are the choices whose
+    label is ExactOnly, so their labels add no phrase."""
     keys = [key for key, _label in choices]
     known: dict = {}
 
     def put(phrase: str, meaning: tuple) -> None:
         known[tuple(_TOKEN.findall(phrase))] = meaning
 
-    for word in _FILLERS:
-        put(word, ("filler", None))
+    for phrase in (*_FILLERS, *_FILLER_PHRASES):
+        put(phrase, ("filler", None))
     roles = [key for key in keys if key in _ROLE_PHRASES]
     if roles:  # the "who" questions: the role words name the roles
         for key in roles:
@@ -604,21 +627,26 @@ def _lexicon(choices: tuple) -> dict:
                 alone = word not in _NEUTRAL and not any(word in other for k, other in labels.items() if k != key)
                 put(word, ("choice", key) if alone else ("filler", None))
             put(key, ("choice", key))
+        for key, words in labels.items():  # each label whole, and with "it" for "them" ("I'll do it myself")
+            if key not in exact:
+                put(" ".join(words), ("choice", key))
+                put(" ".join("it" if word == "them" else word for word in words), ("choice", key))
     if "unknown" in keys:
         for phrase in _UNKNOWN_PHRASES:
             put(phrase, ("unknown", None))
     for phrase in _CUE_PHRASES:
         put(phrase, ("cue", None))
+    for phrase in _NEVER:
+        put(phrase, ("never", None))
     return known
 
-
-def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool] | None:
-    """What one clause names, as (choices, cue, unknown), or None when it holds a word or a sign the reader doesn't
-    know."""
+def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool, bool] | None:
+    """What one clause names, as (choices, cue, unknown, opened by "but" alone), or None when it holds a word or a
+    sign the reader doesn't know, a word that's never known, or "not just", which adds a role (round 3g)."""
     if _BETWEEN.fullmatch(_TOKEN.sub(" ", clause)) is None:
         return None
     words = _TOKEN.findall(clause)
-    named, cue, unknown, at = set(), False, False, 0
+    named, cues, unknown, at, after_cue = set(), [], False, 0, -1
     while at < len(words):
         for size in range(min(_LONGEST, len(words) - at), 0, -1):
             meaning = known.get(tuple(words[at:at + size]))
@@ -629,12 +657,16 @@ def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool] | None:
                 return None  # a word the reader doesn't know: only known words count
             meaning, size = ("cue", None), 1
         kind, key = meaning
+        if kind == "never" or (words[at] == "just" and at == after_cue):
+            return None  # never known, or "not just me", which adds a role and doesn't negate one
         if kind == "choice":
             named.add(key)
-        cue = cue or kind == "cue"
+        elif kind == "cue":
+            cues.append(at)
+            after_cue = at + size
         unknown = unknown or kind == "unknown"
         at += size
-    return named, cue, unknown
+    return named, bool(cues), unknown, cues == [0] and words[0] == "but"
 
 
 def read_choice(text: str, choices: tuple) -> str | None:
@@ -642,25 +674,32 @@ def read_choice(text: str, choices: tuple) -> str | None:
     in it is one the reader knows, the one choice named by the last clause that names one with no cue (a negation or
     an exclusion), when no clause after it undoes it and none before it names another. A clause that names two reads
     as None, and so does any word the reader doesn't know (round 3f). "I don't know" and "not sure" read unknown,
-    unless the answer also names a role."""
+    unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label (round 3g)."""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
+    exact = tuple(key for key, label in choices if isinstance(label, ExactOnly))
     if not raw:
         return None
     if raw.rstrip(".").isdigit():
         number = int(raw.rstrip("."))
         return keys[number - 1] if 1 <= number <= len(keys) else None
+    bare = raw.rstrip(".!")
     for key, label in choices:
-        if raw in (key, label.casefold(), label.casefold().rstrip(".")):
+        names = {label.casefold(), label.casefold().rstrip(".")} | (set() if key in exact else {key})
+        if raw in names or bare in names:
             return key
-    known = _lexicon(tuple(choices))
-    named = []
+    known = _lexicon(tuple(choices), exact)
+    reads = []
     for clause in _CLAUSES.split(raw):
         if clause.strip():
             read = _read_clause(clause, known)
             if read is None:
                 return None
-            named.append(read)
+            reads.append(read)
+    # A "but" that opens a clause after one that names a role is a contrast, not an exclusion, so "my agency, but I
+    # did" names two roles and asks again (round 3g). "anyone but me" and "Besides me, my staff" read as before.
+    named = [(roles, cue and not (but_only and any(earlier[0] for earlier in reads[:i])), unknown)
+             for i, (roles, cue, unknown, but_only) in enumerate(reads)]
     if any(unknown for _roles, _cue, unknown in named):
         return None if any(roles for roles, _cue, _unknown in named) else "unknown"
     plain = [i for i, (roles, cue, _unknown) in enumerate(named) if roles and not cue]
@@ -676,7 +715,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
             return None  # an earlier clause names another role with nothing undoing it
         if i > at and cue and (not other or role in other):
             return None  # a later clause undoes it ("Me? No.") or names it again with a cue
-    return role
+    return None if role in exact else role  # an ExactOnly choice reads only by its number or its exact label
 
 def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     """A discovery question's answer as (verdict, value): a choice question reads one of its choices, and a yes-or-no
