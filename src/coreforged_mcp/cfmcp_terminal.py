@@ -664,7 +664,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if result["waiting"]:
         import asyncio
         _GATE_TERMINAL_WAIT_S = 300.0
-        prompt = f"\n  {check.buyer_does}\n\n  Your answer: "
+        from coreforged_mcp.cfmcp_gate import asked_as
+        prompt = f"\n  {asked_as(check)}\n\n  Your answer: "  # a discovery question carries his line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()

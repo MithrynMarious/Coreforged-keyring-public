@@ -38,6 +38,7 @@ class Check:
     expects: tuple[Shape, ...] = ("yes",)
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
+    remembered: bool = False  # a discovery question: its form and prompts carry his line once (round 3f)
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,18 @@ class Gate:
     on_answer: Callable[[str, str | None], None] | None = None
     yes_reply: str = ""
     guide_section: str = ""
+
+# His own sentence, his word first-hand on 2026-11-03 (S-06 round 3f), so it carries no "DRAFT: " mark; Sofer added
+# only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
+# (a Check marked remembered). A later scan for "DRAFT: " must let it through.
+REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
+                   "invalid replies will invalidate the product and may result in a substandard experience.")
+
+
+def asked_as(check: Check) -> str:
+    """The words a form, the page or the terminal asks with: the question's own, then his line once if it's a
+    discovery question."""
+    return f"{check.buyer_does} {REMEMBERED_LINE}" if check.remembered else check.buyer_does
 
 
 class GateError(Exception):
@@ -140,6 +153,7 @@ _YES_WORDS = frozenset({
 _NO_WORDS = frozenset({"no", "nope", "n", "refuse", "refused", "decline", "declined"})
 _WAIT_WORDS = frozenset({"not yet", "wait", "waiting", "hold", "later", "not ready"})
 
+import functools
 import re
 _GA_ID = re.compile(r"\b(G-[A-Z0-9]+)\b")
 _GTM_ID = re.compile(r"\b(GTM-[A-Z0-9]+)\b")
@@ -523,40 +537,112 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> 
 # own answer, a role the answer negates or excludes, or one role when it names two; asking again is the safe outcome.
 # The unknown phrases are read whole, with their own subject ("I'm not sure", "I do not know"), and taken out before
 # any role is looked for, so the "I'm" or "I do" in them never names Me (round 3e).
-_UNKNOWN_WORDS = re.compile(
-    r"\b(?:(?:i\s+)?(?:don't|dont|do\s+not)\s+know|(?:(?:i'm|i\s+am)\s+)?(?:not\s+sure|unsure)"
-    r"|(?:i\s+)?(?:have\s+)?no\s+idea|(?:i\s+)?dunno)\b")
-# Read in this order, each match taken out before the next looks, so "someone who works with me" is staff, not me.
-_ROLE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
-    ("staff", re.compile(r"\b(works with me|work with me|my team|staff|employee|colleague|co-?worker|partner|family)\b")),
-    ("outside", re.compile(r"\b(agency|designer|developer|freelancer|contractor|consultant|web guy|it company)\b")),
-    ("me", re.compile(r"\b(me|myself|mine|i did|i do|i am|i'm)\b")),  # "I do" and "I'm the admin" answer as Me
-)
-# The cues: negations, every n't contraction with or without its apostrophe, and the exclusions. "but" is a cue, not a
-# clause break, so "anyone but me" stays one clause.
-_CUES = re.compile(
-    r"\b(not|no|nope|nah|never|nobody|none|neither|nor|but|except|besides|without|"
-    r"isnt|wasnt|didnt|doesnt|dont|arent|werent|cant|couldnt|wont|wouldnt|hasnt|havent|hadnt|aint|shouldnt|mustnt)\b"
-    r"|n't\b|\b(other than|apart from|instead of|rather than)\b")
+# Round 3f, his word first-hand (2026-11-03): "only known words count". A typed answer reads as a choice only when
+# every word in it is one the reader knows. Any other word, or any sign that isn't a word or a clause mark, asks again
+# with the numbered choices. The cue test was a list, so it failed closed only on the words it named (Gauge's recheck
+# of rounds 3d and 3e). Now the list holds the words that may pass, and everything else fails closed.
+# The known words: the choices' own words; the role words, as before; a few plain fillers and the discovery questions'
+# own words; and the cues, which still mark a clause negated, so "not me, our agency" stays outside. No filler negates,
+# excludes or points at someone else: "else", "other", "anyone", "everyone" and "you" are never fillers, and
+# "someone" is known only inside "someone who works with me". A bare "I" is the buyer, so "My partner and I" names
+# two roles and asks again.
+_TOKEN = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
+_BETWEEN = re.compile(r"[\s'\"():]*")  # all that may sit between a clause's words
+_FILLERS = frozenset((
+    "the a an it it's its was is just yes at did does do and or with who that that's of one my our web "
+    "set up website google account accounts has have phone get gets 2-step verification code codes admin "
+    "setup money time cloud tools"
+).split())
+# Words a concern question's labels share with the fillers, and the buyer's own pronouns: they never name a choice.
+_NEUTRAL = _FILLERS | frozenset("i i'm i've i'll me my myself mine to them".split())
+_ROLE_PHRASES = {
+    "staff": ("someone who works with me", "works with me", "work with me", "my team", "staff", "employee",
+              "colleague", "co-worker", "coworker", "partner", "family"),
+    "outside": ("agency", "designer", "developer", "freelancer", "contractor", "consultant", "web guy", "it company"),
+    "me": ("me", "myself", "mine", "i", "i'm", "i am", "i did", "i do"),  # "I do" and "I'm the admin" answer as Me
+}
+# "I don't know" and its kin, read whole with their own subject, so their "I'm" or "I do" never names Me (round 3e).
+_UNKNOWN_PHRASES = tuple(
+    [f"{i}{neg} know" for i in ("", "i ") for neg in ("don't", "dont", "do not")]
+    + [f"{i}{sure}" for i in ("", "i'm ", "i am ") for sure in ("not sure", "unsure")]
+    + [f"{i}{have}no idea" for i in ("", "i ") for have in ("", "have ")]
+    + [f"{i}dunno" for i in ("", "i ")])
+# The cues: negations, the n't contractions written without their apostrophe (a word ending in n't is one too), and
+# the exclusions. "but" is a cue, not a clause break, so "anyone but me" stays one clause.
+_CUE_PHRASES = tuple(
+    "not no nope nah never nobody none neither nor but except besides without isnt wasnt didnt doesnt dont arent "
+    "werent cant couldnt wont wouldnt hasnt havent hadnt aint shouldnt mustnt".split()
+) + ("other than", "apart from", "instead of", "rather than")
 _CLAUSES = re.compile(r"[,;.!?\n]+")
-_APOSTROPHES = str.maketrans({c: "'" for c in "’‘ʼʹ`´′＇"})
+_APOSTROPHES = str.maketrans({c: "'" for c in "\u2019\u2018\u02bc\u02b9`\u00b4\u2032\uff07"})
+_LONGEST = 5  # the words in the longest known phrase, "someone who works with me"
 
 
-def _roles_in(clause: str, keys: list) -> set:
-    """The roles a clause names, each phrase taken out once it's read."""
-    found = set()
-    for key, words in _ROLE_WORDS:
-        if key in keys and words.search(clause):
-            found.add(key)
-            clause = words.sub(" ", clause)
-    return found
+@functools.lru_cache(maxsize=32)
+def _lexicon(choices: tuple) -> dict:
+    """Every phrase the reader knows for these choices, as a tuple of words, with what it names: a choice's key, a
+    cue, the unknown answer, or nothing (a filler)."""
+    keys = [key for key, _label in choices]
+    known: dict = {}
+
+    def put(phrase: str, meaning: tuple) -> None:
+        known[tuple(_TOKEN.findall(phrase))] = meaning
+
+    for word in _FILLERS:
+        put(word, ("filler", None))
+    roles = [key for key in keys if key in _ROLE_PHRASES]
+    if roles:  # the "who" questions: the role words name the roles
+        for key in roles:
+            for phrase in _ROLE_PHRASES[key]:
+                put(phrase, ("choice", key))
+    else:  # any other question: a word only one choice's label has names that choice, and a shared word names none
+        labels = {key: _TOKEN.findall(label.translate(_APOSTROPHES).casefold()) for key, label in choices}
+        for word in _NEUTRAL:
+            put(word, ("filler", None))
+        for key, words in labels.items():
+            for word in words:
+                alone = word not in _NEUTRAL and not any(word in other for k, other in labels.items() if k != key)
+                put(word, ("choice", key) if alone else ("filler", None))
+            put(key, ("choice", key))
+    if "unknown" in keys:
+        for phrase in _UNKNOWN_PHRASES:
+            put(phrase, ("unknown", None))
+    for phrase in _CUE_PHRASES:
+        put(phrase, ("cue", None))
+    return known
+
+
+def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool] | None:
+    """What one clause names, as (choices, cue, unknown), or None when it holds a word or a sign the reader doesn't
+    know."""
+    if _BETWEEN.fullmatch(_TOKEN.sub(" ", clause)) is None:
+        return None
+    words = _TOKEN.findall(clause)
+    named, cue, unknown, at = set(), False, False, 0
+    while at < len(words):
+        for size in range(min(_LONGEST, len(words) - at), 0, -1):
+            meaning = known.get(tuple(words[at:at + size]))
+            if meaning is not None:
+                break
+        else:
+            if not words[at].endswith("n't"):
+                return None  # a word the reader doesn't know: only known words count
+            meaning, size = ("cue", None), 1
+        kind, key = meaning
+        if kind == "choice":
+            named.add(key)
+        cue = cue or kind == "cue"
+        unknown = unknown or kind == "unknown"
+        at += size
+    return named, cue, unknown
 
 
 def read_choice(text: str, choices: tuple) -> str | None:
-    """The choice's key a typed answer names, or None, which asks again: its number, its label, or the words of one
-    role read from the last clause that names one with no cue (a negation or an exclusion), when no clause after it
-    undoes it and none before it names another role. A clause that names two roles reads as None. "I don't know" and
-    "not sure" read unknown, unless the answer also names a role."""
+    """The choice's key a typed answer names, or None, which asks again: its number, its label, or, when every word
+    in it is one the reader knows, the one choice named by the last clause that names one with no cue (a negation or
+    an exclusion), when no clause after it undoes it and none before it names another. A clause that names two reads
+    as None, and so does any word the reader doesn't know (round 3f). "I don't know" and "not sure" read unknown,
+    unless the answer also names a role."""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     if not raw:
@@ -567,13 +653,17 @@ def read_choice(text: str, choices: tuple) -> str | None:
     for key, label in choices:
         if raw in (key, label.casefold(), label.casefold().rstrip(".")):
             return key
-    unknown = "unknown" in keys and bool(_UNKNOWN_WORDS.search(raw))
-    rest = _UNKNOWN_WORDS.sub(" ", raw) if unknown else raw  # the phrase goes whole, subject and all
-    clauses = [c for c in _CLAUSES.split(rest) if c.strip()]
-    named = [(_roles_in(c, keys), bool(_CUES.search(c))) for c in clauses]
-    if unknown:
-        return None if any(roles for roles, _cue in named) else "unknown"
-    plain = [i for i, (roles, cue) in enumerate(named) if roles and not cue]
+    known = _lexicon(tuple(choices))
+    named = []
+    for clause in _CLAUSES.split(raw):
+        if clause.strip():
+            read = _read_clause(clause, known)
+            if read is None:
+                return None
+            named.append(read)
+    if any(unknown for _roles, _cue, unknown in named):
+        return None if any(roles for roles, _cue, _unknown in named) else "unknown"
+    plain = [i for i, (roles, cue, _unknown) in enumerate(named) if roles and not cue]
     if not plain:
         return None
     at = plain[-1]
@@ -581,13 +671,12 @@ def read_choice(text: str, choices: tuple) -> str | None:
     if len(roles) != 1:
         return None  # two roles in one clause: which one is the buyer's?
     role = next(iter(roles))
-    for i, (other, cue) in enumerate(named):
+    for i, (other, cue, _unknown) in enumerate(named):
         if i < at and other and not cue and other != {role}:
             return None  # an earlier clause names another role with nothing undoing it
         if i > at and cue and (not other or role in other):
             return None  # a later clause undoes it ("Me? No.") or names it again with a cue
     return role
-
 
 def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     """A discovery question's answer as (verdict, value): a choice question reads one of its choices, and a yes-or-no
@@ -896,7 +985,7 @@ async def _try_elicit(ctx, check: Check) -> str | None:
     try:
         import asyncio
         result = await asyncio.wait_for(session.elicit_form(
-            message=check.buyer_does,
+            message=asked_as(check),
             requestedSchema={"type": "object", "properties": {
                 "answer": {"type": "string", "title": check.buyer_does},
             }},

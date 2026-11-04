@@ -523,12 +523,14 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         return 400, {"error": "bad_request"}
     gate, journey_path = owner
     import asyncio
-    from coreforged_mcp.cfmcp_gate import answer_from_buyer, read_journey, resolve_page_path, waiting_on_question
+    from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, read_journey, resolve_page_path,
+                                           waiting_on_question)
     try:
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that (S-06)
-            return 200, {"verdict": waiting["verdict"], "assumption": waiting["assumption"], "source": None,
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
+            return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
         path = resolve_page_path(gate, state)
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
