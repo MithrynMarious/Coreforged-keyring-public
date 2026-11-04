@@ -499,12 +499,16 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> 
 
 # A role choice read loosely, no model, and failing closed (S-06 rounds 3 to 3d). The harm is storing, as the buyer's
 # own answer, a role the answer negates or excludes, or one role when it names two; asking again is the safe outcome.
-_UNKNOWN_WORDS = re.compile(r"\b(don't know|dont know|not sure|no idea|unsure|dunno)\b")
+# The unknown phrases are read whole, with their own subject ("I'm not sure", "I do not know"), and taken out before
+# any role is looked for, so the "I'm" or "I do" in them never names Me (round 3e).
+_UNKNOWN_WORDS = re.compile(
+    r"\b(?:(?:i\s+)?(?:don't|dont|do\s+not)\s+know|(?:(?:i'm|i\s+am)\s+)?(?:not\s+sure|unsure)"
+    r"|(?:i\s+)?(?:have\s+)?no\s+idea|(?:i\s+)?dunno)\b")
 # Read in this order, each match taken out before the next looks, so "someone who works with me" is staff, not me.
 _ROLE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
     ("staff", re.compile(r"\b(works with me|work with me|my team|staff|employee|colleague|co-?worker|partner|family)\b")),
     ("outside", re.compile(r"\b(agency|designer|developer|freelancer|contractor|consultant|web guy|it company)\b")),
-    ("me", re.compile(r"\b(me|myself|mine|i did)\b")),
+    ("me", re.compile(r"\b(me|myself|mine|i did|i do|i am|i'm)\b")),  # "I do" and "I'm the admin" answer as Me
 )
 # The cues: negations, every n't contraction with or without its apostrophe, and the exclusions. "but" is a cue, not a
 # clause break, so "anyone but me" stays one clause.
@@ -541,9 +545,11 @@ def read_choice(text: str, choices: tuple) -> str | None:
     for key, label in choices:
         if raw in (key, label.casefold(), label.casefold().rstrip(".")):
             return key
-    clauses = [c for c in _CLAUSES.split(raw) if c.strip()]
+    unknown = "unknown" in keys and bool(_UNKNOWN_WORDS.search(raw))
+    rest = _UNKNOWN_WORDS.sub(" ", raw) if unknown else raw  # the phrase goes whole, subject and all
+    clauses = [c for c in _CLAUSES.split(rest) if c.strip()]
     named = [(_roles_in(c, keys), bool(_CUES.search(c))) for c in clauses]
-    if "unknown" in keys and _UNKNOWN_WORDS.search(raw):
+    if unknown:
         return None if any(roles for roles, _cue in named) else "unknown"
     plain = [i for i, (roles, cue) in enumerate(named) if roles and not cue]
     if not plain:
