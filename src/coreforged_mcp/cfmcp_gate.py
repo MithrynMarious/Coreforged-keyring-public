@@ -38,7 +38,7 @@ class Check:
     expects: tuple[Shape, ...] = ("yes",)
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
-    remembered: bool = False  # a discovery question: its form and prompts carry his line once (round 3f)
+    remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry his line once (3f, 3h)
 
 
 @dataclass(frozen=True)
@@ -73,14 +73,15 @@ class Gate:
 
 # His own sentence, his word first-hand on 2026-11-03 (S-06 round 3f), so it carries no "DRAFT: " mark; Sofer added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
-# (a Check marked remembered). A later scan for "DRAFT: " must let it through.
+# or the stop-Cloud question (a Check marked remembered; on stop-Cloud, his word first-hand on 2026-11-03, "Yes, there
+# too (Recommended)", round 3h). A later scan for "DRAFT: " must let it through.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will invalidate the product and may result in a substandard experience.")
 
 
 def asked_as(check: Check) -> str:
-    """The words a form, the page or the terminal asks with: the question's own, then his line once if it's a
-    discovery question."""
+    """The words a form, the page or the terminal asks with: the question's own, then his line once if it's marked
+    remembered (a discovery question, or stop-Cloud)."""
     return f"{check.buyer_does} {REMEMBERED_LINE}" if check.remembered else check.buyer_does
 
 
