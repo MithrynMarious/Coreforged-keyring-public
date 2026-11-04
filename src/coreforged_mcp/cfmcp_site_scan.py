@@ -34,6 +34,7 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -48,10 +49,23 @@ _GTM_ID = re.compile(r"\bGTM-[A-Z0-9]{4,12}\b")
 _UA_LIBRARY = re.compile(r"google-analytics\.com/(?:analytics|ga)\.js", re.I)
 _UA_HIT = re.compile(r"google-analytics\.com/(?:r/|j/)?collect\?[^\s\"']*\btid=UA-", re.I)
 _GTM_JS = re.compile(r"googletagmanager\.com/gtm\.js\?[^\s\"']*\bid=GTM-", re.I)
-_PREVIEW_MARK = re.compile(r"[?&](?:gtm_auth|gtm_preview|gtm_debug)=", re.I)
+_ENVIRONMENT = re.compile(r"[?&](?:gtm_auth|gtm_preview)=", re.I)  # an environment's snippet, not the live one
+_DEBUG_MARK = re.compile(r"[?&]gtm_debug=", re.I)
 _TAG_ASSISTANT = re.compile(r"^https?://tagassistant\.google\.com/", re.I)
-HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone. It sees a tag's snippet, not whether the "
-                  "tag fires, so it can't tell an unpublished container or a preview-only tag from a working one.")
+HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone, and the live container it names. It sees a "
+                  "tag's snippet and a container never published, not whether the tag fires, so it can't tell a "
+                  "preview-only tag from a working one.")
+
+
+class Page(str):
+    """A fetched page's text, with the HTTP status it came with (round 1d)."""
+    status: int | None = None
+
+
+def page_of(text: str, status: int | None) -> Page:
+    page = Page(text)
+    page.status = status
+    return page
 
 
 def _private_host(host: str) -> bool:
@@ -98,13 +112,15 @@ class _WebRedirectsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_html(url: str, deadline: float | None = None) -> str | None:
-    """The page's HTML, or None when it can't all be fetched by the deadline, however slowly it drips."""
+def fetch_html(url: str, deadline: float | None = None) -> Page | None:
+    """The page's text with its HTTP status, or None when it can't all be fetched by the deadline, however slowly it
+    drips. An HTTP error, such as a container's own 404, comes back as empty text with its status."""
     ends = time.monotonic() + (FETCH_DEADLINE_S if deadline is None else deadline)
     opener = urllib.request.build_opener(_WebRedirectsOnly)
     request = urllib.request.Request(url, headers={"User-Agent": "CoreForged-DAM-site-scan"})
     try:
         with opener.open(request, timeout=FETCH_TIMEOUT_S) as reply:
+            status = getattr(reply, "status", None)
             read = reply.read1 if hasattr(reply, "read1") else reply.read
             chunks, size = [], 0
             while size < _MAX_HTML_BYTES:
@@ -115,7 +131,9 @@ def fetch_html(url: str, deadline: float | None = None) -> str | None:
                     break
                 chunks.append(chunk)
                 size += len(chunk)
-            return b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace")
+            return page_of(b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace"), status)
+    except urllib.error.HTTPError as error:  # the server answered with an error, such as a container's own 404
+        return page_of("", error.code)
     except Exception:  # an unreachable, refused or redirected-away page: the scan reads nothing from it
         return None
 
@@ -178,39 +196,74 @@ def _hit_ids(urls) -> set[str]:
     return ids
 
 
-def _found(result: str, by: str = "pagespeed", cannot_see: str | None = None) -> dict:
-    return {"result": result, "by": by, "cannot_see": cannot_see}
+def _found(result: str, by: str = "pagespeed", cannot_see: str | None = None, detail: str | None = None) -> dict:
+    found = {"result": result, "by": by, "cannot_see": cannot_see}
+    if detail:
+        found["detail"] = detail
+    return found
+
+
+def _container_url(html: str) -> str | None:
+    """The live container that the page's snippet names, at the address Tag Manager serves it from."""
+    match = _GTM_ID.search(html)
+    return f"https://www.googletagmanager.com/gtm.js?id={match.group(0)}" if match else None
+
+
+def _live_container(fetch, url: str | None, mine: str) -> str | None:
+    """What the live container script says (his word on preview-only, part a). Its own 404 is "unpublished_container".
+    With the buyer's ID on record, an ID missing from it is "preview_only": the GA4 tag was never published. Anything
+    else is None. The ID being there is no pass on its own."""
+    url = safe_url(url) if url else None
+    if url is None:
+        return None
+    body = fetch(url)
+    status = getattr(body, "status", None)
+    if status == 404:
+        return "unpublished_container"
+    if mine and body and status in (None, 200) and not re.search(rf"\b{re.escape(mine)}\b", body, re.I):
+        return "preview_only"
+    return None
 
 
 def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> dict | None:
-    """What the site shows of its Google tag, as {"result", "by", "cannot_see"}, or None for a URL it won't fetch.
+    """What the site shows of its Google tag, as {"result", "by", "cannot_see"} (and "detail" for an environment's
+    snippet), or None for a URL it won't fetch.
 
     measurement_id is the buyer's own recorded G- ID; with none, the scan can fail the gate but never pass it. fetch
-    reads the page (this module's fetch_html unless a product passes its own), and lab_run gives PageSpeed's requests
-    through the product's KeyRing door (none here, so the HTML alone)."""
+    reads the page and its live container (this module's fetch_html unless a product passes its own), and lab_run
+    gives PageSpeed's requests through the product's KeyRing door (none here, so the HTML alone)."""
     url = safe_url(url)
     if url is None:
         return None
-    html = (fetch or fetch_html)(url) or ""
+    fetch = fetch or fetch_html
+    html = fetch(url) or ""
     requests = lab_run(url) if lab_run is not None else None
-    if requests is None:  # the HTML alone
-        ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
-        result = "ua_id" if ua and not _G_ID.search(html) and not _GTM_ID.search(html) else "unknown"
-        return _found(result, "html", HTML_ONLY_NOTE)
-    urls = [item["url"] for item in requests]
     mine = (measurement_id or "").strip().upper()
-    if mine and mine in _hit_ids(urls):  # the buyer's own GA4 hit fires
+    if requests is None:  # the HTML alone, and the live container its snippet names
+        ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
+        if ua and not _G_ID.search(html) and not _GTM_ID.search(html):
+            return _found("ua_id", "html", HTML_ONLY_NOTE)
+        return _found(_live_container(fetch, _container_url(html), mine) or "unknown", "html", HTML_ONLY_NOTE)
+    urls = [item["url"] for item in requests]
+    hits = _hit_ids(urls)
+    if mine and mine in hits:  # the buyer's own GA4 hit fires
         return _found("tag_fires")
     seen = "\n".join(urls + [html])
-    ua_fired = any(_UA_HIT.search(u) or _UA_LIBRARY.search(u) for u in urls)
-    ua_snippet = bool(_UA_ID.search(html)) and not _GTM_ID.search(seen)
-    if (ua_fired or ua_snippet) and not _G_ID.search(seen):
+    ua_seen = any(_UA_HIT.search(u) or _UA_LIBRARY.search(u) for u in urls) or bool(_UA_ID.search(html))
+    if ua_seen and not _GTM_ID.search(seen) and not _G_ID.search(seen):  # a container can hold a G- tag unseen
         return _found("ua_id")
     containers = [item for item in requests if _GTM_JS.search(item["url"])]
     if any(item["status"] == 404 for item in containers):  # the container's own 404: never published
         return _found("unpublished_container")
-    if any(_PREVIEW_MARK.search(item["url"]) for item in containers) or any(_TAG_ASSISTANT.search(u) for u in urls):
-        return _found("preview_only")
+    if not hits:  # a marker counts only while no GA4 hit fires (round 1d)
+        if any(_ENVIRONMENT.search(item["url"]) for item in containers):
+            return _found("preview_only", detail="environment")
+        if any(_DEBUG_MARK.search(item["url"]) for item in containers) or any(_TAG_ASSISTANT.search(u) for u in urls):
+            return _found("preview_only")
+    if containers and mine:
+        live = _live_container(fetch, containers[0]["url"], mine)
+        if live:
+            return _found(live)
     return _found("unknown")  # a hit that never fires in the lab run is never a failure
 
 

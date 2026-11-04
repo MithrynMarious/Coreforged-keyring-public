@@ -309,10 +309,11 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
         if source == "read" and check.passes is not None:
             verdict = _read_within(check, journey_state)  # with a deadline (S-07 round 1b)
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
-                condition = verdict.split(":", 1)[1]
+                condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
                     return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
-                            "assumption": FAILS_ON_DRAFT.get(condition, "The product found an error.")}
+                            "assumption": FAILS_ON_DRAFT.get(f"{condition}:{detail}",
+                                                   FAILS_ON_DRAFT.get(condition, "The product found an error."))}
                 verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
@@ -1064,6 +1065,11 @@ FAILS_ON_DRAFT = {
                               "again."),
     "preview_only": ("DRAFT: Your Tag Manager container is live, but the GA4 tag isn't in its published version, so it "
                      "only fires in Preview. Publish the container with the tag in it, and we'll check again."),
+    # An environment's snippet (gtm_auth and gtm_preview) with no GA4 hit: publishing can't change it (round 1d).
+    "preview_only:environment": ("DRAFT: Your site loads a Tag Manager environment's snippet, not your live container, "
+                                 "and no GA4 tag fires from it. In Tag Manager, open Admin, then Install Google Tag "
+                                 "Manager, put that live snippet on your site in place of this one, and we'll check "
+                                 "again."),
 }
 
 
@@ -1136,11 +1142,12 @@ async def answer_from_buyer(
         if source == "read" and check.passes is not None:
             verdict = await _read_off_loop(check, journey_state)  # off the loop (S-07 round 1b)
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
-                condition = verdict.split(":", 1)[1]
+                condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
                     _record_on(path_name, journey_path, gate, "error", "read")
                     return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
-                            "assumption": FAILS_ON_DRAFT.get(condition, "The product found an error.")}
+                            "assumption": FAILS_ON_DRAFT.get(f"{condition}:{detail}",
+                                                   FAILS_ON_DRAFT.get(condition, "The product found an error."))}
                 verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
