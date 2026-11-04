@@ -41,6 +41,7 @@ class Check:
     remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry his line once (3f, 3h)
     pause: str | None = None  # a first prompt the way asks before its own, such as the count's (S-06 round 5c)
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
+    pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,9 @@ def read_number(text: str) -> tuple[Verdict, str]:
     words = re.split(r"[\s,;:]+", lower)
     if "none" in words or "zero" in words:
         return "not_yet", "That's 0 — not yet."
-    matches = _NUMBER.findall(text)
+    if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users (round 5d)
+        return "not_yet", "Not yet — that isn't a count of users."
+    matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
     if matches:
         if any(int(m) == 0 for m in matches):
             return "not_yet", "That's 0 — not yet."
@@ -942,12 +945,55 @@ def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
     return bool(check is not None and check.pause) and gate.step not in passed
 
 
+# Round 5d, his words first-hand: "only known words count" and "A number counts too (Recommended)". At the first
+# prompt a number is the count only when the whole answer is shaped like one: the number alone, or with known count
+# words. A no, a not or another negation, a time word or "step" makes the answer not yet, with the help line, and any
+# other word asks again (Gauge's HIGH on round 5c: "I waited 5 minutes, no dashboard" read as 5 users).
+_COUNT_WORDS = frozenset(
+    "users user people person visitors visitor active i i'm see can there are is about around roughly "
+    "approximately yes yeah yep ok okay now right currently just in on the realtime ga4 dashboard report".split())
+_NEGATIONS = frozenset(
+    "no not nope nah never nothing nobody dont didnt doesnt isnt wasnt cant wont havent hasnt arent aint couldnt "
+    "wouldnt".split())
+_NOT_A_COUNT = _NEGATIONS | frozenset(
+    "n minute minutes min mins second seconds hour hours wait waited waiting later yet step steps".split())
+# A number that's a duration or a step is never a count, wherever it stands: GA4's own card says "last 30 minutes".
+_DURATION_OR_STEP = re.compile(r"\b\d+\s*(?:minutes?|mins?|seconds?|secs?|hours?|hrs?)\b|\bsteps?\s*\d+\b", re.I)
+
+
+def _count_words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", (text or "").translate(_APOSTROPHES).lower())
+
+
+def holds_a_negation(text: str) -> bool:
+    """Whether an answer holds a no, a not or another negation, so a number in it is never a count (round 5d)."""
+    return any(word in _NEGATIONS or word.endswith("n't") for word in _count_words(text))
+
+
+def holds_a_no(text: str) -> bool:
+    """Whether an answer holds a negation, a time word or "step", so a number in it is never a count (round 5d)."""
+    return any(word in _NOT_A_COUNT or word.endswith("n't") for word in _count_words(text))
+
+
+def count_shaped(text: str) -> bool:
+    """Whether the whole answer is shaped like a count: one number, alone or with known count words (round 5d)."""
+    words = _count_words(text)
+    numbers = [word for word in words if word.isdigit() and word.isascii() or word in ("none", "zero")]
+    return len(numbers) == 1 and all(word in _COUNT_WORDS for word in words if word not in numbers)
+
+
 def read_pause(text: str) -> str:
-    """An answer at a way's first prompt: "count" for a number, "yes", "no" for a bare no, else "unclear"."""
-    if read_number(text)[0] != "unclear":
-        return "count"
-    if (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!") in _BARE_NOS:
+    """An answer at a way's first prompt: "count" for an answer shaped like a count, "yes", "no" for a negation, a
+    time word or "step" (not yet, with help), else "unclear", which asks the first prompt again. A refusal asks again
+    too: refusals count only at the way's own prompt."""
+    if read_refusal(text)[0] == "refuse":
+        return "unclear"
+    if holds_a_no(text):
         return "no"
+    if count_shaped(text):
+        return "count"
+    if re.search(r"\d", text or ""):
+        return "unclear"  # a number in an answer not shaped like a count never reads as one
     return "yes" if read_yes(text)[0] == "pass" else "unclear"
 
 
@@ -1016,7 +1062,7 @@ async def answer_from_buyer(
             reading = read_pause(answer) if answer is not None else None
             if reading in ("no", "unclear"):
                 verdict = "not_yet" if reading == "no" else "unclear"
-                reply = check.pause_help if reading == "no" else _elicit_reply("unclear", check.expects, gate.question)
+                reply = check.pause_help if reading == "no" else (check.pause_again or check.pause)  # its own ask (5d)
                 return {"verdict": verdict, "assumption": reply, "source": "elicit", "waiting": False}
             if reading == "yes":  # a yes ends the pause; a number is read as the count, with no pause record
                 pause_passed(journey_path, gate, "elicit")
@@ -1053,8 +1099,8 @@ async def answer_from_buyer(
                 return {"verdict": "not_yet", "assumption": check.buyer_does, "source": "page", "waiting": True}
             if reading == "no":
                 return {"verdict": "not_yet", "assumption": check.pause_help, "source": "page", "waiting": False}
-            if reading == "unclear":
-                return {"verdict": "unclear", "assumption": read_answer(page_answer, check.expects)[1],
+            if reading == "unclear":  # its own question again, never the count's line or a refusal's (round 5d)
+                return {"verdict": "unclear", "assumption": check.pause_again or check.pause,
                         "source": "page", "waiting": False}
         if source == "page" and page_answer is not None:
             verdict, assumption = read_answer(page_answer, check.expects)

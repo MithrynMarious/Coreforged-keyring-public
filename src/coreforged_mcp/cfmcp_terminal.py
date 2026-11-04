@@ -683,7 +683,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                 if reading == "no":
                     print(f"\n{check.pause_help}")  # the help line, then the not-yet line below
                 result = {"verdict": "not_yet" if reading == "no" else "unclear", "source": "tty", "waiting": False,
-                          "assumption": check.pause_help if reading == "no" else read_answer(answer, check.expects)[1]}
+                          "assumption": check.pause_help if reading == "no" else (check.pause_again or check.pause)}
                 answer = None
         if answer and gate.question:  # a discovery question: its choice or its yes or no (S-06 round 3)
             from coreforged_mcp.cfmcp_gate import question_reply, read_question
