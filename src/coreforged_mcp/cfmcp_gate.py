@@ -215,9 +215,10 @@ def read_number(text: str) -> tuple[Verdict, str]:
 # Round 3g (Gauge on round 4): the no-Cloud way asks how many users the buyer sees, so a bare "no" or "nope" most likely
 # means none. It reads as not yet, like "0", and a refusal there needs words that clearly refuse. Unsure words, such as
 # "I can't", ask again, so being sent to the human guide never comes from a reading of "none".
-_CLEAR_REFUSALS = frozenset({
-    "refuse", "refused", "i refuse", "decline", "declined", "i decline", "i won't", "i will not", "i won't do it",
-    "i will not do it", "skip it", "skip this", "skip this step", "i don't want to", "i'd rather not"})
+_CLEAR_REFUSALS = frozenset({  # no bare "refused" or "declined": after the cookie banner they may describe it (round 5)
+    "refuse", "i refuse", "decline", "i decline", "i won't", "i will not", "i won't do it", "i will not do it",
+    "skip it", "skip this", "skip this step", "i don't want to", "i'd rather not"})
+_BARE_NOS = frozenset({"no", "nope", "n", "nah"})  # the zero a bare no most likely means
 
 
 def read_refusal(text: str) -> tuple[Verdict, str]:
@@ -227,7 +228,7 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
     raw = (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!")
     if raw in _CLEAR_REFUSALS:
         return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
-    if raw in _NO_WORDS or raw == "nah":
+    if raw in _BARE_NOS:
         return "not_yet", "That's 0 \u2014 not yet."
     return "unclear", ""
 
@@ -682,7 +683,10 @@ def read_choice(text: str, choices: tuple) -> str | None:
     if not raw:
         return None
     if raw.rstrip(".").isdigit():
-        number = int(raw.rstrip("."))
+        try:
+            number = int(raw.rstrip("."))
+        except ValueError:  # a digit int() can't read, such as a superscript: it asks again, never raises (round 5)
+            return None
         return keys[number - 1] if 1 <= number <= len(keys) else None
     bare = raw.rstrip(".!")
     for key, label in choices:
