@@ -207,7 +207,7 @@ def read_number(text: str) -> tuple[Verdict, str]:
     if "none" in words or "zero" in words:
         return "not_yet", "That's 0 — not yet."
     if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users (round 5d)
-        return "not_yet", "Not yet — that isn't a count of users."
+        return "not_yet", "DRAFT: Not yet — that isn't a count of users."
     matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
     if matches:
         if any(int(m) == 0 for m in matches):
@@ -232,9 +232,9 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
     own reader speaks."""
     raw = (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!")
     if raw in _CLEAR_REFUSALS:
-        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
+        return "refuse", f"DRAFT: You said \"{text.strip()}\", so I'm taking that as a no."
     if raw in _BARE_NOS:
-        return "not_yet", "That's 0 \u2014 not yet."
+        return "not_yet", "DRAFT: That's 0 \u2014 not yet."
     return "unclear", ""
 
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
