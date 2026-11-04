@@ -1141,11 +1141,53 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
+def _not_one_folder(name) -> bool:
+    """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
+    each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
+    characters, before either goes into a path."""
+    from coreforged_mcp.cfmcp_product_install import unsafe_name
+    return not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
+
+
+def _same_skill(folder: str, text: str) -> bool:
+    """Does ``folder`` already hold this skill as written, so that writing it again replaces nothing?"""
+    try:
+        with open(os.path.join(folder, "SKILL.md"), encoding="utf-8") as f:
+            return f.read() == text.replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _owner_only(path, flags):
+    """An opener that creates the file readable and writable by its owner only (0600 on POSIX)."""
+    return os.open(path, flags, 0o600)
+
+
+def _install_refused(why: str) -> None:
+    print(f"Error: {why}, so nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+# What install-plugin says when the license server couldn't check the key. The server's own reply isn't shown.
+_LICENSE_HINTS = {
+    "unreachable": "The license server couldn't be reached. Check the connection and try again.",
+    "api_error": "The license server couldn't check the key just now. Try again later.",
+}
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
-    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
-    import zipfile
+    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
+
+    Every check runs before anything is changed: the plugin's name and each skill's name must be one folder name, and
+    every file's path must stay inside the plugin's folder. The copy is unpacked in a staging folder and swapped in, so
+    an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
+    with --replace-skills."""
+    import secrets
     import shutil
+    import zipfile
+
+    from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
     if not os.path.isfile(zip_path):
@@ -1153,7 +1195,7 @@ def cmd_install_plugin(args):
         sys.exit(1)
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
-    os.makedirs(user_dir, exist_ok=True)
+    skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = zf.namelist()
@@ -1163,8 +1205,16 @@ def cmd_install_plugin(args):
             sys.exit(1)
 
         manifest_path = manifest_candidates[0]
-        manifest_data = json.loads(zf.read(manifest_path))
+        try:
+            manifest_data = json.loads(zf.read(manifest_path))
+        except ValueError:
+            manifest_data = None
+        if not isinstance(manifest_data, dict):
+            _install_refused(f"{manifest_path} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
+        if _not_one_folder(plugin_name):
+            _install_refused(f"the plugin's name {plugin_name!r:.80} isn't one folder name in {user_dir} (1 to 64 "
+                             "characters, with no \"/\", \"\\\", \":\" or \"..\")")
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
@@ -1175,6 +1225,46 @@ def cmd_install_plugin(args):
                 kit_signature.check_archive(zf, plugin_name)
             except kit_signature.KitRefused as refused:
                 print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+                sys.exit(1)
+
+        # The files: every path is checked before anything is written or moved.
+        prefix = os.path.dirname(manifest_path)
+        members = []
+        for member in names:
+            if prefix and not member.startswith(prefix + "/"):
+                continue
+            rel = member[len(prefix):].lstrip("/") if prefix else member
+            if not rel or rel.endswith("/"):
+                continue
+            if ".." in rel.split("/") or ".." in rel.split("\\"):
+                print(f"  Rejected: path traversal in '{rel}'. Nothing was installed.", file=sys.stderr)
+                sys.exit(1)
+            if unsafe_name(rel):
+                print(f"  Rejected: unsafe name {rel!r:.120}. Nothing was installed.", file=sys.stderr)
+                sys.exit(1)
+            members.append((member, rel))
+
+        # The skills: each name is checked, and none already there is replaced unless the person asked.
+        skills = []
+        if not getattr(args, "no_skills", False):
+            for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
+                skill_text = zf.read(member).decode("utf-8")
+                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
+                if _not_one_folder(skill_name):
+                    _install_refused(f"the skill in {member!r:.80} is named {skill_name!r:.80}, which isn't one folder "
+                                     f"name in {skills_dir}")
+                folder = os.path.join(skills_dir, skill_name)
+                if os.path.lexists(folder) and not os.path.isdir(folder):
+                    _install_refused(f"{folder} is a file, not a skill's folder")
+                skills.append((skill_name, folder, skill_text))
+            if len({name.casefold() for name, _, _ in skills}) < len(skills):
+                _install_refused("two of the plugin's skills have the same name")
+            taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
+            if taken and not getattr(args, "replace_skills", False):
+                print(f"Error: {skills_dir} already has a skill named {', '.join(taken)}, so nothing was installed.",
+                      file=sys.stderr)
+                print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
+                      "without its skills.", file=sys.stderr)
                 sys.exit(1)
 
         if args.key:
@@ -1191,8 +1281,8 @@ def cmd_install_plugin(args):
             result = validate_key(args.key, manifest_data.get("organization_id"))
             if not result["valid"]:
                 print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
-                if result.get("error"):
-                    print(f"  Detail: {result['error']}", file=sys.stderr)
+                if result.get("status") in _LICENSE_HINTS:
+                    print(f"  {_LICENSE_HINTS[result['status']]}", file=sys.stderr)
                 sys.exit(1)
 
             print("License valid. Activating on this machine...")
@@ -1200,61 +1290,48 @@ def cmd_install_plugin(args):
             if act.get("activated"):
                 print("Activated.")
             else:
-                print(f"Warning: activation failed — {act.get('error', 'unknown')}", file=sys.stderr)
+                print("Warning: this machine couldn't be activated for the key.", file=sys.stderr)
                 print("The plugin will install but may hit activation limits.", file=sys.stderr)
 
+        # Unpack beside the plugin's folder, then swap the new copy in. An earlier copy is moved aside first and
+        # removed only once the new one has taken its place; a failure leaves it as it was.
+        os.makedirs(user_dir, exist_ok=True)
         dest = os.path.join(user_dir, plugin_name)
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
+        staging = os.path.join(user_dir, f"_staging-{plugin_name}-{secrets.token_hex(4)}")
+        os.mkdir(staging)
+        try:
+            root = os.path.normcase(os.path.realpath(staging)) + os.sep
+            for member, rel in members:
+                if args.key and rel == "plugin.json":
+                    continue  # written below, owner-only, with the key
+                target = os.path.join(staging, rel)
+                if not os.path.normcase(os.path.realpath(target)).startswith(root):
+                    print(f"  Rejected: path escape in '{rel}'. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "wb") as out:
+                    out.write(zf.read(member))
 
-        prefix = os.path.dirname(manifest_path)
-        for member in names:
-            if prefix and not member.startswith(prefix):
-                continue
-            rel = member[len(prefix):].lstrip("/") if prefix else member
-            if not rel or rel.endswith("/"):
-                continue
-            if ".." in rel.split("/") or ".." in rel.split("\\"):
-                print(f"  Rejected: path traversal in '{rel}'", file=sys.stderr)
-                sys.exit(1)
-            target = os.path.join(dest, rel)
-            real_target = os.path.realpath(target)
-            real_dest = os.path.realpath(dest)
-            if not real_target.startswith(real_dest + os.sep) and real_target != real_dest:
-                print(f"  Rejected: path escape in '{rel}'", file=sys.stderr)
-                sys.exit(1)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as out:
-                out.write(zf.read(member))
+            if args.key:  # the gateway reads the key here at each dock, so it is kept here, readable by its owner only
+                with open(os.path.join(staging, "plugin.json"), "x", encoding="utf-8", opener=_owner_only) as f:
+                    json.dump(manifest_data, f, indent=2)
 
-        if args.key:
-            manifest_out = os.path.join(dest, "plugin.json")
-            with open(manifest_out, "w", encoding="utf-8") as f:
-                json.dump(manifest_data, f, indent=2)
+            if kit:
+                kit_signature.keep_record(zf, staging)
+            _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
-        if kit:
-            kit_signature.keep_record(zf, dest)
         shadow = _shadow_on_install(plugin_name, manifest_data, dest)
         if shadow:
             print(shadow, file=sys.stderr)
 
         skills_installed = []
-        if not getattr(args, "no_skills", False):
-            skill_members = sorted(
-                n for n in names if re.match(r"^skills/[^/]+\.md$", n)
-            )
-            for member in skill_members:
-                skill_text = zf.read(member).decode("utf-8")
-                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
-                    os.path.basename(member)
-                )[0]
-                skill_dir = os.path.join(
-                    os.path.expanduser("~"), ".claude", "skills", skill_name
-                )
-                os.makedirs(skill_dir, exist_ok=True)
-                with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
-                    out.write(skill_text)
-                skills_installed.append(skill_name)
+        for skill_name, folder, skill_text in skills:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as out:
+                out.write(skill_text)
+            skills_installed.append(skill_name)
 
     print(f"Installed plugin '{plugin_name}' to {dest}")
     if skills_installed:
@@ -2379,6 +2456,10 @@ def main():
     install.add_argument(
         "--no-skills", action="store_true",
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
+    )
+    install.add_argument(
+        "--replace-skills", action="store_true",
+        help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
     )
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
