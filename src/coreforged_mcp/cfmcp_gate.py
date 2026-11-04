@@ -497,24 +497,41 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> 
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
 
 
-# A role choice read loosely, no model (S-06 round 3). Checked in this order, so "someone who works with me" is staff,
-# not me, and "I don't know" is unknown, not "I do".
-_CHOICE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
-    ("unknown", re.compile(r"\b(don'?t know|not sure|no idea|unsure|dunno)\b")),
+# A role choice read loosely, no model, and failing closed (S-06 rounds 3 to 3d). The harm is storing, as the buyer's
+# own answer, a role the answer negates or excludes, or one role when it names two; asking again is the safe outcome.
+_UNKNOWN_WORDS = re.compile(r"\b(don't know|dont know|not sure|no idea|unsure|dunno)\b")
+# Read in this order, each match taken out before the next looks, so "someone who works with me" is staff, not me.
+_ROLE_WORDS: tuple[tuple[str, re.Pattern], ...] = (
     ("staff", re.compile(r"\b(works with me|work with me|my team|staff|employee|colleague|co-?worker|partner|family)\b")),
     ("outside", re.compile(r"\b(agency|designer|developer|freelancer|contractor|consultant|web guy|it company)\b")),
-    ("me", re.compile(r"\b(me|myself|mine|i did|i do|i am|i'm)\b")),
+    ("me", re.compile(r"\b(me|myself|mine|i did)\b")),
 )
+# The cues: negations, every n't contraction with or without its apostrophe, and the exclusions. "but" is a cue, not a
+# clause break, so "anyone but me" stays one clause.
+_CUES = re.compile(
+    r"\b(not|no|nope|nah|never|nobody|none|neither|nor|but|except|besides|without|"
+    r"isnt|wasnt|didnt|doesnt|dont|arent|werent|cant|couldnt|wont|wouldnt|hasnt|havent|hadnt|aint|shouldnt|mustnt)\b"
+    r"|n't\b|\b(other than|apart from|instead of|rather than)\b")
+_CLAUSES = re.compile(r"[,;.!?\n]+")
+_APOSTROPHES = str.maketrans({c: "'" for c in "’‘ʼʹ`´′＇"})
 
 
-_NEGATION = re.compile(r"\b(not|no|never|nobody|none|isnt|wasnt)\b|n't\b")
-_CLAUSES = re.compile(r"[,;.!?]|\bbut\b")
+def _roles_in(clause: str, keys: list) -> set:
+    """The roles a clause names, each phrase taken out once it's read."""
+    found = set()
+    for key, words in _ROLE_WORDS:
+        if key in keys and words.search(clause):
+            found.add(key)
+            clause = words.sub(" ", clause)
+    return found
 
 
 def read_choice(text: str, choices: tuple) -> str | None:
-    """The choice's key a typed answer names: its number, its label, or words that point to one choice. None when it
-    names none of them."""
-    raw = (text or "").strip().casefold()
+    """The choice's key a typed answer names, or None, which asks again: its number, its label, or the words of one
+    role read from the last clause that names one with no cue (a negation or an exclusion), when no clause after it
+    undoes it and none before it names another role. A clause that names two roles reads as None. "I don't know" and
+    "not sure" read unknown, unless the answer also names a role."""
+    raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     if not raw:
         return None
@@ -524,18 +541,24 @@ def read_choice(text: str, choices: tuple) -> str | None:
     for key, label in choices:
         if raw in (key, label.casefold(), label.casefold().rstrip(".")):
             return key
-    for key, words in _CHOICE_WORDS:  # "I don't know" and "not sure" carry their own negation, so they're read whole
-        if key == "unknown" and key in keys and words.search(raw):
-            return key
-    # Any other role counts only in a clause with no negation in it, so "not me" is never Me and "I'm not the admin"
-    # is never the admin (Gauge's MEDIUM, round 3). A role named after the negation still counts ("not me, our agency").
-    for clause in _CLAUSES.split(raw):
-        if not clause.strip() or _NEGATION.search(clause):
-            continue
-        for key, words in _CHOICE_WORDS:
-            if key != "unknown" and key in keys and words.search(clause):
-                return key
-    return None
+    clauses = [c for c in _CLAUSES.split(raw) if c.strip()]
+    named = [(_roles_in(c, keys), bool(_CUES.search(c))) for c in clauses]
+    if "unknown" in keys and _UNKNOWN_WORDS.search(raw):
+        return None if any(roles for roles, _cue in named) else "unknown"
+    plain = [i for i, (roles, cue) in enumerate(named) if roles and not cue]
+    if not plain:
+        return None
+    at = plain[-1]
+    roles = named[at][0]
+    if len(roles) != 1:
+        return None  # two roles in one clause: which one is the buyer's?
+    role = next(iter(roles))
+    for i, (other, cue) in enumerate(named):
+        if i < at and other and not cue and other != {role}:
+            return None  # an earlier clause names another role with nothing undoing it
+        if i > at and cue and (not other or role in other):
+            return None  # a later clause undoes it ("Me? No.") or names it again with a cue
+    return role
 
 
 def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
