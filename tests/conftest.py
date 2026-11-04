@@ -64,3 +64,39 @@ def _a_test_never_leaves_the_route_label_it_set():
     package = sys.modules.get("coreforged_mcp")
     if package is not None:
         package._route = before
+
+
+_DAM_MODULES: dict = {}
+
+
+def _walks_dam(module) -> bool:
+    """Whether a test module reaches DAM's journey: its source names DAM's plugin or its fixtures."""
+    path = getattr(module, "__file__", "") or ""
+    if path not in _DAM_MODULES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        _DAM_MODULES[path] = any(name in text for name in ("digital-analytics", "dam_fixtures", "load_server"))
+    return _DAM_MODULES[path]
+
+
+@pytest.fixture(autouse=True)
+def _discovery_is_answered_unless_the_module_says_otherwise(request,
+                                                           _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one):
+    """HUMANGATE-279 S-06 round 3 (his D3): every DAM step after discovery waits on discovery's answers. A test whose
+    subject isn't discovery runs as a buyer who answered discovery at their own terminal, in its own home: the three
+    "who" questions ("Me"), and Cloud ("yes", the way the old default gave; a test's own answer replaces it). A module
+    that tests the Cloud question says CLOUD_UNANSWERED = True, one that tests discovery itself says
+    DISCOVERY_UNANSWERED = True, and one that checks its home's exact contents says HOME_UNTOUCHED = True."""
+    module = request.module
+    if (getattr(module, "HOME_UNTOUCHED", False) or getattr(module, "DISCOVERY_UNANSWERED", False)
+            or not (getattr(module, "CLOUD_UNANSWERED", False) or _walks_dam(module))):
+        yield  # it checks its home's contents, tests discovery itself, or never reaches DAM: its home stays as it was
+        return
+    import buyer_answers  # only here, so a session without the gateway's package (the checkout guard's) never needs it
+    buyer_answers.who()
+    if not getattr(module, "CLOUD_UNANSWERED", False):
+        buyer_answers.cloud("yes")
+    yield

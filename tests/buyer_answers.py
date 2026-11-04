@@ -1,0 +1,55 @@
+"""Test support for HUMANGATE-279 S-06 round 3: a buyer's discovery answers, recorded as their own channel records
+them (the buyer store's discovery document, source "tty"), in the test's own home."""
+import json
+import os
+
+from coreforged_mcp import cfmcp_buyer
+
+WHO = ("set_up_by", "phone_holder", "admin")
+
+
+def buyer_said(key, value, source="tty"):
+    cfmcp_buyer.record("discovery", key, value, source=source, product="digital-analytics")
+
+
+def cloud(answer):
+    """The buyer's Cloud answer as discover(gcp_available=...) took it before round 3: "yes" or "y" is yes, any other
+    answer is no, and a blank records nothing."""
+    typed = (answer or "").strip().lower()
+    if typed:
+        buyer_said("gcp_available", "yes" if typed in ("yes", "y") else "no")
+
+
+def who(value="me"):
+    """The three "who" answers, each the same role."""
+    for key in WHO:
+        buyer_said(key, value)
+
+
+def forget(key):
+    """Take the fact under ``key`` out of the buyer store, for a test of a question nobody has answered yet."""
+    path = os.path.join(os.path.expanduser("~"), ".coreforged", "buyer", "discovery.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    data.get("facts", {}).pop(key, None)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
+def unanswered():
+    """Take every seeded discovery answer out, for a test of a buyer who has answered nothing."""
+    for key in ("gcp_available",) + WHO:
+        forget(key)
+
+
+def stored(key):
+    """The discovery fact under ``key`` in the buyer store, or None."""
+    path = os.path.join(os.path.expanduser("~"), ".coreforged", "buyer", "discovery.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f).get("facts", {}).get(key)
+    except (OSError, ValueError):
+        return None
