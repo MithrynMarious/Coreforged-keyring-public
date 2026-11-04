@@ -14,10 +14,12 @@ keeps the last good state, written before each replace.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
@@ -258,6 +260,39 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 
 # --- Gate wait (the tool the agent calls) ---
 
+# --- A product read never stalls or breaks a gate (S-07 round 1b, CipherWard) ---
+# A read can fetch the buyer's site and call the KeyRing. It runs off the gateway's event loop, with one deadline for
+# the whole read, and a read that raises or runs past it is not yet, so the buyer is asked.
+READ_DEADLINE_S = 45.0
+
+
+def _safe_read(check: "Check", journey_state: dict):
+    """The read's verdict, or "not_yet" when it raises."""
+    try:
+        return check.passes(journey_state)
+    except Exception:  # a KeyRing exception, or an odd reply from Google: not yet, never a raise
+        return "not_yet"
+
+
+def _read_within(check: "Check", journey_state: dict):
+    """For the terminal, which has no event loop: the read in a daemon thread, or "not_yet" at the deadline."""
+    box: dict = {}
+    worker = threading.Thread(target=lambda: box.setdefault("verdict", _safe_read(check, journey_state)),
+                              name="gate-read", daemon=True)
+    worker.start()
+    worker.join(READ_DEADLINE_S)
+    return box.get("verdict", "not_yet")
+
+
+async def _read_off_loop(check: "Check", journey_state: dict):
+    """The read in a worker thread (asyncio.to_thread), so the gateway's other tools keep running meanwhile, or
+    "not_yet" at the deadline."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_safe_read, check, journey_state), READ_DEADLINE_S)
+    except asyncio.TimeoutError:
+        return "not_yet"
+
+
 def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
     """The agent calls this. It runs the read check and returns the verdict or 'waiting on the
     buyer'. The agent never passes the buyer's answer — that comes through answer_from_buyer.
@@ -272,7 +307,7 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
-            verdict = check.passes(journey_state)
+            verdict = _read_within(check, journey_state)  # with a deadline (S-07 round 1b)
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
                 condition = verdict.split(":", 1)[1]
                 if condition in check.fails_on:
@@ -1099,7 +1134,7 @@ async def answer_from_buyer(
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
-            verdict = check.passes(journey_state)
+            verdict = await _read_off_loop(check, journey_state)  # off the loop (S-07 round 1b)
             if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
                 condition = verdict.split(":", 1)[1]
                 if condition in check.fails_on:
