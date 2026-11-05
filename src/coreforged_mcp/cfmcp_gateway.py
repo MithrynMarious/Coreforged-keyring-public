@@ -1186,10 +1186,12 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
 def _from_plugin(category: str, sentence: str, pname: str, said: list, structured=None, **detail) -> dict:
     """A proxied child's failure in the gateway's own sentence and category, never retryable, with what the child
     said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
-    own keys sits where the gateway's do."""
-    kept: dict = {"said": [str(line) for line in said]}
+    own keys sits where the gateway's do. As with a plugin's own refusal (_plugin_said), each line loses what a reader
+    can't see but a model reads, and is cut of key shapes and capped; the JSON text loses the unseen characters only,
+    which keeps it JSON."""
+    kept: dict = {"said": [cfmcp_errors.scrub(_unseen_stripped(str(line)).strip())[:500] for line in said]}
     if structured is not None:
-        kept["structured"] = json.dumps(structured, ensure_ascii=False, default=str)
+        kept["structured"] = _unseen_stripped(json.dumps(structured, ensure_ascii=False, default=str))
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
