@@ -85,6 +85,7 @@ _REASON_CATEGORY = {
 # DRAFT wording, waiting for approval.
 _NO_BODY = "DRAFT: The service answered HTTP {status}, with no readable body."
 _TRIED_FRESH_TOKEN = "DRAFT: Google refused the token, so a fresh one was minted and the request sent once more."
+_TRIED_AGAIN = "DRAFT: The first try failed for a moment, so the request was sent once more."
 
 
 def _refusal(reason: str, message: str, **detail) -> dict:
@@ -1868,36 +1869,44 @@ def keyring_authenticated_request(
     data = json.dumps(body).encode("utf-8") if body else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
 
-    try:
-        with safe_urlopen(req, timeout=30) as resp:
-            # A redirect is not followed (safe_http): the credential stays on the
-            # approved host. Surface the 3xx instead of chasing it.
-            if 300 <= resp.status < 400:
-                return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
-                                  "note": "redirect not followed; credential not forwarded"}, needles)
-            try:
-                raw = resp.read()
-            except Exception as e:
-                # Delivered, and the reply broke off: a failure, but never one to send again.
-                return _request_failed(e, status=resp.status)
-            try:
-                response_data = json.loads(raw.decode("utf-8")) if raw.strip() else None
-            except ValueError:  # delivered, but not JSON (a decode error is a ValueError too)
-                response_data = None
-            # A delivered request is a success, whatever its body: an agent must never send it again.
-            return {"status": resp.status, "data": _scrubbed(response_data, needles)}
-    except urllib.error.HTTPError as e:
-        # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
-        # characters behind.
-        body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
-        return _http_failed(e.code, _scrubbed(body_text, needles)[:_ERROR_CHARS], method)
-    except (urllib.error.URLError, TimeoutError) as e:
-        # str(e) on a URLError can echo the request URL, which may carry a secret in
-        # a query string; return only the exception class (S-65 r2 P6a).
-        return _request_failed(e, _safe_to_resend(method))
-    except Exception as e:
-        # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
-        return _request_failed(e, _safe_to_resend(method))
+    def attempt() -> dict:
+        try:
+            with safe_urlopen(req, timeout=30) as resp:
+                # A redirect is not followed (safe_http): the credential stays on the
+                # approved host. Surface the 3xx instead of chasing it.
+                if 300 <= resp.status < 400:
+                    return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
+                                      "note": "redirect not followed; credential not forwarded"}, needles)
+                try:
+                    raw = resp.read()
+                except Exception as e:
+                    # Delivered, and the reply broke off: a failure, but never one to send again.
+                    return _request_failed(e, status=resp.status)
+                try:
+                    response_data = json.loads(raw.decode("utf-8")) if raw.strip() else None
+                except ValueError:  # delivered, but not JSON (a decode error is a ValueError too)
+                    response_data = None
+                # A delivered request is a success, whatever its body: an agent must never send it again.
+                return {"status": resp.status, "data": _scrubbed(response_data, needles)}
+        except urllib.error.HTTPError as e:
+            # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
+            # characters behind.
+            body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
+            return _http_failed(e.code, _scrubbed(body_text, needles)[:_ERROR_CHARS], method)
+        except (urllib.error.URLError, TimeoutError) as e:
+            # str(e) on a URLError can echo the request URL, which may carry a secret in
+            # a query string; return only the exception class (S-65 r2 P6a).
+            return _request_failed(e, _safe_to_resend(method))
+        except Exception as e:
+            # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
+            return _request_failed(e, _safe_to_resend(method))
+
+    result = attempt()
+    # One local retry at most, and never a loop: only a GET whose failure is transient and safe to send again.
+    if str(method).upper() == "GET" and result.get("errorCategory") == "transient" and result.get("isRetryable"):
+        result = attempt()
+        result["tried"] = [_TRIED_AGAIN, *result.get("tried", [])]
+    return result
 
 
 # --- KEYRING-220 S-44: run a CLI tool with a secret in its environment. ---

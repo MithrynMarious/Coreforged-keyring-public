@@ -531,6 +531,9 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
 _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
 # DRAFT wording, waiting for approval.
 _DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
+_PLUGIN_REFUSED = "DRAFT: {name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
+_CLAIMS_UNREADABLE = ("DRAFT: The licences claimed on this computer couldn't be read, so status can't say which "
+                      "products are claimed here.")
 
 
 # DAM's and Paid Media's own lines asking for a newer gateway, shown though neither raises PluginRefusal yet.
@@ -541,15 +544,28 @@ _UPDATE_LINE = re.compile(r"[A-Z][A-Za-z ]{0,40} \d{1,4}(\.\d{1,4}){2} needs cor
 
 
 def _dock_failure_words(name: str, e: BaseException) -> str:
-    """What a plugin's failed dock says in coreforged_status: the plugin's own words when it raised PluginRefusal to
-    show them, with any key shape cut and capped; DAM's or Paid Media's update line; and otherwise only the fault's
-    type. A path, a buyer's details or a traceback in any other exception's text never goes out."""
+    """What a plugin's failed dock says in coreforged_status: the gateway's own sentence when the plugin raised
+    PluginRefusal, whose words go under from_plugin (_plugin_said); DAM's or Paid Media's update line; and otherwise
+    only the fault's type. A path, a buyer's details or a traceback in any other exception's text never goes out."""
     words = str(e).strip()
-    if isinstance(e, cfmcp_errors.PluginRefusal) and words:
-        return cfmcp_errors.scrub(words)[:500]
+    if _plugin_said(e):
+        return _PLUGIN_REFUSED.format(name=name)
     if _UPDATE_LINE.fullmatch(words):
         return words
     return _DOCK_FAULT.format(name=name, fault=type(e).__name__)
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _plugin_said(e: BaseException) -> dict:
+    """A PluginRefusal's own words, kept apart under from_plugin as the plugin's, with control characters stripped
+    and any key shape cut and capped; nothing for any other exception, or for one with no words."""
+    # By name and module, so the class still counts when that module has been loaded again.
+    if not any(c.__name__ == "PluginRefusal" and c.__module__ == cfmcp_errors.__name__ for c in type(e).__mro__):
+        return {}
+    words = _CONTROL.sub("", str(e)).strip()
+    return {"from_plugin": {"said": [cfmcp_errors.scrub(words)[:500]]}} if words else {}
 
 
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
@@ -1043,12 +1059,13 @@ def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0, readers: list | Non
 def _proxy_call(pname: str, proc, tname: str, arguments: dict, timeout: float = 60.0) -> tuple[str, dict | None]:
     """One tools/call to proxied server ``pname``, read as _jsonrpc_reply reads it. Its request is written and its
     reply read under the server's lock, with an id no earlier call to it had, so parallel calls take turns and each
-    reads only its own answer. A call still waiting for its turn after ``timeout`` times out. A call that times out,
-    or reads a line that isn't JSON-RPC or a reply to another request, leaves the pipe in a state nobody knows, so it
-    retires the server (_retire_proxy), and the next call starts it afresh before it asks."""
+    reads only its own answer. A call still waiting for its turn after ``timeout`` gives up as busy, having sent
+    nothing. A call that times out, or reads a line that isn't JSON-RPC or a reply to another request, leaves the
+    pipe in a state nobody knows, so it retires the server (_retire_proxy), and the next call starts it afresh
+    before it asks."""
     lock = _proxy_locks.setdefault(pname, threading.Lock())
     if not lock.acquire(timeout=timeout):
-        return "timeout", None
+        return "busy", None  # nothing was sent
     try:
         if pname in _proxy_retired:
             try:
@@ -1070,33 +1087,53 @@ def _proxy_call(pname: str, proc, tname: str, arguments: dict, timeout: float = 
         lock.release()
 
 
+def _stop_tree(proc) -> None:
+    """Stop ``proc``, and on Windows every process it started, then close its input. Stopping cmd.exe alone leaves the
+    server it ran, which never sees its input end; taskkill /T stops the tree by the process's id."""
+    pid = getattr(proc, "pid", None)
+    if sys.platform == "win32" and isinstance(pid, int):
+        import subprocess as processes  # the module itself, whatever stands in its name here
+        try:
+            processes.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=10)
+        except (OSError, processes.SubprocessError):
+            pass
+    for stop in (getattr(proc, "terminate", None), getattr(getattr(proc, "stdin", None), "close", None)):
+        try:
+            if stop:
+                stop()
+        except Exception:  # already gone, or already closed
+            pass
+
+
 def _retire_proxy(pname: str, proc, readers: list) -> None:
     """Stop proxied server ``pname``, whose pipe a call left in a state nobody knows, and wait for that call's
     readers, which end with its output, so none outlives the call. The next call starts the server afresh."""
     _proxy_retired.add(pname)
-    try:
-        proc.terminate()
-    except Exception:  # already gone
-        pass
+    _stop_tree(proc)
     for reader in readers:
         reader.join(timeout=2.0)
 
 
 # DRAFT wording, waiting for approval.
 _PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
-_PROXY_CROSSED = "DRAFT: Proxy {pname} answered another request while {tname} waited, so this call's answer was lost."
+_PROXY_CROSSED = ("DRAFT: Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
+                  "can't be trusted. The gateway stopped it, and the next call starts it afresh.")
 _PROXY_FAILED = ("DRAFT: {pname} reported that {tname} failed. Its own words are under from_plugin; they aren't the "
                  "gateway's.")
-_PROXY_REFUSED = ("DRAFT: {pname} refused the call to {tname}. Its own words are under from_plugin; they aren't the "
-                  "gateway's.")
+_PROXY_REFUSED = ("DRAFT: {pname} answered the call to {tname} with an error of its own. Its own words are under "
+                  "from_plugin; they aren't the gateway's.")
+_PROXY_BUSY = ("DRAFT: Proxy {pname} was still busy with another call when {tname} stopped waiting for its turn, "
+               "so nothing was sent. It's safe to try again.")
 
 
 def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
     """What a proxied tool's call answers, from how its read went (_jsonrpc_reply). It leaves by one of three kinds of
-    exit: the gateway's own four failures (not running, timed out, a bad reply, a crossed one); the child's two
+    exit: the gateway's own five failures (not running, busy, timed out, a bad reply, a crossed one); the child's two
     failures (a JSON-RPC error and an isError result), each through _from_plugin; and the child's answer, as text."""
     if outcome == "not_running":
         return cfmcp_errors.tool_error("transient", f"Proxy {pname} is not running", retryable=False)
+    if outcome == "busy":  # nothing was sent, so sending it again can't act twice
+        return cfmcp_errors.tool_error("transient", _PROXY_BUSY.format(pname=pname, tname=tname), retryable=True)
     if outcome == "timeout":
         return cfmcp_errors.tool_error("transient", f"Proxy {pname} timed out on {tname}", retryable=False)
     if outcome == "bad":
@@ -1228,7 +1265,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
 def _cleanup_proxies():
     for name, proc in _proxy_processes.items():
         if proc.poll() is None:
-            proc.terminate()
+            _stop_tree(proc)  # on Windows, the server cmd.exe started as well
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -1359,7 +1396,7 @@ def load_gateway():
         except Exception as e:
             elapsed = time.time() - t0
             _plugin_status[name] = cfmcp_errors.tool_error(
-                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type,
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type, **_plugin_said(e),
                 load_time_ms=round(elapsed * 1000), description=manifest.get("description", ""))
             log.error("  %s: FAILED — %s", name, cfmcp_errors.scrub(str(e)))
 
@@ -1403,16 +1440,16 @@ def _keyring_tools() -> dict:
     return said
 
 
-def _identities() -> list[dict]:
+def _identities() -> list[dict] | None:
     """What coreforged_status says of each product a licence claimed here, in the order the claims are kept: the
     product's slug as "product", the email masked and the capabilities, and never the shard. The claims are read at each
-    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read show none."""
+    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read give None."""
     try:
         from coreforged_mcp.cfmcp_identity import load_all_identities
         claimed = load_all_identities(write_back=False)
     except Exception as e:
         _claims_unreadable(e)
-        return []
+        return None
     return [{"product": slug, "email_masked": entry.get("email_masked", ""),
              "capabilities": entry.get("capabilities", [])}
             for slug, entry in claimed.items() if isinstance(entry, dict)]
@@ -1477,7 +1514,10 @@ def coreforged_status(agent_dock: dict | None = None) -> dict:
         "available_plugins": list(registry.keys()),
     }
     claimed = _identities()
-    result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
+    if claimed is None:  # the claims couldn't be read, so it can't say whether this computer is registered
+        result["identity"] = cfmcp_errors.tool_error("internal", _CLAIMS_UNREADABLE)
+    else:
+        result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
@@ -1862,7 +1902,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             return _dock_result(refused.status)
         except Exception as e:
             _plugin_status[name] = _with_upgrade(name, manifest, cfmcp_errors.tool_error(
-                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type,
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type, **_plugin_said(e),
                 load_time_ms=round((time.time() - t0) * 1000), description=manifest.get("description", "")))
             log.error("  %s: FAILED — %s", name, type(e).__name__)
             return _dock_result("failed")
