@@ -297,6 +297,14 @@ def _machine_label() -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def _activation_of(plugin_name: str, key: str, manifest: dict) -> dict:
+    """This install's activation, for a check that lets the plugin dock: its state and, when it isn't active, the
+    DRAFT line that tells the buyer how to activate it. It reads the record and never spends one."""
+    state = activate_once(plugin_name, key, manifest.get("organization_id"))
+    line = {"activation_message": state["message"]} if state.get("message") else {}
+    return {"activation": state["activation"], **line}
+
+
 def check_plugin_license(
     plugin_name: str,
     manifest: dict,
@@ -329,7 +337,8 @@ def check_plugin_license(
         if cached:
             age = time.time() - cached.get("_cached_at", 0)
             if age < _CACHE_TTL and cached.get("valid"):
-                return {"allowed": True, "reason": "cached_valid", "age_hours": round(age / 3600, 1)}
+                return {"allowed": True, "reason": "cached_valid", "age_hours": round(age / 3600, 1),
+                        **_activation_of(plugin_name, key, manifest)}
 
     result = validate_key(key, manifest.get("organization_id"))
 
@@ -339,6 +348,7 @@ def check_plugin_license(
         activation = activate_once(plugin_name, key, manifest.get("organization_id"))  # it never spends one here
         if activation.get("message"):
             log.warning("%s", activation["message"])
+            activation["activation_message"] = activation["message"]
         return {"allowed": True, "reason": "validated", "status": result.get("status"), **activation}
 
     if result["status"] == "unreachable":
@@ -351,6 +361,7 @@ def check_plugin_license(
                     "reason": "offline_grace",
                     "age_hours": round(age / 3600, 1),
                     "message": "Polar API unreachable — using cached validation.",
+                    **_activation_of(plugin_name, key, manifest),
                 }
         return {
             "allowed": False,

@@ -131,6 +131,7 @@ _proxy_locks: dict[str, threading.Lock] = {}  # one call at a time to each proxi
 _proxy_ids: dict[str, itertools.count] = {}  # each proxied server's next request id; 1 and 2 are its handshake's
 _proxy_starts: dict[str, dict] = {}  # each proxied server's manifest, so a retired one can be started afresh
 _proxy_retired: set[str] = set()  # proxied servers a call stopped, because it left their pipe in an unknown state
+_activation_notes: dict[str, str] = {}  # a paid product's line on how to activate, while its install isn't
 _active_loadout: str | None = None
 _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
@@ -1311,6 +1312,7 @@ def load_gateway():
                         type=manifest.get("type", "native"), description=manifest.get("description", ""))
                     log.warning("  %s: license check failed — %s", name, result.get("message", result["reason"]))
                     continue
+                _note_activation(name, result)
             except Exception as e:
                 log.warning("  %s: license check error — %s (allowing)", name, e)
         licensed_plugins.append(name)
@@ -1346,6 +1348,7 @@ def load_gateway():
                 "description": manifest.get("description", ""),
                 "source": manifest.get("_source", "unknown"),
             }
+            _plugin_status[name].update(_activation_line(name))
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
 
         except _KitRefused as refused:
@@ -1745,6 +1748,23 @@ def _dock_result(reason: str | None, restart_needed: bool = False, tools: int = 
             "tools": tools}
 
 
+def _note_activation(name: str, result: dict) -> None:
+    """Keep, or drop, the line that tells ``name``'s install how to activate, from a license check that let it dock.
+    The line shows while the install isn't activated: no record, waiting for the buyer's yes, or an activation that
+    never confirmed. It spends nothing, asks nothing and blocks nothing."""
+    line = result.get("activation_message")
+    if line:
+        _activation_notes[name] = line
+    else:
+        _activation_notes.pop(name, None)
+
+
+def _activation_line(name: str) -> dict:
+    """The activation line a docked entry carries for ``name``, when it has one."""
+    line = _activation_notes.get(name)
+    return {"activation_note": line} if line else {}
+
+
 def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
     """The coreforged_status entry load_gateway would write for ``name`` in place of docking it, or None when it may
     dock: a "requires" _dock_order blocks, a requirement that isn't docked, or, when plugin.json says license_required,
@@ -1763,6 +1783,7 @@ def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
                 return cfmcp_errors.tool_error("business", result.get("message") or result["reason"],
                                                status="license_failed", type=manifest.get("type", "native"),
                                                description=manifest.get("description", ""))
+            _note_activation(name, result)
         except Exception as e:
             log.warning("  %s: license check error — %s (allowing)", name, type(e).__name__)
     return None
@@ -1871,6 +1892,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             "status": "docked", "type": plugin_type, "tools": result["tools"], "load_time_ms": round(elapsed * 1000),
             "description": manifest.get("description", ""), "source": manifest.get("_source", "unknown")},
             keys_unreadable)
+        _plugin_status[name].update(_activation_line(name))
         log.info("  %s (%s): %d tools, docked while running (%.0fms)", name, plugin_type, result["tools"],
                  elapsed * 1000)
         await _tell_the_client(session)
