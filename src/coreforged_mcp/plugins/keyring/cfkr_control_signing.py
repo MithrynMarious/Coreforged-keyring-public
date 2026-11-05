@@ -91,6 +91,18 @@ def adopted() -> bool:
     """Whether the control files have been signed here (a signing key or a registry exists)."""
     return signing_key(create=False) is not None or _load_registry() is not None
 
+
+# Files kept outside the KeyRing's folder that only their own writer signs, by identity (keep_on_resign): a re-sign
+# never signs one as it stands, and keeps its signature only while the file's bytes still verify against it.
+_KEPT: dict = {}
+
+
+def keep_on_resign(identity: str, path_of) -> None:
+    """Keep ``identity``'s signature through a re-sign while the file at ``path_of()`` still verifies against it, and
+    drop it once the file is edited or gone, or the signing key is new. A re-sign never signs that file as it stands,
+    so only its own writer signs it."""
+    _KEPT[identity] = path_of
+
 # The package's own templates (cfkr_keyring_paths.PACKAGED) by identity, with the SHA-256 of the bytes this
 # package ships, line endings read as LF so a CRLF checkout builds the same. An upgrade replaces a template;
 # when its bytes equal what this package ships, the KeyRing re-signs it, and any other change stays refused.
@@ -374,12 +386,27 @@ def _sign(targets: list[tuple[str, str]]) -> list[str]:
     sigs: dict[str, str] = {}
     defaults = set()
     for identity, path in targets:
-        if os.path.exists(path):
+        if identity not in _KEPT and os.path.exists(path):
             sigs[identity] = _hmac(key, _read_bytes(path))
             if _is_template(path, identity):
                 defaults.add(identity)
+    signed = sorted(sigs)
+    sigs.update(_still_verified(key))
     _write_registry(sigs, defaults)
-    return sorted(sigs)
+    return signed
+
+
+def _still_verified(key: bytes) -> dict[str, str]:
+    """The kept files' signatures (keep_on_resign) that the registry holds now and that each file's bytes still verify
+    against with ``key``. An edited or missing file's signature is dropped, and so is every one when the key is new,
+    so an entry is never carried forward unchecked."""
+    registry, kept = _load_registry(), {}
+    for identity, path_of in _KEPT.items():
+        want = registry["sigs"].get(identity) if registry is not None else None
+        with contextlib.suppress(Exception):
+            if want is not None and hmac.compare_digest(str(want), _hmac(key, _read_bytes(path_of()))):
+                kept[identity] = want
+    return kept
 
 
 def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | None:

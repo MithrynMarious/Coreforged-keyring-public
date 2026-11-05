@@ -1776,9 +1776,23 @@ def _cmd_keyring_sign_control(args):
     """Sign (or re-sign) the KeyRing's own control files, via cfkr_intake.py's cmd_sign_control.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_sign_control, as `keyring add` delegates to
-    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same.
+    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same, except that only
+    this command names the gateway's own signed records (_keep_the_gateways_records), so only here does a re-sign keep
+    their signatures while they still verify. The intake's own entry point drops them, which fails closed.
     """
+    _keep_the_gateways_records()
     _run_intake("cmd_sign_control", argparse.Namespace())
+
+
+def _keep_the_gateways_records() -> None:
+    """Name the gateway's own signed records to the KeyRing's signing, the pass-through approvals and the standing
+    yes, so a re-sign keeps each one's signature while the file's bytes still verify against it and never signs
+    either as it stands (cfkr_control_signing.keep_on_resign)."""
+    from coreforged_mcp import cfmcp_docked, cfmcp_passthrough
+    signing = cfmcp_docked._signing()
+    if signing is not None:
+        signing.keep_on_resign(cfmcp_passthrough.IDENTITY, cfmcp_passthrough.record_path)
+        signing.keep_on_resign(cfmcp_docked.STANDING_FILE, lambda: cfmcp_docked._path(cfmcp_docked.STANDING_FILE))
 
 
 def _run_hostbind(func_name: str, **fields):
