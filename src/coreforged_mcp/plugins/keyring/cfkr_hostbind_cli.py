@@ -177,12 +177,16 @@ def main(argv: list[str] | None = None) -> int:
     p_unbind.set_defaults(func=cmd_unbind)
 
     args = parser.parse_args(argv)
-    doc = _load(args.manifest)
-    try:
-        return args.func(doc, args)
-    except control_signing.ControlFileRefused as e:
-        print(refused_message(args.manifest, e), file=sys.stderr)
-        return 1
+    import contextlib
+    import cfkr_crypto as crypto
+    # bind and unbind read and write the manifest under the records' lock, as intake and removal do; list writes nothing
+    with crypto.records_lock() if args.func in (cmd_bind, cmd_unbind) else contextlib.nullcontext():
+        doc = _load(args.manifest)
+        try:
+            return args.func(doc, args)
+        except control_signing.ControlFileRefused as e:
+            print(refused_message(args.manifest, e), file=sys.stderr)
+            return 1
 
 
 def refused_message(manifest: str, e: Exception) -> str:

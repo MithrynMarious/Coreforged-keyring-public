@@ -32,7 +32,7 @@ if _KEYRING_DIR not in sys.path:
 from cfkr_crypto import (decrypt_store, migrate_to_encrypted, write_secrets, StoreDecryptError, StoreVersionError,
                          StoreWriteRefused)
 from cfkr_agent_identity import resolve_caller
-from cfkr_notes import read_section, append_to_section, read_all as read_all_notes
+from cfkr_notes import read_section, append_to_section, note_refusal, read_all as read_all_notes
 from cfkr_safe_http import safe_urlopen, redirect_location
 from cfkr_keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
 import cfkr_old_names
@@ -1004,37 +1004,10 @@ def _ads_refusal(verb: str, endpoint) -> tuple[str, str] | None:
     return "read_only", f"endpoint is not one of the requests the KeyRing sends. {sends}"
 
 
-def _b64_embedded_forms(raw: bytes) -> set[str]:
-    """Every base64 run that would reveal ``raw``: the whole value (standard and URL-safe, padded
-    or not), and the interior fragment for each of the three byte alignments. A value encoded
-    mid-stream — "Bearer " + token, encoded together — starts at a byte offset that shifts its
-    encoding, so the whole-value form never appears; the fragment for that alignment still does.
-    The leading chars the prefix bytes touch and the trailing chars the following bytes touch are
-    dropped, leaving a run that is the value's alone."""
-    forms: set[str] = set()
-    for encode in (base64.b64encode, base64.urlsafe_b64encode):
-        whole = encode(raw).decode("ascii")
-        forms.update((whole, whole.rstrip("=")))
-        for pre in range(3):
-            blob = encode(b"\x00" * pre + raw).decode("ascii").rstrip("=")
-            lead = -(-pre * 8 // 6)                 # ceil(pre*8/6): chars the prefix bytes touch
-            last = (pre * 8 + len(raw) * 8) // 6     # last char no following byte contaminates
-            forms.add(blob[lead:last])
-    return {form for form in forms if len(form) > 8}
-
-
-def _ads_needles(*values) -> list[str]:
-    """What a google-ads or DAM result is scrubbed of: each value as cli_bridge finds it in
-    output, URL-encoded, and base64-encoded — whole, and at each byte alignment so a value encoded
-    after a prefix is caught too (_b64_embedded_forms) — longest first."""
-    needles: set[str] = set()
-    for value in values:
-        if isinstance(value, str) and value:
-            needles.update(cli_bridge._secret_needles(value))
-            needles.update(form for form in (urllib.parse.quote(value, safe=""),
-                                             urllib.parse.quote_plus(value)) if len(form) > 8)
-            needles.update(_b64_embedded_forms(value.encode("utf-8")))
-    return sorted(needles, key=len, reverse=True)
+# What a google-ads or DAM result is scrubbed of. The rule lives in cli_bridge, so run_cli scrubs every form these
+# routes do (cli_bridge._run_cli_needles).
+_b64_embedded_forms = cli_bridge._b64_embedded_forms
+_ads_needles = cli_bridge._route_needles
 
 
 def _scrubbed(obj, needles: list[str]):
@@ -2107,6 +2080,9 @@ def keyring_add_note(
     valid = {"What Works", "Gotchas", "What Doesn't Work"}
     if subsection not in valid:
         return tool_error("validation", f"subsection must be one of: {', '.join(sorted(valid))}")
+    refusal = note_refusal(text)
+    if refusal:
+        return tool_error("validation", refusal)
     ok = append_to_section(service, subsection, text)
     if not ok:
         return tool_error("validation", f"No notes section for '{service}'. "

@@ -964,6 +964,26 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
     return result[0]
 
 
+# What a proxied plugin's server is started with: the variables a program needs to start, find its files and reach
+# the network, and the ones its manifest names. Nothing else of the gateway's environment goes with it, such as keys
+# in a client's config or the caller's identity.
+_PROXY_ENV_PASSED = frozenset({
+    "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+    "COMSPEC", "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME", "USER", "LOGNAME", "SHELL",
+    "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+})
+
+
+def _proxy_env(manifest: dict) -> dict:
+    """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
+    by name in any case, then the manifest's "env"."""
+    env = {key: value for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+    env.update(manifest.get("env") or {})
+    return env
+
+
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
@@ -973,9 +993,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
 
-    env = os.environ.copy()
-    for env_var, value in manifest.get("env", {}).items():
-        env[env_var] = value
+    env = _proxy_env(manifest)
 
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

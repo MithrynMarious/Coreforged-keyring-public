@@ -290,7 +290,27 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     nothing in any of those. For a removal that stopped part-way it raises RemoveIncomplete: the
     message says what is left, running the same removal again finishes it, and the ledger already
     holds a 'partial' line with what was taken off (the message says so when that line could not be written).
+    The whole removal holds the records' lock (crypto.records_lock), so no other writer restores what it takes off.
     """
+    # A removal that would be refused is refused before the lock, which makes the user's keyring folder; the checks
+    # run again under the lock.
+    if not is_exact_name(name):
+        raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
+                            "patterns are never accepted; nothing was removed.")
+    record = license_record_refusal(name, store)
+    if record:
+        raise RemoveRefused(record)
+    if not (_in_store(store, name) or _take_entry(_read_json(manifest), name)[0]
+            or _drop_grants(_read_json(permissions), name)):
+        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+    with crypto.records_lock():
+        return _remove_secret_held(name, store=store, manifest=manifest, permissions=permissions, ledger=ledger,
+                                   agent=agent, via=via)
+
+
+def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: str, ledger: str,
+                        agent: str, via: str) -> dict:
+    """remove_secret's work, done while it holds the records' lock."""
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
                             "patterns are never accepted; nothing was removed.")

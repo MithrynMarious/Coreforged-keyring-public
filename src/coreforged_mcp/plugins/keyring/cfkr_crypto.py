@@ -80,18 +80,75 @@ def _restrict_file_permissions(path: str):
         pass
 
 
+_WINDOWS = os.name == "nt"
+
+# Everyone and BUILTIN\Users by their well-known SIDs: Windows translates the names, never the SIDs.
+_OPEN_TO_ALL = ("*S-1-1-0", "*S-1-5-32-545")
+
+
+def _windows_user() -> str:
+    """The current user's name: USERNAME, else the name of the process's own account (GetUserNameW), which a process
+    started with a bare environment still has. "" if neither gives one."""
+    name = os.environ.get("USERNAME", "")
+    if name:
+        return name
+    try:
+        import ctypes
+        from ctypes import wintypes
+        size = wintypes.DWORD(257)
+        buffer = ctypes.create_unicode_buffer(257)
+        if ctypes.windll.advapi32.GetUserNameW(buffer, ctypes.byref(size)):
+            return buffer.value
+    except (AttributeError, OSError, ImportError):
+        pass
+    return ""
+
+
+def _restrict_or_raise(path: str) -> None:
+    """Make ``path`` the current user's alone, or raise OSError. On Windows icacls removes the inherited access and must
+    exit 0; elsewhere the file was created 0o600 and nothing more is needed."""
+    if not _WINDOWS:
+        return
+    import subprocess
+    username = _windows_user()
+    if not username:
+        raise OSError("the current user's name isn't known, so the file can't be made private")
+    try:
+        done = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"{username}:(F)", "/remove",
+                               *_OPEN_TO_ALL], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise OSError(f"icacls couldn't run ({type(e).__name__})") from None
+    if done.returncode != 0:
+        raise OSError(f"icacls exited {done.returncode}, so the file isn't private")
+
+
 def _new_master_key() -> bytes:
     """A fresh 32-byte Fernet-compatible key. Minting only; persisting it is the caller's."""
     return base64.urlsafe_b64encode(os.urandom(32))
 
 
 def _write_key_file(key: bytes) -> None:
-    """Persist the key in the legacy file -- the fallback used only when no OS keystore is available."""
+    """Persist the key in the legacy file, the fallback used only when no OS keystore is available.
+
+    The key goes into a new file that is private before its first byte: created with O_EXCL at 0o600 and, on
+    Windows, stripped of its inherited access by icacls, which must succeed. It is flushed to disk with fsync and then
+    moved over the key file. Any failure raises, with the new file removed, so a key that isn't kept safely is never
+    used."""
     path = _master_key_path()
     _ensure_dir(path)
-    with open(path, "wb", opener=_owner_only) as f:
-        f.write(key)
-    _restrict_file_permissions(path)
+    tmp = f"{path}.{os.urandom(4).hex()}.new"
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            _restrict_or_raise(tmp)
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 def _read_key_file() -> bytes | None:
@@ -592,6 +649,22 @@ def store_lock(path: str, wait: float | None = None):
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+def records_lock_path() -> str:
+    """The records' lock file: ``records.lock`` in the user's keyring folder, in every layout. A bare install keeps its
+    manifest beside the code, but the lock never goes there, so nothing is made in a package or plugin folder."""
+    return os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", "records") + ".lock"
+
+
+@contextlib.contextmanager
+def records_lock(wait: float | None = None):
+    """Hold the lock on the KeyRing's records (its manifest, its grants and its callers): one process at a time reads,
+    changes and writes them, so a write can't restore what another took away. Every writer takes this one lock, a
+    store_lock on records_lock_path(). Take it before the store's own lock, never inside it, and never across a
+    prompt."""
+    with store_lock(records_lock_path()[:-len(".lock")], wait):
+        yield
 
 
 def _names(remove) -> set:

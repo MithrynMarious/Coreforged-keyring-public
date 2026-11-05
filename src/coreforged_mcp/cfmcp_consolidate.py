@@ -870,8 +870,9 @@ def cmd_consolidate(args):
         sys.exit(1)
 
     try:
-        manifest = _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # read again: an entry added meanwhile is kept
-        _write_manifest(MANIFEST_PATH, manifest)
+        with _crypto_module().records_lock():  # the records' one lock, which every KeyRing writer takes
+            manifest = _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # read again: an entry added meanwhile is kept
+            _write_manifest(MANIFEST_PATH, manifest)
     except (RuntimeError, OSError) as e:
         why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
         print(f"\n  The keys are on the KeyRing, but secret_manifest.json could not be updated ({why}), so the server "
@@ -879,8 +880,10 @@ def cmd_consolidate(args):
         sys.exit(1)
 
     if not os.path.exists(PERMISSIONS_PATH):
-        with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
-            json.dump(gen_permissions_template(slots), f, indent=2)
+        with _crypto_module().records_lock():
+            if not os.path.exists(PERMISSIONS_PATH):
+                with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
+                    json.dump(gen_permissions_template(slots), f, indent=2)
 
     notes_added = _update_notes(slots)
 
