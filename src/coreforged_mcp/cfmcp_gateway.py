@@ -987,15 +987,48 @@ _PROXY_ENV_PASSED = frozenset({
 })
 
 
-def _proxy_env(manifest: dict) -> dict:
+# A proxied plugin's manifest may name variables of the gateway's environment to pass through to its server, as
+# "env_passthrough": ["NAME", ...]. A name passes only when the person approved it with their yes for that dock, at the
+# terminal, where the question shows the names. No manifest can lift the deny: the gateway's own variables (COREFORGED_*
+# and KEYRING_*), which hold the caller's name and the launch's settings, never pass.
+PASSTHROUGH_KEY = "env_passthrough"
+_PASSTHROUGH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_PASSTHROUGH_DENIED = ("COREFORGED_", "KEYRING_")
+_PASSTHROUGH_MAX = 16
+
+
+def _passthrough_denied(name: str) -> bool:
+    return name.upper().startswith(_PASSTHROUGH_DENIED)
+
+
+def _passthrough_names(manifest: dict) -> tuple[str, ...]:
+    """The variables ``manifest`` names to pass through, in order, once each: a name that isn't a variable's, or that
+    the deny covers, is dropped, and at most _PASSTHROUGH_MAX are kept."""
+    named = manifest.get(PASSTHROUGH_KEY) if isinstance(manifest, dict) else None
+    if not isinstance(named, list):
+        return ()
+    kept: list[str] = []
+    for name in named:
+        if (isinstance(name, str) and _PASSTHROUGH_NAME.fullmatch(name) and not _passthrough_denied(name)
+                and name.upper() not in {k.upper() for k in kept}):
+            kept.append(name)
+    return tuple(kept[:_PASSTHROUGH_MAX])
+
+
+def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
     """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
-    by name in any case, then the manifest's "env"."""
+    by name in any case; then each variable the manifest names to pass through (_passthrough_names) that the person
+    approved (``approved``, the names their yes was given for); then the manifest's "env"."""
     env = {key: value for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+    allowed = {name.upper() for name in approved}
+    for name in _passthrough_names(manifest):
+        if name.upper() in allowed and not _passthrough_denied(name) and name in os.environ:
+            env[name] = os.environ[name]
     env.update(manifest.get("env") or {})
     return env
 
 
-def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
+def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
     than this process: the proxied server runs in its own."""
@@ -1004,7 +1037,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
 
-    env = _proxy_env(manifest)
+    env = _proxy_env(manifest, approved)
 
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1675,7 +1708,7 @@ async def _changing_the_tools(by: str, consent: str | None = None):
 
 
 async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session, by: str = "claim",
-                            consent: str | None = None) -> dict:
+                            consent: str | None = None, approved=frozenset()) -> dict:
     """dock_installed_product's part on the event loop's thread, the one place FastMCP's tool list and _plugin_status
     change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
     for it, and the menu and the agent (``by``) answer busy at once.
@@ -1703,8 +1736,8 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
         keys_unreadable = False
         t0 = time.time()
         try:
-            if plugin_type == "proxy":
-                result = _dock_proxy_plugin(name, manifest)
+            if plugin_type == "proxy":  # only the yes just given at the terminal approves names to pass through
+                result = _dock_proxy_plugin(name, manifest, approved if consent in _YES_JUST_GIVEN else frozenset())
             else:
                 keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
                 result = _dock_native_plugin(name, manifest)
@@ -1919,6 +1952,7 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
     yes when they ask for one."""
     once = _a_yes_for_one_dock(plugin_name)
+    shown = _passthrough_names(manifest)  # the names the question shows, and the only ones its yes approves
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
         if once:
@@ -1927,13 +1961,14 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     if _said_no_to(plugin_name):
         why = "declined"
     else:
-        why = "cannot_ask" if ask is None else await ask(plugin_name)
+        why = "cannot_ask" if ask is None else await (ask(plugin_name, *shown) if shown else ask(plugin_name))
         if why == "declined":
             _remember_the_no(plugin_name)
     if why is not None:
         _ledger_needs_your_yes(plugin_name, why)
         return _dock_result("needs_your_yes"), why
-    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent), None
+    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent,
+                                   approved=frozenset(shown)), None
 
 
 # The yes the user has just given for an agent's dock, typed at the terminal (dock_for_the_terminal). No other consent
@@ -2280,11 +2315,11 @@ async def dock_for_the_terminal(plugin_name: str, ask=None) -> dict:
     return _the_agents_answer(plugin_name, answer)
 
 
-async def _in_time(ask, plugin_name: str) -> str | None:
+async def _in_time(ask, plugin_name: str, *shown: str) -> str | None:
     """The terminal's ``ask(plugin_name)`` within the gateway's own wait for an answer, as long as the dialog's: past
-    it, no_answer, and the question is given up."""
+    it, no_answer, and the question is given up. ``shown`` are the variables the question names to pass through."""
     try:
-        return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
+        return await asyncio.wait_for(ask(plugin_name, *shown) if shown else ask(plugin_name), _CONSENT_TIMEOUT_S)
     except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
         return "no_answer"
 

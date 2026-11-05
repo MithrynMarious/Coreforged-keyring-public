@@ -102,6 +102,10 @@ NOT_AN_OBJECT = "The arguments must be one JSON object."
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's
 # condition 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
+# DRAFT, for the product owner's read: the question when a proxied plugin's manifest names variables to pass through.
+# Its yes covers this one dock, and only the names it shows.
+DOCK_PROMPT_PASSING = ("Dock {product} for this run, and give it these settings from your computer: {names}? "
+                       "[y/N] ")
 NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't answer the terminal's prompt for you, "
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
                       "address, the page's endpoints or agent_dock.json.")
@@ -411,8 +415,10 @@ def _the_person_at_the_terminal(gateway_module):
     case, and covers this one dock; no_answer when no line comes in time, or none can be asked for (_ask_the_terminal);
     and declined for anything else, the end of input included. Nothing it answers gives the standing yes."""
 
-    async def ask(plugin_name: str) -> str | None:
-        prompt = DOCK_PROMPT.format(product=gateway_module._product_name(plugin_name))
+    async def ask(plugin_name: str, *passthrough: str) -> str | None:
+        product = gateway_module._product_name(plugin_name)
+        prompt = (DOCK_PROMPT_PASSING.format(product=product, names=", ".join(passthrough)) if passthrough
+                  else DOCK_PROMPT.format(product=product))
         said = await _ask_the_terminal(prompt, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
         if said is None:
             return "no_answer"
