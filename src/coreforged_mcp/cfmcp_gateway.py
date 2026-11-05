@@ -1058,6 +1058,27 @@ def _cut_passed_values(reply, values):
     return cut(reply)
 
 
+def _approved_at_startup(name: str, manifest: dict) -> frozenset:
+    """The names the startup dock passes through for proxied plugin ``name``: those the buyer approved in their own
+    terminal (cfmcp_passthrough, `coreforged-mcp passthrough approve`) that the manifest still lists. A name the
+    manifest adds after the yes doesn't pass until a new yes, and neither does an approved name it no longer lists."""
+    from coreforged_mcp import cfmcp_passthrough
+    approved = set(cfmcp_passthrough.approved_for(name))
+    return frozenset(n for n in _passthrough_names(manifest) if n in approved)
+
+
+def _passthrough_status(name: str, manifest: dict) -> dict | None:
+    """What status says of a proxied plugin's pass-through: the names its manifest lists, those the buyer approved,
+    and whether a new yes is needed because the two lists differ. None when it lists none."""
+    from coreforged_mcp import cfmcp_passthrough
+    listed = _passthrough_names(manifest)
+    if not listed:
+        return None
+    approved = cfmcp_passthrough.approved_for(name)
+    return {"names": list(listed), "approved": [n for n in listed if n in approved],
+            "needs_your_yes": {n.upper() for n in listed} != {n.upper() for n in approved}}
+
+
 def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
@@ -1258,8 +1279,8 @@ def load_gateway():
         plugin_type = manifest.get("type", "native")
         t0 = time.time()
         try:
-            if plugin_type == "proxy":
-                result = _dock_proxy_plugin(name, manifest)
+            if plugin_type == "proxy":  # the names the buyer approved in their terminal, held to the manifest's list
+                result = _dock_proxy_plugin(name, manifest, _approved_at_startup(name, manifest))
             else:
                 if _keep_old_keyring_names(name, manifest):
                     keys_unreadable.add(name)
@@ -1274,6 +1295,9 @@ def load_gateway():
                 "description": manifest.get("description", ""),
                 "source": manifest.get("_source", "unknown"),
             }
+            passthrough = _passthrough_status(name, manifest) if plugin_type == "proxy" else None
+            if passthrough:
+                _plugin_status[name]["passthrough"] = passthrough
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
 
         except _KitRefused as refused:

@@ -1141,6 +1141,56 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
+# DRAFT, for the product owner's read: the question `passthrough approve` asks, before the gateway starts. Its yes is
+# kept for this plugin and exactly these names until it is taken back.
+PASSTHROUGH_PROMPT = ("Let {product} have these values from your computer each time it starts: {names}? {product} can "
+                      "read them and send them anywhere.{keys} [y/N] ")
+PASSTHROUGH_KEYS = " These look like keys or passwords: {keys}."
+PASSTHROUGH_UNSET = " (not set here)"
+
+
+def cmd_passthrough(args):
+    """Approve, or take back, the variables a proxied plugin's manifest names to pass through, in the buyer's own
+    terminal (cfmcp_passthrough). Nothing is written without a real terminal's yes."""
+    from coreforged_mcp import cfmcp_passthrough as passthrough
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+
+    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    if args.action == "revoke":
+        try:
+            had_one = passthrough.revoke(args.plugin)
+        except OSError as e:
+            print(f"Error: the approval couldn't be taken back ({type(e).__name__}).", file=sys.stderr)
+            sys.exit(1)
+        print("Taken back." if had_one else f"There was no approval for {args.plugin}.")
+        return
+    from coreforged_mcp import cfmcp_gateway as gateway_module  # importing it docks the loadout: after the checks
+    manifest = gateway_module._discover_plugins().get(args.plugin)
+    names = gateway_module._passthrough_names(manifest) if isinstance(manifest, dict) and manifest.get("type") == "proxy" else ()
+    if not names:
+        print(f"Error: {args.plugin} isn't a proxied plugin whose manifest names values to pass through; nothing "
+              "was changed.", file=sys.stderr)
+        sys.exit(1)
+    shown = [name + ("" if name in os.environ else PASSTHROUGH_UNSET) for name in names]
+    keys = [name for name in names if cfmcp_terminal._looks_like_a_key(name)
+            or passthrough.value_looks_like_a_key(os.environ.get(name))]
+    product = gateway_module._product_name(args.plugin)
+    said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
+                                           keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
+    if said.strip().lower() not in ("y", "yes"):
+        print("Nothing was approved.")
+        return
+    try:
+        passthrough.approve(args.plugin, names)
+    except OSError as e:
+        print(f"Error: the approval couldn't be written ({type(e).__name__}); nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Approved for {product}: {', '.join(names)}. It takes effect when the gateway next starts.")
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
@@ -2373,6 +2423,11 @@ def main():
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
     setup_parser.add_argument("--plugin", type=str, default=None, help="Run setup for a specific plugin (e.g. digital-analytics)")
 
+    passthrough = sub.add_parser("passthrough", help="Approve, or take back, the values a proxied plugin is given "
+                                                     "from your computer each time it starts (run it yourself)")
+    passthrough.add_argument("action", choices=["approve", "revoke"])
+    passthrough.add_argument("plugin", help="The proxied plugin's name")
+
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
     install.add_argument("--key", help="License key for paid plugins")
@@ -2527,6 +2582,7 @@ def main():
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
         "init": cmd_init,
         "setup": cmd_setup,
+        "passthrough": cmd_passthrough,
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,

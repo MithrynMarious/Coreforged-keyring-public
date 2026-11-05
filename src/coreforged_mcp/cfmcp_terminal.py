@@ -427,7 +427,8 @@ def _the_person_at_the_terminal(gateway_module):
 
     async def ask(plugin_name: str, *passthrough: str) -> str | None:
         product = gateway_module._product_name(plugin_name)
-        keys = [name for name in passthrough if _looks_like_a_key(name)]
+        from coreforged_mcp.cfmcp_passthrough import value_looks_like_a_key
+        keys = [name for name in passthrough if _looks_like_a_key(name) or value_looks_like_a_key(os.environ.get(name))]
         if not passthrough:
             prompt = DOCK_PROMPT.format(product=product)
         elif keys:
