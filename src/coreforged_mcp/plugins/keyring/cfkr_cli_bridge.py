@@ -589,6 +589,8 @@ def _cut_encoded(text: str, needles) -> str:
     """``text`` with every base64 run cut whose decoded bytes hold one of ``needles``. That catches a short secret
     encoded after a prefix, whose own base64 fragments are too short to scrub as text."""
     wanted = [n.encode("utf-8") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    # UTF-16LE too: PowerShell's -EncodedCommand is base64 of UTF-16LE text, which can carry the secret.
+    wanted += [n.encode("utf-16-le") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
     if not wanted:
         return text
 
