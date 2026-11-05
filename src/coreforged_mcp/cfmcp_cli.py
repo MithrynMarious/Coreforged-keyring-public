@@ -1141,6 +1141,9 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
+_INSTALLED = "DRAFT: Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
+
+
 def _key_typed_here(plugin_name, show=None):
     """The license key a person types for ``plugin_name`` at this terminal, or None. It's hidden as they type it,
     unless they chose to see it (--show or COREFORGED_SHOW_TYPING), and the prompt says which. Nothing is asked where
@@ -1293,7 +1296,8 @@ def cmd_install_plugin(args):
                     out.write(skill_text)
                 skills_installed.append(skill_name)
 
-    print(f"Installed plugin '{plugin_name}' to {dest}")
+    from coreforged_mcp.cfmcp_licensing import _said
+    print(_said(_INSTALLED, plugin_name))  # the zip's name only when it's plain, and no path under the home folder
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
     print(INSTALL_PLUGIN_NEXT)
