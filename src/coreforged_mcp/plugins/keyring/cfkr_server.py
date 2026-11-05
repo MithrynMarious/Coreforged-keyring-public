@@ -1043,6 +1043,12 @@ def _ads_needles(*values) -> list[str]:
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
             needles.update(_b64_embedded_forms(value.encode("utf-8")))
+            # As a service's JSON may echo it: "/" as "\/" (PHP), "<", ">" and "&" as \u escapes (Go), and every
+            # character outside ASCII as a \u escape, alone and together.
+            go = value.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+            ascii_json = json.dumps(value)[1:-1]
+            needles.update(form for form in (value.replace("/", "\\/"), go, go.replace("/", "\\/"), ascii_json,
+                                             ascii_json.replace("/", "\\/")) if form != value and len(form) > 8)
     return sorted(needles, key=len, reverse=True)
 
 
@@ -1067,6 +1073,7 @@ def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
     if login_id is not None:
         headers["login-customer-id"] = login_id
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
     try:
         with safe_urlopen(req, timeout=30) as resp:
             status = resp.status
@@ -1460,6 +1467,7 @@ def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
     if method == "POST":
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
     try:
         with safe_urlopen(req, timeout=_DAM_TIMEOUT) as resp:
             status = resp.status
@@ -1868,6 +1876,7 @@ def keyring_authenticated_request(
 
     data = json.dumps(body).encode("utf-8") if body else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
 
     def attempt() -> dict:
         try:
@@ -1902,8 +1911,10 @@ def keyring_authenticated_request(
             return _request_failed(e, _safe_to_resend(method))
 
     result = attempt()
-    # One local retry at most, and never a loop: only a GET whose failure is transient and safe to send again.
-    if str(method).upper() == "GET" and result.get("errorCategory") == "transient" and result.get("isRetryable"):
+    # One local retry at most, and never a loop: only a GET whose failure is transient and safe to send again. A 429
+    # isn't sent again here: the service asked for a wait, which the agent can give it, and an at-once resend can't.
+    if (str(method).upper() == "GET" and result.get("errorCategory") == "transient" and result.get("isRetryable")
+            and result.get("status") != 429):
         result = attempt()
         result["tried"] = [_TRIED_AGAIN, *result.get("tried", [])]
     return result

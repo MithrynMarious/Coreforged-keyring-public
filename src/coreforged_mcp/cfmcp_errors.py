@@ -56,24 +56,25 @@ _REFUSED_WORDS = frozenset({
 _REFUSED_PHRASES = (("connection", "string"), ("private", "pem"))
 _LABEL_WORDS = frozenset({"name", "names", "kind", "type", "count"})
 
-# Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out.
+# Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out. A fixed prefix has no
+# word boundary on its left, so a key glued to a word is cut too: cutting a log too much costs nothing.
 _KEY_SHAPES = [re.compile(shape) for shape in (
     r"sk-ant-[A-Za-z0-9_-]{20,}",
-    r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{50,}",
-    r"\bxox[baprs]-[A-Za-z0-9-]{10,}",
+    r"sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
+    r"AKIA[0-9A-Z]{16}\b",
+    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{50,}",
+    r"xox[baprs]-[A-Za-z0-9-]{10,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
-    r"\bAIza[0-9A-Za-z_-]{35}",
-    r"\bGOCSPX-[A-Za-z0-9_-]{28}",
-    r"\b(?:sk|rk)_live_[0-9A-Za-z]{24,}|\bwhsec_[A-Za-z0-9]{24,}",
-    r"\bre_[A-Za-z0-9_]{20,}",
-    r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
-    r"\bnpm_[A-Za-z0-9]{36}\b",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+    r"AIza[0-9A-Za-z_-]{35}",
+    r"GOCSPX-[A-Za-z0-9_-]{28}",
+    r"(?:sk|rk)_live_[0-9A-Za-z]{24,}|whsec_[A-Za-z0-9]{24,}",
+    r"re_[A-Za-z0-9_]{20,}",
+    r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
+    r"npm_[A-Za-z0-9]{36}\b",
+    r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
     r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b",
-    r"\bsb_secret_[A-Za-z0-9_-]{20,}",
-    r"\b1//0[A-Za-z0-9_-]{30,}",
+    r"sb_secret_[A-Za-z0-9_-]{20,}",
+    r"1//0[A-Za-z0-9_-]{30,}",
     r"(?i)developer[_-]token[\"']?\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9_-]{20,40})(?![A-Za-z0-9_-])",
     r"(?i)(?:password|passwd|pwd)[\"']?\s*[:=]\s*(?P<q>[\"'])(?P<value>(?:(?!(?P=q))\S){8,})(?P=q)",
     r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})",

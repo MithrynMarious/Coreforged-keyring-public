@@ -115,6 +115,19 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
     return migrated
 
 
+def identity_file_fault() -> BaseException | None:
+    """Why identity.json can't be read or decoded, or None when it reads or there is none. Status asks it, so an
+    unreadable file shows as a failure, never as no claim, while display and decode go on reading it as empty."""
+    if not os.path.isfile(IDENTITY_FILE):
+        return None
+    try:
+        with open(IDENTITY_FILE, encoding="utf-8") as f:
+            json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return e
+    return None
+
+
 def _write_identity_file(data: dict):
     """Write identity.json in one swap, so a failed write leaves the old file whole.
 

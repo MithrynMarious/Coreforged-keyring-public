@@ -532,7 +532,7 @@ _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal
 # DRAFT wording, waiting for approval.
 _DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
 _PLUGIN_REFUSED = "DRAFT: {name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
-_CLAIMS_UNREADABLE = ("DRAFT: The licences claimed on this computer couldn't be read, so status can't say which "
+_CLAIMS_UNREADABLE = ("DRAFT: The licenses claimed on this computer couldn't be read, so status can't say which "
                       "products are claimed here.")
 
 
@@ -552,10 +552,21 @@ def _dock_failure_words(name: str, e: BaseException) -> str:
         return _PLUGIN_REFUSED.format(name=name)
     if _UPDATE_LINE.fullmatch(words):
         return words
-    return _DOCK_FAULT.format(name=name, fault=type(e).__name__)
+    return _DOCK_FAULT.format(name=name, fault=_fault_name(e))
 
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
+_UNNAMED_FAULT = "an error with no plain name"  # DRAFT: in _DOCK_FAULT's brackets, waiting for the wording pass
+
+
+def _fault_name(e: BaseException) -> str:
+    """The type name of a fault a plugin raised, for status and the log: the name when it's a plain identifier, and
+    otherwise a fixed word, since a plugin can give its class any name, a newline and a command included."""
+    name = type(e).__name__
+    return name if isinstance(name, str) and _PLAIN_NAME.fullmatch(name) else _UNNAMED_FAULT
+
+
+_CONTROL =re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def _plugin_said(e: BaseException) -> dict:
@@ -986,7 +997,7 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
                                  annotations=tool.annotations, meta=tool.meta)
                 added.append(tool.name)
             except Exception as e:
-                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, e)
+                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, cfmcp_errors.scrub(str(e)))
         _docked_tools[name] = added
         _dock_principal(name)
         return {"tools": len(added)}
@@ -1255,7 +1266,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                              meta=meta or None)
             added.append(tool_name)
         except Exception as e:
-            log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
+            log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, cfmcp_errors.scrub(str(e)))
 
     _docked_tools[name] = added
     _dock_principal(name)
@@ -1311,7 +1322,7 @@ def _load_identity():
                      identity.get("email_masked", "?"),
                      _friendly_product(identity.get("product", "?")))
     except Exception as e:
-        log.warning("Failed to load identity: %s", e)
+        log.warning("Failed to load identity (%s)", type(e).__name__)
 
 
 def load_gateway():
@@ -1443,12 +1454,16 @@ def _keyring_tools() -> dict:
 def _identities() -> list[dict] | None:
     """What coreforged_status says of each product a licence claimed here, in the order the claims are kept: the
     product's slug as "product", the email masked and the capabilities, and never the shard. The claims are read at each
-    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read give None."""
+    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read give None: an
+    identity.json that can't be read or decoded, or a KeyRing store that can't. A missing identity.json is no claim."""
     try:
-        from coreforged_mcp.cfmcp_identity import load_all_identities
-        claimed = load_all_identities(write_back=False)
+        from coreforged_mcp.cfmcp_identity import identity_file_fault, load_all_identities
+        fault = identity_file_fault()
+        claimed = None if fault else load_all_identities(write_back=False)
     except Exception as e:
-        _claims_unreadable(e)
+        fault = e
+    if fault is not None:
+        _claims_unreadable(fault)
         return None
     return [{"product": slug, "email_masked": entry.get("email_masked", ""),
              "capabilities": entry.get("capabilities", [])}
@@ -1904,7 +1919,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             _plugin_status[name] = _with_upgrade(name, manifest, cfmcp_errors.tool_error(
                 "internal", _dock_failure_words(name, e), status="failed", type=plugin_type, **_plugin_said(e),
                 load_time_ms=round((time.time() - t0) * 1000), description=manifest.get("description", "")))
-            log.error("  %s: FAILED — %s", name, type(e).__name__)
+            log.error("  %s: FAILED — %s", name, _fault_name(e))
             return _dock_result("failed")
         elapsed = time.time() - t0
         _plugin_status[name] = _with_upgrade(name, manifest, {
@@ -2186,9 +2201,9 @@ def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -
 
 
 def _stop_proxy(name: str, process: subprocess.Popen) -> None:
-    """Stop one proxied plugin's process, as _cleanup_proxies stops each at exit."""
+    """Stop one proxied plugin's process and, on Windows, every process it started, as a retire does (_stop_tree)."""
     if process.poll() is None:
-        process.terminate()
+        _stop_tree(process)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
