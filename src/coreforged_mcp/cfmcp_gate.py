@@ -44,6 +44,7 @@ class Check:
     pause: str | None = None  # a first prompt the way asks before its own, such as the count's (S-06 round 5c)
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
+    again: str | None = None  # the way's own ask-again line, for an unclear count (S-07 round 2)
 
 
 @dataclass(frozen=True)
@@ -584,10 +585,10 @@ _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number d
 _QUESTION_YES_DRAFT = "DRAFT: I'm taking your answer as a yes."
 
 
-def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False) -> str:
+def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, again: str | None = None) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
     if verdict == "unclear" and "number" in expects:
-        return _ELICIT_NUMBER_UNCLEAR
+        return again or _ELICIT_NUMBER_UNCLEAR  # the way's own line, where it has one (S-07 round 2)
     if question and verdict == "pass":
         return _QUESTION_YES_DRAFT
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
@@ -968,7 +969,7 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
                 "steps": covered}
     verdict, assumption = read_answer(answer, check.expects)
     if source == "elicit":
-        assumption = _elicit_reply(verdict, check.expects)
+        assumption = _elicit_reply(verdict, check.expects, again=check.again)
     if verdict != "pass":
         return {"verdict": verdict, "assumption": assumption, "source": source, "waiting": False, "steps": covered}
     counted = _record_confirm(journey_path, gates, source, answer)
@@ -1199,7 +1200,7 @@ async def answer_from_buyer(
                     return failed
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
-                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question, check.again),
                         "source": "elicit", "waiting": False}
             continue
         if source == "elicit":
@@ -1215,7 +1216,7 @@ async def answer_from_buyer(
                     return failed
                 verdict, _quoted = read_answer(answer, check.expects)
                 _record_on(path_name, journey_path, gate, verdict, "elicit", words=answer)
-                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question),
+                return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question, check.again),
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate)):  # a choice or address

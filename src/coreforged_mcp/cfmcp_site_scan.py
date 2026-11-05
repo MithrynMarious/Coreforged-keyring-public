@@ -56,6 +56,9 @@ _ENVIRONMENT = re.compile(r"[?&](?:gtm_auth|gtm_preview)=", re.I)  # an environm
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")  # keeps every position
 _TAG_ENDS = (("<script", "</script"), ("<noscript", "</noscript"), ("<iframe", ">"))  # where a snippet can live
 _ADDRESS = "googletagmanager.com/"
+_JS_TYPES = frozenset({"", "text/javascript", "application/javascript", "module", "text/ecmascript",
+                       "application/ecmascript", "application/x-javascript", "text/jscript"})  # what a browser runs
+_ATTR = re.compile(r"""(?<![-\w])(src|type)\s{0,8}=\s{0,8}(?:"([^"]{0,2048})"|'([^']{0,2048})'|([^\s"'>]{1,2048}))""", re.I)
 _QUERY_STOP = re.compile(r"[\s\"'<>]")
 _SNIPPET_CALL = re.compile(  # the canonical snippet's call, every run bounded so that it can't backtrack far
     r"\(\s{0,16}window\s{0,16},\s{0,16}document\s{0,16},\s{0,16}['\"]script['\"]\s{0,16},\s{0,16}['\"][\w$]{1,64}['\"]"
@@ -299,34 +302,60 @@ def _seen(mine: str, texts) -> bool:
 
 def _strip_comments(html: str) -> str:
     """The page without its HTML comments, in one pass. An unterminated comment drops the rest of the page, as a
-    browser does (round 1g)."""
+    browser does (round 1g), and a "<!--" inside script or style text starts no comment (round 2)."""
+    low = html.translate(_ASCII_LOWER)
+    closes = {"<!--": "-->", "<script": "</script", "<style": "</style"}
+    nexts = {start: low.find(start) for start in closes}
     parts, at = [], 0
-    while (start := html.find("<!--", at)) >= 0:
-        parts.append(html[at:start])
-        end = html.find("-->", start + 4)
-        if end < 0:
-            return "".join(parts)
-        at = end + 3
+    while found := [(pos, start) for start, pos in nexts.items() if pos >= 0]:
+        pos, start = min(found)
+        end = low.find(closes[start], pos + len(start))
+        kept = at
+        if start == "<!--":
+            parts.append(html[at:pos])
+            if end < 0:
+                return "".join(parts)
+            at = end + 3
+        else:  # script or style text is kept whole, whatever it holds
+            at = len(low) if end < 0 else end
+            parts.append(html[kept:at])
+        for key, value in nexts.items():
+            if 0 <= value < at:
+                nexts[key] = low.find(key, at)
     parts.append(html[at:])
     return "".join(parts)
 
 
-def _tag_contents(html: str) -> str:
-    """The page's script and noscript elements and its iframe tags, the only places a Tag Manager snippet lives, so
-    a reader's text in snippet form names nothing. One pass, with each tag's next place found only once (round 1g)."""
+def _attrs(open_tag: str) -> dict:
+    """A tag's src and type attributes, from its opening text, with every run bounded (round 2)."""
+    found = {}
+    for match in _ATTR.finditer(open_tag):
+        found.setdefault(match.group(1).lower(), match.group(2) or match.group(3) or match.group(4) or "")
+    return found
+
+
+def _tag_parts(html: str) -> list[tuple[str, dict, str]]:
+    """(name, attributes, body) for the page's script and noscript elements and its iframe tags, the only places a
+    Tag Manager snippet lives. One pass, with each tag's next place found only once (rounds 1g and 2)."""
     low = html.translate(_ASCII_LOWER)
     ends = dict(_TAG_ENDS)
     nexts = {start: low.find(start) for start in ends}
     parts, at = [], 0
     while found := [(pos, start) for start, pos in nexts.items() if pos >= 0]:
         pos, start = min(found)
-        close = low.find(ends[start], pos + len(start))
-        at = len(low) if close < 0 else close + len(ends[start])
-        parts.append(html[pos:at])
+        opened = low.find(">", pos)
+        opened = len(low) if opened < 0 else opened + 1
+        if start == "<iframe":
+            at, body = opened, ""
+        else:
+            close = low.find(ends[start], opened)
+            at = len(low) if close < 0 else close + len(ends[start])
+            body = html[opened:len(html) if close < 0 else close]
+        parts.append((start[1:], _attrs(html[pos:opened]), body))
         for key, value in nexts.items():
             if 0 <= value < at:
                 nexts[key] = low.find(key, at)
-    return "\n".join(parts)
+    return parts
 
 
 def _address_ids(text: str) -> set[str]:
@@ -347,10 +376,23 @@ def _address_ids(text: str) -> set[str]:
 
 
 def _snippet_ids(html: str) -> list[str]:
-    """The containers the page's own Tag Manager snippet names: its gtm.js or noscript address, or its call, inside its
-    own tags. An ID anywhere else, in a comment or the page's text, names nothing (rounds 1f and 1g)."""
-    tags = _tag_contents(html)
-    return sorted(_address_ids(tags) | {match.group(1) for match in _SNIPPET_CALL.finditer(tags)})
+    """The containers the page's own Tag Manager snippet names: a JavaScript script's src or its canonical call, an
+    iframe's src, or the iframe inside a noscript. Script text that isn't code (JSON-LD, page data, templates), an
+    address in a script's text, a comment or the page's text names nothing (rounds 1f, 1g and 2)."""
+    ids = set()
+    for name, attrs, body in _tag_parts(html):
+        if name == "script":
+            if attrs.get("type", "").strip().lower() not in _JS_TYPES:
+                continue
+            ids |= _address_ids(attrs.get("src", ""))
+            ids |= {match.group(1) for match in _SNIPPET_CALL.finditer(body)}
+        elif name == "iframe":
+            ids |= _address_ids(attrs.get("src", ""))
+        else:  # a noscript: the iframe inside it
+            for inner, inner_attrs, _inner_body in _tag_parts(body):
+                if inner == "iframe":
+                    ids |= _address_ids(inner_attrs.get("src", ""))
+    return sorted(ids)
 
 
 def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
