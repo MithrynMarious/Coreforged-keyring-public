@@ -29,6 +29,24 @@ _GRACE_TTL = 72 * 60 * 60  # 72 hours offline grace
 
 
 _RECORD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_UNNAMED_PRODUCT = "this product"  # DRAFT: the word a line shows for a product whose name isn't a plain name
+
+
+def _shown_name(plugin_name) -> str:
+    """The product's name as a line shown to the buyer gives it: the manifest's name when it's a plain plugin name
+    of 64 characters at most, else a fixed word, so a zip's own name can't word the gateway's lines or its
+    prompts, a newline and a request for some other secret included."""
+    if (isinstance(plugin_name, str) and len(plugin_name) <= 64 and _RECORD_NAME.fullmatch(plugin_name)
+            and ".." not in plugin_name):
+        return plugin_name
+    return _UNNAMED_PRODUCT
+
+
+def _said(template: str, plugin_name) -> str:
+    """``template`` with the product's shown name (_shown_name), and the fixed word given a capital where it opens
+    the line."""
+    line = template.format(name=_shown_name(plugin_name))
+    return line.replace("DRAFT: " + _UNNAMED_PRODUCT, "DRAFT: " + _UNNAMED_PRODUCT.capitalize(), 1)
 
 
 def _cache_path(plugin_name: str) -> str | None:
@@ -212,12 +230,12 @@ _NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {cod
 _ACTIVATION_ASK = ("DRAFT: {name} isn't activated on this computer yet. Activating uses one of this key's "
                    "activations, so it waits for your own yes. To activate it, run coreforged-mcp install-plugin "
                    "<the product's zip> in your own terminal (on Windows, PowerShell or Command Prompt). It asks for "
-                   "your key, which won't show as you type it, and then for your yes.")
+                   "your key, and then for your yes.")
 _ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation was asked for, but this computer has no record that it went "
                        "through, so nothing more was activated, to keep from using a second one. Activating again "
                        "may use another: to do it, run coreforged-mcp install-plugin <the product's zip> in your own "
-                       "terminal (on Windows, PowerShell or Command Prompt). It asks for your key, which won't show "
-                       "as you type it, and then for your yes.")
+                       "terminal (on Windows, PowerShell or Command Prompt). It asks for your key, and then for your "
+                       "yes.")
 _ACTIVATION_NOT_RECORDED = ("DRAFT: {name} was activated, but this computer couldn't save the record that says so, "
                             "or couldn't make it private to your account, so nothing more will be activated on its "
                             "own. Check that your home folder can be written to and that your account can change who "
@@ -227,6 +245,9 @@ _ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation
                          "written to and that your account can change who may open its files, then try again.")
 _ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
 _KEY_PROMPT = "DRAFT: {name} needs its license key. Type or paste it here; it won't show as you type: "
+_KEY_PROMPT_SHOWN = "DRAFT: {name} needs its license key. Type or paste it here: "  # the buyer chose to see it
+_ADD_KEY = ("DRAFT: To add it, run coreforged-mcp install-plugin <the product's zip> in your own terminal (on "
+            "Windows, PowerShell or Command Prompt), and type your key when it asks.")
 
 
 def _answer_category(status: int) -> str:
@@ -319,8 +340,8 @@ def _activation_state(record: dict, plugin_name: str) -> dict:
     if record.get("activated"):
         return {"activation": "active"}
     if record.get("pending"):
-        return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
-    return {"activation": "waiting", "message": _ACTIVATION_ASK.format(name=plugin_name)}
+        return {"activation": "unconfirmed", "message": _said(_ACTIVATION_UNKNOWN, plugin_name)}
+    return {"activation": "waiting", "message": _said(_ACTIVATION_ASK, plugin_name)}
 
 
 def activate_once(plugin_name: str, key: str, organization_id: str | None = None, *, yes: bool = False) -> dict:
@@ -339,21 +360,21 @@ def activate_once(plugin_name: str, key: str, organization_id: str | None = None
         return state
     turn = _take_turn(record_name)
     if turn is None:
-        return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
+        return {"activation": "not_saved", "message": _said(_ACTIVATION_NOT_SAVED, plugin_name)}
     if turn == -1:  # another install is activating it now
-        return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+        return {"activation": "unconfirmed", "message": _said(_ACTIVATION_UNKNOWN, plugin_name)}
     try:
         if _record_for(plugin_name, mark).get("activated"):  # another install finished it first
             return {"activation": "active"}
         if not _keep_aside(plugin_name, mark) or not _write_cache(record_name, {"pending": True, "key": mark}):
-            return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
+            return {"activation": "not_saved", "message": _said(_ACTIVATION_NOT_SAVED, plugin_name)}
         act = activate_key(key, _machine_label(), organization_id)
         if act.get("activated"):
             if not _write_cache(record_name, {**act, "key": mark}):  # the pending record stays, so none spends again
-                return {"activation": "not_recorded", "message": _ACTIVATION_NOT_RECORDED.format(name=plugin_name)}
+                return {"activation": "not_recorded", "message": _said(_ACTIVATION_NOT_RECORDED, plugin_name)}
             return {"activation": "active"}
         if act.get("errorCategory") != "validation":  # no answer, or a failing server: one may have been spent
-            return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+            return {"activation": "unconfirmed", "message": _said(_ACTIVATION_UNKNOWN, plugin_name)}
         _forget(record_name)  # the server refused it, so none was spent
         return {**act, "activation": "refused"}
     finally:
@@ -397,10 +418,7 @@ def check_plugin_license(
         return {
             "allowed": False,
             "reason": "no_key",
-            "message": (
-                f"Plugin '{plugin_name}' requires a license key. "
-                f"Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY"
-            ),
+            "message": f"Plugin '{_shown_name(plugin_name)}' requires a license key. {_ADD_KEY}",
         }
 
     if not force_revalidate:
@@ -438,7 +456,7 @@ def check_plugin_license(
             "allowed": False,
             "reason": "unreachable_no_cache",
             "message": (
-                f"Cannot validate license for '{plugin_name}' — Polar API unreachable "
+                f"Cannot validate license for '{_shown_name(plugin_name)}' — Polar API unreachable "
                 f"and no cached validation available."
             ),
         }
@@ -446,5 +464,5 @@ def check_plugin_license(
     return {
         "allowed": False,
         "reason": "invalid_key",
-        "message": f"License key for '{plugin_name}' is not valid: {result.get('status')}",
+        "message": f"License key for '{_shown_name(plugin_name)}' is not valid: {result.get('status')}",
     }

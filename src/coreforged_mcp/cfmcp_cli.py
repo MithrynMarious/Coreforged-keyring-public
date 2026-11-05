@@ -1141,18 +1141,22 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
-def _key_typed_here(plugin_name):
-    """The license key a person types for ``plugin_name`` at this terminal, hidden as they type it, or None. Nothing is
-    asked where nobody is at the terminal or a product's own code runs this, and an empty answer, the end of input or
-    a terminal that can't hide typing is no key. The key is never printed."""
+def _key_typed_here(plugin_name, show=None):
+    """The license key a person types for ``plugin_name`` at this terminal, or None. It's hidden as they type it,
+    unless they chose to see it (--show or COREFORGED_SHOW_TYPING), and the prompt says which. Nothing is asked where
+    nobody is at the terminal or a product's own code runs this, and an empty answer or the end of input is no key.
+    Where the prompt can't read a key, its own advice is printed, such as a window that can hide typing. The key is
+    never printed."""
     from coreforged_mcp.cfmcp_docked import _a_products_own_call
-    from coreforged_mcp.cfmcp_licensing import _KEY_PROMPT
+    from coreforged_mcp.cfmcp_licensing import _KEY_PROMPT, _KEY_PROMPT_SHOWN, _said
     from coreforged_mcp.cfmcp_terminal import _at_a_terminal
     if not _at_a_terminal() or _a_products_own_call():
         return None
+    prompt = _said(_KEY_PROMPT_SHOWN if show_typing_enabled(show) else _KEY_PROMPT, plugin_name)
     try:
-        typed = read_secret(_KEY_PROMPT.format(name=plugin_name))
-    except SecretInputError:
+        typed = read_secret(prompt, show=show)
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
         return None
     return typed.strip() or None
 
@@ -1194,18 +1198,19 @@ def cmd_install_plugin(args):
                 sys.exit(1)
 
         if manifest_data.get("license_required", False) and not args.key:
-            args.key = _key_typed_here(plugin_name)
+            args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))
         if args.key:
             manifest_data["license_key"] = args.key
 
         if manifest_data.get("license_required", False):
             if not args.key:
-                print(f"Error: plugin '{plugin_name}' requires a license key.", file=sys.stderr)
-                print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
+                from coreforged_mcp.cfmcp_licensing import _ADD_KEY, _shown_name
+                print(f"Error: plugin '{_shown_name(plugin_name)}' requires a license key.", file=sys.stderr)
+                print(f"  {_ADD_KEY}", file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.cfmcp_licensing import _ACTIVATION_PROMPT, activate_once, validate_key
-            print(f"Validating license key for '{plugin_name}'...")
+            from coreforged_mcp.cfmcp_licensing import _ACTIVATION_PROMPT, _said, _shown_name, activate_once, validate_key
+            print(f"Validating license key for '{_shown_name(plugin_name)}'...")
             result = validate_key(args.key, manifest_data.get("organization_id"))
             if not result["valid"]:
                 print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
@@ -1224,7 +1229,7 @@ def cmd_install_plugin(args):
                 if state["activation"] == "unconfirmed":
                     print(state["message"])
                 try:
-                    answer = input(_ACTIVATION_PROMPT.format(name=plugin_name))
+                    answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
                 except EOFError:
                     answer = ""
                 if answer.strip().lower() == "yes":
@@ -2407,7 +2412,10 @@ def main():
 
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
-    install.add_argument("--key", help="License key for paid plugins")
+    install.add_argument("--key", help="License key for paid plugins. Left out at a terminal, install-plugin asks "
+                                       "for it, hidden as you type unless you choose to see it (--show)")
+    install.add_argument("--show", action="store_true",
+                         help="Show the key as you type it when install-plugin asks, at a real terminal")
     install.add_argument(
         "--no-skills", action="store_true",
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
