@@ -57,20 +57,22 @@ _REFUSED_PHRASES = (("connection", "string"), ("private", "pem"))
 _LABEL_WORDS = frozenset({"name", "names", "kind", "type", "count"})
 
 # Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out. A fixed prefix has no
-# word boundary on its left, so a key glued to a word is cut too: cutting a log too much costs nothing.
+# word boundary on its left, and ghp_, AKIA and npm_ none on their right, so a key glued to a word is cut too:
+# cutting a log too much costs nothing. sk- and re_, which many words hold, are cut unless a lower-case letter
+# comes first.
 _KEY_SHAPES = [re.compile(shape) for shape in (
     r"sk-ant-[A-Za-z0-9_-]{20,}",
-    r"sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
-    r"AKIA[0-9A-Z]{16}\b",
-    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{50,}",
+    r"(?<![a-z])sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
+    r"AKIA[0-9A-Z]{16}",
+    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,}",
     r"xox[baprs]-[A-Za-z0-9-]{10,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     r"AIza[0-9A-Za-z_-]{35}",
     r"GOCSPX-[A-Za-z0-9_-]{28}",
     r"(?:sk|rk)_live_[0-9A-Za-z]{24,}|whsec_[A-Za-z0-9]{24,}",
-    r"re_[A-Za-z0-9_]{20,}",
+    r"(?<![a-z])re_[A-Za-z0-9_]{20,}",
     r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
-    r"npm_[A-Za-z0-9]{36}\b",
+    r"npm_[A-Za-z0-9]{36}",
     r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
     r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b",
     r"sb_secret_[A-Za-z0-9_-]{20,}",
@@ -210,12 +212,23 @@ def _flag(result: Any, tool: str = "tool") -> Any:
     return result
 
 
+_PLAIN_TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
+UNNAMED_FAULT = "an error with no plain name"  # DRAFT: the words for a fault whose type name isn't plain
+
+
+def type_name(exc: BaseException) -> str:
+    """An exception's type name, for an answer or a log line: the name when it's a plain identifier, and otherwise
+    a fixed phrase, since code can give its class any name, a newline and a command included."""
+    name = type(exc).__name__
+    return name if isinstance(name, str) and _PLAIN_TYPE_NAME.fullmatch(name) else UNNAMED_FAULT
+
+
 def _fault(tool: str, exc: Exception) -> CallToolResult:
     """The internal shape for an exception. Its traceback goes to stderr, the AI app's MCP log, with every key
     shape cut out: the frames and the type stay, and a key the message quoted doesn't."""
     trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-    _log(f"{tool} stopped on {type(exc).__name__}; its traceback follows.\n" + _scrub(trace))
-    return _flag(tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault=type(exc).__name__)), tool)
+    _log(f"{tool} stopped on {type_name(exc)}; its traceback follows.\n" + _scrub(trace))
+    return _flag(tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault=type_name(exc))), tool)
 
 
 def unflagged(fn: Callable[..., Any]) -> Callable[..., Any] | None:

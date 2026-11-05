@@ -118,11 +118,11 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
 def identity_file_fault() -> BaseException | None:
     """Why identity.json can't be read or decoded, or None when it reads or there is none. Status asks it, so an
     unreadable file shows as a failure, never as no claim, while display and decode go on reading it as empty."""
-    if not os.path.isfile(IDENTITY_FILE):
-        return None
     try:
         with open(IDENTITY_FILE, encoding="utf-8") as f:
             json.load(f)
+    except FileNotFoundError as e:  # only nothing at the path is no file: a folder or a link to nothing is a fault
+        return e if os.path.lexists(IDENTITY_FILE) else None
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         return e
     return None

@@ -1055,12 +1055,16 @@ def _ads_needles(*values) -> list[str]:
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
             needles.update(_b64_embedded_forms(value.encode("utf-8")))
-            # As a service's JSON may echo it: "/" as "\/" (PHP), "<", ">" and "&" as \u escapes (Go), and every
-            # character outside ASCII as a \u escape, alone and together.
-            go = value.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+            # As a service's JSON may echo it: as JavaScript writes it ('"' and '\' escaped, the rest as it is), as
+            # Go does ("<", ">", "&" and the line separators escaped too), as ASCII JSON, and each with PHP's "/" as
+            # "\/", on every slash or on the first alone.
+            plain_json = json.dumps(value, ensure_ascii=False)[1:-1]
+            go = (plain_json.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+                  .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
             ascii_json = json.dumps(value)[1:-1]
-            needles.update(form for form in (value.replace("/", "\\/"), go, go.replace("/", "\\/"), ascii_json,
-                                             ascii_json.replace("/", "\\/")) if form != value and len(form) > 8)
+            forms = {form for base in (value, plain_json, go, ascii_json)
+                     for form in (base, base.replace("/", "\\/"), base.replace("/", "\\/", 1))}
+            needles.update(form for form in forms if form != value and len(form) > 8)
     return sorted(needles, key=len, reverse=True)
 
 

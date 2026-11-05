@@ -555,18 +555,23 @@ def _dock_failure_words(name: str, e: BaseException) -> str:
     return _DOCK_FAULT.format(name=name, fault=_fault_name(e))
 
 
-_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
-_UNNAMED_FAULT = "an error with no plain name"  # DRAFT: in _DOCK_FAULT's brackets, waiting for the wording pass
+_UNNAMED_FAULT = cfmcp_errors.UNNAMED_FAULT  # DRAFT: in _DOCK_FAULT's brackets, waiting for the wording pass
 
 
 def _fault_name(e: BaseException) -> str:
-    """The type name of a fault a plugin raised, for status and the log: the name when it's a plain identifier, and
-    otherwise a fixed word, since a plugin can give its class any name, a newline and a command included."""
-    name = type(e).__name__
-    return name if isinstance(name, str) and _PLAIN_NAME.fullmatch(name) else _UNNAMED_FAULT
+    """The type name of a fault a plugin raised, for status and the log, by the tool boundary's own rule
+    (cfmcp_errors.type_name): the name when it's a plain identifier, and otherwise a fixed phrase."""
+    return cfmcp_errors.type_name(e)
 
 
 _CONTROL =re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _unseen_stripped(text: str) -> str:
+    """``text`` without what a reader can't see but a model reads: control characters, format characters (Unicode
+    category Cf, such as U+202E, U+200B, U+FEFF and the tag characters) and the line and paragraph separators."""
+    import unicodedata
+    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
 
 
 def _plugin_said(e: BaseException) -> dict:
@@ -575,7 +580,7 @@ def _plugin_said(e: BaseException) -> dict:
     # By name and module, so the class still counts when that module has been loaded again.
     if not any(c.__name__ == "PluginRefusal" and c.__module__ == cfmcp_errors.__name__ for c in type(e).__mro__):
         return {}
-    words = _CONTROL.sub("", str(e)).strip()
+    words = _unseen_stripped(str(e)).strip()
     return {"from_plugin": {"said": [cfmcp_errors.scrub(words)[:500]]}} if words else {}
 
 
@@ -598,6 +603,7 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
 # Tool names that start like the KeyRing's own or the gateway's, which only those two may use, so that no plugin's tool
 # can pass for one of theirs. Compared without regard to case.
 _RESERVED_PREFIXES = ("keyring_", "coreforged_")
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")  # a plain tool name, and nothing more
 
 
 class _ToolNamesRefused(Exception):
@@ -614,6 +620,8 @@ def _check_tool_names(name: str, tool_names: list) -> None:
     of them or none. A name may not start with a reserved prefix, unless ``name`` is the KeyRing, and may not be one
     the gateway has already, the gateway's own or another plugin's, nor one ``tool_names`` lists twice."""
     names = [tool for tool in tool_names if isinstance(tool, str)]  # what isn't a name fails as the tool docks
+    if any(not _TOOL_NAME.fullmatch(tool) for tool in names):  # a name carrying other text, a newline say
+        raise _ToolNamesRefused("unplain_tool_name", [])
     if name != _KEYRING:
         reserved = sorted({tool for tool in names if tool.lower().startswith(_RESERVED_PREFIXES)})
         if reserved:
@@ -624,9 +632,16 @@ def _check_tool_names(name: str, tool_names: list) -> None:
         raise _ToolNamesRefused("tool_name_collision", taken)
 
 
+_UNPLAIN_TOOL_NAME = "DRAFT: {name} has a tool whose name isn't a plain tool name, so {name} was not docked."
+
+
 # DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
 def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dict:
     """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
+    if refused.status == "unplain_tool_name":  # its names carry other text, so none of them is shown
+        return _not_docked(manifest, refused.status, _UNPLAIN_TOOL_NAME.format(name=name),
+                           f"Install a version of {name} whose tools have plain names, then restart Claude.",
+                           tool_names=[])
     named = ("a tool named " if len(refused.names) == 1 else "tools named ") + ", ".join(refused.names)
     if refused.status == "reserved_tool_name":
         error = (f"{name} has {named}, and only the KeyRing's and the gateway's own tools may have a name that starts "
