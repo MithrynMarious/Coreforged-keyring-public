@@ -657,6 +657,13 @@ class ExactOnly(str):
     another answer: consent that can mean nothing else, such as letting the AI use the buyer's browser (round 3g)."""
 
 
+def _one_word(word: str, others: list) -> bool:
+    """Whether ``word`` is among ``others``, with a plural and its singular read as one word."""
+    def stem(w: str) -> str:
+        return w[:-1] if w.endswith("s") and len(w) > 3 else w
+    return any(other == word or stem(other) == stem(word) for other in others)
+
+
 @functools.lru_cache(maxsize=32)
 def _lexicon(choices: tuple, exact: tuple = ()) -> dict:
     """Every phrase the reader knows for these choices, as a tuple of words, with what it names: a choice's key, a
@@ -680,8 +687,9 @@ def _lexicon(choices: tuple, exact: tuple = ()) -> dict:
         for word in _NEUTRAL:
             put(word, ("filler", None))
         for key, words in labels.items():
-            for word in words:
-                alone = word not in _NEUTRAL and not any(word in other for k, other in labels.items() if k != key)
+            for word in words:  # a word and its plural are one word: "tags" is shared with "tag" (round 3c)
+                alone = word not in _NEUTRAL and not any(_one_word(word, other) for k, other in labels.items()
+                                                         if k != key)
                 put(word, ("choice", key) if alone else ("filler", None))
             put(key, ("choice", key))
         for key, words in labels.items():  # each label whole, and with "it" for "them" ("I'll do it myself")
@@ -786,7 +794,7 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     if _asks_url(gate):  # the site's address (S-07 round 1)
         value = read_url(text)
         return ("pass", value) if value else ("unclear", None)
-    if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly (S-07 round 3, his D1)
+    if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly (round 3, his D1)
         return read_measurement_id(text)
     verdict, _quoted = read_yes(text)
     return verdict, {"pass": "yes", "refuse": "no"}.get(verdict)
@@ -806,7 +814,7 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
         return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again (round 3c)
     if _asks_url(gate):  # the address read, never quoted back (his D2)
         return _URL_READ_DRAFT if value else _URL_UNCLEAR_DRAFT
-    if _asks_id(gate):  # the ID read, never quoted back (his D2); a UA- ID gets its own line (S-07 round 3)
+    if _asks_id(gate):  # the ID read, never quoted back (his D2); a UA- ID gets its own line (round 3)
         return _ID_READ_DRAFT if value else (UA_ID_TYPED_DRAFT if verdict == "refuse" else _ID_UNCLEAR_DRAFT)
     if verdict == "pass" and gate.yes_reply:
         return gate.yes_reply
@@ -1231,7 +1239,7 @@ async def answer_from_buyer(
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question, check.again),
                         "source": "elicit", "waiting": False}
 
-        if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)):  # a choice, address or ID (S-07 r3)
+        if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)):  # a choice, address or ID (round 3)
             verdict, value = read_question(gate, page_answer)
             _record_answer(gate, value, "page")
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
@@ -1457,10 +1465,10 @@ def failure_line(check: Check, condition: str, detail: str = "") -> str:
 
 
 
-# --- S-07 round 3: the buyer's GA4 measurement ID, as a discovery question's answer ---
+# --- Round 3: the buyer's GA4 measurement ID, as a discovery question's answer ---
 # His D1, Cadence's default: IDs read strictly. A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
 # the buyer hears the plan's sentence 4; anything else, a GTM- container ID included, is asked again.
-_MEASUREMENT_ID = re.compile(r"\bG-[A-Z0-9]{4,14}\b", re.I)
+_MEASUREMENT_ID = re.compile(r"\bG-([A-Z0-9]{4,14})\b", re.I)
 UA_ID_TYPED_DRAFT = ("DRAFT: That's a Universal Analytics ID. Universal Analytics stopped collecting data in 2023, so we "
                      "need your GA4 Measurement ID, which starts with G-.")
 _ID_READ_DRAFT = "DRAFT: Thanks, I've noted your Measurement ID."
@@ -1473,9 +1481,15 @@ def _asks_id(gate: "Gate") -> bool:
 
 
 def read_measurement_id(text: str) -> tuple[Verdict, str | None]:
-    """(verdict, value): a G- ID passes, upper-cased; a UA- ID is refused with nothing recorded; else unclear."""
+    """(verdict, value): a G- ID passes, upper-cased; a UA- ID is refused with nothing recorded; else unclear.
+
+    The shape is GA4's own, G- and ten capital letters or digits. A shorter or longer one passes only with a digit in
+    it, so a word such as "G-Suite" or "g-mail" is never read as an ID (round 3c)."""
     text = text or ""
     if _UA_ID.search(text):
         return "refuse", None
-    found = _MEASUREMENT_ID.search(text)
-    return ("pass", found.group(0).upper()) if found else ("unclear", None)
+    for found in _MEASUREMENT_ID.finditer(text):
+        body = found.group(1).upper()
+        if len(body) == 10 or any(c.isdigit() for c in body):
+            return "pass", f"G-{body}"
+    return "unclear", None
