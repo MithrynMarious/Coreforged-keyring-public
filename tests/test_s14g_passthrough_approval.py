@@ -94,6 +94,11 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv(NAMED, VALUE)
     monkeypatch.setenv(ADDED, ADDED_VALUE)
     monkeypatch.setenv(UNNAMED, "s14g-stand-in-other")
+    # S-14h: approvals are signed with the KeyRing's control-signing key, so the scratch home gets a signing set-up
+    # of its own: a test key that exists only in this test, and an empty signature registry.
+    signing, key = docked._signing(), os.urandom(32)
+    monkeypatch.setattr(signing, "signing_key", lambda create=False: key)
+    signing._write_registry({}, ())
     return h
 
 
@@ -292,8 +297,12 @@ def test_a_denied_name_never_passes_whatever_the_approval_says(denied, home, mon
     asked = _at_the_terminal(monkeypatch)
     _command(monkeypatch, "approve", _manifest(denied, NAMED))
     assert denied not in asked[0] and _approved(record)[PLUGIN]["names"] == [NAMED], "a denied name was offered"
-    # A record that holds it anyway, written by hand, passes it nothing.
+    # A record that holds it anyway, even one signed as the command signs, passes it nothing.
     record.write_text(json.dumps({"version": 1, "approvals": {PLUGIN: {"names": [denied, NAMED]}}}), encoding="utf-8")
+    from coreforged_mcp import cfmcp_passthrough
+    signing = docked._signing()
+    signing.register_target(cfmcp_passthrough.IDENTITY, cfmcp_passthrough.record_path)
+    signing.record_write(str(record))
     env, _, _ = _start(monkeypatch, _manifest(denied, NAMED))
     assert env.get(NAMED) == VALUE
     assert not {denied.upper()} & {key.upper() for key in env}, "a denied name passed"

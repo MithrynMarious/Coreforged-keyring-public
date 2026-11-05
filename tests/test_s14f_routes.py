@@ -71,10 +71,11 @@ def test_every_route_refuses_a_proxied_plugin_before_any_question(route, name, c
     assert asked == [] and docked == [], "a question was asked or a server started"
 
 
-def test_the_startup_dock_passes_no_approved_names():
+def test_the_startup_dock_passes_only_the_names_the_terminal_approved():
     source = inspect.getsource(gw.load_gateway)
     calls = [line.strip() for line in source.splitlines() if "_dock_proxy_plugin(" in line]
-    assert calls == ["result = _dock_proxy_plugin(name, manifest)"], "the startup dock's call changed: check its names"
+    assert calls == ["result = _dock_proxy_plugin(name, manifest, _approved_at_startup(name, manifest))"], (
+        "the startup dock's call changed: check its names")
 
 
 def test_proxy_env_denies_the_gateways_own_variables_even_if_the_name_list_lets_one_through(home, monkeypatch):

@@ -7,6 +7,7 @@ The dock calls it with the names it may pass; a restart calls it with none given
 Safety: nothing is started. The proxied server is a stand-in; HOME and USERPROFILE point at tmp_path, and the record's
 path is checked to be there before anything runs. Every value is a stand-in, never a credential.
 """
+import os
 import subprocess
 import types
 from pathlib import Path
@@ -33,6 +34,15 @@ def home(tmp_path, monkeypatch):
     from coreforged_mcp import cfmcp_passthrough
     assert Path(cfmcp_passthrough.record_path()).resolve().is_relative_to(h.resolve()), "the record isn't in tmp_path"
     monkeypatch.setattr(gw, "_dock_names", {})
+    # S-14h: approvals are signed with the KeyRing's control-signing key and written only by the buyer at a
+    # terminal, so the scratch home gets a test key and an empty signature registry, and the terminal check is
+    # stood in for.
+    from coreforged_mcp import cfmcp_docked, cfmcp_terminal
+    signing, key = cfmcp_docked._signing(), os.urandom(32)
+    monkeypatch.setattr(signing, "signing_key", lambda create=False: key)
+    signing._write_registry({}, ())
+    monkeypatch.setattr(cfmcp_terminal, "_at_a_terminal", lambda: True)
+    monkeypatch.setattr(cfmcp_docked, "_a_products_own_call", lambda: False)
     return h
 
 
@@ -99,7 +109,7 @@ def test_a_restart_fails_closed_when_the_approval_cant_be_read(home, monkeypatch
     def unreadable(plugin):
         raise RuntimeError("the record can't be read")
 
-    monkeypatch.setattr(cfmcp_passthrough, "approved_for", unreadable)
+    monkeypatch.setattr(cfmcp_passthrough, "approval", unreadable)
     env, passed = gw._proxy_start_env(PLUGIN, _manifest(NAMED))
     assert NAMED not in env and passed == []
 

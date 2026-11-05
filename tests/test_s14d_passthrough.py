@@ -76,7 +76,7 @@ def dock_steps(monkeypatch):
     return calls
 
 
-def test_the_terminal_yes_approves_the_names_its_question_showed(dock_steps):
+def test_the_terminal_yes_approves_the_names_its_question_showed(dock_steps, variables):
     asked = []
 
     async def ask(plugin_name, *shown):
