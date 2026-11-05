@@ -273,6 +273,12 @@ def _open_package(package) -> zipfile.ZipFile:
         raise PackageRefused("bad_zip") from e
 
 
+def is_encrypted(info: zipfile.ZipInfo) -> bool:
+    """Whether the zip marks the entry ``info`` as encrypted. check_package refuses such an entry ("encrypted_entry"),
+    and so does install-plugin."""
+    return bool(info.flag_bits & 0x1)
+
+
 def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
     entries = archive.infolist()
     if len(entries) > MAX_ENTRIES:
@@ -284,7 +290,7 @@ def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
             raise PackageRefused("unsafe_path")
         if stat.S_ISLNK(info.external_attr >> 16):
             raise PackageRefused("symlink")
-        if info.flag_bits & 0x1:
+        if is_encrypted(info):
             raise PackageRefused("encrypted_entry")
         if info.file_size > MAX_ENTRY_BYTES:
             raise PackageRefused("too_big")

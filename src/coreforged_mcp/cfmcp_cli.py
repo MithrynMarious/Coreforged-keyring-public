@@ -1168,6 +1168,20 @@ def _install_refused(why: str) -> None:
     sys.exit(1)
 
 
+# The ways of packing an entry that install-plugin unpacks: stored and deflated (zipfile.ZIP_STORED, ZIP_DEFLATED). Any
+# other, and any encrypted entry, is refused from the zip's own directory before anything is read out of it.
+_UNPACKED_METHODS = (0, 8)
+# Why an entry whose size or checksum the zip states falsely is refused.
+_FALSE_ENTRY = "isn't what the zip says it holds: its size or checksum doesn't match"
+
+
+def _zip_refused(name, why: str) -> None:
+    """install-plugin's own line for a zip it can't use. It names only the entry, or the zip's own file name, repr'd
+    and cut at 120 characters, and exits 1 before anything is installed."""
+    print(f"  Rejected: {name!r:.120} {why}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
 # What install-plugin says when the license server couldn't check the key. The server's own reply isn't shown.
 _LICENSE_HINTS = {
     "unreachable": "The license server couldn't be reached. Check the connection and try again.",
@@ -1201,7 +1215,11 @@ def cmd_install_plugin(args):
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
+    try:
+        archive = zipfile.ZipFile(zip_path, "r")
+    except (zipfile.BadZipFile, zlib.error, EOFError):  # not a zip, or one cut short
+        _zip_refused(os.path.basename(zip_path), "isn't a zip that can be read: it's damaged or cut short")
+    with archive as zf:
         # The package installer's caps, from the zip's own directory, before anything is read out of it.
         entries = zf.infolist()
         if len(entries) > package.MAX_ENTRIES:
@@ -1210,6 +1228,12 @@ def cmd_install_plugin(args):
                 or sum(info.file_size for info in entries) > package.MAX_UNPACKED_BYTES):
             _install_refused(f"the zip unpacks to more than the installer allows ({package.MAX_ENTRY_BYTES // 2**20} MB "
                              f"a file, {package.MAX_UNPACKED_BYTES // 2**20} MB in all)")
+        for info in entries:  # packed only in ways install-plugin unpacks, and not encrypted (check_package's rule)
+            if package.is_encrypted(info):
+                _zip_refused(info.filename, "is encrypted")
+            if info.compress_type not in _UNPACKED_METHODS:
+                _zip_refused(info.filename, "is packed in a way install-plugin doesn't unpack: only stored and "
+                                            "deflated entries are")
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
@@ -1221,6 +1245,8 @@ def cmd_install_plugin(args):
             _install_refused(f"{manifest_path} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
         try:
             manifest_data = json.loads(zf.read(manifest_path))
+        except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+            _zip_refused(manifest_path, _FALSE_ENTRY)
         except ValueError:
             manifest_data = None
         if not isinstance(manifest_data, dict):
@@ -1262,7 +1288,10 @@ def cmd_install_plugin(args):
         skills = []
         if not getattr(args, "no_skills", False):
             for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
-                skill_text = zf.read(member).decode("utf-8")
+                try:
+                    skill_text = zf.read(member).decode("utf-8")
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                    _zip_refused(member, _FALSE_ENTRY)
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
                 if _not_one_folder(skill_name):
                     _install_refused(f"the skill in {member!r:.80} is named {skill_name!r:.80}, which isn't one folder "
