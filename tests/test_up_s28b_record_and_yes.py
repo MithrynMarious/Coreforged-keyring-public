@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from checkout_fixtures import child_env
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp"
 FAKE_KEY = "FAKE-LICENSE-KEY-S28B-0000"  # pragma: allowlist secret
 OTHER_KEY = "FAKE-LICENSE-KEY-S28B-1111"  # pragma: allowlist secret
@@ -105,7 +107,8 @@ def test_the_record_is_owner_only(env):
     assert env.lic.activate_once(NAME, FAKE_KEY, ORG, yes=True)["activation"] == "active"
     path = env.folder / f"{NAME}_activation.json"
     if os.name == "nt":
-        shown = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
+        shown = subprocess.run(["icacls", str(path)], capture_output=True, text=True,
+                               env=child_env(checkout=False)).stdout
         assert "(I)" not in shown and os.environ["USERNAME"].lower() in shown.lower()
     else:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
