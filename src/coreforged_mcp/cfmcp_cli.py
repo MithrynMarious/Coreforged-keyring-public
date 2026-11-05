@@ -1789,10 +1789,8 @@ def _keep_the_gateways_records() -> None:
     yes, so a re-sign keeps each one's signature while the file's bytes still verify against it and never signs
     either as it stands (cfkr_control_signing.keep_on_resign)."""
     from coreforged_mcp import cfmcp_docked, cfmcp_passthrough
-    signing = cfmcp_docked._signing()
-    if signing is not None:
-        signing.keep_on_resign(cfmcp_passthrough.IDENTITY, cfmcp_passthrough.record_path)
-        signing.keep_on_resign(cfmcp_docked.STANDING_FILE, lambda: cfmcp_docked._path(cfmcp_docked.STANDING_FILE))
+    cfmcp_passthrough.keep_on_resign()
+    cfmcp_docked.keep_on_resign()
 
 
 def _run_hostbind(func_name: str, **fields):

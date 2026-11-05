@@ -46,6 +46,14 @@ def _signing():
     return cfmcp_docked._signing()
 
 
+def keep_on_resign() -> None:
+    """Name the record to the KeyRing's signing, so a re-sign (sign-control) keeps its signature while the record's
+    bytes still verify against it, and never signs it as it stands (cfkr_control_signing.keep_on_resign)."""
+    signing = _signing()
+    if signing is not None:
+        signing.keep_on_resign(IDENTITY, record_path)
+
+
 def _verified(data: bytes) -> bool:
     """Whether ``data`` is the record exactly as the approve or revoke command last signed it. The read never registers
     the record with the signing, so a first run can't adopt a record nobody signed; no key or no signatures, nothing

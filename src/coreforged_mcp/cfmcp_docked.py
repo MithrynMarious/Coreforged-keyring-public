@@ -194,6 +194,14 @@ def _signing():
         return None
 
 
+def keep_on_resign() -> None:
+    """Name the standing yes to the KeyRing's signing, so a re-sign (sign-control) keeps its signature while the file's
+    bytes still verify against it, and never signs it as it stands (cfkr_control_signing.keep_on_resign)."""
+    signing = _signing()
+    if signing is not None:
+        signing.keep_on_resign(STANDING_FILE, lambda: _path(STANDING_FILE))
+
+
 def _standing_verifies(path: str) -> bool:
     """Whether the standing yes at ``path`` is as the menu's switch or the "from now on" answer last signed it. A file
     edited on disk is no standing yes, so the agent is asked."""
