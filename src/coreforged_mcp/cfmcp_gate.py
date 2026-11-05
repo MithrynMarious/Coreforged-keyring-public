@@ -45,6 +45,7 @@ class Check:
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
     again: str | None = None  # the way's own ask-again line, for an unclear count (S-07 round 2)
+    fails_on_lines: tuple = ()  # (condition, sentence) pairs: the way's own failure lines, first (S-07 2f)
 
 
 @dataclass(frozen=True)
@@ -319,8 +320,7 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
                 condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
                     return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
-                            "assumption": FAILS_ON_DRAFT.get(f"{condition}:{detail}",
-                                                   FAILS_ON_DRAFT.get(condition, "The product found an error."))}
+                            "assumption": failure_line(check, condition, detail)}
                 verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
@@ -1172,8 +1172,7 @@ async def answer_from_buyer(
                 if condition in check.fails_on:
                     _record_on(path_name, journey_path, gate, "error", "read")
                     return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
-                            "assumption": FAILS_ON_DRAFT.get(f"{condition}:{detail}",
-                                                   FAILS_ON_DRAFT.get(condition, "The product found an error."))}
+                            "assumption": failure_line(check, condition, detail)}
                 verdict = "not_yet"
             if isinstance(verdict, str):
                 if verdict == "pass":
@@ -1439,3 +1438,12 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
     _route_to_the_guide(journey_path, gate)
     return {"verdict": "refuse", "assumption": HUMAN_GUIDE_LINE,
             "source": None, "waiting": False, "routed_to": "human_guide"}
+
+
+def failure_line(check: Check, condition: str, detail: str = "") -> str:
+    """A failure's sentence for the buyer: the way's own line first, then the shared FAILS_ON_DRAFT (S-07 round 2f)."""
+    own = dict(check.fails_on_lines)
+    for key in (f"{condition}:{detail}", condition):
+        if key in own:
+            return own[key]
+    return FAILS_ON_DRAFT.get(f"{condition}:{detail}", FAILS_ON_DRAFT.get(condition, "The product found an error."))
