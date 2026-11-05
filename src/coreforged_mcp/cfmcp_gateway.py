@@ -129,6 +129,8 @@ _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
 _proxy_locks: dict[str, threading.Lock] = {}  # one call at a time to each proxied server: its request, then its reply
 _proxy_ids: dict[str, itertools.count] = {}  # each proxied server's next request id; 1 and 2 are its handshake's
+_proxy_starts: dict[str, dict] = {}  # each proxied server's manifest, so a retired one can be started afresh
+_proxy_retired: set[str] = set()  # proxied servers a call stopped, because it left their pipe in an unknown state
 _active_loadout: str | None = None
 _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
@@ -531,17 +533,20 @@ _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal
 _DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
 
 
-# A plugin's own line asking for a newer gateway: the one thing a failed dock's exception may say in coreforged_status.
-# debt: matched by its text, not by a class the gateway offers | revisit: when DAM's own code can raise that class
-_UPDATE_LINE = re.compile(r"[A-Z][A-Za-z ]{0,40} \d+(\.\d+){2} needs coreforged-mcp \d+(\.\d+){2} or later\. "
-                          r"Update it with: pipx upgrade coreforged-mcp")
+# DAM's and Paid Media's own lines asking for a newer gateway, shown though neither raises PluginRefusal yet.
+# debt: matched by its text, not by the gateway's class | revisit: when DAM's and Paid Media's code raise PluginRefusal
+# Until then, Paid Media's own line for a plugin.json that names no minimum gateway shows only its type.
+_UPDATE_LINE = re.compile(r"[A-Z][A-Za-z ]{0,40} \d{1,4}(\.\d{1,4}){2} needs coreforged-mcp "
+                          r"\d{1,4}(\.\d{1,4}){2} or later\. Update it with: pipx upgrade coreforged-mcp")
 
 
 def _dock_failure_words(name: str, e: BaseException) -> str:
-    """What a plugin's failed dock says in coreforged_status: the plugin's own line asking for a newer gateway, when
-    that line is all its exception says, and otherwise only the fault's type. A path, a buyer's details or a
-    traceback in the exception's text never goes out."""
+    """What a plugin's failed dock says in coreforged_status: the plugin's own words when it raised PluginRefusal to
+    show them, with any key shape cut and capped; DAM's or Paid Media's update line; and otherwise only the fault's
+    type. A path, a buyer's details or a traceback in any other exception's text never goes out."""
     words = str(e).strip()
+    if isinstance(e, cfmcp_errors.PluginRefusal) and words:
+        return cfmcp_errors.scrub(words)[:500]
     if _UPDATE_LINE.fullmatch(words):
         return words
     return _DOCK_FAULT.format(name=name, fault=type(e).__name__)
@@ -1001,11 +1006,12 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
     return result[0]
 
 
-def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict | None]:
+def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0, readers: list | None = None) -> tuple[str, dict | None]:
     """The proxied server's answer to request ``req_id``, read line by line until ``timeout``: ("ok", reply), or
     ("timeout", None) when none came in time, ("not_running", None) when its output ended, ("bad", None) for a line
     that isn't JSON-RPC, and ("crossed", reply) for a reply to another request. A notification has no id, and a
-    late reply to an earlier request has a lower one: both are passed over."""
+    late reply to an earlier request has a lower one: both are passed over. Each reader thread it starts joins
+    ``readers``, when that is given, so the caller can wait for it."""
     deadline = time.monotonic() + timeout
     while True:
         left = deadline - time.monotonic()
@@ -1013,6 +1019,8 @@ def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict 
             return "timeout", None
         line = [None]
         reader = threading.Thread(target=lambda: line.__setitem__(0, proc.stdout.readline()), daemon=True)
+        if readers is not None:
+            readers.append(reader)
         reader.start()
         reader.join(timeout=left)
         if reader.is_alive():
@@ -1035,17 +1043,43 @@ def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict 
 def _proxy_call(pname: str, proc, tname: str, arguments: dict, timeout: float = 60.0) -> tuple[str, dict | None]:
     """One tools/call to proxied server ``pname``, read as _jsonrpc_reply reads it. Its request is written and its
     reply read under the server's lock, with an id no earlier call to it had, so parallel calls take turns and each
-    reads only its own answer. A call still waiting for its turn after ``timeout`` times out."""
+    reads only its own answer. A call still waiting for its turn after ``timeout`` times out. A call that times out,
+    or reads a line that isn't JSON-RPC or a reply to another request, leaves the pipe in a state nobody knows, so it
+    retires the server (_retire_proxy), and the next call starts it afresh before it asks."""
     lock = _proxy_locks.setdefault(pname, threading.Lock())
     if not lock.acquire(timeout=timeout):
         return "timeout", None
     try:
+        if pname in _proxy_retired:
+            try:
+                proc = _start_proxy(pname, _proxy_starts[pname])
+            except Exception as e:  # a server that won't start again isn't running, and what did start is stopped
+                _retire_proxy(pname, _proxy_processes.get(pname, proc), [])
+                log.warning("  %s: not started again (%s)", pname, type(e).__name__)
+                return "not_running", None
+            _proxy_retired.discard(pname)
         req_id = next(_proxy_ids.setdefault(pname, itertools.count(3)))
         proc.stdin.write(_jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": arguments}))
         proc.stdin.flush()
-        return _jsonrpc_reply(proc, req_id, timeout)
+        readers: list = []
+        outcome, reply = _jsonrpc_reply(proc, req_id, timeout, readers)
+        if outcome in ("timeout", "bad", "crossed"):
+            _retire_proxy(pname, proc, readers)
+        return outcome, reply
     finally:
         lock.release()
+
+
+def _retire_proxy(pname: str, proc, readers: list) -> None:
+    """Stop proxied server ``pname``, whose pipe a call left in a state nobody knows, and wait for that call's
+    readers, which end with its output, so none outlives the call. The next call starts the server afresh."""
+    _proxy_retired.add(pname)
+    try:
+        proc.terminate()
+    except Exception:  # already gone
+        pass
+    for reader in readers:
+        reader.join(timeout=2.0)
 
 
 # DRAFT wording, waiting for approval.
@@ -1096,11 +1130,9 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
-def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
-    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
-    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
-    than this process: the proxied server runs in its own."""
-    _check_kit(name, manifest)
+def _start_proxy(name: str, manifest: dict):
+    """Start proxied server ``name`` from its manifest, through initialize and initialized, and record it as
+    running; the process. A server that doesn't answer initialize raises RuntimeError."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -1130,6 +1162,17 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8") + b"\n"
     proc.stdin.write(notif)
     proc.stdin.flush()
+    return proc
+
+
+def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
+    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
+    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
+    than this process: the proxied server runs in its own."""
+    _check_kit(name, manifest)
+    proc = _start_proxy(name, manifest)
+    _proxy_starts[name] = manifest
+    _proxy_retired.discard(name)
 
     list_req = _jsonrpc_request(2, "tools/list", {})
     proc.stdin.write(list_req)
@@ -1150,7 +1193,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
         def _make_fn(pname, tname, tdesc):
             async def proxy_fn(**kwargs):
                 p = _proxy_processes.get(pname)
-                if p is None or p.poll() is not None:
+                if pname not in _proxy_retired and (p is None or p.poll() is not None):
                     return _proxy_answer(pname, tname, "not_running", None)
                 outcome, r = await asyncio.to_thread(_proxy_call, pname, p, tname, kwargs)  # the loop runs on meanwhile
                 return _proxy_answer(pname, tname, outcome, r)

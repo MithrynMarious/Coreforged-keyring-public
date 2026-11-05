@@ -136,6 +136,11 @@ def _scrub(text: str) -> str:
 scrub = _scrub  # the same scrub, for a log line that quotes an exception
 
 
+class PluginRefusal(Exception):
+    """Raise this from a plugin's server to stop its dock with words meant for the buyer: coreforged_status shows
+    them, with any key shape cut. Any other exception shows only its type there."""
+
+
 def tool_error(category: str, message: str, *, retryable: bool | None = None,
                tried: str | list[str] | None = None, partial: Any = None, **detail: Any) -> dict[str, Any]:
     """The body for a failure a tool knows about, as a plain dict.
