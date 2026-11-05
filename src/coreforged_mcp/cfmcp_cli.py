@@ -1196,13 +1196,20 @@ def cmd_install_plugin(args):
                 sys.exit(1)
 
             print("License valid.")
-            # An activation is spent only on the buyer's own yes, typed here, and never twice for one install.
+            # An activation is spent only on a person's own yes, typed at this terminal, and never twice for one
+            # install. It asks only where the terminal's checks pass, and the end of input is a no.
+            from coreforged_mcp.cfmcp_docked import _a_products_own_call
+            from coreforged_mcp.cfmcp_terminal import _at_a_terminal
             organization = manifest_data.get("organization_id")
             state = activate_once(plugin_name, args.key, organization)
-            if state["activation"] != "active" and sys.stdin.isatty():
+            if state["activation"] != "active" and _at_a_terminal() and not _a_products_own_call():
                 if state["activation"] == "unconfirmed":
                     print(state["message"])
-                if input(_ACTIVATION_PROMPT.format(name=plugin_name)).strip().lower() == "yes":
+                try:
+                    answer = input(_ACTIVATION_PROMPT.format(name=plugin_name))
+                except EOFError:
+                    answer = ""
+                if answer.strip().lower() == "yes":
                     state = activate_once(plugin_name, args.key, organization, yes=True)
             if state["activation"] == "active":
                 print("Activated.")

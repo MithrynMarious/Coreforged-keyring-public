@@ -5,9 +5,13 @@ license keys on purchase; we validate them here. Cached results allow offline
 grace periods.
 """
 
+import contextlib
+import hashlib
 import json
 import logging
 import os
+import re
+import subprocess
 import time
 import urllib.request
 import urllib.error
@@ -24,13 +28,20 @@ _CACHE_TTL = 24 * 60 * 60  # 24 hours
 _GRACE_TTL = 72 * 60 * 60  # 72 hours offline grace
 
 
-def _cache_path(plugin_name: str) -> str:
+_RECORD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _cache_path(plugin_name: str) -> str | None:
+    """Where ``plugin_name``'s record lives in the licenses folder, or None for a name with path parts, which would
+    put the record somewhere else."""
+    if not isinstance(plugin_name, str) or not _RECORD_NAME.fullmatch(plugin_name) or ".." in plugin_name:
+        return None
     return os.path.join(_CACHE_DIR, f"{plugin_name}.json")
 
 
 def _read_cache(plugin_name: str) -> dict | None:
     path = _cache_path(plugin_name)
-    if not os.path.isfile(path):
+    if not path or not os.path.isfile(path):
         return None
     try:
         with open(path, encoding="utf-8") as f:
@@ -40,25 +51,104 @@ def _read_cache(plugin_name: str) -> dict | None:
         return None
 
 
+def _owner_only(path: str) -> bool:
+    """Make ``path`` readable and writable by its owner alone: 0o600 on POSIX, and on Windows an access list that
+    holds only the current user, with nothing inherited from its folder. True when that holds."""
+    if os.name != "nt":
+        os.chmod(path, 0o600)
+        return True
+    user = os.environ.get("USERNAME")
+    if not user:
+        return False
+    done = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"{user}:(F)"], capture_output=True,
+                          timeout=10)
+    return done.returncode == 0
+
+
 def _write_cache(plugin_name: str, result: dict) -> bool:
-    """Save ``result`` as ``plugin_name``'s record: True when it was saved."""
+    """Save ``result`` as ``plugin_name``'s record, whole or not at all: True when it was saved. It goes to a temp
+    file made new and owner-only, which then replaces the record, so a full disk or a crash leaves the old record as
+    it was, and a link planted at the record's path is replaced, never written through."""
+    path = _cache_path(plugin_name)
+    if path is None:
+        return False
     result["_cached_at"] = time.time()
+    temporary = path + ".tmp"
     try:
         os.makedirs(_CACHE_DIR, exist_ok=True)
-        with open(_cache_path(plugin_name), "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(temporary)  # one a crash left
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            with open(fd, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            if not _owner_only(temporary):
+                raise OSError("the record couldn't be made owner-only")
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(temporary)
+            raise
         return True
-    except OSError as e:
+    except (OSError, subprocess.SubprocessError) as e:
         log.warning("Failed to cache license for %s: %s", plugin_name, type(e).__name__)
         return False
 
 
 def _forget(plugin_name: str) -> None:
     """Remove ``plugin_name``'s record, if there is one."""
+    path = _cache_path(plugin_name)
+    if path:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _take_turn(plugin_name: str) -> int | None:
+    """Take ``plugin_name``'s activation lock without waiting: its file descriptor, -1 when another call holds it, or
+    None when it can't be made. The system lets it go when the process ends, so a crash never leaves it held."""
+    path = _cache_path(plugin_name)
+    if path is None:
+        return None
     try:
-        os.remove(_cache_path(plugin_name))
+        os.makedirs(_CACHE_DIR, exist_ok=True)
+        fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    except OSError:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return -1
+    return fd
+
+
+def _end_turn(fd: int) -> None:
+    """Let _take_turn's lock go."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
     except OSError:
         pass
+    finally:
+        os.close(fd)
+
+
+def _key_mark(key: str) -> str:
+    """The fingerprint an activation record names its key by: the first 32 hex digits of SHA-256 over a fixed label
+    and the key. A one-way hash of a long random key, cut short, so the record names the key without holding it."""
+    return hashlib.sha256(b"coreforged-mcp activation record\0" + key.encode("utf-8")).hexdigest()[:32]
 
 
 def _polar_post(url: str, body: dict) -> dict:
@@ -77,12 +167,15 @@ _KEY_REFUSED = "DRAFT: The licensing server didn't accept the key."
 _UNREACHABLE = "DRAFT: The licensing server could not be reached ({fault})."
 _SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code})."
 _NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
-_ACTIVATION_ASK = ("DRAFT: Activating {name} uses one of this key's activations, so nothing was activated. To "
-                   "activate it on this computer, run coreforged-mcp install-plugin in your own terminal and type "
-                   "yes when it asks.")
+_ACTIVATION_ASK = ("DRAFT: {name} isn't activated on this computer yet. Activating uses one of this key's "
+                   "activations, so it waits for your own yes. To activate it, run coreforged-mcp install-plugin "
+                   "<the product's zip> --key <your key> in your own terminal, and type yes when it asks.")
 _ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation never confirmed, so nothing more was activated, to keep "
                        "from using a second one. Activating again may use another: to do it, run coreforged-mcp "
-                       "install-plugin in your own terminal and type yes.")
+                       "install-plugin <the product's zip> --key <your key> in your own terminal, and type yes.")
+_ACTIVATION_NOT_RECORDED = ("DRAFT: {name} was activated, but this computer couldn't save the record that says so, "
+                            "so nothing more will be activated on its own. Check that your home folder can be "
+                            "written to.")
 _ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation on this computer, so nothing was "
                          "activated. Check that your home folder can be written to, then try again.")
 _ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
@@ -143,32 +236,57 @@ def activate_key(key: str, label: str, organization_id: str | None = None) -> di
         return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), retryable=False, activated=False)
 
 
+def _this_keys(record: dict | None, mark: str) -> dict:
+    """``record`` when it's for the key with fingerprint ``mark``, else an empty one. A record from before records
+    named their key counts as this key's, so it never leads to a second activation."""
+    record = record or {}
+    return record if record.get("key", mark) == mark else {}
+
+
+def _activation_state(record: dict, plugin_name: str) -> dict:
+    """What ``record`` says of this install's activation, with a sentence for the buyer when it isn't active."""
+    if record.get("activated"):
+        return {"activation": "active"}
+    if record.get("pending"):
+        return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+    return {"activation": "waiting", "message": _ACTIVATION_ASK.format(name=plugin_name)}
+
+
 def activate_once(plugin_name: str, key: str, organization_id: str | None = None, *, yes: bool = False) -> dict:
     """Activate ``plugin_name``'s key on this install at most once, and only on the buyer's own ``yes``.
 
-    Its "activation" is "active" when this install's activation is on record; "waiting" when none is, and nothing
-    was spent; "unconfirmed" when one was asked for but its answer never came, so nobody here knows whether it was
-    spent; "not_saved" when the record that must come first couldn't be saved, so none was asked for; and "refused"
-    when the licensing server refused it. A pending record is saved before the activate call, so a lost reply, or a
-    record that can't be saved afterwards, never leads to a second activation on its own."""
+    Its "activation" is "active" when this install's activation for this key is on record; "waiting" when none is,
+    and nothing was spent; "unconfirmed" when one was asked for but its answer never came, or another install is
+    asking now, so nobody here knows whether it was spent; "not_saved" when the record that must come first couldn't
+    be saved, so none was asked for; "not_recorded" when one was spent but its record couldn't be saved, so the
+    pending record stays; and "refused" when the licensing server refused it. The spend runs under the install's own
+    lock, and a pending record is saved before the activate call, so no second activation follows on its own."""
     record_name = f"{plugin_name}_activation"
-    record = _read_cache(record_name) or {}
-    if record.get("activated"):
-        return {"activation": "active"}
-    if not yes:
-        if record.get("pending"):
-            return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
-        return {"activation": "waiting", "message": _ACTIVATION_ASK.format(name=plugin_name)}
-    if not _write_cache(record_name, {"pending": True}):
+    mark = _key_mark(key)
+    state = _activation_state(_this_keys(_read_cache(record_name), mark), plugin_name)
+    if state["activation"] == "active" or not yes:
+        return state
+    turn = _take_turn(record_name)
+    if turn is None:
         return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
-    act = activate_key(key, _machine_label(), organization_id)
-    if act.get("activated"):
-        _write_cache(record_name, act)  # if this can't be saved, the pending record stays, and nothing spends again
-        return {"activation": "active"}
-    if act.get("errorCategory") != "validation":  # no answer, or a failing server: one may have been spent
+    if turn == -1:  # another install is activating it now
         return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
-    _forget(record_name)  # the server refused it, so none was spent
-    return {**act, "activation": "refused"}
+    try:
+        if _this_keys(_read_cache(record_name), mark).get("activated"):  # another install finished it first
+            return {"activation": "active"}
+        if not _write_cache(record_name, {"pending": True, "key": mark}):
+            return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
+        act = activate_key(key, _machine_label(), organization_id)
+        if act.get("activated"):
+            if not _write_cache(record_name, {**act, "key": mark}):  # the pending record stays, so none spends again
+                return {"activation": "not_recorded", "message": _ACTIVATION_NOT_RECORDED.format(name=plugin_name)}
+            return {"activation": "active"}
+        if act.get("errorCategory") != "validation":  # no answer, or a failing server: one may have been spent
+            return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+        _forget(record_name)  # the server refused it, so none was spent
+        return {**act, "activation": "refused"}
+    finally:
+        _end_turn(turn)
 
 
 def _machine_label() -> str:
