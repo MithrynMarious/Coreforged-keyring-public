@@ -691,7 +691,7 @@ def test_a_tool_tells_the_caller_to_update_the_gateway(home, store, monkeypatch)
     srv = _server("_up265_s06_server_c")
     reply = srv.keyring_authenticated_request(service="github", secret_name="alpha", method="GET", endpoint="user")
     assert reply == {"error": ("The KeyRing store was written by a newer KeyRing. Update the gateway "
-                               "(pipx upgrade coreforged-mcp), then try again.")}
+                               "(pipx upgrade coreforged-mcp), then try again."), "errorCategory": "internal", "isRetryable": False}
     ledger = [json.loads(line) for line in (ring / "checkout_ledger.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(row.get("status"), row.get("reason")) for row in ledger] == [("denied", "store_unreadable")]
     assert A not in json.dumps(reply) + json.dumps(ledger)
