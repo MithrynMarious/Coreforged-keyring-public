@@ -503,3 +503,26 @@ def realtime_users(property_id, creds=None, deadline: float | None = None) -> in
             except (KeyError, TypeError, ValueError):
                 return None
     return total
+
+
+def property_access(property_id, creds=None, deadline: float | None = None) -> bool | None:
+    """Whether the product's KeyRing key reaches the buyer's GA4 property, by the allowlisted runRealtimeReport call
+    on it: True on Google's 200, False on its 403 or 404, and None with no door, no property, no answer by the
+    deadline, or any other reply, so the buyer is asked. The KeyRing alone touches the key, and Google's own error
+    text is never passed on (round 3c)."""
+    if creds is None or not property_id:
+        return None
+    try:
+        prop = creds.validate_property_id(str(property_id))
+    except Exception:
+        return None
+    reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
+                    f"v1beta/properties/{prop}:runRealtimeReport",
+                    body={"metrics": [{"name": "activeUsers"}]}, purpose="dam_property_access")
+    if not isinstance(reply, dict):
+        return None
+    if reply.get("ok") is True and reply.get("status") == 200:
+        return True
+    if reply.get("status") in (403, 404):
+        return False
+    return None
