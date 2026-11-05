@@ -1173,6 +1173,18 @@ def _install_refused(why: str) -> None:
 _UNPACKED_METHODS = (0, 8)
 # Why an entry whose size or checksum the zip states falsely is refused.
 _FALSE_ENTRY = "isn't what the zip says it holds: its size or checksum doesn't match"
+# Flag bits 5 and 6 (patched data, strong encryption), which zipfile can't unpack.
+_UNPACKED_FLAGS_REFUSED = 0x20 | 0x40
+# What install-plugin says when the system refuses one of its reads or writes. It names no path.
+_OS_ERROR = ("install-plugin couldn't read or write the plugin's files ({kind}): the disk may be full, or another "
+             "program may have one of them open")
+
+
+def _install_os_error(e: OSError) -> None:
+    """install-plugin's own line for an OS error while it stages, unpacks or swaps in a plugin, as from an antivirus
+    lock or a full disk. It names no path, and exits 1; the caller's clean-up removes the staging copy."""
+    print(f"Error: {_OS_ERROR.format(kind=type(e).__name__)}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
 
 
 def _zip_refused(name, why: str) -> None:
@@ -1217,7 +1229,7 @@ def cmd_install_plugin(args):
 
     try:
         archive = zipfile.ZipFile(zip_path, "r")
-    except (zipfile.BadZipFile, zlib.error, EOFError):  # not a zip, or one cut short
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # not a zip, cut short, or names unread
         _zip_refused(os.path.basename(zip_path), "isn't a zip that can be read: it's damaged or cut short")
     with archive as zf:
         # The package installer's caps, from the zip's own directory, before anything is read out of it.
@@ -1231,7 +1243,7 @@ def cmd_install_plugin(args):
         for info in entries:  # packed only in ways install-plugin unpacks, and not encrypted (check_package's rule)
             if package.is_encrypted(info):
                 _zip_refused(info.filename, "is encrypted")
-            if info.compress_type not in _UNPACKED_METHODS:
+            if info.compress_type not in _UNPACKED_METHODS or info.flag_bits & _UNPACKED_FLAGS_REFUSED:
                 _zip_refused(info.filename, "is packed in a way install-plugin doesn't unpack: only stored and "
                                             "deflated entries are")
         names = zf.namelist()
@@ -1242,7 +1254,7 @@ def cmd_install_plugin(args):
 
         manifest_path = manifest_candidates[0]
         if zf.getinfo(manifest_path).file_size > package.MAX_MANIFEST_BYTES:
-            _install_refused(f"{manifest_path} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
+            _install_refused(f"{manifest_path!r:.120} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
         try:
             manifest_data = json.loads(zf.read(manifest_path))
         except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
@@ -1250,10 +1262,11 @@ def cmd_install_plugin(args):
         except ValueError:
             manifest_data = None
         if not isinstance(manifest_data, dict):
-            _install_refused(f"{manifest_path} isn't a JSON object")
+            _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
         if _not_one_folder(plugin_name):
-            _install_refused(f"the plugin's name {plugin_name!r:.80} isn't one folder name in {user_dir} (1 to 64 "
+            _install_refused(f"the plugin's name {plugin_name!r:.80} isn't one folder name in the plugins folder "
+                             "(1 to 64 "
                              "characters, with no \"/\", \"\\\", \":\" or \"..\")")
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
@@ -1277,7 +1290,7 @@ def cmd_install_plugin(args):
             if not rel or rel.endswith("/"):
                 continue
             if ".." in rel.split("/") or ".." in rel.split("\\"):
-                print(f"  Rejected: path traversal in '{rel}'. Nothing was installed.", file=sys.stderr)
+                print(f"  Rejected: path traversal in {rel!r:.120}. Nothing was installed.", file=sys.stderr)
                 sys.exit(1)
             if unsafe_name(rel):
                 print(f"  Rejected: unsafe name {rel!r:.120}. Nothing was installed.", file=sys.stderr)
@@ -1292,19 +1305,22 @@ def cmd_install_plugin(args):
                     skill_text = zf.read(member).decode("utf-8")
                 except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
                     _zip_refused(member, _FALSE_ENTRY)
+                except UnicodeDecodeError:  # a skill is UTF-8 text
+                    _zip_refused(member, "isn't UTF-8 text")
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
                 if _not_one_folder(skill_name):
                     _install_refused(f"the skill in {member!r:.80} is named {skill_name!r:.80}, which isn't one folder "
-                                     f"name in {skills_dir}")
+                                     "name in the skills folder")
                 folder = os.path.join(skills_dir, skill_name)
                 if os.path.lexists(folder) and not os.path.isdir(folder):
-                    _install_refused(f"{folder} is a file, not a skill's folder")
+                    _install_refused(f"{skill_name!r:.80} in the skills folder is a file, not a skill's folder")
                 skills.append((skill_name, folder, skill_text))
             if len({name.casefold() for name, _, _ in skills}) < len(skills):
                 _install_refused("two of the plugin's skills have the same name")
             taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
             if taken and not getattr(args, "replace_skills", False):
-                print(f"Error: {skills_dir} already has a skill named {', '.join(taken)}, so nothing was installed.",
+                named = ", ".join(repr(name) for name in taken)
+                print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
                       file=sys.stderr)
                 print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
                       "without its skills.", file=sys.stderr)
@@ -1338,10 +1354,13 @@ def cmd_install_plugin(args):
 
         # Unpack beside the plugin's folder, then swap the new copy in. An earlier copy is moved aside first and
         # removed only once the new one has taken its place; a failure leaves it as it was.
-        os.makedirs(user_dir, exist_ok=True)
         dest = os.path.join(user_dir, plugin_name)
         staging = os.path.join(user_dir, f"_staging-{plugin_name}-{secrets.token_hex(4)}")
-        os.mkdir(staging)
+        try:
+            os.makedirs(user_dir, exist_ok=True)
+            os.mkdir(staging)
+        except OSError as e:  # an antivirus lock or a full disk
+            _install_os_error(e)
         try:
             root = os.path.normcase(os.path.realpath(staging)) + os.sep
             unpacked = 0
@@ -1350,7 +1369,7 @@ def cmd_install_plugin(args):
                     continue  # written below, owner-only, with the key
                 target = os.path.join(staging, rel)
                 if not os.path.normcase(os.path.realpath(target)).startswith(root):
-                    print(f"  Rejected: path escape in '{rel}'. Nothing was installed.", file=sys.stderr)
+                    print(f"  Rejected: path escape in {rel!r:.120}. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 size = 0
@@ -1364,7 +1383,7 @@ def cmd_install_plugin(args):
                                       "was installed.", file=sys.stderr)
                                 sys.exit(1)
                             out.write(chunk)
-                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # a size, checksum or name
                     print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its size or checksum doesn't "
                           "match. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
@@ -1376,6 +1395,11 @@ def cmd_install_plugin(args):
             if kit:
                 kit_signature.keep_record(zf, staging)
             _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
+        except kit_signature.KitRefused as refused:  # the zip changed after its check
+            print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:  # an antivirus lock or a full disk while unpacking or swapping in
+            _install_os_error(e)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -1384,11 +1408,17 @@ def cmd_install_plugin(args):
             print(shadow, file=sys.stderr)
 
         skills_installed = []
-        for skill_name, folder, skill_text in skills:
-            os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as out:
-                out.write(skill_text)
-            skills_installed.append(skill_name)
+        try:
+            for skill_name, folder, skill_text in skills:
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as out:
+                    out.write(skill_text)
+                skills_installed.append(skill_name)
+        except OSError as e:  # the plugin is in place: say which skills are, and name no path
+            print(f"Error: the plugin was installed, but its skills couldn't all be written ({type(e).__name__}): "
+                  f"the disk may be full, or another program may have a file open. Skills installed: "
+                  f"{', '.join(skills_installed) or 'none'}.", file=sys.stderr)
+            sys.exit(1)
 
     print(f"Installed plugin '{plugin_name}' to {dest}")
     if skills_installed:
