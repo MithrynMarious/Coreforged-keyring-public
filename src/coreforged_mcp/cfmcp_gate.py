@@ -831,8 +831,9 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
             value: str | None = None, path: str | None = None) -> None:
     """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
     under the journey's "gate_verdicts". A way the buyer's own channel refuses goes to the gate's on_refused_way."""
-    if gate.question:
-        _record_answer(gate, value if value is not None else {"pass": "yes", "refuse": "no"}.get(verdict), source)
+    if gate.question:  # a refused ID records nothing, never a "no" in its place (round 3b)
+        fallback = None if _asks_id(gate) else {"pass": "yes", "refuse": "no"}.get(verdict)
+        _record_answer(gate, value if value is not None else fallback, source)
         return
     _record_verdict(journey_path, gate.step, verdict, source, words=words)
     if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
