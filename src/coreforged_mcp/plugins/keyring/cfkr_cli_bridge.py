@@ -557,13 +557,55 @@ def _secret_needles(secret: str) -> list[str]:
         data = json.loads(value)
     except ValueError:
         data = None
+    fields: set[str] = set()  # a sensitive field is cut at any length: a short one is usually a password
     if isinstance(data, dict):
         for key, field in data.items():
             if isinstance(key, str) and isinstance(field, str) and _SENSITIVE_FIELD.search(key):
-                if len(field) > 8:
-                    needles.update({field, json.dumps(field)[1:-1]})
+                if field:
+                    fields.update({field, json.dumps(field)[1:-1]})
                 needles.update(_lines_worth_scrubbing(field))
-    return sorted((n for n in needles if len(n) > 8), key=len, reverse=True)
+    return sorted({n for n in needles if len(n) > 8} | {n for n in fields if n}, key=len, reverse=True)
+
+
+def _whole_forms(value: str) -> set[str]:
+    """The secret ``value`` whole, as a program might print it: raw, JSON-escaped, URL-encoded and base64 (standard and
+    URL-safe, padded or not). Cut at any length."""
+    value = value.strip()
+    if not value:
+        return set()
+    forms = {value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        form = encode(value.encode("utf-8")).decode("ascii")
+        forms.update((form, form.rstrip("=")))
+    return {form for form in forms if form}
+
+
+# A run of base64 long enough to hold a short secret with its prefix ("Basic " + user:password, "Bearer " + token).
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+_DECODED_FLOOR = 4  # a decoded run is checked for needles of at least this many characters
+
+
+def _cut_encoded(text: str, needles) -> str:
+    """``text`` with every base64 run cut whose decoded bytes hold one of ``needles``. That catches a short secret
+    encoded after a prefix, whose own base64 fragments are too short to scrub as text."""
+    wanted = [n.encode("utf-8") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    if not wanted:
+        return text
+
+    def cut(match):
+        run = match.group(0)
+        standard = run.replace("-", "+").replace("_", "/").rstrip("=")
+        for start in range(4):
+            body = standard[start:]
+            try:
+                decoded = base64.b64decode(body + "=" * (-len(body) % 4))
+            except ValueError:
+                continue
+            if any(n in decoded for n in wanted):
+                return _REDACTED
+        return run
+
+    return _BASE64_RUN.sub(cut, text)
 
 
 def _b64_embedded_forms(raw: bytes) -> set[str]:
@@ -592,6 +634,7 @@ def _route_needles(*values) -> list[str]:
     needles: set[str] = set()
     for value in values:
         if isinstance(value, str) and value:
+            needles.update(_whole_forms(value))
             needles.update(_secret_needles(value))
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
@@ -616,8 +659,10 @@ def _run_cli_needles(secret: str) -> list[str]:
 
 
 def _scrub(text: str, needles: list[str]) -> str:
+    """``text`` with every needle cut, then every base64 run whose decoded bytes hold one (_cut_encoded)."""
     for needle in needles:
         text = text.replace(needle, _REDACTED)
+    text = _cut_encoded(text, needles)
     return text
 
 

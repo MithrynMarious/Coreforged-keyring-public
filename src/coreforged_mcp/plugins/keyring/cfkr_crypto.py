@@ -86,22 +86,48 @@ _WINDOWS = os.name == "nt"
 _OPEN_TO_ALL = ("*S-1-1-0", "*S-1-5-32-545")
 
 
-def _windows_user() -> str:
-    """The current user's name: USERNAME, else the name of the process's own account (GetUserNameW), which a process
-    started with a bare environment still has. "" if neither gives one."""
-    name = os.environ.get("USERNAME", "")
-    if name:
-        return name
+def _token_sid() -> str:
+    """The process token's own user SID as text (S-1-5-21-...), or "" when Windows won't give it."""
     try:
         import ctypes
         from ctypes import wintypes
-        size = wintypes.DWORD(257)
-        buffer = ctypes.create_unicode_buffer(257)
-        if ctypes.windll.advapi32.GetUserNameW(buffer, ctypes.byref(size)):
-            return buffer.value
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     except (AttributeError, OSError, ImportError):
-        pass
-    return ""
+        return ""
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return ""
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # 1: TokenUser, asked for its size
+        buffer = ctypes.create_string_buffer(size.value or 1)
+        if not advapi32.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)):
+            return ""
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]  # TOKEN_USER's first field: the user's SID
+        text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return ""
+        try:
+            return text.value or ""
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _windows_user() -> str:
+    """The current user as icacls names them: "*" and the process token's own SID, or "" when Windows won't give it.
+    USERNAME is never read, so the launch environment can't choose whom the key file is granted to."""
+    sid = _token_sid()
+    return f"*{sid}" if sid else ""
 
 
 def _restrict_or_raise(path: str) -> None:
