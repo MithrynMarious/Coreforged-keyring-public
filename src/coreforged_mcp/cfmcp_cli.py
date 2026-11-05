@@ -1186,7 +1186,7 @@ def cmd_install_plugin(args):
                 print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
+            from coreforged_mcp.cfmcp_licensing import _ACTIVATION_PROMPT, activate_once, validate_key
             print(f"Validating license key for '{plugin_name}'...")
             result = validate_key(args.key, manifest_data.get("organization_id"))
             if not result["valid"]:
@@ -1195,13 +1195,20 @@ def cmd_install_plugin(args):
                     print(f"  Detail: {result['error']}", file=sys.stderr)
                 sys.exit(1)
 
-            print("License valid. Activating on this machine...")
-            act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
-            if act.get("activated"):
+            print("License valid.")
+            # An activation is spent only on the buyer's own yes, typed here, and never twice for one install.
+            organization = manifest_data.get("organization_id")
+            state = activate_once(plugin_name, args.key, organization)
+            if state["activation"] != "active" and sys.stdin.isatty():
+                if state["activation"] == "unconfirmed":
+                    print(state["message"])
+                if input(_ACTIVATION_PROMPT.format(name=plugin_name)).strip().lower() == "yes":
+                    state = activate_once(plugin_name, args.key, organization, yes=True)
+            if state["activation"] == "active":
                 print("Activated.")
             else:
-                print(f"Warning: activation failed — {act.get('error', 'unknown')}", file=sys.stderr)
-                print("The plugin will install but may hit activation limits.", file=sys.stderr)
+                print(state.get("message") or f"Warning: activation failed — {state.get('error', 'unknown')}",
+                      file=sys.stderr)
 
         dest = os.path.join(user_dir, plugin_name)
         if os.path.exists(dest):

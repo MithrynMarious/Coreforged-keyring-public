@@ -40,14 +40,25 @@ def _read_cache(plugin_name: str) -> dict | None:
         return None
 
 
-def _write_cache(plugin_name: str, result: dict):
-    os.makedirs(_CACHE_DIR, exist_ok=True)
+def _write_cache(plugin_name: str, result: dict) -> bool:
+    """Save ``result`` as ``plugin_name``'s record: True when it was saved."""
     result["_cached_at"] = time.time()
     try:
+        os.makedirs(_CACHE_DIR, exist_ok=True)
         with open(_cache_path(plugin_name), "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2)
+        return True
     except OSError as e:
-        log.warning("Failed to cache license for %s: %s", plugin_name, e)
+        log.warning("Failed to cache license for %s: %s", plugin_name, type(e).__name__)
+        return False
+
+
+def _forget(plugin_name: str) -> None:
+    """Remove ``plugin_name``'s record, if there is one."""
+    try:
+        os.remove(_cache_path(plugin_name))
+    except OSError:
+        pass
 
 
 def _polar_post(url: str, body: dict) -> dict:
@@ -66,6 +77,15 @@ _KEY_REFUSED = "DRAFT: The licensing server didn't accept the key."
 _UNREACHABLE = "DRAFT: The licensing server could not be reached ({fault})."
 _SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code})."
 _NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
+_ACTIVATION_ASK = ("DRAFT: Activating {name} uses one of this key's activations, so nothing was activated. To "
+                   "activate it on this computer, run coreforged-mcp install-plugin in your own terminal and type "
+                   "yes when it asks.")
+_ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation never confirmed, so nothing more was activated, to keep "
+                       "from using a second one. Activating again may use another: to do it, run coreforged-mcp "
+                       "install-plugin in your own terminal and type yes.")
+_ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation on this computer, so nothing was "
+                         "activated. Check that your home folder can be written to, then try again.")
+_ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
 
 
 def _answer_category(status: int) -> str:
@@ -123,6 +143,34 @@ def activate_key(key: str, label: str, organization_id: str | None = None) -> di
         return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), retryable=False, activated=False)
 
 
+def activate_once(plugin_name: str, key: str, organization_id: str | None = None, *, yes: bool = False) -> dict:
+    """Activate ``plugin_name``'s key on this install at most once, and only on the buyer's own ``yes``.
+
+    Its "activation" is "active" when this install's activation is on record; "waiting" when none is, and nothing
+    was spent; "unconfirmed" when one was asked for but its answer never came, so nobody here knows whether it was
+    spent; "not_saved" when the record that must come first couldn't be saved, so none was asked for; and "refused"
+    when the licensing server refused it. A pending record is saved before the activate call, so a lost reply, or a
+    record that can't be saved afterwards, never leads to a second activation on its own."""
+    record_name = f"{plugin_name}_activation"
+    record = _read_cache(record_name) or {}
+    if record.get("activated"):
+        return {"activation": "active"}
+    if not yes:
+        if record.get("pending"):
+            return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+        return {"activation": "waiting", "message": _ACTIVATION_ASK.format(name=plugin_name)}
+    if not _write_cache(record_name, {"pending": True}):
+        return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
+    act = activate_key(key, _machine_label(), organization_id)
+    if act.get("activated"):
+        _write_cache(record_name, act)  # if this can't be saved, the pending record stays, and nothing spends again
+        return {"activation": "active"}
+    if act.get("errorCategory") != "validation":  # no answer, or a failing server: one may have been spent
+        return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
+    _forget(record_name)  # the server refused it, so none was spent
+    return {**act, "activation": "refused"}
+
+
 def _machine_label() -> str:
     """Generate a stable machine identifier for activation tracking."""
     import platform
@@ -170,13 +218,10 @@ def check_plugin_license(
     if result["valid"]:
         _write_cache(plugin_name, result)
 
-        activation = _read_cache(f"{plugin_name}_activation")
-        if not activation or not activation.get("activated"):
-            act = activate_key(key, _machine_label(), manifest.get("organization_id"))
-            if act.get("activated"):
-                _write_cache(f"{plugin_name}_activation", act)
-
-        return {"allowed": True, "reason": "validated", "status": result.get("status")}
+        activation = activate_once(plugin_name, key, manifest.get("organization_id"))  # it never spends one here
+        if activation.get("message"):
+            log.warning("%s", activation["message"])
+        return {"allowed": True, "reason": "validated", "status": result.get("status"), **activation}
 
     if result["status"] == "unreachable":
         cached = _read_cache(plugin_name)
