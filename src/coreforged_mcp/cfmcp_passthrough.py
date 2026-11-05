@@ -96,17 +96,47 @@ def approval(plugin: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(entry["names"]), tuple(entry.get("keys", []))
 
 
+def held_back(name: str, keys) -> bool:
+    """Whether an approved name is held back at startup: its value now looks like a key or a password, though the yes
+    didn't warn of one (``keys``), because the value wasn't set there or didn't look like a key then."""
+    return name not in keys and value_looks_like_a_key(os.environ.get(name))
+
+
 def approved_for(plugin: str) -> tuple[str, ...]:
-    """The names the buyer approved for ``plugin``, as they approved them; () when there is no signed approval."""
-    return approval(plugin)[0]
+    """The approved names for ``plugin`` that may pass now: those the buyer approved, less any held back (held_back);
+    () when there is no signed approval."""
+    names, keys = approval(plugin)
+    return tuple(name for name in names if not held_back(name, keys))
+
+
+def _the_buyers_own():
+    """The KeyRing's signing, once it is sure the change is the buyer's own: refuses, writing nothing, when a product's
+    own code is calling or no person is at a real terminal (NotTheBuyer), and when the KeyRing's signing isn't set up
+    (NotSigned). It never makes the signing key itself, which would leave the KeyRing's first run unable to sign its
+    own files."""
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        raise NotTheBuyer("only the buyer, at a real terminal, can change an approval")
+    signing = _signing()
+    try:
+        ready = signing is not None and signing.signing_key(create=False) is not None \
+            and signing._load_registry() is not None
+    except Exception:
+        ready = False
+    if not ready:
+        raise NotSigned("the KeyRing's signing isn't set up yet: start the gateway once, then run this again")
+    return signing
 
 
 def _write(doc: dict) -> None:
-    """Write the record whole, in one replace, then sign it. The temp file is created for its owner alone (O_EXCL,
-    0o600), made the user's alone on Windows too (cfkr_crypto._restrict_or_raise), flushed, then moved into place. The
-    record is registered with the signing only now, after the write, so what it signs is this write. Any failure
-    leaves the old record as it was and raises."""
+    """Write the record whole, in one replace, then sign it, but only for the buyer at a real terminal with the
+    KeyRing's signing set up (_the_buyers_own), so no path writes a signed approval without them. The temp file is
+    created for its owner alone (O_EXCL, 0o600), made the user's alone on Windows too (cfkr_crypto._restrict_or_raise),
+    flushed, then moved into place. The record is registered with the signing only now, after the write, so what it
+    signs is this write. Any failure leaves the old record as it was and raises."""
     from coreforged_mcp.plugins.keyring import cfkr_crypto
+    signing = _the_buyers_own()
     path = record_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.urandom(4).hex()}.new"
@@ -122,7 +152,6 @@ def _write(doc: dict) -> None:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
-    signing = _signing()
     signing.register_target(IDENTITY, record_path)
     signing.record_write(path)
 
@@ -130,22 +159,10 @@ def _write(doc: dict) -> None:
 @contextlib.contextmanager
 def _changing():
     """Hold the record's lock (cfkr_crypto.store_lock, as the KeyRing's records are held) from the read to the signed
-    write. Refuses first, writing nothing, when a product's own code is calling or no person is at a real terminal
-    (NotTheBuyer), and when the KeyRing's signing isn't set up: this never makes the signing key
-    itself, which would leave the KeyRing's first run unable to sign its own files."""
-    from coreforged_mcp import cfmcp_terminal
-    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    write. Refuses first, writing nothing, as _the_buyers_own does, so a revoke with nothing to take back refuses
+    too."""
     from coreforged_mcp.plugins.keyring import cfkr_crypto
-    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
-        raise NotTheBuyer("only the buyer, at a real terminal, can change an approval")
-    signing = _signing()
-    try:
-        ready = signing is not None and signing.signing_key(create=False) is not None \
-            and signing._load_registry() is not None
-    except Exception:
-        ready = False
-    if not ready:
-        raise NotSigned("the KeyRing's signing isn't set up yet: start the gateway once, then run this again")
+    _the_buyers_own()
     with cfkr_crypto.store_lock(record_path()):
         yield
 

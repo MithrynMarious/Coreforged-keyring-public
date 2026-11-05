@@ -1078,9 +1078,10 @@ def _approved_at_startup(name: str, manifest: dict) -> frozenset:
 
 def _held(name: str, keys) -> bool:
     """Whether an approved name is held back at startup: its value now looks like a key or a password, though the yes
-    didn't warn of one, because the value wasn't set there or didn't look like a key then."""
+    didn't warn of one, because the value wasn't set there or didn't look like a key then (one rule, kept in
+    cfmcp_passthrough.held_back)."""
     from coreforged_mcp import cfmcp_passthrough
-    return name not in keys and cfmcp_passthrough.value_looks_like_a_key(os.environ.get(name))
+    return cfmcp_passthrough.held_back(name, keys)
 
 
 def _passthrough_status(name: str, manifest: dict) -> dict | None:
