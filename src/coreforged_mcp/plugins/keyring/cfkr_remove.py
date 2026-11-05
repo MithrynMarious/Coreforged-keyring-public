@@ -40,13 +40,23 @@ _RESERVED = frozenset({"default", "_default", "admin", "_admin"})
 
 
 class RemoveRefused(Exception):
-    """The removal was refused, or stopped part-way. Its message says which and never carries a value."""
+    """The removal was refused, or stopped part-way. Its message says which and never carries a value, and its
+    category says what a caller can do next: validation, transient, business or internal."""
+
+    def __init__(self, message: str, category: str = "internal"):
+        super().__init__(message)
+        self.category = category
 
 
 class RemoveIncomplete(RemoveRefused):
     """The removal stopped part-way: something is already off the ring and a later step failed. What
     was taken off is in the checkout ledger as a 'partial' line, so a caller writes no line of its own;
-    the message says what is left, and says so when the ledger could not be written either."""
+    the message says what is left, and says so when the ledger could not be written either. The same call
+    finishes it, so it is transient, and ``partial`` names what is already off the ring, never a value."""
+
+    def __init__(self, message: str, partial: dict | None = None):
+        super().__init__(message, "transient")
+        self.partial = partial or {}
 
 
 def is_exact_name(name) -> bool:
@@ -130,13 +140,13 @@ def _remove_from_store(path: str, name: str) -> None:
     try:
         crypto.update_store(path, remove=[name])
     except crypto.StoreWriteRefused as e:
-        raise RemoveRefused(f"{e}.") from None
+        raise RemoveRefused(f"{e}.", "transient") from None
     except crypto.StoreDecryptError as e:
         raise _unusable(e) from None
     except OSError as e:
         # A replace still refused after update_store's retries (on Windows a program that has the store open holds
         # it), or a folder that can't be written. `keyring add`, claim and consolidate say the same, in the same words.
-        raise RemoveRefused(crypto.not_written_message(path, e)) from None
+        raise RemoveRefused(crypto.not_written_message(path, e), "transient") from None
 
 
 def _read_json(path: str) -> dict:
@@ -248,7 +258,7 @@ def _open_ledger(path: str):
         return open(path, "a", encoding="utf-8")
     except OSError as e:
         raise RemoveRefused(f"the checkout ledger could not be opened ({type(e).__name__}), so nothing "
-                            "was removed.") from None
+                            "was removed.", "transient") from None
 
 
 def _ledger_write(handle, entry: dict) -> bool:
@@ -296,13 +306,13 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     # run again under the lock.
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
-                            "patterns are never accepted; nothing was removed.")
+                            "patterns are never accepted; nothing was removed.", "validation")
     record = license_record_refusal(name, store)
     if record:
-        raise RemoveRefused(record)
+        raise RemoveRefused(record, "business")
     if not (_in_store(store, name) or _take_entry(_read_json(manifest), name)[0]
             or _drop_grants(_read_json(permissions), name)):
-        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
     with crypto.records_lock():
         return _remove_secret_held(name, store=store, manifest=manifest, permissions=permissions, ledger=ledger,
                                    agent=agent, via=via)
@@ -313,15 +323,15 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
     """remove_secret's work, done while it holds the records' lock."""
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
-                            "patterns are never accepted; nothing was removed.")
+                            "patterns are never accepted; nothing was removed.", "validation")
     record = license_record_refusal(name, store)
     if record:
-        raise RemoveRefused(record)
+        raise RemoveRefused(record, "business")
     in_store = _in_store(store, name)
     listed, entry = _take_entry(_read_json(manifest), name)
     granted = bool(_drop_grants(_read_json(permissions), name))
     if not (in_store or listed or granted):
-        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
     for path in (manifest, permissions):  # S-02: refuse before anything is taken off, never part-way
         try:
             control_signing.check_before_write(path)
@@ -345,7 +355,7 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
             message = (f"{first}its manifest entry or its grants could not be updated "
                        f"({why}); run the same command again to finish.")
             if not (removed_store or had_entry):
-                raise RemoveRefused(message) from None
+                raise RemoveRefused(message, "transient") from None
             # Part of it is gone and part is not: the ledger says exactly that, not "denied" and not "removed".
             left = [part for part, there in (("manifest", listed and not had_entry), ("grants", granted)) if there]
             ledgered = _ledger_write(handle, {
@@ -356,7 +366,8 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
                 # removal is done and nothing records it, so the caller is told, as a finished removal's is.
                 message += (" The checkout ledger could not be written either, so what is already gone is not "
                             "recorded there.")
-            raise RemoveIncomplete(message) from None
+            raise RemoveIncomplete(message, {"value_removed": removed_store, "manifest_entry_removed": had_entry,
+                                             "grants_removed": principals, "left": left}) from None
     except BaseException:
         handle.close()
         raise

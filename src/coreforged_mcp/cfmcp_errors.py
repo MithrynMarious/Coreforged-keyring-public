@@ -24,6 +24,7 @@ fault (internal).
 from __future__ import annotations
 
 import functools
+from contextlib import nullcontext
 import inspect
 import json
 import re
@@ -76,7 +77,14 @@ _KEY_SHAPES = [re.compile(shape) for shape in (
     r"(?i)developer[_-]token[\"']?\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9_-]{20,40})(?![A-Za-z0-9_-])",
     r"(?i)(?:password|passwd|pwd)[\"']?\s*[:=]\s*(?P<q>[\"'])(?P<value>(?:(?!(?P=q))\S){8,})(?P=q)",
     r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})",
+    r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[0-9a-f]{32,})(?![0-9a-z])",
+    r"(?m)^[\s\"'`*|]*(?P<value>[0-9a-fA-F]{32,})[\s\"'`*|,;]*$",
+    # Beyond the scanner's list: the word secret, a separator and any key-like value of 16 or more.
+    r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
 )]
+# What the scanner lets pass: a digest named in the gap, and a value that is a stand-in, not a key.
+_DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
+_STAND_INS = re.compile(r"[<>{}$%]|your|example|changeme|password|secret|xxx|\*\*\*", re.I)
 
 
 def _words(key: str) -> list[str]:
@@ -113,6 +121,10 @@ def _scrub(text: str) -> str:
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
+        if "gap" in match.re.groupindex and _DIGEST_WORDS.search(match.group("gap") or ""):
+            return match.group(0)
+        if _STAND_INS.search(match.group("value")):
+            return match.group(0)
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
     for shape in _KEY_SHAPES:
@@ -196,13 +208,20 @@ def _fault(tool: str, exc: Exception) -> CallToolResult:
     return _flag(tool_error("internal", INTERNAL_SENTENCE.format(tool=tool, fault=type(exc).__name__)), tool)
 
 
-def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Callable[..., Any]:
+def unflagged(fn: Callable[..., Any]) -> Callable[..., Any] | None:
+    """The tool's own function when ``fn`` is flag_failures' wrapper of it, else None."""
+    return getattr(fn, "__unflagged__", None)
+
+
+def flag_failures(fn: Callable[..., Any], tool_name: str | None = None,
+                  around: Callable[[], Any] | None = None) -> Callable[..., Any]:
     """``fn``, a tool's function, wrapped for registration under ``tool_name`` (``fn``'s name by default).
 
     A returned ``tool_error`` body goes out as MCP's error result, a success goes out untouched, and an
     exception goes out in the internal shape. The wrapper keeps ``fn``'s kind (a coroutine function
     stays one), its name and its signature, so FastMCP reads the same parameters from it. A
-    KeyboardInterrupt, a SystemExit or a cancellation passes through.
+    KeyboardInterrupt, a SystemExit or a cancellation passes through. ``around``, when given, makes a context
+    the call runs inside (the principal a docked tool runs as), so the one wrapper still holds ``fn`` itself.
 
     A tool whose return annotation gives it an output schema (``-> str`` does) can't send a failure
     this way, because FastMCP checks a returned error result against that schema. Annotate such a
@@ -213,7 +232,8 @@ def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Calla
         @functools.wraps(fn)
         async def flagged(*args: Any, **kwargs: Any) -> Any:
             try:
-                result = await fn(*args, **kwargs)
+                with around() if around else nullcontext():
+                    result = await fn(*args, **kwargs)
             except Exception as exc:
                 return _fault(tool, exc)
             return _flag(result, tool)
@@ -221,8 +241,10 @@ def flag_failures(fn: Callable[..., Any], tool_name: str | None = None) -> Calla
         @functools.wraps(fn)
         def flagged(*args: Any, **kwargs: Any) -> Any:
             try:
-                result = fn(*args, **kwargs)
+                with around() if around else nullcontext():
+                    result = fn(*args, **kwargs)
             except Exception as exc:
                 return _fault(tool, exc)
             return _flag(result, tool)
+    flagged.__unflagged__ = fn
     return flagged

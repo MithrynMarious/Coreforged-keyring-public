@@ -77,7 +77,7 @@ _REASON_CATEGORY = {
     "command_refused": "business", "declared_secret": "business", "host_binding": "business",
     "launch_refused": "business", "licence_meter": "business", "license_record": "business",
     "no_binding": "business", "not_custom": "business", "private_key_material": "business",
-    "remove_refused": "business", "signing_key": "business", "ssrf": "business", "unusable_secret": "business",
+    "remove_refused": "internal", "signing_key": "business", "ssrf": "business", "unusable_secret": "business",
     "wildcard_custom": "business",
     "store_unreadable": "internal",
 }
@@ -108,12 +108,20 @@ def _safe_to_resend(method) -> bool:
     return str(method or "GET").upper() in ("GET", "HEAD", "OPTIONS")
 
 
-def _request_failed(e: BaseException, retryable: bool = False) -> dict:
+def _http_failed(status, text: str, method) -> dict:
+    """The body for a service's HTTP error answer: its category by the status, and for a transient one a retry
+    only when the request is safe to send again, since the service had it."""
+    category = _status_category(status)
+    return tool_error(category, text or _NO_BODY.format(status=status), status=status,
+                      retryable=_safe_to_resend(method) if category == "transient" else None)
+
+
+def _request_failed(e: BaseException, retryable: bool = False, **detail) -> dict:
     """The body for a request that raised. It names the exception's type only, never its text, which can quote
     the request. A timeout or a lost connection is transient; anything else is internal."""
     transient = isinstance(e, (TimeoutError, ConnectionError, urllib.error.URLError))
     return tool_error("transient" if transient else "internal", f"Request failed ({type(e).__name__}).",
-                      retryable=retryable if transient else None)
+                      retryable=retryable if transient else None, **detail)
 
 _USER_KEYRING_DIR = user_keyring_dir()
 
@@ -1053,7 +1061,7 @@ def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
             text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
         except Exception:
             text = ""
-        return e.code, tool_error(_status_category(e.code), text or _NO_BODY.format(status=e.code), status=e.code)
+        return e.code, _http_failed(e.code, text, method)
     except Exception as e:
         # Never str(e): it can quote the request (S-65 r2).
         return None, _request_failed(e, _safe_to_resend(method))
@@ -1446,7 +1454,7 @@ def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
             text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
         except Exception:
             text = ""
-        return e.code, tool_error(_status_category(e.code), text or _NO_BODY.format(status=e.code), status=e.code)
+        return e.code, _http_failed(e.code, text, method)
     except Exception as e:
         # Never str(e): it can quote the request, and PageSpeed's key rides in its URL (S-65 r2).
         return None, _request_failed(e, _safe_to_resend(method))
@@ -1840,7 +1848,11 @@ def keyring_authenticated_request(
             if 300 <= resp.status < 400:
                 return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
                                   "note": "redirect not followed; credential not forwarded"}, needles)
-            raw = resp.read()
+            try:
+                raw = resp.read()
+            except Exception as e:
+                # Delivered, and the reply broke off: a failure, but never one to send again.
+                return _request_failed(e, status=resp.status)
             try:
                 response_data = json.loads(raw.decode("utf-8")) if raw.strip() else None
             except ValueError:  # delivered, but not JSON (a decode error is a ValueError too)
@@ -1851,8 +1863,7 @@ def keyring_authenticated_request(
         # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
         # characters behind.
         body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
-        return tool_error(_status_category(e.code), _scrubbed(body_text, needles)[:_ERROR_CHARS]
-                          or _NO_BODY.format(status=e.code), status=e.code)
+        return _http_failed(e.code, _scrubbed(body_text, needles)[:_ERROR_CHARS], method)
     except (urllib.error.URLError, TimeoutError) as e:
         # str(e) on a URLError can echo the request URL, which may carry a secret in
         # a query string; return only the exception class (S-65 r2 P6a).
@@ -2109,10 +2120,10 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     caller = _caller()
     exact = cfkr_remove.is_exact_name(name)
 
-    def refuse(reason: str, message: str) -> dict:
+    def refuse(reason: str, message: str, category: str | None = None) -> dict:
         service = _manifest_entry(name).get("service", "") if exact else ""
         _log_denial(caller, name if exact else "(not a name)", service, reason, via="remove")
-        return _refusal(reason, message)
+        return tool_error(category, message) if category else _refusal(reason, message)
 
     if caller is None:
         return refuse(*_no_principal())
@@ -2144,9 +2155,9 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
                                          agent=caller, via="tool")
     except cfkr_remove.RemoveIncomplete as e:
         # Part of it is already off the ring, and remove_secret has ledgered what: a denial line would be untrue.
-        return tool_error("internal", str(e))
+        return tool_error("transient", str(e), retryable=True, partial=e.partial)
     except cfkr_remove.RemoveRefused as e:
-        return refuse("remove_refused", str(e))
+        return refuse("remove_refused", str(e), e.category)
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
     if done["callers_removed"]:
