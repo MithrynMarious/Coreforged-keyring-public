@@ -121,9 +121,9 @@ def _scrub(text: str) -> str:
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
-        if "gap" in match.re.groupindex and _DIGEST_WORDS.search(match.group("gap") or ""):
-            return match.group(0)
-        if _STAND_INS.search(match.group("value")):
+        # As in the scanner, a digest word in the gap or a stand-in for the value spares only a shape with a gap.
+        if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")
+                                             or _STAND_INS.search(match.group("value"))):
             return match.group(0)
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]

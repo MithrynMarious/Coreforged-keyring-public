@@ -43,9 +43,10 @@ class RemoveRefused(Exception):
     """The removal was refused, or stopped part-way. Its message says which and never carries a value, and its
     category says what a caller can do next: validation, transient, business or internal."""
 
-    def __init__(self, message: str, category: str = "internal"):
+    def __init__(self, message: str, category: str = "internal", reply: str | None = None):
         super().__init__(message)
         self.category = category
+        self.reply = reply or message  # the words for the AI's tool, with no path that names the buyer's account
 
 
 class RemoveIncomplete(RemoveRefused):
@@ -146,7 +147,8 @@ def _remove_from_store(path: str, name: str) -> None:
     except OSError as e:
         # A replace still refused after update_store's retries (on Windows a program that has the store open holds
         # it), or a folder that can't be written. `keyring add`, claim and consolidate say the same, in the same words.
-        raise RemoveRefused(crypto.not_written_message(path, e), "transient") from None
+        raise RemoveRefused(crypto.not_written_message(path, e), "transient",
+                            crypto.not_written_message(os.path.basename(path), e)) from None
 
 
 def _read_json(path: str) -> dict:

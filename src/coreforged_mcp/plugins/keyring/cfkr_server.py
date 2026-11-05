@@ -2145,7 +2145,10 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     exact = cfkr_remove.is_exact_name(name)
 
     def refuse(reason: str, message: str, category: str | None = None) -> dict:
-        service = _manifest_entry(name).get("service", "") if exact else ""
+        try:
+            service = _manifest_entry(name).get("service", "") if exact else ""
+        except Exception:  # a manifest that isn't a JSON object names no service, and the refusal still goes out
+            service = ""
         _log_denial(caller, name if exact else "(not a name)", service, reason, via="remove")
         return tool_error(category, message) if category else _refusal(reason, message)
 
@@ -2179,9 +2182,9 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
                                          agent=caller, via="tool")
     except cfkr_remove.RemoveIncomplete as e:
         # Part of it is already off the ring, and remove_secret has ledgered what: a denial line would be untrue.
-        return tool_error("transient", str(e), retryable=True, partial=e.partial)
+        return tool_error("transient", e.reply, retryable=True, partial=e.partial)
     except cfkr_remove.RemoveRefused as e:
-        return refuse("remove_refused", str(e), e.category)
+        return refuse("remove_refused", e.reply, e.category)
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
     if done["callers_removed"]:
