@@ -77,7 +77,7 @@ _REASON_CATEGORY = {
     "command_refused": "business", "declared_secret": "business", "host_binding": "business",
     "launch_refused": "business", "licence_meter": "business", "license_record": "business",
     "no_binding": "business", "not_custom": "business", "private_key_material": "business",
-    "remove_refused": "internal", "signing_key": "business", "ssrf": "business", "unusable_secret": "business",
+    "lookup_later": "transient", "remove_refused": "internal", "signing_key": "business", "ssrf": "business", "unusable_secret": "business",
     "wildcard_custom": "business",
     "store_unreadable": "internal",
 }
@@ -438,6 +438,14 @@ def _host_matches(hostname: str, allowed: str) -> bool:
     return hostname == allowed
 
 
+class _LookupLater(Exception):
+    """A host's name lookup failed for now (EAI_AGAIN) and may work in a moment. Nothing is sent: it fails closed."""
+
+
+# DRAFT: what a send says when its host's lookup failed for now, waiting for the wording pass.
+_LOOKUP_LATER = "DRAFT: '{host}' couldn't be looked up just now, so nothing was sent. Try again in a moment."
+
+
 def _resolve_ips(host: str) -> list[str]:
     """Every address a host resolves to; a literal IP resolves to itself.
     Isolated so a test can stub it. Unresolvable → empty (treated as blocked)."""
@@ -450,7 +458,11 @@ def _resolve_ips(host: str) -> list[str]:
         pass
     try:
         return [info[4][0] for info in socket.getaddrinfo(host, None)]
-    except (socket.gaierror, UnicodeError, ValueError):
+    except socket.gaierror as e:
+        if e.errno == getattr(socket, "EAI_AGAIN", None):  # a lookup that may work in a moment
+            raise _LookupLater() from None
+        return []
+    except (UnicodeError, ValueError):
         # A label over 63 chars raises UnicodeError from the idna codec; fail
         # closed rather than let it escape as a 500 (S-65 r2 P4).
         return []
@@ -1841,7 +1853,11 @@ def keyring_authenticated_request(
             _log_denial(caller, secret_name, service, "host_binding")
             return _refusal("host_binding", f"'{host}' is not in {secret_name}'s host binding {binding}.")
         # The binding is authoritative for a custom host; only SSRF remains.
-        ssrf = _ssrf_error(host)
+        try:
+            ssrf = _ssrf_error(host)
+        except _LookupLater:  # still refused, but as a lookup that may work in a moment, not as a rule
+            _log_denial(caller, secret_name, service, "lookup_later")
+            return _refusal("lookup_later", _LOOKUP_LATER.format(host=host))
         if ssrf:
             _log_denial(caller, secret_name, service, "ssrf")
             return _refusal("ssrf", ssrf)
