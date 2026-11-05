@@ -501,8 +501,8 @@ def _note_not_installed(names: list[str]) -> list[str]:
     bought = {product.plugin: product.name for product in _PRODUCTS.values() if not product.bundled}
     for name in names:
         if name in bought:
-            _not_installed[name] = {"status": "not_installed", "error": _NOT_INSTALLED.format(name=bought[name]),
-                                    "fix": _NOT_INSTALLED_FIX}
+            _not_installed[name] = cfmcp_errors.tool_error("business", _NOT_INSTALLED.format(name=bought[name]),
+                                                           status="not_installed", fix=_NOT_INSTALLED_FIX)
             log.warning("  %s: not docked: it isn't installed here", name)
     return [name for name in names if name not in bought]
 
@@ -522,10 +522,25 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
             "coreforged-mcp). Then restart Claude.")
 
 
+# The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
+_NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
+# DRAFT wording, waiting for approval.
+_DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault}). The details are in the gateway's log, not here."
+
+
+def _dock_failure_words(name: str, e: BaseException) -> str:
+    """What a plugin's failed dock says in coreforged_status: the words its exception carries, such as an older
+    copy's own line asking for an update, with every key shape cut and capped, or, when it carries none, the
+    fault's type."""
+    words = cfmcp_errors.scrub(str(e)).strip()[:500]
+    return words or _DOCK_FAULT.format(name=name, fault=type(e).__name__)
+
+
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
     """The coreforged_status entry for a plugin the gateway left undocked."""
-    return {"status": status, "type": manifest.get("type", "native"), **detail,
-            "error": error, "fix": fix, "description": manifest.get("description", "")}
+    return cfmcp_errors.tool_error(_NOT_DOCKED_CATEGORY.get(status, "business"), error, status=status,
+                                   type=manifest.get("type", "native"), **detail, fix=fix,
+                                   description=manifest.get("description", ""))
 
 
 def _missing_requirement(name: str, manifest: dict, requirement: str, installed: bool) -> dict:
@@ -870,8 +885,8 @@ def _kit_refused(manifest: dict, refused: _KitRefused) -> dict:
     """The coreforged_status entry of a kit _check_kit refused: its error names the kit, what failed and the fix."""
     from coreforged_mcp.cfmcp_kit_signature import GET_SIGNED
 
-    return {"status": "refused_kit", "type": manifest.get("type", "native"), "error": str(refused), "fix": GET_SIGNED,
-            "description": manifest.get("description", "")}
+    return cfmcp_errors.tool_error("permission", str(refused), status="refused_kit", type=manifest.get("type", "native"),
+                                   fix=GET_SIGNED, description=manifest.get("description", ""))
 
 
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
@@ -975,6 +990,64 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
     return result[0]
 
 
+def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict | None]:
+    """The proxied server's answer to request ``req_id``, read line by line until ``timeout``: ("ok", reply), or
+    ("timeout", None) when none came in time, ("not_running", None) when its output ended, ("bad", None) for a line
+    that isn't JSON-RPC, and ("crossed", reply) for a reply to another request. A notification has no id and is
+    passed over."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "timeout", None
+        line = [None]
+        reader = threading.Thread(target=lambda: line.__setitem__(0, proc.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout=left)
+        if reader.is_alive():
+            return "timeout", None
+        if not line[0]:
+            return "not_running", None
+        try:
+            message = json.loads(line[0].decode("utf-8") if isinstance(line[0], bytes) else line[0])
+        except ValueError:  # a decode error is a ValueError too
+            return "bad", None
+        if not isinstance(message, dict):
+            return "bad", None
+        if "id" not in message:
+            continue
+        return ("ok" if message.get("id") == req_id else "crossed"), message
+
+
+# DRAFT wording, waiting for approval.
+_PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
+_PROXY_CROSSED = "DRAFT: Proxy {pname} answered another request while {tname} waited, so this call's answer was lost."
+
+
+def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
+    """What a proxied tool's call answers, from how its read went (_jsonrpc_reply). A child's own failure goes out as
+    a failure, with its content and structured content; its success reads as before, as text."""
+    if outcome == "not_running":
+        return cfmcp_errors.tool_error("transient", f"Proxy {pname} is not running", retryable=False)
+    if outcome == "timeout":
+        return cfmcp_errors.tool_error("transient", f"Proxy {pname} timed out on {tname}", retryable=False)
+    if outcome == "bad":
+        return cfmcp_errors.tool_error("internal", _PROXY_BAD.format(pname=pname, tname=tname))
+    if outcome == "crossed":
+        return cfmcp_errors.tool_error("internal", _PROXY_CROSSED.format(pname=pname, tname=tname))
+    if "error" in reply:
+        error = reply["error"] if isinstance(reply["error"], dict) else {}
+        code = error.get("code")
+        words = str(error.get("message") or "").strip() or f"Proxy {pname} refused {tname}"
+        return cfmcp_errors.tool_error("validation" if code in (-32600, -32601, -32602) else "internal", words, code=code)
+    result = reply.get("result", {})
+    if isinstance(result, dict) and result.get("isError"):
+        return cfmcp_errors.passed_through(result)
+    content = result.get("content", []) if isinstance(result, dict) else []
+    texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+    return "\n".join(texts) if texts else json.dumps(result)
+
+
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
@@ -1027,23 +1100,16 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
         tool_desc = tool.get("description", "")
 
         def _make_fn(pname, tname, tdesc):
-            async def proxy_fn(**kwargs) -> str:
+            async def proxy_fn(**kwargs):
                 p = _proxy_processes.get(pname)
                 if p is None or p.poll() is not None:
-                    return json.dumps({"error": f"Proxy {pname} is not running"})
+                    return _proxy_answer(pname, tname, "not_running", None)
                 req_id = int(time.time() * 1000) % 1_000_000
                 req = _jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": kwargs})
                 p.stdin.write(req)
                 p.stdin.flush()
-                r = _jsonrpc_read(p, timeout=60.0)
-                if not r:
-                    return json.dumps({"error": f"Proxy {pname} timed out on {tname}"})
-                if "error" in r:
-                    return json.dumps({"error": r["error"]})
-                result = r.get("result", {})
-                content = result.get("content", [])
-                texts = [c.get("text", "") for c in content if c.get("type") == "text"]
-                return "\n".join(texts) if texts else json.dumps(result)
+                outcome, r = await asyncio.to_thread(_jsonrpc_reply, p, req_id, 60.0)  # the loop runs on meanwhile
+                return _proxy_answer(pname, tname, outcome, r)
             proxy_fn.__name__ = tname
             proxy_fn.__doc__ = tdesc
             return proxy_fn
@@ -1057,7 +1123,9 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
             annotations = tool.get("annotations")
-            gateway.add_tool(_as_principal(_make_fn(name, tool_name, tool_desc), who, tool_name), name=tool_name,
+            gateway.add_tool(cfmcp_errors.flag_failures(_make_fn(name, tool_name, tool_desc), tool_name,
+                                                       around=functools.partial(cfmcp_principal.running_as, who,
+                                                                                tool_name)), name=tool_name,
                              description=tool_desc,
                              annotations=None if annotations is None else ToolAnnotations.model_validate(annotations),
                              meta=meta or None)
@@ -1090,6 +1158,8 @@ def _wrap_with_menu(fn, tool_name: str):
         result = fn(*args, **kwargs)
         if hasattr(result, "__await__"):
             result = await result
+        if (isinstance(result, dict) and "errorCategory" in result) or getattr(result, "isError", False):
+            return result  # a failure gets no menu
         try:
             from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
             record_tool_use(tool_name)
@@ -1149,12 +1219,9 @@ def load_gateway():
                 from coreforged_mcp.cfmcp_licensing import check_plugin_license
                 result = check_plugin_license(name, manifest)
                 if not result["allowed"]:
-                    _plugin_status[name] = {
-                        "status": "license_failed",
-                        "type": manifest.get("type", "native"),
-                        "error": result.get("message", result["reason"]),
-                        "description": manifest.get("description", ""),
-                    }
+                    _plugin_status[name] = cfmcp_errors.tool_error(
+                        "business", result.get("message") or result["reason"], status="license_failed",
+                        type=manifest.get("type", "native"), description=manifest.get("description", ""))
                     log.warning("  %s: license check failed — %s", name, result.get("message", result["reason"]))
                     continue
             except Exception as e:
@@ -1204,14 +1271,10 @@ def load_gateway():
 
         except Exception as e:
             elapsed = time.time() - t0
-            _plugin_status[name] = {
-                "status": "failed",
-                "type": plugin_type,
-                "error": str(e),
-                "load_time_ms": round(elapsed * 1000),
-                "description": manifest.get("description", ""),
-            }
-            log.error("  %s: FAILED — %s", name, e)
+            _plugin_status[name] = cfmcp_errors.tool_error(
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type,
+                load_time_ms=round(elapsed * 1000), description=manifest.get("description", ""))
+            log.error("  %s: FAILED — %s", name, cfmcp_errors.scrub(str(e)))
 
     # An outdated copy's entry carries its upgrade notice, whatever became of it (UPGRADEPATH-265 S-01).
     for name, entry in _plugin_status.items():
@@ -1353,6 +1416,18 @@ def coreforged_status(agent_dock: dict | None = None) -> dict:
 # How long the tool coreforged_status waits for agent_dock.json's lock, which another program may hold, before it shows
 # no standing yes, as it does for a file it can't read. It reads in a thread, so the event loop goes on meanwhile.
 _STATUS_LOCK_WAIT = 0.5
+
+
+def _gateway_tool(**options):
+    """This gateway's tool decorator: it registers the function through the failure boundary, so a failure goes out
+    with isError set and its body as structured content. The module keeps the plain function."""
+    def register(fn):
+        gateway.add_tool(cfmcp_errors.flag_failures(fn, options.get("name") or fn.__name__), **options)
+        return fn
+    return register
+
+
+gateway.tool = _gateway_tool
 
 
 @gateway.tool(name="coreforged_status", description=coreforged_status.__doc__)
@@ -1598,9 +1673,9 @@ def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
             from coreforged_mcp.cfmcp_licensing import check_plugin_license
             result = check_plugin_license(name, manifest)
             if not result["allowed"]:
-                return {"status": "license_failed", "type": manifest.get("type", "native"),
-                        "error": result.get("message", result["reason"]),
-                        "description": manifest.get("description", "")}
+                return cfmcp_errors.tool_error("business", result.get("message") or result["reason"],
+                                               status="license_failed", type=manifest.get("type", "native"),
+                                               description=manifest.get("description", ""))
         except Exception as e:
             log.warning("  %s: license check error — %s (allowing)", name, type(e).__name__)
     return None
@@ -1699,9 +1774,9 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             log.warning("  %s: not docked: %s (%s)", name, refused.status, ", ".join(refused.names))
             return _dock_result(refused.status)
         except Exception as e:
-            _plugin_status[name] = _with_upgrade(name, manifest, {
-                "status": "failed", "type": plugin_type, "error": str(e),
-                "load_time_ms": round((time.time() - t0) * 1000), "description": manifest.get("description", "")})
+            _plugin_status[name] = _with_upgrade(name, manifest, cfmcp_errors.tool_error(
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type,
+                load_time_ms=round((time.time() - t0) * 1000), description=manifest.get("description", "")))
             log.error("  %s: FAILED — %s", name, type(e).__name__)
             return _dock_result("failed")
         elapsed = time.time() - t0

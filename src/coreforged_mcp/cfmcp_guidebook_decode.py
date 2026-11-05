@@ -31,6 +31,7 @@ import shutil
 import struct
 import sys
 import time
+from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
 
 
 CIPHERTEXT_OPEN = re.compile(r"<!--\s*CIPHERTEXT:(\d+)\s*-->")
@@ -471,6 +472,21 @@ def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str,
     return _opener(source, choices) or choices[0]
 
 
+# DRAFT wording, waiting for approval.
+_NOT_DECODED = "DRAFT: The guide could not be decoded ({fault})."
+_NOT_READ = "DRAFT: The guide could not be read ({fault})."
+
+
+def _failure_words(e: BaseException) -> str:
+    """The words a decoded guide shows for a failure: this module's own sentence for its own ValueError, with any
+    key shape cut, and for anything else only the exception's type, never its text."""
+    if type(e) is ValueError:
+        from coreforged_mcp.cfmcp_errors import scrub
+        return scrub(str(e)) or type(e).__name__
+    kind = type(e)
+    return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+
+
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
     """Decrypt all Layer 3 sections in a .guidebook string.
 
@@ -492,7 +508,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
-            return f"[DECRYPTION FAILED — whole-file: {e}]"
+            return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     whole_file = WHOLE_FILE_ENVELOPE.match(source)
     if whole_file:
@@ -507,7 +523,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
-            return f"[DECRYPTION FAILED — whole-file: {e}]"
+            return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     key = derive_key(shard, product_slug)
 
@@ -537,7 +553,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 output.append(cleartext.decode("utf-8"))
                 decrypted_count += 1
             except (ValueError, Exception) as e:
-                output.append(f"[DECRYPTION FAILED — section {current_section}: {e}]")
+                output.append(f"[DECRYPTION FAILED — section {current_section}: {_failure_words(e)}]")
                 failed_count += 1
 
             cipher_buf = []
@@ -763,7 +779,7 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
                 result["backup"] = os.path.basename(backup)
             results.append(result)
         except Exception as e:
-            results.append({"file": fname, "status": "error", "error": str(e)})
+            results.append(tool_error("internal", _NOT_DECODED.format(fault=type(e).__name__), file=fname, status="error"))
 
     return results
 
@@ -921,7 +937,7 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str,
         with open(path, encoding="utf-8") as f:
             source = f.read()
     except (OSError, UnicodeDecodeError) as e:
-        return {"file": path, "status": "error", "error": str(e)}
+        return tool_error("internal", _NOT_READ.format(fault=type(e).__name__), file=path, status="error")
 
     if not _looks_encrypted(source):
         return {"file": path, "status": "not_encrypted"}

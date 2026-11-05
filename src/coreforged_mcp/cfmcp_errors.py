@@ -121,7 +121,8 @@ def _scrub(text: str) -> str:
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
-        # As in the scanner, a digest word in the gap or a stand-in for the value spares only a shape with a gap.
+        # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
+        # shape with a gap, and to no other shape.
         if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")
                                              or _STAND_INS.search(match.group("value"))):
             return match.group(0)
@@ -130,6 +131,14 @@ def _scrub(text: str) -> str:
     for shape in _KEY_SHAPES:
         text = shape.sub(cut, text)
     return text
+
+
+scrub = _scrub  # the same scrub, for a log line that quotes an exception
+
+
+def passed_through(result: dict) -> CallToolResult:
+    """A proxied server's own tool result, sent on as it came: its content, structured content and isError."""
+    return CallToolResult.model_validate(result)
 
 
 def tool_error(category: str, message: str, *, retryable: bool | None = None,
