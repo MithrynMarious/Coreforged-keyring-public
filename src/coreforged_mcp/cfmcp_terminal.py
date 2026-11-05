@@ -664,7 +664,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if result["waiting"]:
         import asyncio
         _GATE_TERMINAL_WAIT_S = 300.0
-        from coreforged_mcp.cfmcp_gate import FAILS_ON_DRAFT, asked_as, pause_passed, pause_pending, read_pause, typed_ua
+        from coreforged_mcp.cfmcp_gate import (FAILS_ON_DRAFT, asked_as, pause_passed, pause_pending, read_pause, typed_ua,
+                                               unclear_line)
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
         prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
@@ -695,6 +696,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                       "waiting": False, "value": value}
         elif answer:
             verdict, assumption = read_answer(answer, check.expects)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line (S-07 round 2b)
             result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
             words = answer
 

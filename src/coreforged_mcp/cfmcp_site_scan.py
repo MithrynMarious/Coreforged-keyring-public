@@ -395,6 +395,13 @@ def _snippet_ids(html: str) -> list[str]:
     return sorted(ids)
 
 
+def _script_code(html: str) -> str:
+    """The page's JavaScript, each script's src and code, where a tag really lives. A UA ID in the page's text names
+    no tag (round 2b)."""
+    return "\n".join(f"{attrs.get('src', '')}\n{body}" for name, attrs, body in _tag_parts(html)
+                     if name == "script" and attrs.get("type", "").strip().lower() in _JS_TYPES)
+
+
 def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
     """What the live containers say, each read from Google's own address (his word on preview-only, part a). A
     container's own 404 is ("unpublished_container", its ID). With the buyer's ID on record and missing from the page,
@@ -432,8 +439,9 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     requests = lab_run(url) if lab_run is not None else None
     mine = (measurement_id or "").strip().upper()
     snippet_ids = _snippet_ids(html)
+    code = _script_code(html)
     if requests is None:  # the HTML alone, and the live containers its snippet names
-        ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
+        ua = bool(_UA_ID.search(code) or _UA_LIBRARY.search(code))
         if ua and not _G_ID.search(html) and not _GTM_ID.search(html):  # any loader's GTM- ID exempts (1g)
             return _found("ua_id", "html", HTML_ONLY_NOTE)
         live = _live_containers(fetch, snippet_ids, mine, _seen(mine, [html]))
@@ -445,7 +453,7 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     if mine and mine in hits:  # the buyer's own GA4 hit fires
         return _found("tag_fires")
     seen = "\n".join(urls + [html])
-    ua_seen = any(_UA_HIT.search(u) or _UA_LIBRARY.search(u) for u in urls) or bool(_UA_ID.search(html))
+    ua_seen = any(_UA_HIT.search(u) or _UA_LIBRARY.search(u) for u in urls) or bool(_UA_ID.search(code))
     if ua_seen and not _GTM_ID.search(seen) and not _G_ID.search(seen):  # a container can hold a G- tag unseen
         return _found("ua_id")
     base = _site_base(url)

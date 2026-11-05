@@ -585,6 +585,12 @@ _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number d
 _QUESTION_YES_DRAFT = "DRAFT: I'm taking your answer as a yes."
 
 
+def unclear_line(check: "Check", verdict: str, assumption: str) -> str:
+    """The way's own ask-again line for an unclear count, where it has one, on the page and at the terminal as in elicit
+    (S-07 round 2b); otherwise the line the answer was read with."""
+    return check.again if verdict == "unclear" and check.again and "number" in check.expects else assumption
+
+
 def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, again: str | None = None) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
     if verdict == "unclear" and "number" in expects:
@@ -1243,6 +1249,7 @@ async def answer_from_buyer(
             if failed:
                 return failed
             verdict, assumption = read_answer(page_answer, check.expects)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line (S-07 round 2b)
             _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": "page", "waiting": False}
