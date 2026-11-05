@@ -89,7 +89,11 @@ def _discovery_is_answered_unless_the_module_says_otherwise(request,
     subject isn't discovery runs as a buyer who answered discovery at their own terminal, in its own home: the three
     "who" questions ("Me"), and Cloud ("yes", the way the old default gave; a test's own answer replaces it). A module
     that tests the Cloud question says CLOUD_UNANSWERED = True, one that tests discovery itself says
-    DISCOVERY_UNANSWERED = True, and one that checks its home's exact contents says HOME_UNTOUCHED = True."""
+    DISCOVERY_UNANSWERED = True, and one that checks its home's exact contents says HOME_UNTOUCHED = True.
+
+    S-07 round 3b: the buyer has also answered steps 6 and 9 at their own terminal, Google access ("yes") and a GA4
+    measurement ID, so step 6's gate passes on both ways and a no-Cloud walk counts 6 and 9 done, as every walk did
+    before they left the Cloud-only path. A module that tests those gates says GOOGLE_SETUP_UNANSWERED = True."""
     module = request.module
     if (getattr(module, "HOME_UNTOUCHED", False) or getattr(module, "DISCOVERY_UNANSWERED", False)
             or not (getattr(module, "CLOUD_UNANSWERED", False) or _walks_dam(module))):
@@ -99,4 +103,6 @@ def _discovery_is_answered_unless_the_module_says_otherwise(request,
     buyer_answers.who()
     if not getattr(module, "CLOUD_UNANSWERED", False):
         buyer_answers.cloud("yes")
+    if not getattr(module, "GOOGLE_SETUP_UNANSWERED", False):
+        buyer_answers.google_setup()
     yield

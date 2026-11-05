@@ -20,6 +20,13 @@ def cloud(answer):
         buyer_said("gcp_available", "yes" if typed in ("yes", "y") else "no")
 
 
+def google_setup(measurement_id="G-SEED0001"):
+    """Steps 6 and 9's answers (S-07 round 3b): the buyer's Google-access yes and a GA4 measurement ID, recorded as
+    their own channel records them."""
+    buyer_said("google_access", "yes")
+    buyer_said("measurement_id", measurement_id)
+
+
 def who(value="me"):
     """The three "who" answers, each the same role."""
     for key in WHO:
