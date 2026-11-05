@@ -1142,6 +1142,8 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
 
 
 _INSTALLED = "DRAFT: Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
+_NEEDS_KEY_HERE = "Error: plugin '{name}' requires a license key."
+_VALIDATING = "Validating license key for '{name}'..."
 
 
 def _key_typed_here(plugin_name, show=None):
@@ -1207,13 +1209,13 @@ def cmd_install_plugin(args):
 
         if manifest_data.get("license_required", False):
             if not args.key:
-                from coreforged_mcp.cfmcp_licensing import _ADD_KEY, _shown_name
-                print(f"Error: plugin '{_shown_name(plugin_name)}' requires a license key.", file=sys.stderr)
+                from coreforged_mcp.cfmcp_licensing import _ADD_KEY, _said_quoted
+                print(_said_quoted(_NEEDS_KEY_HERE, plugin_name), file=sys.stderr)
                 print(f"  {_ADD_KEY}", file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.cfmcp_licensing import _ACTIVATION_PROMPT, _said, _shown_name, activate_once, validate_key
-            print(f"Validating license key for '{_shown_name(plugin_name)}'...")
+            from coreforged_mcp.cfmcp_licensing import _ACTIVATION_PROMPT, _said, _said_quoted, activate_once, validate_key
+            print(_said_quoted(_VALIDATING, plugin_name))
             result = validate_key(args.key, manifest_data.get("organization_id"))
             if not result["valid"]:
                 print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
@@ -1296,8 +1298,8 @@ def cmd_install_plugin(args):
                     out.write(skill_text)
                 skills_installed.append(skill_name)
 
-    from coreforged_mcp.cfmcp_licensing import _said
-    print(_said(_INSTALLED, plugin_name))  # the zip's name only when it's plain, and no path under the home folder
+    from coreforged_mcp.cfmcp_licensing import _said_quoted
+    print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
     print(INSTALL_PLUGIN_NEXT)

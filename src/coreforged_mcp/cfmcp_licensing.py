@@ -49,6 +49,18 @@ def _said(template: str, plugin_name) -> str:
     return line.replace("DRAFT: " + _UNNAMED_PRODUCT, "DRAFT: " + _UNNAMED_PRODUCT.capitalize(), 1)
 
 
+def _said_quoted(template: str, plugin_name, **values) -> str:
+    """``template``, which quotes the product's name, as the buyer sees it: a plain name in its quotes, and
+    otherwise the fixed word with no quotes and no "plugin" before it, so the line reads as a sentence, such as
+    "This product requires a license key." ``values`` fill the template's other fields."""
+    if _shown_name(plugin_name) == plugin_name:
+        return template.format(name=plugin_name, **values)
+    for quoted in ("Plugin '{name}'", "plugin '{name}'", "'{name}'"):
+        template = template.replace(quoted, "{name}")
+    line = template.format(name=_UNNAMED_PRODUCT, **values)
+    return line[:1].upper() + line[1:] if line.startswith(_UNNAMED_PRODUCT) else line
+
+
 def _cache_path(plugin_name: str) -> str | None:
     """Where ``plugin_name``'s record lives in the licenses folder, or None for a name with path parts, which would
     put the record somewhere else."""
@@ -246,6 +258,9 @@ _ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation
 _ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
 _KEY_PROMPT = "DRAFT: {name} needs its license key. Type or paste it here; it won't show as you type: "
 _KEY_PROMPT_SHOWN = "DRAFT: {name} needs its license key. Type or paste it here: "  # the buyer chose to see it
+_NEEDS_KEY = "Plugin '{name}' requires a license key. "
+_CANT_CHECK = "Cannot validate license for '{name}' — Polar API unreachable and no cached validation available."
+_NOT_VALID = "License key for '{name}' is not valid: {status}"
 _ADD_KEY = ("DRAFT: To add it, run coreforged-mcp install-plugin <the product's zip> in your own terminal (on "
             "Windows, PowerShell or Command Prompt), and type your key when it asks.")
 
@@ -418,7 +433,7 @@ def check_plugin_license(
         return {
             "allowed": False,
             "reason": "no_key",
-            "message": f"Plugin '{_shown_name(plugin_name)}' requires a license key. {_ADD_KEY}",
+            "message": _said_quoted(_NEEDS_KEY, plugin_name) + _ADD_KEY,
         }
 
     if not force_revalidate:
@@ -455,14 +470,11 @@ def check_plugin_license(
         return {
             "allowed": False,
             "reason": "unreachable_no_cache",
-            "message": (
-                f"Cannot validate license for '{_shown_name(plugin_name)}' — Polar API unreachable "
-                f"and no cached validation available."
-            ),
+            "message": _said_quoted(_CANT_CHECK, plugin_name),
         }
 
     return {
         "allowed": False,
         "reason": "invalid_key",
-        "message": f"License key for '{_shown_name(plugin_name)}' is not valid: {result.get('status')}",
+        "message": _said_quoted(_NOT_VALID, plugin_name, status=result.get("status")),
     }
