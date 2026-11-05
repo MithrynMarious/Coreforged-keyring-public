@@ -94,6 +94,7 @@ from mcp.types import ToolAnnotations
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
+from coreforged_mcp import cfmcp_errors
 
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
@@ -776,6 +777,16 @@ def _as_principal(fn, who, tool_name: str):
     return run_as
 
 
+def _docked_fn(fn, who, tool_name: str):
+    """A docked tool's function, run as ``who``. One its plugin registered through the failure boundary is wrapped
+    once, by that boundary running it as ``who``, so the wrapper still holds the tool's own function, its kind
+    and its signature."""
+    own = cfmcp_errors.unflagged(fn)
+    if own is None:
+        return _as_principal(fn, who, tool_name)
+    return cfmcp_errors.flag_failures(own, tool_name, around=lambda: cfmcp_principal.running_as(who, tool_name))
+
+
 def _ledger_docking(name: str, principal: str, docked: bool) -> None:
     """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
     asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
@@ -924,7 +935,7 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
                 # meta carries the tool's marks, such as the one the terminal route refuses a tool by
                 # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
                 # that tell a client which tools only read and which change or spend.
-                gateway.add_tool(_as_principal(tool.fn, who, tool.name), name=tool.name, description=tool.description,
+                gateway.add_tool(_docked_fn(tool.fn, who, tool.name), name=tool.name, description=tool.description,
                                  annotations=tool.annotations, meta=tool.meta)
                 added.append(tool.name)
             except Exception as e:
