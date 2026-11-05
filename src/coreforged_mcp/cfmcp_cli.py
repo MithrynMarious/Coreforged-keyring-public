@@ -1141,6 +1141,22 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
+def _key_typed_here(plugin_name):
+    """The license key a person types for ``plugin_name`` at this terminal, hidden as they type it, or None. Nothing is
+    asked where nobody is at the terminal or a product's own code runs this, and an empty answer, the end of input or
+    a terminal that can't hide typing is no key. The key is never printed."""
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.cfmcp_licensing import _KEY_PROMPT
+    from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+    if not _at_a_terminal() or _a_products_own_call():
+        return None
+    try:
+        typed = read_secret(_KEY_PROMPT.format(name=plugin_name))
+    except SecretInputError:
+        return None
+    return typed.strip() or None
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
@@ -1177,6 +1193,8 @@ def cmd_install_plugin(args):
                 print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
 
+        if manifest_data.get("license_required", False) and not args.key:
+            args.key = _key_typed_here(plugin_name)
         if args.key:
             manifest_data["license_key"] = args.key
 

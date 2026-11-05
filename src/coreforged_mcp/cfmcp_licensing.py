@@ -51,16 +51,58 @@ def _read_cache(plugin_name: str) -> dict | None:
         return None
 
 
+def _current_user_sid() -> str | None:
+    """The SID of the account this process runs as, read from its own token (Windows), or None when it can't be read.
+    Unlike the USERNAME variable, which anyone can set to any name, it can't name another account."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return None
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser: how big it is
+        buffer = ctypes.create_string_buffer(size.value)
+        if not size.value or not advapi32.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)):
+            return None
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]  # TOKEN_USER starts with the user's SID
+        text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return None
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        kernel32.CloseHandle(token)
+
+
 def _owner_only(path: str) -> bool:
     """Make ``path`` readable and writable by its owner alone: 0o600 on POSIX, and on Windows an access list that
-    holds only the current user, with nothing inherited from its folder. True when that holds."""
+    holds only the account this process runs as, named by its SID, with nothing inherited from its folder. True when
+    that holds."""
     if os.name != "nt":
         os.chmod(path, 0o600)
         return True
-    user = os.environ.get("USERNAME")
-    if not user:
+    try:
+        sid = _current_user_sid()
+    except (OSError, AttributeError, ValueError):
         return False
-    done = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"{user}:(F)"], capture_output=True,
+    if not sid or not re.fullmatch(r"S-1(-\d+)+", sid):
+        return False
+    done = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"*{sid}:(F)"], capture_output=True,
                           timeout=10)
     return done.returncode == 0
 
@@ -169,16 +211,22 @@ _SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code
 _NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
 _ACTIVATION_ASK = ("DRAFT: {name} isn't activated on this computer yet. Activating uses one of this key's "
                    "activations, so it waits for your own yes. To activate it, run coreforged-mcp install-plugin "
-                   "<the product's zip> --key <your key> in your own terminal, and type yes when it asks.")
-_ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation never confirmed, so nothing more was activated, to keep "
-                       "from using a second one. Activating again may use another: to do it, run coreforged-mcp "
-                       "install-plugin <the product's zip> --key <your key> in your own terminal, and type yes.")
+                   "<the product's zip> in your own terminal (on Windows, PowerShell or Command Prompt). It asks for "
+                   "your key, which won't show as you type it, and then for your yes.")
+_ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation was asked for, but this computer has no record that it went "
+                       "through, so nothing more was activated, to keep from using a second one. Activating again "
+                       "may use another: to do it, run coreforged-mcp install-plugin <the product's zip> in your own "
+                       "terminal (on Windows, PowerShell or Command Prompt). It asks for your key, which won't show "
+                       "as you type it, and then for your yes.")
 _ACTIVATION_NOT_RECORDED = ("DRAFT: {name} was activated, but this computer couldn't save the record that says so, "
-                            "so nothing more will be activated on its own. Check that your home folder can be "
-                            "written to.")
-_ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation on this computer, so nothing was "
-                         "activated. Check that your home folder can be written to, then try again.")
+                            "or couldn't make it private to your account, so nothing more will be activated on its "
+                            "own. Check that your home folder can be written to and that your account can change who "
+                            "may open its files.")
+_ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation on this computer, or couldn't make "
+                         "it private to your account, so nothing was activated. Check that your home folder can be "
+                         "written to and that your account can change who may open its files, then try again.")
 _ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
+_KEY_PROMPT = "DRAFT: {name} needs its license key. Type or paste it here; it won't show as you type: "
 
 
 def _answer_category(status: int) -> str:
@@ -243,6 +291,29 @@ def _this_keys(record: dict | None, mark: str) -> dict:
     return record if record.get("key", mark) == mark else {}
 
 
+_FINGERPRINT = re.compile(r"[0-9a-f]{32}")
+
+
+def _record_for(plugin_name: str, mark: str) -> dict:
+    """This install's activation record for the key with fingerprint ``mark``: the install's own record when it's
+    that key's, else the one kept for that key when another key's spend took its place, else an empty one."""
+    own = _this_keys(_read_cache(f"{plugin_name}_activation"), mark)
+    return own or _this_keys(_read_cache(f"{plugin_name}_activation-{mark}"), mark)
+
+
+def _keep_aside(plugin_name: str, mark: str) -> bool:
+    """Before a spend for the key with fingerprint ``mark`` takes this install's record, keep another key's activated
+    or pending record as that key's own, so changing back to that key finds it. True when there's nothing to keep,
+    or it was kept. A record whose key isn't a fingerprint is never used to name a file."""
+    record = _read_cache(f"{plugin_name}_activation") or {}
+    other = record.get("key")
+    if not (isinstance(other, str) and _FINGERPRINT.fullmatch(other)) or other == mark:
+        return True
+    if not (record.get("activated") or record.get("pending")):
+        return True
+    return _write_cache(f"{plugin_name}_activation-{other}", dict(record))
+
+
 def _activation_state(record: dict, plugin_name: str) -> dict:
     """What ``record`` says of this install's activation, with a sentence for the buyer when it isn't active."""
     if record.get("activated"):
@@ -263,7 +334,7 @@ def activate_once(plugin_name: str, key: str, organization_id: str | None = None
     lock, and a pending record is saved before the activate call, so no second activation follows on its own."""
     record_name = f"{plugin_name}_activation"
     mark = _key_mark(key)
-    state = _activation_state(_this_keys(_read_cache(record_name), mark), plugin_name)
+    state = _activation_state(_record_for(plugin_name, mark), plugin_name)
     if state["activation"] == "active" or not yes:
         return state
     turn = _take_turn(record_name)
@@ -272,9 +343,9 @@ def activate_once(plugin_name: str, key: str, organization_id: str | None = None
     if turn == -1:  # another install is activating it now
         return {"activation": "unconfirmed", "message": _ACTIVATION_UNKNOWN.format(name=plugin_name)}
     try:
-        if _this_keys(_read_cache(record_name), mark).get("activated"):  # another install finished it first
+        if _record_for(plugin_name, mark).get("activated"):  # another install finished it first
             return {"activation": "active"}
-        if not _write_cache(record_name, {"pending": True, "key": mark}):
+        if not _keep_aside(plugin_name, mark) or not _write_cache(record_name, {"pending": True, "key": mark}):
             return {"activation": "not_saved", "message": _ACTIVATION_NOT_SAVED.format(name=plugin_name)}
         act = activate_key(key, _machine_label(), organization_id)
         if act.get("activated"):
