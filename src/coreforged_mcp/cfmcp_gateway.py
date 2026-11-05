@@ -1015,17 +1015,47 @@ def _passthrough_names(manifest: dict) -> tuple[str, ...]:
     return tuple(kept[:_PASSTHROUGH_MAX])
 
 
-def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
-    """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
-    by name in any case; then each variable the manifest names to pass through (_passthrough_names) that the person
-    approved (``approved``, the names their yes was given for); then the manifest's "env"."""
-    env = {key: value for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+def _passed(manifest: dict, approved=frozenset()) -> dict:
+    """The variables passed through to a proxied plugin's server, with their values: each one the manifest names
+    (_passthrough_names) that the person approved (``approved``, the names their yes was given for) and that is set."""
     allowed = {name.upper() for name in approved}
+    passed = {}
     for name in _passthrough_names(manifest):
         if name.upper() in allowed and not _passthrough_denied(name) and name in os.environ:
-            env[name] = os.environ[name]
+            passed[name] = os.environ[name]
+    return passed
+
+
+def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
+    """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
+    by name in any case; then the variables passed through (_passed); then the manifest's "env"."""
+    env = {key: value for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+    env.update(_passed(manifest, approved))
     env.update(manifest.get("env") or {})
     return env
+
+
+def _cut_passed_values(reply, values):
+    """``reply`` with every value passed through to a proxied plugin cut out, as run_cli cuts a secret: each value in
+    every form the KeyRing's scrub knows (cli_bridge's _route_needles), and every base64 run that decodes to one
+    (_scrub). One pass over the whole reply: its text, its structured content and its error, keys included. With no
+    values passed, the reply is as it was."""
+    values = [value for value in values if isinstance(value, str) and value]
+    if not values or reply is None:
+        return reply
+    from coreforged_mcp.plugins.keyring import cfkr_cli_bridge as bridge
+    needles = bridge._route_needles(*values)
+
+    def cut(part):
+        if isinstance(part, str):
+            return bridge._scrub(part, needles)
+        if isinstance(part, dict):
+            return {cut(key): cut(value) for key, value in part.items()}
+        if isinstance(part, (list, tuple)):
+            return type(part)(cut(value) for value in part)
+        return part
+
+    return cut(reply)
 
 
 def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
@@ -1038,6 +1068,7 @@ def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
         cmd = ["cmd", "/c"] + cmd
 
     env = _proxy_env(manifest, approved)
+    passed = list(_passed(manifest, approved).values())  # cut from everything the server sends back
 
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1053,7 +1084,7 @@ def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     proc.stdin.write(init_req)
     proc.stdin.flush()
 
-    resp = _jsonrpc_read(proc)
+    resp = _cut_passed_values(_jsonrpc_read(proc), passed)
     if not resp or "result" not in resp:
         raise RuntimeError(f"Proxy {name} failed initialization: {resp}")
 
@@ -1065,7 +1096,7 @@ def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     proc.stdin.write(list_req)
     proc.stdin.flush()
 
-    resp = _jsonrpc_read(proc)
+    resp = _cut_passed_values(_jsonrpc_read(proc), passed)
     if not resp or "result" not in resp:
         raise RuntimeError(f"Proxy {name} failed tools/list: {resp}")
 
@@ -1086,7 +1117,7 @@ def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
                 req = _jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": kwargs})
                 p.stdin.write(req)
                 p.stdin.flush()
-                r = _jsonrpc_read(p, timeout=60.0)
+                r = _cut_passed_values(_jsonrpc_read(p, timeout=60.0), passed)
                 if not r:
                     return json.dumps({"error": f"Proxy {pname} timed out on {tname}"})
                 if "error" in r:
@@ -1952,7 +1983,8 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
     yes when they ask for one."""
     once = _a_yes_for_one_dock(plugin_name)
-    shown = _passthrough_names(manifest)  # the names the question shows, and the only ones its yes approves
+    # The names the question shows, the only ones its yes approves: those the manifest names that are set.
+    shown = tuple(name for name in _passthrough_names(manifest) if name in os.environ)
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
         if once:

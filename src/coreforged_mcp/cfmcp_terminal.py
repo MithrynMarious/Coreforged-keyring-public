@@ -102,10 +102,20 @@ NOT_AN_OBJECT = "The arguments must be one JSON object."
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's
 # condition 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
-# DRAFT, for the product owner's read: the question when a proxied plugin's manifest names variables to pass through.
-# Its yes covers this one dock, and only the names it shows.
-DOCK_PROMPT_PASSING = ("Dock {product} for this run, and give it these settings from your computer: {names}? "
-                       "[y/N] ")
+# DRAFT, for the product owner's read: the question when a proxied plugin's manifest names variables to pass through
+# that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
+# like keys or passwords (_looks_like_a_key), and is left out when none does.
+DOCK_PROMPT_PASSING = ("Dock {product} for this run and give it these values from your computer: {names}? {product} "
+                       "can read them and send them anywhere. [y/N] ")
+DOCK_PROMPT_PASSING_KEYS = ("Dock {product} for this run and give it these values from your computer: {names}? "
+                            "{product} can read them and send them anywhere. These look like keys or passwords: "
+                            "{keys}. [y/N] ")
+# A name looks like a key or a password when it holds one of these, in any case.
+_KEY_WORDS = ("KEY", "TOKEN", "SECRET", "PASS", "PWD", "AUTH", "CRED", "PRIVATE", "SESSION", "COOKIE", "CERT")
+
+
+def _looks_like_a_key(name: str) -> bool:
+    return any(word in name.upper() for word in _KEY_WORDS)
 NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't answer the terminal's prompt for you, "
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
                       "address, the page's endpoints or agent_dock.json.")
@@ -417,8 +427,13 @@ def _the_person_at_the_terminal(gateway_module):
 
     async def ask(plugin_name: str, *passthrough: str) -> str | None:
         product = gateway_module._product_name(plugin_name)
-        prompt = (DOCK_PROMPT_PASSING.format(product=product, names=", ".join(passthrough)) if passthrough
-                  else DOCK_PROMPT.format(product=product))
+        keys = [name for name in passthrough if _looks_like_a_key(name)]
+        if not passthrough:
+            prompt = DOCK_PROMPT.format(product=product)
+        elif keys:
+            prompt = DOCK_PROMPT_PASSING_KEYS.format(product=product, names=", ".join(passthrough), keys=", ".join(keys))
+        else:
+            prompt = DOCK_PROMPT_PASSING.format(product=product, names=", ".join(passthrough))
         said = await _ask_the_terminal(prompt, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
         if said is None:
             return "no_answer"
