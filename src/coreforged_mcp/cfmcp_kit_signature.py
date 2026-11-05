@@ -157,8 +157,10 @@ def install_refusal(zip_path: str, name: str, code: str) -> str:
 
 
 def load_refusal(name: str, plugin_dir: str, code: str) -> str:
-    """What the gateway says when it refuses to dock the kit installed at ``plugin_dir``."""
-    return f"{shown(name)} at {plugin_dir} was not docked: {REASONS.get(code, code)}. {GET_SIGNED}"
+    """What the gateway says when it refuses to dock the kit installed at ``plugin_dir``. It names the kit's folder
+    by its own name, never by its path, which holds the account's name."""
+    folder = re.split(r"[\\/]", plugin_dir.rstrip("\\/"))[-1]
+    return f"{shown(name)}, in the {folder} folder, was not docked: {REASONS.get(code, code)}. {GET_SIGNED}"
 
 
 def check_zip(zip_path: str, name: str, public_key: str | None = None) -> dict:

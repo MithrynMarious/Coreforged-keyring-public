@@ -79,6 +79,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import itertools
 import re
 import subprocess
 import sys
@@ -126,6 +127,8 @@ _plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins"
 _user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
 _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
+_proxy_locks: dict[str, threading.Lock] = {}  # one call at a time to each proxied server: its request, then its reply
+_proxy_ids: dict[str, itertools.count] = {}  # each proxied server's next request id; 1 and 2 are its handshake's
 _active_loadout: str | None = None
 _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
@@ -525,15 +528,23 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
 # The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
 _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
 # DRAFT wording, waiting for approval.
-_DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault}). The details are in the gateway's log, not here."
+_DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
+
+
+# A plugin's own line asking for a newer gateway: the one thing a failed dock's exception may say in coreforged_status.
+# debt: matched by its text, not by a class the gateway offers | revisit: when DAM's own code can raise that class
+_UPDATE_LINE = re.compile(r"[A-Z][A-Za-z ]{0,40} \d+(\.\d+){2} needs coreforged-mcp \d+(\.\d+){2} or later\. "
+                          r"Update it with: pipx upgrade coreforged-mcp")
 
 
 def _dock_failure_words(name: str, e: BaseException) -> str:
-    """What a plugin's failed dock says in coreforged_status: the words its exception carries, such as an older
-    copy's own line asking for an update, with every key shape cut and capped, or, when it carries none, the
-    fault's type."""
-    words = cfmcp_errors.scrub(str(e)).strip()[:500]
-    return words or _DOCK_FAULT.format(name=name, fault=type(e).__name__)
+    """What a plugin's failed dock says in coreforged_status: the plugin's own line asking for a newer gateway, when
+    that line is all its exception says, and otherwise only the fault's type. A path, a buyer's details or a
+    traceback in the exception's text never goes out."""
+    words = str(e).strip()
+    if _UPDATE_LINE.fullmatch(words):
+        return words
+    return _DOCK_FAULT.format(name=name, fault=type(e).__name__)
 
 
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
@@ -993,8 +1004,8 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
 def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict | None]:
     """The proxied server's answer to request ``req_id``, read line by line until ``timeout``: ("ok", reply), or
     ("timeout", None) when none came in time, ("not_running", None) when its output ended, ("bad", None) for a line
-    that isn't JSON-RPC, and ("crossed", reply) for a reply to another request. A notification has no id and is
-    passed over."""
+    that isn't JSON-RPC, and ("crossed", reply) for a reply to another request. A notification has no id, and a
+    late reply to an earlier request has a lower one: both are passed over."""
     deadline = time.monotonic() + timeout
     while True:
         left = deadline - time.monotonic()
@@ -1016,17 +1027,40 @@ def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0) -> tuple[str, dict 
             return "bad", None
         if "id" not in message:
             continue
+        if type(message["id"]) is int and message["id"] < req_id:
+            continue  # a late reply to an earlier call, one that stopped waiting for it
         return ("ok" if message.get("id") == req_id else "crossed"), message
+
+
+def _proxy_call(pname: str, proc, tname: str, arguments: dict, timeout: float = 60.0) -> tuple[str, dict | None]:
+    """One tools/call to proxied server ``pname``, read as _jsonrpc_reply reads it. Its request is written and its
+    reply read under the server's lock, with an id no earlier call to it had, so parallel calls take turns and each
+    reads only its own answer. A call still waiting for its turn after ``timeout`` times out."""
+    lock = _proxy_locks.setdefault(pname, threading.Lock())
+    if not lock.acquire(timeout=timeout):
+        return "timeout", None
+    try:
+        req_id = next(_proxy_ids.setdefault(pname, itertools.count(3)))
+        proc.stdin.write(_jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": arguments}))
+        proc.stdin.flush()
+        return _jsonrpc_reply(proc, req_id, timeout)
+    finally:
+        lock.release()
 
 
 # DRAFT wording, waiting for approval.
 _PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
 _PROXY_CROSSED = "DRAFT: Proxy {pname} answered another request while {tname} waited, so this call's answer was lost."
+_PROXY_FAILED = ("DRAFT: {pname} reported that {tname} failed. Its own words are under from_plugin; they aren't the "
+                 "gateway's.")
+_PROXY_REFUSED = ("DRAFT: {pname} refused the call to {tname}. Its own words are under from_plugin; they aren't the "
+                  "gateway's.")
 
 
 def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
-    """What a proxied tool's call answers, from how its read went (_jsonrpc_reply). A child's own failure goes out as
-    a failure, with its content and structured content; its success reads as before, as text."""
+    """What a proxied tool's call answers, from how its read went (_jsonrpc_reply). It leaves by one of three kinds of
+    exit: the gateway's own four failures (not running, timed out, a bad reply, a crossed one); the child's two
+    failures (a JSON-RPC error and an isError result), each through _from_plugin; and the child's answer, as text."""
     if outcome == "not_running":
         return cfmcp_errors.tool_error("transient", f"Proxy {pname} is not running", retryable=False)
     if outcome == "timeout":
@@ -1037,15 +1071,29 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
         return cfmcp_errors.tool_error("internal", _PROXY_CROSSED.format(pname=pname, tname=tname))
     if "error" in reply:
         error = reply["error"] if isinstance(reply["error"], dict) else {}
-        code = error.get("code")
-        words = str(error.get("message") or "").strip() or f"Proxy {pname} refused {tname}"
-        return cfmcp_errors.tool_error("validation" if code in (-32600, -32601, -32602) else "internal", words, code=code)
+        code = error.get("code") if type(error.get("code")) is int else None
+        said = str(error.get("message") or "").strip()
+        return _from_plugin("validation" if code in (-32600, -32601, -32602) else "internal",
+                            _PROXY_REFUSED.format(pname=pname, tname=tname), pname, [said] if said else [], code=code)
     result = reply.get("result", {})
     if isinstance(result, dict) and result.get("isError"):
-        return cfmcp_errors.passed_through(result)
+        content = result.get("content") if isinstance(result.get("content"), list) else []
+        said = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        return _from_plugin("internal", _PROXY_FAILED.format(pname=pname, tname=tname), pname, said,
+                            structured=result.get("structuredContent"))
     content = result.get("content", []) if isinstance(result, dict) else []
     texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
     return "\n".join(texts) if texts else json.dumps(result)
+
+
+def _from_plugin(category: str, sentence: str, pname: str, said: list, structured=None, **detail) -> dict:
+    """A proxied child's failure in the gateway's own sentence and category, never retryable, with what the child
+    said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
+    own keys sits where the gateway's do."""
+    kept: dict = {"said": [str(line) for line in said]}
+    if structured is not None:
+        kept["structured"] = json.dumps(structured, ensure_ascii=False, default=str)
+    return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
 def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
@@ -1104,11 +1152,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 p = _proxy_processes.get(pname)
                 if p is None or p.poll() is not None:
                     return _proxy_answer(pname, tname, "not_running", None)
-                req_id = int(time.time() * 1000) % 1_000_000
-                req = _jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": kwargs})
-                p.stdin.write(req)
-                p.stdin.flush()
-                outcome, r = await asyncio.to_thread(_jsonrpc_reply, p, req_id, 60.0)  # the loop runs on meanwhile
+                outcome, r = await asyncio.to_thread(_proxy_call, pname, p, tname, kwargs)  # the loop runs on meanwhile
                 return _proxy_answer(pname, tname, outcome, r)
             proxy_fn.__name__ = tname
             proxy_fn.__doc__ = tdesc

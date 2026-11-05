@@ -64,6 +64,8 @@ def _polar_post(url: str, body: dict) -> dict:
 # DRAFT wording, waiting for approval.
 _KEY_REFUSED = "DRAFT: The licensing server didn't accept the key."
 _UNREACHABLE = "DRAFT: The licensing server could not be reached ({fault})."
+_SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code})."
+_NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
 
 
 def _answer_category(status: int) -> str:
@@ -92,10 +94,9 @@ def validate_key(key: str, organization_id: str | None = None) -> dict:
             "expires_at": resp.get("expires_at"),
         }
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode("utf-8", errors="replace")[:300]
         if e.code == 404 or e.code == 422:
-            return tool_error("validation", body_text or _KEY_REFUSED, valid=False, status="invalid")
-        return tool_error(_answer_category(e.code), f"HTTP {e.code}: {body_text}", valid=False, status="api_error")
+            return tool_error("validation", _KEY_REFUSED, valid=False, status="invalid")
+        return tool_error(_answer_category(e.code), _SERVER_FAILED.format(code=e.code), valid=False, status="api_error")
     except (urllib.error.URLError, TimeoutError) as e:
         return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), valid=False, status="unreachable")
 
@@ -116,8 +117,8 @@ def activate_key(key: str, label: str, organization_id: str | None = None) -> di
             "activation_id": resp.get("id"),
         }
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode("utf-8", errors="replace")[:300]
-        return tool_error(_answer_category(e.code), f"HTTP {e.code}: {body_text}", retryable=False, activated=False)
+        return tool_error(_answer_category(e.code), _NOT_ACTIVATED.format(code=e.code), retryable=False,
+                          activated=False)
     except (urllib.error.URLError, TimeoutError) as e:
         return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), retryable=False, activated=False)
 

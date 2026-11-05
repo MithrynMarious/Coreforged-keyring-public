@@ -136,11 +136,6 @@ def _scrub(text: str) -> str:
 scrub = _scrub  # the same scrub, for a log line that quotes an exception
 
 
-def passed_through(result: dict) -> CallToolResult:
-    """A proxied server's own tool result, sent on as it came: its content, structured content and isError."""
-    return CallToolResult.model_validate(result)
-
-
 def tool_error(category: str, message: str, *, retryable: bool | None = None,
                tried: str | list[str] | None = None, partial: Any = None, **detail: Any) -> dict[str, Any]:
     """The body for a failure a tool knows about, as a plain dict.
