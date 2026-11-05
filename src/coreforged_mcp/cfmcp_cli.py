@@ -1186,6 +1186,7 @@ def cmd_install_plugin(args):
     import secrets
     import shutil
     import zipfile
+    import zlib
 
     from coreforged_mcp import cfmcp_product_install as package
     from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
@@ -1324,15 +1325,20 @@ def cmd_install_plugin(args):
                     sys.exit(1)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 size = 0
-                with zf.open(member) as source, open(target, "wb") as out:  # streamed, counting what is written
-                    while chunk := source.read(64 * 1024):
-                        size += len(chunk)
-                        unpacked += len(chunk)
-                        if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
-                            print(f"  Rejected: {rel!r:.120} unpacks to more than the installer allows. Nothing was "
-                                  "installed.", file=sys.stderr)
-                            sys.exit(1)
-                        out.write(chunk)
+                try:
+                    with zf.open(member) as source, open(target, "wb") as out:  # streamed, counting what is written
+                        while chunk := source.read(64 * 1024):
+                            size += len(chunk)
+                            unpacked += len(chunk)
+                            if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
+                                print(f"  Rejected: {rel!r:.120} unpacks to more than the installer allows. Nothing "
+                                      "was installed.", file=sys.stderr)
+                                sys.exit(1)
+                            out.write(chunk)
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                    print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its size or checksum doesn't "
+                          "match. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
 
             if args.key:  # the gateway reads the key here at each dock, so it is kept here, readable by its owner only
                 with open(os.path.join(staging, "plugin.json"), "x", encoding="utf-8", opener=_owner_only) as f:
