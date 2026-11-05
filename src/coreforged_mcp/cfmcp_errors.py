@@ -219,8 +219,9 @@ UNNAMED_FAULT = "an error with no plain name"  # DRAFT: the words for a fault wh
 def type_name(exc: BaseException) -> str:
     """An exception's type name, for an answer or a log line: the name when it's a plain identifier, and otherwise
     a fixed phrase, since code can give its class any name, a newline and a command included."""
-    name = type(exc).__name__
-    return name if isinstance(name, str) and _PLAIN_TYPE_NAME.fullmatch(name) else UNNAMED_FAULT
+    name = type(exc).__name__  # a plain identifier can still be a key, such as ghp_ and 36 letters, so it's scrubbed too
+    return (name if isinstance(name, str) and _PLAIN_TYPE_NAME.fullmatch(name) and _scrub(name) == name
+            else UNNAMED_FAULT)
 
 
 def _fault(tool: str, exc: Exception) -> CallToolResult:
