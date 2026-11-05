@@ -16,16 +16,18 @@ A read fails the gate only on a failure it positively sees, and passes it only o
 - "ua_id": the site still runs Universal Analytics (a UA- hit, analytics.js or ga.js, or a UA- snippet with no
   container beside it), and no G- ID shows anywhere;
 - "unpublished_container": Tag Manager's gtm.js answers the container's own 404, as it does for one never published;
-- "preview_only": the container loads with preview parameters (gtm_auth, gtm_preview or gtm_debug), or Tag Assistant
-  loads;
+- "preview_only": an environment's snippet (gtm_auth and gtm_preview) loads while no GA4 hit fires, or, with the
+  buyer's ID on record, that ID is missing from the page, the lab run's requests and every container the page loads;
 - "unknown": anything else. A tag that waits for consent, or fires on a trigger other than page view, sends no hit in
-  the lab run, and a missing hit is never a failure.
+  the lab run, and a missing hit is never a failure. A debug marker (gtm_debug) or Tag Assistant alone is no proof
+  either (round 1f).
 
 With no lab run, the scan reads the HTML alone. It sees a tag's snippet, not whether the tag fires, so it catches a UA-
 snippet but can't tell an unpublished container or a preview-only tag from a working one.
 
 Every fetch and every KeyRing call has a deadline, and none of them raises: a slow, broken or odd answer is no answer.
 The scan refuses localhost and literal loopback, private, link-local and reserved addresses, at every hop.
+It reads the page in one pass, whatever the page holds, so a hostile page can't stall the gateway (round 1g).
 """
 from __future__ import annotations
 
@@ -48,15 +50,16 @@ _UA_ID = re.compile(r"\bUA-\d{4,12}-\d{1,4}\b")
 _G_ID = re.compile(r"\bG-[A-Z0-9]{4,14}\b")
 _GTM_ID = re.compile(r"\bGTM-[A-Z0-9]{4,12}\b")
 _UA_LIBRARY = re.compile(r"google-analytics\.com/(?:analytics|ga)\.js", re.I)
-_UA_HIT = re.compile(r"google-analytics\.com/(?:r/|j/)?collect\?[^\s\"']*\btid=UA-", re.I)
+_UA_HIT = re.compile(r"google-analytics\.com/(?:r/|j/)?collect\?[^\s\"']{0,2048}\btid=UA-", re.I)
 _GTM_JS = re.compile(r"googletagmanager\.com/gtm\.js\?[^\s\"']*\bid=GTM-", re.I)
 _ENVIRONMENT = re.compile(r"[?&](?:gtm_auth|gtm_preview)=", re.I)  # an environment's snippet, not the live one
-_COMMENT = re.compile(r"<!--.*?-->", re.S)  # an HTML comment names nothing the page runs (round 1f)
-_SNIPPET_IDS = (  # the snippet's own forms: its gtm.js or noscript address, and the canonical snippet's call
-    re.compile(r"googletagmanager\.com/(?:gtm\.js|ns\.html)\?(?:[^\s\"'<>]*&)?id=(GTM-[A-Z0-9]{4,12})\b"),
-    re.compile(r"\(\s*window\s*,\s*document\s*,\s*['\"]script['\"]\s*,\s*['\"][\w$]+['\"]\s*,\s*['\"]"
-               r"(GTM-[A-Z0-9]{4,12})['\"]\s*\)"),
-)
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")  # keeps every position
+_TAG_ENDS = (("<script", "</script"), ("<noscript", "</noscript"), ("<iframe", ">"))  # where a snippet can live
+_ADDRESS = "googletagmanager.com/"
+_QUERY_STOP = re.compile(r"[\s\"'<>]")
+_SNIPPET_CALL = re.compile(  # the canonical snippet's call, every run bounded so that it can't backtrack far
+    r"\(\s{0,16}window\s{0,16},\s{0,16}document\s{0,16},\s{0,16}['\"]script['\"]\s{0,16},\s{0,16}['\"][\w$]{1,64}['\"]"
+    r"\s{0,16},\s{0,16}['\"](GTM-[A-Z0-9]{4,12})['\"]\s{0,16}\)")
 HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone, and the live containers it names. It sees "
                   "a tag's snippet and a container never published, not whether the tag fires. Until the buyer's "
                   "GA4 measurement ID is on record, it can't tell a preview-only tag from a working one.")
@@ -294,10 +297,60 @@ def _seen(mine: str, texts) -> bool:
     return bool(mine) and any(re.search(rf"\b{re.escape(mine)}\b", text, re.I) for text in texts)
 
 
+def _strip_comments(html: str) -> str:
+    """The page without its HTML comments, in one pass. An unterminated comment drops the rest of the page, as a
+    browser does (round 1g)."""
+    parts, at = [], 0
+    while (start := html.find("<!--", at)) >= 0:
+        parts.append(html[at:start])
+        end = html.find("-->", start + 4)
+        if end < 0:
+            return "".join(parts)
+        at = end + 3
+    parts.append(html[at:])
+    return "".join(parts)
+
+
+def _tag_contents(html: str) -> str:
+    """The page's script and noscript elements and its iframe tags, the only places a Tag Manager snippet lives, so
+    a reader's text in snippet form names nothing. One pass, with each tag's next place found only once (round 1g)."""
+    low = html.translate(_ASCII_LOWER)
+    ends = dict(_TAG_ENDS)
+    nexts = {start: low.find(start) for start in ends}
+    parts, at = [], 0
+    while found := [(pos, start) for start, pos in nexts.items() if pos >= 0]:
+        pos, start = min(found)
+        close = low.find(ends[start], pos + len(start))
+        at = len(low) if close < 0 else close + len(ends[start])
+        parts.append(html[pos:at])
+        for key, value in nexts.items():
+            if 0 <= value < at:
+                nexts[key] = low.find(key, at)
+    return "\n".join(parts)
+
+
+def _address_ids(text: str) -> set[str]:
+    """Container IDs from Tag Manager's gtm.js and ns.html addresses, in one pass with no backtracking (round 1g)."""
+    ids, at = set(), 0
+    while (start := text.find(_ADDRESS, at)) >= 0:
+        at = start + len(_ADDRESS)
+        for path in ("gtm.js?", "ns.html?"):
+            if text.startswith(path, at):
+                query = at + len(path)
+                stop = _QUERY_STOP.search(text, query, query + 2048)
+                at = stop.start() if stop else min(len(text), query + 2048)
+                for cid in urllib.parse.parse_qs(text[query:at]).get("id", []):
+                    if _GTM_ID.fullmatch(cid):
+                        ids.add(cid)
+                break
+    return ids
+
+
 def _snippet_ids(html: str) -> list[str]:
-    """The containers the page's own Tag Manager snippet names. An ID anywhere else, in the text or a script, names
-    nothing (round 1f)."""
-    return sorted({match.group(1) for pattern in _SNIPPET_IDS for match in pattern.finditer(html)})
+    """The containers the page's own Tag Manager snippet names: its gtm.js or noscript address, or its call, inside its
+    own tags. An ID anywhere else, in a comment or the page's text, names nothing (rounds 1f and 1g)."""
+    tags = _tag_contents(html)
+    return sorted(_address_ids(tags) | {match.group(1) for match in _SNIPPET_CALL.finditer(tags)})
 
 
 def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
@@ -333,13 +386,13 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     if url is None:
         return None
     fetch = fetch or fetch_html
-    html = _COMMENT.sub("", fetch(url) or "")
+    html = _strip_comments(fetch(url) or "")
     requests = lab_run(url) if lab_run is not None else None
     mine = (measurement_id or "").strip().upper()
     snippet_ids = _snippet_ids(html)
     if requests is None:  # the HTML alone, and the live containers its snippet names
         ua = bool(_UA_ID.search(html) or _UA_LIBRARY.search(html))
-        if ua and not _G_ID.search(html) and not snippet_ids:
+        if ua and not _G_ID.search(html) and not _GTM_ID.search(html):  # any loader's GTM- ID exempts (1g)
             return _found("ua_id", "html", HTML_ONLY_NOTE)
         live = _live_containers(fetch, snippet_ids, mine, _seen(mine, [html]))
         if live:
