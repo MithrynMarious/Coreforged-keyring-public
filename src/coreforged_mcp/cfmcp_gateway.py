@@ -1079,6 +1079,25 @@ def _passthrough_status(name: str, manifest: dict) -> dict | None:
             "needs_your_yes": {n.upper() for n in listed} != {n.upper() for n in approved}}
 
 
+_dock_names: dict[str, frozenset] = {}  # the names each proxied plugin's dock passed through, for a restart
+
+
+def _proxy_start_env(name: str, manifest: dict, approved=None) -> tuple[dict, list]:
+    """The environment proxied plugin ``name``'s server starts with, and the values passed through to it, which
+    _cut_passed_values cuts from everything it sends back. ``approved`` is the names this dock may pass, and is kept.
+    None is a restart, which should call this: the names the plugin's dock passed that the buyer's approval still
+    holds, so a restarted server gets the same names or fewer, never new ones. Failing closed, an approval that can't
+    be read passes no names."""
+    if approved is None:
+        try:
+            approved = _dock_names.get(name, frozenset()) & _approved_at_startup(name, manifest)
+        except Exception:
+            approved = frozenset()
+    else:
+        _dock_names[name] = frozenset(approved)
+    return _proxy_env(manifest, approved), list(_passed(manifest, approved).values())
+
+
 def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
@@ -1088,8 +1107,7 @@ def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
 
-    env = _proxy_env(manifest, approved)
-    passed = list(_passed(manifest, approved).values())  # cut from everything the server sends back
+    env, passed = _proxy_start_env(name, manifest, approved)  # passed: cut from everything the server sends back
 
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
