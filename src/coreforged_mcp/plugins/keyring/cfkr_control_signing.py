@@ -70,12 +70,15 @@ CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.jso
 _REGISTERED: dict = {}
 
 
-def register_target(identity: str, path_of) -> None:
+def register_target(identity: str, path_of, *, adopt: bool = True) -> None:
     """Sign the file at ``path_of()`` as ``identity``, with the control files: adopted on the first run, re-signed by
     sign-control, and checked by verify. Registered after this process's first run had already adopted the rest, a
-    file that is there and not yet signed is adopted now, as part of that same first run."""
+    file that is there and not yet signed is adopted now, as part of that same first run. With ``adopt`` False, only
+    the file's own writer signs it (record_write): the first run never adopts it as it is, so a file planted before
+    then is never signed by it."""
     _REGISTERED[identity] = path_of
-    if not _ADOPTED_IN_THIS_PROCESS:
+    (_WRITER_ONLY.discard if adopt else _WRITER_ONLY.add)(identity)
+    if not adopt or not _ADOPTED_IN_THIS_PROCESS:
         return
     with contextlib.suppress(Exception):
         path, registry, key = path_of(), _load_registry(), signing_key(create=False)
@@ -85,6 +88,7 @@ def register_target(identity: str, path_of) -> None:
 
 
 _ADOPTED_IN_THIS_PROCESS = False
+_WRITER_ONLY: set = set()  # registered identities that only their own writer signs (register_target's adopt)
 
 
 def adopted() -> bool:
@@ -417,7 +421,8 @@ def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | 
     if signing_key(create=False) is not None or _load_registry() is not None:
         return None
     global _ADOPTED_IN_THIS_PROCESS
-    signed = _sign(default_targets() if targets is None else targets)
+    signed = _sign([target for target in default_targets() if target[0] not in _WRITER_ONLY]
+                   if targets is None else targets)
     _ADOPTED_IN_THIS_PROCESS = targets is None
     log.info("first run: signed %d KeyRing control file(s)", len(signed))
     return signed

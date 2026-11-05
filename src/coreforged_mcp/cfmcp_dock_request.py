@@ -30,6 +30,11 @@ WAIT_LINE = "Press Enter to close this window."
 WAIT_FLAG = "--wait-for-enter"
 
 
+# What a new yes says while standing yeses are held (cfmcp_docked.held_standing).
+HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "
+              "dock-keep`, or clear them with `coreforged-mcp dock-clear`, then run this again. Nothing was changed.")
+
+
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -136,6 +141,9 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)
     except (docked.StandingYesRefused, ValueError, OSError) as e:
+        if getattr(e, "code", None) == "held":
+            print(HELD_FIRST, file=sys.stderr)
+            return 1
         print(f"error: the yes wasn't written ({getattr(e, 'code', type(e).__name__)}). Nothing was changed.",
               file=sys.stderr)
         return 1

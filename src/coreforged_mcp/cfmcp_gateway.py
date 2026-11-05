@@ -1451,13 +1451,25 @@ def _standing_yes(wait: float | None = None) -> list[str]:
     return names
 
 
+# What status says while standing yeses are held (cfmcp_docked.held_standing).
+HELD_NOTE = ("These products' standing yeses can't be checked against the KeyRing's signature, so they're held and don't "
+             "count yet. To keep them, run `coreforged-mcp dock-keep` in your own terminal. To clear them, run "
+             "`coreforged-mcp dock-clear`.")
+
+
 def _agent_dock(wait: float | None = None) -> dict:
     """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
-    names in the product table's order, read afresh."""
+    names in the product table's order, read afresh; and, while any are held (cfmcp_docked.held_standing), those it
+    holds, with what to do, which never count."""
+    from coreforged_mcp.cfmcp_docked import held_standing
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     standing = set(_standing_yes(wait))
+    held = held_standing() if wait is None else held_standing(wait)
     plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
-    return {"standing_yes": [name for name in plugins if name in standing]}
+    found = {"standing_yes": [name for name in plugins if name in standing]}
+    if held:
+        found.update(held=[name for name in plugins if name in held], held_note=HELD_NOTE)
+    return found
 
 
 def coreforged_status(agent_dock: dict | None = None) -> dict:

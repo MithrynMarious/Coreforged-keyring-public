@@ -59,6 +59,9 @@ def _add_dock_commands(sub) -> None:
             dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
                                      help="keep the yes only this long, such as 8h, 30m or 2d")
         dock_parser.add_argument("--wait-for-enter", action="store_true", help=argparse.SUPPRESS)
+    # The help for dock-keep and dock-clear waits for approval.
+    sub.add_parser("dock-keep", help="Keep the held standing yeses, so they count (a real terminal only)")
+    sub.add_parser("dock-clear", help="Clear the held standing yeses, so an agent needs a new yes (a real terminal only)")
 
 
 def _show_x64_note() -> None:
@@ -1195,6 +1198,58 @@ def cmd_passthrough(args):
         print(f"Error: the approval couldn't be written ({type(e).__name__}); nothing was approved.", file=sys.stderr)
         sys.exit(1)
     print(f"Approved for {product}: {', '.join(names)}. It takes effect when the gateway next starts.")
+
+
+# What dock-keep and dock-clear say.
+HELD_LINE = "  {product} ({plugin}): the record says since {since}, given by {by}"
+HELD_NONE = "No standing yeses are held. Nothing was changed."
+HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signature, so they're held and don't count:\n"
+             "{lines}\nThat can happen to a yes from an earlier version, one given before the KeyRing first ran, or one "
+             "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
+             "these products with no question, or anything else to leave them held: ")
+HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
+HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
+HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
+HELD_REFUSED = {
+    "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
+    "changed": "the held standing yeses changed while you were asked: run this again to see them",
+    "busy": "another program is changing the standing yes: try again in a moment",
+    "newer": "a newer gateway wrote the standing yes: update this one",
+}
+
+
+def cmd_dock_held(args):
+    """dock-keep and dock-clear: keep the standing yeses that are held (cfmcp_docked.held_standing), so they count, or
+    clear them, in the buyer's own terminal. Nothing is written without a real terminal's yes, and dock-keep keeps
+    exactly the yeses it showed."""
+    from coreforged_mcp import cfmcp_docked as docked
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_dock_request import product_name
+
+    if docked._a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    held = docked.held_standing()
+    if not held:
+        print(HELD_NONE)
+        return
+    lines = "\n".join(HELD_LINE.format(product=product_name(plugin) or plugin, plugin=plugin, since=record["since"],
+                                       by=record["by"]) for plugin, record in held.items())
+    keep = args.command == "dock-keep"
+    if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
+        print("Nothing was changed.")
+        return
+    try:
+        done = docked.keep_held(held) if keep else docked.clear_held()
+    except docked.StandingYesRefused as refused:
+        why = HELD_REFUSED.get(refused.code, "run this yourself, in your own terminal")
+        print(f"Error: {why}; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        print(f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    products = ", ".join(product_name(plugin) or plugin for plugin in done)
+    print((HELD_KEPT if keep else HELD_CLEARED).format(products=products) if done else HELD_NONE)
 
 
 def cmd_install_plugin(args):
@@ -2598,6 +2653,7 @@ def main():
         "tools": cmd_tools,
         "call": cmd_call,
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
+        **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
         "init": cmd_init,
         "setup": cmd_setup,
         "passthrough": cmd_passthrough,
