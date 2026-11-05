@@ -2,23 +2,37 @@
 
 The buyer gives it once, in their own terminal, before the gateway starts: `coreforged-mcp passthrough approve <plugin>`
 shows the names and records their yes for that exact list, and `coreforged-mcp passthrough revoke <plugin>` takes it
-back. Only that command writes an approval, and only after a real terminal's yes; no tool, no menu and no environment
-variable can write or widen one. The gateway's startup dock reads it: a name passes only if the manifest lists it, the
-approval holds it, it is set, and it is past the deny list, the name check and the cap (cfmcp_gateway._passthrough_names).
+back. Only that command writes an approval, and only after a real terminal's yes. The gateway's startup dock reads it:
+a name passes only if the manifest lists it, the approval holds it, it is set, and it is past the deny list, the name
+check and the cap (cfmcp_gateway._passthrough_names).
 
-The record is ~/.coreforged/passthrough_approvals.json, written owner-only: a new file created with O_EXCL at 0o600,
-flushed and moved into place. It is never written in a package or plugin folder.
+The record is ~/.coreforged/passthrough_approvals.json, signed as S-10's standing yes is: each write is recorded in the
+KeyRing's control-file signatures (cfkr_control_signing, with its control-signing key), and each read checks the bytes
+it parses against them. A record that is unsigned, edited, restored from an older copy, or that can't be checked,
+passes nothing. Approve and revoke hold the record's lock from the read to the signed write, so neither undoes the
+other. The record is written owner-only, never in a package or plugin folder.
 """
 
 import contextlib
 import datetime
+import hmac
 import json
 import math
 import os
 import re
 
 RECORD_NAME = "passthrough_approvals.json"
+IDENTITY = RECORD_NAME  # the record's name among the KeyRing's signed control files
 VERSION = 1
+
+
+class NotSigned(OSError):
+    """The approval can't be signed, so nothing was written."""
+
+
+class NotTheBuyer(OSError):
+    """The change isn't the buyer's own, at a real terminal: a product's code or the AI's side asked. Nothing was
+    written."""
 
 
 def record_path() -> str:
@@ -26,31 +40,72 @@ def record_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", RECORD_NAME)
 
 
-def _read() -> dict:
+def _signing():
+    """The KeyRing's control-file signing, as the standing yes loads it, or None when it can't be loaded."""
+    from coreforged_mcp import cfmcp_docked
+    return cfmcp_docked._signing()
+
+
+def _verified(data: bytes) -> bool:
+    """Whether ``data`` is the record exactly as the approve or revoke command last signed it. The read never registers
+    the record with the signing, so a first run can't adopt a record nobody signed; no key or no signatures, nothing
+    verifies."""
+    signing = _signing()
+    if signing is None:
+        return False
     try:
-        with open(record_path(), encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
-        return {"version": VERSION, "approvals": {}}
+        key, registry = signing.signing_key(create=False), signing._load_registry()
+        want = registry["sigs"].get(IDENTITY) if key is not None and registry is not None else None
+        return want is not None and hmac.compare_digest(str(want), signing._hmac(key, data))
+    except Exception:
+        return False
+
+
+def _empty() -> dict:
+    return {"version": VERSION, "approvals": {}}
+
+
+def _read() -> dict:
+    """The record as it was last signed, or an empty one when it is missing, unsigned, edited or unreadable."""
+    try:
+        with open(record_path(), "rb") as f:
+            data = f.read()
+    except OSError:
+        return _empty()
+    if not _verified(data):
+        return _empty()
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return _empty()
     if not isinstance(doc, dict) or not isinstance(doc.get("approvals"), dict):
-        return {"version": VERSION, "approvals": {}}
+        return _empty()
     return doc
 
 
-def approved_for(plugin: str) -> tuple[str, ...]:
-    """The names the buyer approved for ``plugin``, as they approved them; () when there is no approval, or the record
-    can't be read. Nothing but the record decides it."""
+def _strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def approval(plugin: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The names the buyer approved for ``plugin``, and those of them the question warned look like keys or passwords;
+    ((), ()) when there is no signed approval for it."""
     entry = _read()["approvals"].get(plugin)
-    names = entry.get("names") if isinstance(entry, dict) else None
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        return ()
-    return tuple(names)
+    if not isinstance(entry, dict) or not _strings(entry.get("names")) or not _strings(entry.get("keys", [])):
+        return (), ()
+    return tuple(entry["names"]), tuple(entry.get("keys", []))
+
+
+def approved_for(plugin: str) -> tuple[str, ...]:
+    """The names the buyer approved for ``plugin``, as they approved them; () when there is no signed approval."""
+    return approval(plugin)[0]
 
 
 def _write(doc: dict) -> None:
-    """Write the record whole, in one replace: a new temp file created for its owner alone (O_EXCL, 0o600), made the
-    user's alone on Windows too (cfkr_crypto._restrict_or_raise, as the KeyRing's master key is), flushed, then moved
-    into place. Any failure leaves the old record as it was and raises."""
+    """Write the record whole, in one replace, then sign it. The temp file is created for its owner alone (O_EXCL,
+    0o600), made the user's alone on Windows too (cfkr_crypto._restrict_or_raise), flushed, then moved into place. The
+    record is registered with the signing only now, after the write, so what it signs is this write. Any failure
+    leaves the old record as it was and raises."""
     from coreforged_mcp.plugins.keyring import cfkr_crypto
     path = record_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -67,24 +122,56 @@ def _write(doc: dict) -> None:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
+    signing = _signing()
+    signing.register_target(IDENTITY, record_path)
+    signing.record_write(path)
 
 
-def approve(plugin: str, names) -> None:
-    """Record the buyer's yes for ``plugin`` and exactly ``names``. Only the terminal command calls this, after the yes."""
-    doc = _read()
-    doc["version"] = VERSION
-    doc["approvals"][plugin] = {"names": list(names), "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-    _write(doc)
+@contextlib.contextmanager
+def _changing():
+    """Hold the record's lock (cfkr_crypto.store_lock, as the KeyRing's records are held) from the read to the signed
+    write. Refuses first, writing nothing, when a product's own code is calling or no person is at a real terminal
+    (NotTheBuyer), and when the KeyRing's signing isn't set up: this never makes the signing key
+    itself, which would leave the KeyRing's first run unable to sign its own files."""
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.plugins.keyring import cfkr_crypto
+    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        raise NotTheBuyer("only the buyer, at a real terminal, can change an approval")
+    signing = _signing()
+    try:
+        ready = signing is not None and signing.signing_key(create=False) is not None \
+            and signing._load_registry() is not None
+    except Exception:
+        ready = False
+    if not ready:
+        raise NotSigned("the KeyRing's signing isn't set up yet: start the gateway once, then run this again")
+    with cfkr_crypto.store_lock(record_path()):
+        yield
+
+
+def approve(plugin: str, names, keys=()) -> None:
+    """Record the buyer's yes for ``plugin`` and exactly ``names``, with ``keys``, those of them the question warned look
+    like keys or passwords, and sign it. Only the terminal command calls this, after the yes. Raises OSError (NotSigned
+    when the signing isn't set up) and writes nothing if it can't."""
+    names = list(names)
+    with _changing():
+        doc = _read()
+        doc["version"] = VERSION
+        doc["approvals"][plugin] = {"names": names, "keys": [name for name in keys if name in names],
+                                    "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        _write(doc)
 
 
 def revoke(plugin: str) -> bool:
-    """Take back the approval for ``plugin``. Returns whether there was one."""
-    doc = _read()
-    if plugin not in doc["approvals"]:
-        return False
-    del doc["approvals"][plugin]
-    _write(doc)
-    return True
+    """Take back the approval for ``plugin``. Returns whether there was a signed one."""
+    with _changing():
+        doc = _read()
+        if plugin not in doc["approvals"]:
+            return False
+        del doc["approvals"][plugin]
+        _write(doc)
+        return True
 
 
 # A value looks like a key or a password when it has one of the key shapes the boundary cuts, is a URL that carries a

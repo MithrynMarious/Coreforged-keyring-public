@@ -1162,6 +1162,9 @@ def cmd_passthrough(args):
     if args.action == "revoke":
         try:
             had_one = passthrough.revoke(args.plugin)
+        except passthrough.NotSigned as e:
+            print(f"Error: {e}; nothing was taken back.", file=sys.stderr)
+            sys.exit(1)
         except OSError as e:
             print(f"Error: the approval couldn't be taken back ({type(e).__name__}).", file=sys.stderr)
             sys.exit(1)
@@ -1184,7 +1187,10 @@ def cmd_passthrough(args):
         print("Nothing was approved.")
         return
     try:
-        passthrough.approve(args.plugin, names)
+        passthrough.approve(args.plugin, names, keys)
+    except passthrough.NotSigned as e:
+        print(f"Error: {e}; nothing was approved.", file=sys.stderr)
+        sys.exit(1)
     except OSError as e:
         print(f"Error: the approval couldn't be written ({type(e).__name__}); nothing was approved.", file=sys.stderr)
         sys.exit(1)

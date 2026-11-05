@@ -1026,10 +1026,19 @@ def _passed(manifest: dict, approved=frozenset()) -> dict:
     return passed
 
 
+_PROXY_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/\s]*@")
+
+
+def _without_userinfo(value: str) -> str:
+    """A proxy setting without its user and password (``user:pass@``), which no proxied server is given."""
+    return _PROXY_USERINFO.sub(r"\1", value, count=1)
+
+
 def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
     """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
     by name in any case; then the variables passed through (_passed); then the manifest's "env"."""
-    env = {key: value for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+    env = {key: _without_userinfo(value) if key.upper().endswith("_PROXY") else value
+           for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
     env.update(_passed(manifest, approved))
     env.update(manifest.get("env") or {})
     return env
@@ -1063,20 +1072,32 @@ def _approved_at_startup(name: str, manifest: dict) -> frozenset:
     terminal (cfmcp_passthrough, `coreforged-mcp passthrough approve`) that the manifest still lists. A name the
     manifest adds after the yes doesn't pass until a new yes, and neither does an approved name it no longer lists."""
     from coreforged_mcp import cfmcp_passthrough
-    approved = set(cfmcp_passthrough.approved_for(name))
-    return frozenset(n for n in _passthrough_names(manifest) if n in approved)
+    approved, keys = cfmcp_passthrough.approval(name)
+    return frozenset(n for n in _passthrough_names(manifest) if n in approved and not _held(n, keys))
+
+
+def _held(name: str, keys) -> bool:
+    """Whether an approved name is held back at startup: its value now looks like a key or a password, though the yes
+    didn't warn of one, because the value wasn't set there or didn't look like a key then."""
+    from coreforged_mcp import cfmcp_passthrough
+    return name not in keys and cfmcp_passthrough.value_looks_like_a_key(os.environ.get(name))
 
 
 def _passthrough_status(name: str, manifest: dict) -> dict | None:
     """What status says of a proxied plugin's pass-through: the names its manifest lists, those the buyer approved,
-    and whether a new yes is needed because the two lists differ. None when it lists none."""
+    and whether a new yes is needed: the two lists differ, even in case, or a name is held back (_held), which status
+    names. None when it lists none."""
     from coreforged_mcp import cfmcp_passthrough
     listed = _passthrough_names(manifest)
     if not listed:
         return None
-    approved = cfmcp_passthrough.approved_for(name)
-    return {"names": list(listed), "approved": [n for n in listed if n in approved],
-            "needs_your_yes": {n.upper() for n in listed} != {n.upper() for n in approved}}
+    approved, keys = cfmcp_passthrough.approval(name)
+    held = [n for n in listed if n in approved and _held(n, keys)]
+    status = {"names": list(listed), "approved": [n for n in listed if n in approved and n not in held],
+              "needs_your_yes": set(listed) != set(approved) or bool(held)}
+    if held:
+        status["held"] = held
+    return status
 
 
 _dock_names: dict[str, frozenset] = {}  # the names each proxied plugin's dock passed through, for a restart
