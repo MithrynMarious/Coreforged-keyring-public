@@ -1093,6 +1093,8 @@ FAILS_ON_DRAFT = {
 RESOLVED_DRAFT = {
     "published": "DRAFT: You told us you published it, so we're taking your word and going on.",
     "swapped": "DRAFT: You told us you put the live snippet on, so we're taking your word and going on.",
+    "access": "DRAFT: You told us you can see your property in Google Analytics, so we're going on.",
+    "measurement_id": "DRAFT: Your Measurement ID is on record, so we're going on.",
 }
 
 
