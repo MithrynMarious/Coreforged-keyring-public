@@ -78,6 +78,8 @@ def register_target(identity: str, path_of, *, adopt: bool = True) -> None:
     then is never signed by it."""
     _REGISTERED[identity] = path_of
     (_WRITER_ONLY.discard if adopt else _WRITER_ONLY.add)(identity)
+    if not adopt:  # and a re-sign keeps its signature only while it verifies, never signing it as it stands
+        _KEPT[identity] = path_of
     if not adopt or not _ADOPTED_IN_THIS_PROCESS:
         return
     with contextlib.suppress(Exception):

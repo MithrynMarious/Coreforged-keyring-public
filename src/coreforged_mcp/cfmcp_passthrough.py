@@ -160,7 +160,7 @@ def _write(doc: dict) -> None:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
-    signing.register_target(IDENTITY, record_path)
+    signing.register_target(IDENTITY, record_path, adopt=False)  # only this writer signs it
     signing.record_write(path)
 
 
