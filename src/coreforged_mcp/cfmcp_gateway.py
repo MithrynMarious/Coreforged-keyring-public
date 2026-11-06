@@ -567,11 +567,15 @@ def _fault_name(e: BaseException) -> str:
 _CONTROL =re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
+_ALSO_UNSEEN = frozenset("\u3164\uffa0\u115f\u1160")  # the Hangul fillers; the variation selectors go by range
+
+
 def _unseen_stripped(text: str) -> str:
     """``text`` without what a reader can't see but a model reads: control characters, format characters (Unicode
     category Cf, such as U+202E, U+200B, U+FEFF and the tag characters) and the line and paragraph separators."""
     import unicodedata
-    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
+    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp")
+                   and ch not in _ALSO_UNSEEN and not 0xFE00 <= ord(ch) <= 0xFE0F and not 0xE0100 <= ord(ch) <= 0xE01EF)
 
 
 def _plugin_said(e: BaseException) -> dict:
@@ -633,6 +637,7 @@ def _check_tool_names(name: str, tool_names: list) -> None:
 
 
 _UNPLAIN_TOOL_NAME = "DRAFT: {name} has a tool whose name isn't a plain tool name, so {name} was not docked."
+_NAMES_FIX = "Install a version of {name} whose tools have {names}, then restart Claude."
 
 
 # DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
@@ -640,16 +645,14 @@ def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dic
     """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
     if refused.status == "unplain_tool_name":  # its names carry other text, so none of them is shown
         return _not_docked(manifest, refused.status, _UNPLAIN_TOOL_NAME.format(name=name),
-                           f"Install a version of {name} whose tools have plain names, then restart Claude.",
-                           tool_names=[])
+                           _NAMES_FIX.format(name=name, names="plain names"), tool_names=[])
     named = ("a tool named " if len(refused.names) == 1 else "tools named ") + ", ".join(refused.names)
     if refused.status == "reserved_tool_name":
         error = (f"{name} has {named}, and only the KeyRing's and the gateway's own tools may have a name that starts "
                  f"keyring_ or coreforged_, so {name} was not docked.")
     else:
         error = f"{name} has {named}, which this gateway has already, so {name} was not docked."
-    return _not_docked(manifest, refused.status, error,
-                       f"Install a version of {name} whose tools have names of their own, then restart Claude.",
+    return _not_docked(manifest, refused.status, error, _NAMES_FIX.format(name=name, names="names of their own"),
                        tool_names=refused.names)
 
 
@@ -1183,6 +1186,30 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
     return "\n".join(texts) if texts else json.dumps(result)
 
 
+_JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JSON text
+
+
+def _kept_json(structured) -> str:
+    """A proxied child's structured content as JSON text, still JSON: each string in it, keys included, gets a
+    plugin's own refusal's rule (unseen characters gone, key shapes cut, 500 characters at most), and content longer
+    than _JSON_CAP is kept as one JSON string of its first part."""
+    def kept(value):
+        if isinstance(value, dict):
+            return {kept(str(key)): kept(inner) for key, inner in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [kept(inner) for inner in value]
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        return cfmcp_errors.scrub(_unseen_stripped(str(value)))[:500]
+    text = json.dumps(kept(structured), ensure_ascii=False)
+    if len(text) <= _JSON_CAP:
+        return text
+    size = _JSON_CAP
+    while len(capped := json.dumps(text[:size], ensure_ascii=False)) > _JSON_CAP:
+        size -= len(capped) - _JSON_CAP
+    return capped
+
+
 def _from_plugin(category: str, sentence: str, pname: str, said: list, structured=None, **detail) -> dict:
     """A proxied child's failure in the gateway's own sentence and category, never retryable, with what the child
     said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
@@ -1191,7 +1218,7 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     which keeps it JSON."""
     kept: dict = {"said": [cfmcp_errors.scrub(_unseen_stripped(str(line)).strip())[:500] for line in said]}
     if structured is not None:
-        kept["structured"] = _unseen_stripped(json.dumps(structured, ensure_ascii=False, default=str))
+        kept["structured"] = _kept_json(structured)
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
