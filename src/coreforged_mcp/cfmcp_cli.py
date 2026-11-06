@@ -1301,8 +1301,22 @@ def cmd_install_plugin(args):
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
     if skills_installed:
-        print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
+        print(_skills_line(skills_installed))
     print(INSTALL_PLUGIN_NEXT)
+
+
+_SKILLS_INSTALLED = "DRAFT: Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
+
+
+def _skills_line(skills: list) -> str:
+    """install-plugin's skills line: each skill's name when it's a plain name, by the rule the plugin's own name follows
+    (cfmcp_licensing._shown_name), and a count of the rest, so a zip's skill files can't word the gateway's line."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    named = [skill for skill in skills if _shown_name(skill) == skill != _UNNAMED_PRODUCT]
+    listed = (": " + ", ".join(named)) if named else ""
+    if len(named) < len(skills):
+        listed += f" ({len(skills) - len(named)} not named here)"
+    return _SKILLS_INSTALLED.format(count=len(skills), listed=listed)
 
 
 def _skill_name_from_frontmatter(text: str) -> str | None:
