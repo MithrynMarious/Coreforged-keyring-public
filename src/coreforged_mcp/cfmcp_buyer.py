@@ -144,7 +144,7 @@ def owned(product: str) -> bool:
     return _docked(product) if GATEWAY_SERVES else True
 
 
-def facts_for(product: str, document: str, *, with_source: bool = False) -> dict | None:
+def facts_for(product: str, document: str, *, with_source: bool = False, with_time: bool = False) -> dict | None:
     """The one way a product reads the buyer's facts: {key: value} from ``document`` for a product the buyer owns, or,
     with ``with_source``, {key: {"value", "source"}}, so a reader can honour only the buyer's own answer. None for any
     other caller. A document not written yet, or one that won't parse, is {}."""
@@ -153,8 +153,9 @@ def facts_for(product: str, document: str, *, with_source: bool = False) -> dict
     facts = _load(document).get("facts")
     if not isinstance(facts, dict):
         return {}
-    if with_source:
-        return {key: {"value": fact.get("value"), "source": fact.get("source")}
+    if with_source:  # with_time adds when each fact was recorded, for DAM's clock (S-07 round 6)
+        return {key: {"value": fact.get("value"), "source": fact.get("source"),
+                      **({"at": fact.get("at")} if with_time else {})}
                 for key, fact in facts.items() if isinstance(fact, dict)}
     return {key: fact.get("value") for key, fact in facts.items() if isinstance(fact, dict)}
 
