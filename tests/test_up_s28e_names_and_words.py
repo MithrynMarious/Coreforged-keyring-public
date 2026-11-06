@@ -119,7 +119,7 @@ def test_a_zips_own_name_never_words_the_status_lines(lic):
     m = lic.module
     lines = [m.check_plugin_license(EVIL, {"license_required": True})["message"],
              m.check_plugin_license(EVIL, {"license_required": True, "license_key": FAKE_KEY})["activation_message"]]
-    assert lines[0].startswith("Plugin 'this product' requires a license key.")
+    assert lines[0].startswith("This product requires a license key.")
     assert not any("master key" in line or "\n" in line for line in lines) and lic.server.activations == 0
 
 

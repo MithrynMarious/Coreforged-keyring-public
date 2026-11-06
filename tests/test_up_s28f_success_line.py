@@ -43,7 +43,7 @@ def install(monkeypatch, tmp_path):
 def test_a_zips_own_name_never_words_the_success_line(install, capsys, name):
     cli, _ = install(name)
     out = capsys.readouterr().out
-    assert cli._INSTALLED.format(name="this product") in out.splitlines()
+    assert "DRAFT: Installed this product to the plugins folder." in out.splitlines()
     assert "grant" not in out and "‮" not in out and "a" * 80 not in out
 
 
