@@ -196,7 +196,13 @@ def test_the_scrub_carries_every_key_shape_in_the_pre_push_scanner():
         pytest.skip("the pre-push scanner sits beside claudecode, which this checkout doesn't have")
     ours = (Path(__file__).resolve().parents[1] / "src" / "coreforged_mcp" / "cfmcp_errors.py").read_text(encoding="utf-8")
     shapes = re.findall(r'^\s+\("[^"]+",\s*\n?\s*r"(.+)"\),?$', scanner.read_text(encoding="utf-8"), re.M)
-    assert shapes and [s for s in shapes if s.replace("\\", "\\\\") not in ours and s not in ours] == []
+    # The scrub drops the word boundaries around its fixed prefixes, and guards sk- and re_ by a lower-case letter
+    # instead, so a key glued to a word is cut: compare without either.
+    def bare(text):
+        return re.sub(r"\\b|\(\?<!\[a-z\]\)", "", text)
+    carried = bare(ours)
+    assert shapes and [s for s in shapes if all(bare(form) not in carried
+                                                for form in (s, s.replace("\\", "\\\\")))] == []
 
 
 @pytest.mark.parametrize("key", ["secret_value", "token_value"])
