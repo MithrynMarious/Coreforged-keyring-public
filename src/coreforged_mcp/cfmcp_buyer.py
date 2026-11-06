@@ -153,8 +153,8 @@ def facts_for(product: str, document: str, *, with_source: bool = False, with_ti
     facts = _load(document).get("facts")
     if not isinstance(facts, dict):
         return {}
-    if with_source:  # with_time adds when each fact was recorded, for DAM's clock (S-07 round 6)
-        return {key: {"value": fact.get("value"), "source": fact.get("source"),
+    if with_source or with_time:  # with_time adds when each fact was recorded (S-07 rounds 6 and 6b)
+        return {key: {"value": fact.get("value"), **({"source": fact.get("source")} if with_source else {}),
                       **({"at": fact.get("at")} if with_time else {})}
                 for key, fact in facts.items() if isinstance(fact, dict)}
     return {key: fact.get("value") for key, fact in facts.items() if isinstance(fact, dict)}

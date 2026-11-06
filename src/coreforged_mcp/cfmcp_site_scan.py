@@ -486,7 +486,13 @@ def key_events(property_id, creds=None, deadline: float | None = None) -> int | 
     return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate")
 
 
-def _realtime_count(property_id, creds, deadline, metric: str, purpose: str) -> int | None:
+def add_to_carts(property_id, creds=None, deadline: float | None = None) -> int | None:
+    """GA4 Realtime's add_to_cart events for the buyer's property, by the same allowlisted runRealtimeReport call as
+    key_events, or None as it gives None (S-07 round 6b)."""
+    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart")
+
+
+def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
     the deadline, or an odd one. The KeyRing alone touches the key."""
     if creds is None or not property_id:
@@ -496,8 +502,7 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str) -> 
     except Exception:
         return None
     reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
-                    f"v1beta/properties/{prop}:runRealtimeReport",
-                    body={"metrics": [{"name": metric}]}, purpose=purpose)
+                    f"v1beta/properties/{prop}:runRealtimeReport", body=_realtime_body(metric, event), purpose=purpose)
     if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
         return None
     rows = reply["data"].get("rows", [])  # GA4 leaves rows out when no one is there
@@ -537,3 +542,12 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
     if reply.get("status") in (403, 404):
         return False
     return None
+
+
+def _realtime_body(metric: str, event: str | None) -> dict:
+    """The Realtime request: one metric, and with ``event``, only that event's rows."""
+    body = {"metrics": [{"name": metric}]}
+    if event:
+        body["dimensions"] = [{"name": "eventName"}]
+        body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event}}}
+    return body

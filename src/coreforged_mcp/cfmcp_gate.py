@@ -198,8 +198,8 @@ def read_id(text: str) -> tuple[Verdict, str]:
 
 
 _ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries (round 5b)
-_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is 1000 (round 5b)
-_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])-\s*\d|\d\.\d")  # "-2" and "3.5" are no count of anything (round 5b)
+_THOUSANDS = re.compile(r"(?<=\d)(?:,\s?|\s)(?=\d{3}\b)")  # "1,000" is 1000 (round 5b)
+_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2212\u2013]\s*\d|\d[.,]\d")  # "-2" and "3.5" are no count of anything (round 5b)
 NOT_A_COUNT_DRAFT = "DRAFT: That isn't a count. How many do you see? Type a whole number."
 
 
@@ -567,11 +567,12 @@ REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on 
 
 # His words: he approved these four sentences first-hand on 2026-11-03 (HUMANGATE-279 S-02), and a change to their words
 # goes back to him. The names keep _DRAFT because tests read them by name.
-WAITING_LINE_DRAFT = "This step is marked done. It counts once you answer its question."
-REOPEN_MESSAGE_DRAFT = ("Steps you finished before this update now need your own yes. "
+WAITING_LINE_DRAFT = "DRAFT: This step is marked done. It counts once you answer its question."  # marked (6b)
+REOPEN_MESSAGE_DRAFT = ("DRAFT: Steps you finished before this update now need your own yes. "
                         "Confirm once, and each one counts.")
-CONFIRM_QUESTION_DRAFT = "Before this update, you finished: {steps}. Did you do each one yourself? Type yes or no."
-NOTHING_TO_CONFIRM_DRAFT = "Nothing is waiting on your confirm."
+CONFIRM_QUESTION_DRAFT = ("DRAFT: Before this update, you finished: {steps}. Did you do each one yourself? Type yes "
+                          "or no.")
+NOTHING_TO_CONFIRM_DRAFT = "DRAFT: Nothing is waiting on your confirm."
 
 # His words, approved first-hand on 2026-11-03 (his ruling on Gauge's first MEDIUM): an answer given through elicit is
 # answered in the AI app, so the reply says only how the answer was read and never quotes the buyer. The page and the
@@ -1136,6 +1137,7 @@ RESOLVED_DRAFT = {
     "dashboard_pages": "DRAFT: You told us your dashboard shows those pages, so we're going on.",  # round 5b
     "bigquery_active": "DRAFT: You told us your BigQuery link shows Active, so we're going on.",  # round 5b
     "no_consent_tool": "DRAFT: You confirmed your site uses no consent tool, so we're going on.",  # his words, 5b
+    "cart_adds": "DRAFT: Your count of cart adds is on record, so we're going on.",  # round 6b
 }
 
 
