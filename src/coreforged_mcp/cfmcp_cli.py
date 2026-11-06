@@ -1209,6 +1209,7 @@ def cmd_install_plugin(args):
     every file's path must stay inside the plugin's folder. The copy is unpacked in a staging folder and swapped in, so
     an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
     with --replace-skills."""
+    import http.client
     import secrets
     import shutil
     import zipfile
@@ -1218,6 +1219,7 @@ def cmd_install_plugin(args):
     from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
+    zip_name = os.path.basename(zip_path)  # a refusal names the zip by its file name alone
     if not os.path.isfile(zip_path):
         print(f"Error: {zip_path} not found", file=sys.stderr)
         sys.exit(1)
@@ -1244,8 +1246,10 @@ def cmd_install_plugin(args):
             if package.is_encrypted(info):
                 _zip_refused(info.filename, "is encrypted")
             if info.compress_type not in _UNPACKED_METHODS or info.flag_bits & _UNPACKED_FLAGS_REFUSED:
-                _zip_refused(info.filename, "is packed in a way install-plugin doesn't unpack: only stored and "
-                                            "deflated entries are")
+                why = ("it uses strong encryption" if info.flag_bits & 0x40 else
+                       "it holds patched data" if info.flag_bits & 0x20 else
+                       "only stored and deflated entries are")
+                _zip_refused(info.filename, f"is packed in a way install-plugin doesn't unpack: {why}")
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
@@ -1277,7 +1281,7 @@ def cmd_install_plugin(args):
             try:
                 kit_signature.check_archive(zf, plugin_name)
             except kit_signature.KitRefused as refused:
-                print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+                print(kit_signature.install_refusal(zip_name, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
 
         # The files: every path is checked before anything is written or moved.
@@ -1336,8 +1340,17 @@ def cmd_install_plugin(args):
                 sys.exit(1)
 
             from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
+            # A call that ends in an exception of its own, not a reply it reads, gets install-plugin's own line: a
+            # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
+            # reads is "api_error". Neither shows the exception's text.
+            cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError)
             print(f"Validating license key for '{plugin_name}'...")
-            result = validate_key(args.key, manifest_data.get("organization_id"))
+            try:
+                result = validate_key(args.key, manifest_data.get("organization_id"))
+            except cut_off:
+                result = {"valid": False, "status": "unreachable"}
+            except unread:
+                result = {"valid": False, "status": "api_error"}
             if not result["valid"]:
                 print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
                 if result.get("status") in _LICENSE_HINTS:
@@ -1345,7 +1358,10 @@ def cmd_install_plugin(args):
                 sys.exit(1)
 
             print("License valid. Activating on this machine...")
-            act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
+            try:
+                act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
+            except cut_off + unread:  # as any activation that fails: the plugin installs, with the warning below
+                act = {"activated": False}
             if act.get("activated"):
                 print("Activated.")
             else:
@@ -1383,7 +1399,11 @@ def cmd_install_plugin(args):
                                       "was installed.", file=sys.stderr)
                                 sys.exit(1)
                             out.write(chunk)
-                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # a size, checksum or name
+                except UnicodeDecodeError:  # the name in the entry's own header, which the zip says is UTF-8
+                    print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its name inside the zip "
+                          "can't be read. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum, or a name that differs
                     print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its size or checksum doesn't "
                           "match. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
@@ -1396,7 +1416,7 @@ def cmd_install_plugin(args):
                 kit_signature.keep_record(zf, staging)
             _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
         except kit_signature.KitRefused as refused:  # the zip changed after its check
-            print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+            print(kit_signature.install_refusal(zip_name, plugin_name, refused.code), file=sys.stderr)
             sys.exit(1)
         except OSError as e:  # an antivirus lock or a full disk while unpacking or swapping in
             _install_os_error(e)
