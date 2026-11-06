@@ -1151,16 +1151,50 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return note and note.replace(dest, _under_home(dest))  # the folder under the home, with ~
 
 
+# What no folder name may hold, since it renders as nothing or as blank space: Unicode's Default_Ignorable_Code_Point,
+# as the gateway strips it from plugin output, and the braille blank. _invisible adds the categories.
+_INVISIBLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+              (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800),
+              (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
+              (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def _invisible(c: str) -> bool:
+    """Does ``c`` render as nothing, or as blank space other than the plain space? A control, format or surrogate code
+    point, any space or separator but U+0020, a default-ignorable code point (the Hangul fillers among them) or the
+    braille blank."""
+    import unicodedata
+    return c != " " and (unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zs", "Zl", "Zp")
+                         or any(low <= ord(c) <= high for low, high in _INVISIBLE))
+
+
 def _not_one_folder(name) -> bool:
     """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
     each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
-    characters, with no format character (Unicode category Cf, a bidi or invisible one), before either goes into a
-    path."""
-    import unicodedata
-
+    characters, with no character that renders as nothing or as blank space but the plain one (_invisible), before
+    either goes into a path."""
     from coreforged_mcp.cfmcp_product_install import unsafe_name
     return (not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
-            or any(unicodedata.category(c) == "Cf" for c in name))
+            or any(_invisible(c) for c in name))
+
+
+def _shown(text: str) -> str:
+    """``text`` repr'd, with each character that renders as nothing escaped too, where repr would print it as it is."""
+    return "".join((f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}") if _invisible(c) else c
+                   for c in repr(text))
+
+
+def _quoted(name, at: int = 120) -> str:
+    """``name`` as a line shows it (_shown), so its quotes show where it starts and ends. A name shown longer than ``at``
+    characters is cut before it's quoted, never after, and the line says it was cut."""
+    if not isinstance(name, str):
+        return repr(name)[:at]
+    if len(_shown(name)) <= at:
+        return _shown(name)
+    cut = name[:at]
+    while cut and len(_shown(cut)) > at - len(" (cut short)"):
+        cut = cut[:-1]
+    return f"{_shown(cut)} (cut short)"
 
 
 def _same_skill(folder: str, text: str) -> bool:
@@ -1203,8 +1237,8 @@ def _install_os_error(e: OSError) -> None:
 
 def _zip_refused(name, why: str) -> None:
     """install-plugin's own line for a zip it can't use. It names only the entry, or the zip's own file name, repr'd
-    and cut at 120 characters, and exits 1 before anything is installed."""
-    print(f"  Rejected: {name!r:.120} {why}. Nothing was installed.", file=sys.stderr)
+    with both its quotes (_quoted), and exits 1 before anything is installed."""
+    print(f"  Rejected: {_quoted(name)} {why}. Nothing was installed.", file=sys.stderr)
     sys.exit(1)
 
 
@@ -1235,12 +1269,12 @@ def cmd_install_plugin(args):
 
     zip_path = args.path
     zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
-    zip_shown = f"{zip_name!r:.120}"  # a kit's refusal quotes it, as _zip_refused does, to show where it ends
+    zip_shown = _quoted(zip_name)  # quoted as _zip_refused does, so both quotes show where it ends
     if not os.path.isfile(zip_path):
-        print(f"Error: {zip_name!r:.120} not found", file=sys.stderr)
+        print(f"Error: {zip_shown} not found", file=sys.stderr)
         sys.exit(1)
     if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
-        _install_refused(f"{zip_name!r:.120} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
+        _install_refused(f"{zip_shown} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
@@ -1290,14 +1324,14 @@ def cmd_install_plugin(args):
                 _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
         if _not_one_folder(plugin_name):
-            _install_refused(f"the plugin's name {plugin_name!r:.80} isn't one folder name in the plugins folder "
-                             "(1 to 64 "
+            _install_refused(f"the plugin's name {_quoted(plugin_name, 80)} isn't one folder name in the plugins "
+                             "folder (1 to 64 "
                              "characters, with no \"/\", \"\\\", \":\" or \"..\")")
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
         if kit and not kit_signature.enforcing():
-            print(kit_signature.unchecked_note(plugin_name, f"{zip_name!r:.120}", "installed"), file=sys.stderr)
+            print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
             try:
                 kit_signature.check_archive(zf, plugin_name)
@@ -1334,8 +1368,8 @@ def cmd_install_plugin(args):
                     _zip_refused(member, "isn't UTF-8 text")
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
                 if _not_one_folder(skill_name):
-                    _install_refused(f"the skill in {member!r:.80} is named {skill_name!r:.80}, which isn't one folder "
-                                     "name in the skills folder")
+                    _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
+                                     "which isn't one folder name in the skills folder")
                 folder = os.path.join(skills_dir, skill_name)
                 if os.path.lexists(folder) and not os.path.isdir(folder):
                     _install_refused(f"{skill_name!r:.80} in the skills folder is a file, not a skill's folder")
