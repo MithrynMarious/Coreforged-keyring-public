@@ -1178,23 +1178,23 @@ def _not_one_folder(name) -> bool:
             or any(_invisible(c) for c in name))
 
 
-def _shown(text: str) -> str:
+def _repr_shown(text: str) -> str:
     """``text`` repr'd, with each character that renders as nothing escaped too, where repr would print it as it is."""
     return "".join((f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}") if _invisible(c) else c
                    for c in repr(text))
 
 
 def _quoted(name, at: int = 120) -> str:
-    """``name`` as a line shows it (_shown), so its quotes show where it starts and ends. A name shown longer than ``at``
-    characters is cut before it's quoted, never after, and the line says it was cut."""
+    """``name`` as a line shows it (_repr_shown), so its quotes show where it starts and ends. A name shown longer than
+    ``at`` characters is cut before it's quoted, never after, and the line says it was cut."""
     if not isinstance(name, str):
         return repr(name)[:at]
-    if len(_shown(name)) <= at:
-        return _shown(name)
+    if len(_repr_shown(name)) <= at:
+        return _repr_shown(name)
     cut = name[:at]
-    while cut and len(_shown(cut)) > at - len(" (cut short)"):
+    while cut and len(_repr_shown(cut)) > at - len(" (cut short)"):
         cut = cut[:-1]
-    return f"{_shown(cut)} (cut short)"
+    return f"{_repr_shown(cut)} (cut short)"
 
 
 def _same_skill(folder: str, text: str) -> bool:
