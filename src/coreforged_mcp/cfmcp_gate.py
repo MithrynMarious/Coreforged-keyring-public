@@ -29,7 +29,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url"]
+Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes"]
 
 
 @dataclass(frozen=True)
@@ -796,6 +796,9 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return ("pass", value) if value else ("unclear", None)
     if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly (round 3, his D1)
         return read_measurement_id(text)
+    if _asks_clear_yes(gate):  # only a clear yes or no (round 4, D1)
+        plain = (text or "").strip().strip(".!").strip().lower()
+        return {"yes": ("pass", "yes"), "no": ("refuse", "no")}.get(plain, ("unclear", None))
     verdict, _quoted = read_yes(text)
     return verdict, {"pass": "yes", "refuse": "no"}.get(verdict)
 
@@ -1104,6 +1107,7 @@ RESOLVED_DRAFT = {
     "swapped": "DRAFT: You told us you put the live snippet on, so we're taking your word and going on.",
     "access": "DRAFT: You told us you can see your property in Google Analytics, so we're going on.",
     "measurement_id": "DRAFT: Your Measurement ID is on record, so we're going on.",
+    "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",  # round 4
 }
 
 
@@ -1239,7 +1243,8 @@ async def answer_from_buyer(
                 return {"verdict": verdict, "assumption": _elicit_reply(verdict, check.expects, gate.question, check.again),
                         "source": "elicit", "waiting": False}
 
-        if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)):  # a choice, address or ID (round 3)
+        if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)
+                                                            or _asks_clear_yes(gate)):  # a choice, address or ID (round 3)
             verdict, value = read_question(gate, page_answer)
             _record_answer(gate, value, "page")
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
@@ -1474,6 +1479,11 @@ UA_ID_TYPED_DRAFT = ("DRAFT: That's a Universal Analytics ID. Universal Analytic
 _ID_READ_DRAFT = "DRAFT: Thanks, I've noted your Measurement ID."
 _ID_UNCLEAR_DRAFT = ("DRAFT: I couldn't find a Measurement ID in your answer. It starts with G-, and it's in Google "
                      "Analytics under Admin, then Data streams.")
+
+
+def _asks_clear_yes(gate: "Gate") -> bool:
+    """A question read strictly: only "yes" or "no" counts (round 4, his D1 for consent)."""
+    return any("clear_yes" in check.expects for check in gate.paths.values())
 
 
 def _asks_id(gate: "Gate") -> bool:
