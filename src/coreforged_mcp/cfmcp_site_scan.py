@@ -481,9 +481,9 @@ def realtime_users(property_id, creds=None, deadline: float | None = None) -> in
     return _realtime_count(property_id, creds, deadline, "activeUsers", "dam_tag_gate_realtime")
 
 
-def key_events(property_id, creds=None, deadline: float | None = None) -> int | None:
+def key_events(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
     """GA4 Realtime's key events for the buyer's property, by the same allowlisted call, or None as above (round 4b)."""
-    return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate")
+    return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate", minutes=minutes)
 
 
 def add_to_carts(property_id, creds=None, deadline: float | None = None) -> int | None:
@@ -492,7 +492,8 @@ def add_to_carts(property_id, creds=None, deadline: float | None = None) -> int 
     return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart")
 
 
-def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None) -> int | None:
+def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None,
+                    minutes: int | None = None) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
     the deadline, or an odd one. The KeyRing alone touches the key."""
     if creds is None or not property_id:
@@ -502,7 +503,8 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
     except Exception:
         return None
     reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
-                    f"v1beta/properties/{prop}:runRealtimeReport", body=_realtime_body(metric, event), purpose=purpose)
+                    f"v1beta/properties/{prop}:runRealtimeReport", body=_realtime_body(metric, event, minutes),
+                    purpose=purpose)
     if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
         return None
     rows = reply["data"].get("rows", [])  # GA4 leaves rows out when no one is there
@@ -544,9 +546,12 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
     return None
 
 
-def _realtime_body(metric: str, event: str | None) -> dict:
-    """The Realtime request: one metric, and with ``event``, only that event's rows."""
+def _realtime_body(metric: str, event: str | None, minutes: int | None = None) -> dict:
+    """The Realtime request: one metric; with ``event``, only that event's rows; with ``minutes``, only the last that
+    many minutes, up to the 29 Realtime keeps (round 6c)."""
     body = {"metrics": [{"name": metric}]}
+    if minutes:
+        body["minuteRanges"] = [{"startMinutesAgo": max(0, min(29, int(minutes))), "endMinutesAgo": 0}]
     if event:
         body["dimensions"] = [{"name": "eventName"}]
         body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event}}}
