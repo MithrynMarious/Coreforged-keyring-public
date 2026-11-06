@@ -1080,7 +1080,7 @@ def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0, readers: list | Non
             return "not_running", None
         try:
             message = json.loads(line[0].decode("utf-8") if isinstance(line[0], bytes) else line[0])
-        except ValueError:  # a decode error is a ValueError too
+        except (ValueError, RecursionError):  # a decode error is a ValueError too; a reply too deep to read is bad
             return "bad", None
         if not isinstance(message, dict):
             return "bad", None
@@ -1189,7 +1189,17 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
                             structured=result.get("structuredContent"))
     content = result.get("content", []) if isinstance(result, dict) else []
     texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
-    return "\n".join(texts) if texts else json.dumps(result)
+    return "\n".join(texts) if texts else _strict_text(result)
+
+
+_NO_SURROGATES = dict.fromkeys(range(0xD800, 0xE000))  # str.translate's table that drops every lone surrogate
+
+
+def _strict_text(value) -> str:
+    """A proxied child's answer with no text, as strict JSON that encodes as UTF-8: a number that isn't finite is kept
+    as its name, in a string, as _kept_json keeps it, and lone surrogates go. Nothing else changes."""
+    raw = json.dumps(value, ensure_ascii=False).translate(_NO_SURROGATES)
+    return json.dumps(json.loads(raw, parse_constant=str))
 
 
 _JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JSON text
@@ -1217,12 +1227,51 @@ def _capped_json_string(text: str) -> str:
     return json.dumps(text[:low], ensure_ascii=False)
 
 
+_PROBE = "Probe0123456789Probe0123"  # a key-like value that each name-then-value shape takes, and no other shape
+
+
+def _key_text(key) -> str:
+    """A key as JSON names it: a string as it is, and null, true, false or a number's text for the rest."""
+    if isinstance(key, str):
+        return key
+    return "null" if key is None else ("true" if key is True else "false" if key is False else str(key))
+
+
+def _cut_under(name: str) -> bool:
+    """True when a value under ``name`` is cut, whatever its type: the helper refuses the name, as it refuses a
+    failure's detail key (cfmcp_errors._refused), or the scanner's name-then-value shapes cut a value beside it, as
+    they would in a said line."""
+    if cfmcp_errors._refused(name):
+        return True
+    return _PROBE not in cfmcp_errors.scrub(json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE))
+
+
+def _kept_names(keys: list) -> list[str]:
+    """Each key's text after a plugin's own refusal's rule, as _json_text keeps it. A name that comes out like one
+    before it in the same object gets its own mark, " (2)", " (3)" and so on, so no two names repeat and no value
+    is lost."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for key in keys:
+        name = cfmcp_errors.scrub(_unseen_stripped(_key_text(key)))[:500]
+        if name in seen:
+            number = 2
+            while f"{name} ({number})" in seen:
+                number += 1
+            name = f"{name} ({number})"
+        seen.add(name)
+        names.append(name)
+    return names
+
+
 def _kept_json(structured) -> str:
     """A proxied child's structured content as strict JSON text that encodes as UTF-8, _JSON_CAP characters at most.
-    Each string in it, keys included, gets a plugin's own refusal's rule (_json_text). A number that isn't finite is
-    kept as its name, in a string ("NaN", "Infinity" or "-Infinity"). Content longer than the cap is kept as one JSON
-    string of its first part, as much as fits. It's built from a stack, never by recursion, so no depth makes it
-    raise: content nested deeper than the cap can show is long content too."""
+    Each string in it, keys included, gets a plugin's own refusal's rule (_json_text). A value under a name that
+    would hold a key is cut, whatever its type (_cut_under), and names that come out alike each keep their own
+    (_kept_names). A number that isn't finite is kept as its name, in a string ("NaN", "Infinity" or "-Infinity").
+    Content longer than the cap is kept as one JSON string of its first part, as much as fits. It's built from a
+    stack, never by recursion, so no depth makes it raise: content nested deeper than the cap can show is long
+    content too."""
     made: list[str] = []
     length = 0
     stack: list = [structured]
@@ -1232,13 +1281,12 @@ def _kept_json(structured) -> str:
             piece = str(item)
         elif isinstance(item, dict):
             entries = list(item.items())
+            names = _kept_names([key for key, _ in entries])
             stack.append(_Made("}"))
             for index in range(len(entries) - 1, -1, -1):
                 key, inner = entries[index]
-                if not isinstance(key, str):
-                    key = "null" if key is None else ("true" if key is True else "false" if key is False else str(key))
-                stack.append(inner)
-                stack.append(_Made(_json_text(key) + ": "))
+                stack.append(_Made(json.dumps("[cut]")) if _cut_under(_unseen_stripped(_key_text(key))) else inner)
+                stack.append(_Made(json.dumps(names[index], ensure_ascii=False) + ": "))
                 if index:
                     stack.append(_Made(", "))
             piece = "{"
@@ -1269,7 +1317,8 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
     own keys sits where the gateway's do. Each line of text gets a plugin's own refusal's rule (_plugin_said): unseen
     characters gone, key shapes cut, 500 characters at most. The structured content gets the same rule in every string,
-    keys included, and is kept as strict JSON text, capped (_kept_json)."""
+    keys included, and a value under a name that would hold a key is cut. It's kept as strict JSON text, capped
+    (_kept_json)."""
     kept: dict = {"said": [cfmcp_errors.scrub(_unseen_stripped(str(line)).strip())[:500] for line in said]}
     if structured is not None:
         kept["structured"] = _kept_json(structured)
