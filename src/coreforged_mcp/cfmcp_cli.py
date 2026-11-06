@@ -1171,6 +1171,7 @@ def cmd_install_plugin(args):
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
     import zipfile
     import shutil
+    import zlib
 
     zip_path = args.path
     if not os.path.isfile(zip_path):
@@ -1288,8 +1289,8 @@ def cmd_install_plugin(args):
             for member in skill_members:
                 try:
                     skill_text = zf.read(member).decode("utf-8")
-                except UnicodeDecodeError:
-                    skills_not_installed += 1
+                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # unreadable, or not UTF-8
+                    skills_not_installed += 1  # counted, never named: the zip's own error names the entry
                     continue
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
                     os.path.basename(member)
@@ -1317,17 +1318,25 @@ def _install_skill(skill_name: str, skill_text: str):
     """Write one skill's SKILL.md to its own folder under ~/.claude/skills, and give that folder's name as it lands on
     disk: Windows drops a trailing dot and keeps an existing folder's case. A name that isn't a plain name, by the rule
     the plugin's own name follows (cfmcp_licensing._shown_name), gets None with nothing written, and so does a skill
-    the disk refuses. Neither raises, and neither prints a name or a path."""
+    the disk refuses. Neither raises, and neither prints a name or a path. The SKILL.md is written to a new file beside
+    it and moved into place, so a write that fails partway leaves the old one whole."""
+    import secrets
     from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
     if _shown_name(skill_name) != skill_name or skill_name == _UNNAMED_PRODUCT:
         return None
     skill_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", skill_name)
+    target = os.path.join(skill_dir, "SKILL.md")
+    temporary = f"{target}.{secrets.token_hex(4)}.tmp"
     try:
         os.makedirs(skill_dir, exist_ok=True)
-        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
+        with open(temporary, "x", encoding="utf-8") as out:
             out.write(skill_text)
+        os.replace(temporary, target)
     except OSError:
         return None
+    finally:
+        with contextlib.suppress(OSError):  # there only if the move didn't happen
+            os.remove(temporary)
     return os.path.basename(os.path.realpath(skill_dir))
 
 
@@ -1340,10 +1349,11 @@ def _skills_line(skills: list, not_installed: int = 0) -> str:
     listed = ": " + ", ".join(f"'{skill}'" for skill in named[:_SKILLS_NAMED_AT_MOST]) if named else ""
     if len(named) > _SKILLS_NAMED_AT_MOST:
         listed += f" and {len(named) - _SKILLS_NAMED_AT_MOST} more"
-    if len(named) < len(skills):
-        listed += f" ({len(skills) - len(named)} not named here)"
+    counts = [f"{len(skills) - len(named)} not named here"] if len(named) < len(skills) else []
     if not_installed:
-        listed += f" ({not_installed} not installed)"
+        counts.append(f"{not_installed} not installed")
+    if counts:  # both counts join in one bracket
+        listed += f" ({', '.join(counts)})"
     return _SKILLS_INSTALLED.format(count=len(skills), listed=listed)
 
 
