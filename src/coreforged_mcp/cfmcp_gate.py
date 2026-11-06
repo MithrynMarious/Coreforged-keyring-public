@@ -29,7 +29,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes"]
+Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number"]
 
 
 @dataclass(frozen=True)
@@ -197,6 +197,9 @@ def read_id(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't find a G- or GTM- ID in what you typed. Could you paste it again?"
 
 
+_ZERO_READ = "That's 0 — not yet."
+
+
 def read_number(text: str) -> tuple[Verdict, str]:
     """Read a number-shaped answer. Any zero — '0', 'none', 'zero' — anywhere in the
     text means not_yet, because the buyer is reporting a zero count. Otherwise the last
@@ -204,13 +207,13 @@ def read_number(text: str) -> tuple[Verdict, str]:
     lower = text.strip().lower()
     words = re.split(r"[\s,;:]+", lower)
     if "none" in words or "zero" in words:
-        return "not_yet", "That's 0 — not yet."
+        return "not_yet", _ZERO_READ
     if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users (round 5d)
         return "not_yet", "DRAFT: Not yet — that isn't a count of users."
     matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
     if matches:
         if any(int(m) == 0 for m in matches):
-            return "not_yet", "That's 0 — not yet."
+            return "not_yet", _ZERO_READ
         n = int(matches[-1])
         return "pass", f"You said {n}."
     return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
@@ -798,7 +801,11 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return read_measurement_id(text)
     if _asks_number(gate):  # a count the buyer types, read loosely (round 4b, D1); a zero records nothing
         verdict, said = read_number(text)
-        return ("pass", said.split()[-1].rstrip(".")) if verdict == "pass" else (verdict, None)
+        if verdict == "pass":
+            return "pass", said.split()[-1].rstrip(".")
+        if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here (round 5)
+            return "pass", "0"
+        return verdict, None
     if _asks_clear_yes(gate):  # only a clear yes or no (round 4, D1)
         plain = (text or "").strip().strip(".!").strip().lower()
         return {"yes": ("pass", "yes"), "no": ("refuse", "no")}.get(plain, ("unclear", None))
@@ -1118,6 +1125,7 @@ RESOLVED_DRAFT = {
     "measurement_id": "DRAFT: Your Measurement ID is on record, so we're going on.",
     "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",  # round 4
     "key_events": "DRAFT: Your count of key events is on record, so we're going on.",  # round 4b
+    "report_users": "DRAFT: Your number from the reports is on record, so we're going on.",  # round 5
 }
 
 
@@ -1496,7 +1504,12 @@ _COUNT_READ_DRAFT = "DRAFT: Thanks, I've noted the count."
 
 def _asks_number(gate: "Gate") -> bool:
     """A question that takes a count (round 4b): read loosely, as the tag gate's count is (his D1)."""
-    return gate.question and any("number" in check.expects for check in gate.paths.values())
+    return gate.question and any({"number", "any_number"} & set(check.expects) for check in gate.paths.values())
+
+
+def _asks_any_number(gate: "Gate") -> bool:
+    """A count where 0 is an answer too, such as yesterday's users in the reports (round 5)."""
+    return gate.question and any("any_number" in check.expects for check in gate.paths.values())
 
 
 def _asks_clear_yes(gate: "Gate") -> bool:

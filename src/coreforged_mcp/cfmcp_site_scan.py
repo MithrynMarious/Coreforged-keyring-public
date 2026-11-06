@@ -486,18 +486,28 @@ def key_events(property_id, creds=None, deadline: float | None = None) -> int | 
     return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate")
 
 
-def _realtime_count(property_id, creds, deadline, metric: str, purpose: str) -> int | None:
-    """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
-    the deadline, or an odd one. The KeyRing alone touches the key."""
+def yesterday_users(property_id, creds=None, deadline: float | None = None) -> int | None:
+    """Yesterday's users in GA4's reports, the number DAM's dashboard shows, by the allowlisted runReport call, or None
+    as above (round 5)."""
+    return _realtime_count(property_id, creds, deadline, "activeUsers", "dam_last_gate", report="runReport")
+
+
+def _realtime_count(property_id, creds, deadline, metric: str, purpose: str,
+                    report: str = "runRealtimeReport") -> int | None:
+    """One metric's total, from Realtime or, with runReport, from yesterday's reports, through the product's KeyRing
+    door, or None with no door, no property, no answer by the deadline, or an odd one. The KeyRing alone touches the
+    key."""
     if creds is None or not property_id:
         return None
     try:
         prop = creds.validate_property_id(str(property_id))
     except Exception:
         return None
+    body = {"metrics": [{"name": metric}]}
+    if report == "runReport":
+        body["dateRanges"] = [{"startDate": "yesterday", "endDate": "yesterday"}]
     reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
-                    f"v1beta/properties/{prop}:runRealtimeReport",
-                    body={"metrics": [{"name": metric}]}, purpose=purpose)
+                    f"v1beta/properties/{prop}:{report}", body=body, purpose=purpose)
     if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
         return None
     rows = reply["data"].get("rows", [])  # GA4 leaves rows out when no one is there
