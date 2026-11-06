@@ -1154,9 +1154,13 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
 def _not_one_folder(name) -> bool:
     """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
     each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
-    characters, before either goes into a path."""
+    characters, with no format character (Unicode category Cf, a bidi or invisible one), before either goes into a
+    path."""
+    import unicodedata
+
     from coreforged_mcp.cfmcp_product_install import unsafe_name
-    return not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
+    return (not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
+            or any(unicodedata.category(c) == "Cf" for c in name))
 
 
 def _same_skill(folder: str, text: str) -> bool:
@@ -1220,6 +1224,7 @@ def cmd_install_plugin(args):
     an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
     with --replace-skills."""
     import http.client
+    import io
     import secrets
     import shutil
     import zipfile
@@ -1230,7 +1235,7 @@ def cmd_install_plugin(args):
 
     zip_path = args.path
     zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
-    zip_shown = repr(zip_name)[1:-1][:120]  # and a kit's refusal escapes what a terminal would act on in it
+    zip_shown = f"{zip_name!r:.120}"  # a kit's refusal quotes it, as _zip_refused does, to show where it ends
     if not os.path.isfile(zip_path):
         print(f"Error: {zip_name!r:.120} not found", file=sys.stderr)
         sys.exit(1)
@@ -1278,6 +1283,11 @@ def cmd_install_plugin(args):
             manifest_data = None
         if not isinstance(manifest_data, dict):
             _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
+        if args.key:  # a licensed install writes the manifest back with its key, so find one too deep to write first
+            try:
+                json.dump(manifest_data, io.StringIO(), indent=2)  # as the write below does, through the same encoder
+            except RecursionError:
+                _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
         if _not_one_folder(plugin_name):
             _install_refused(f"the plugin's name {plugin_name!r:.80} isn't one folder name in the plugins folder "
