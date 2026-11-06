@@ -66,6 +66,47 @@ def _a_test_never_leaves_the_route_label_it_set():
         package._route = before
 
 
+_STANDING_MODULES: dict = {}
+
+
+def _reaches_the_standing_yes(module) -> bool:
+    """Whether a test module reaches the agent's standing yes: its source names agent_dock.json or its readers."""
+    path = getattr(module, "__file__", "") or ""
+    if path not in _STANDING_MODULES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        _STANDING_MODULES[path] = any(name in text for name in ("agent_dock", "read_standing", "allow_at_a_terminal")) and not any(
+            name in text for name in ("adopt_on_first_run", "adopt_if_fresh"))  # it runs the first run itself
+    return _STANDING_MODULES[path]
+
+
+@pytest.fixture(autouse=True)
+def _the_keyrings_signing_is_set_up_unless_the_module_says_otherwise(
+        request, monkeypatch, _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one):
+    """PRODUCTHARDEN-285 S-14j (his word, "do the one shared test fixture"): a standing yes counts only once the
+    KeyRing's signing has signed it, and before the KeyRing's first run nothing verifies. So a module that reaches the
+    standing yes runs in a scratch home the KeyRing's first run has set up: a signing key made for this test, in the
+    KeyRing's own file fallback (COREFORGED_MASTER_KEY_BACKEND=file, which a child process the test starts inherits),
+    and an empty signature registry. A yes the code writes is then signed and counts, as it does for a buyer, and one
+    written by hand is held. A module that tests a home the KeyRing never ran in says STANDING_YES_UNSIGNED = True."""
+    module = request.module
+    if getattr(module, "STANDING_YES_UNSIGNED", False) or not _reaches_the_standing_yes(module):
+        yield  # it tests an unsigned home itself, or never reaches the standing yes: its home stays as it was
+        return
+    monkeypatch.setenv("COREFORGED_MASTER_KEY_BACKEND", "file")
+    folder = str(checkout.SRC / "coreforged_mcp" / "plugins" / "keyring")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import cfkr_control_signing as signing  # only here, so a session without the package never needs it
+    signing.signing_key(create=True)
+    if signing._load_registry() is None:
+        signing._write_registry({}, ())
+    yield
+
+
 # These modules were written against the older file-based master key and assert on
 # ~/.coreforged/keyring/.master_key (they read it, unlink it, or expect it minted). The master key now
 # lives in the OS keystore; the Magistrate's ruling (S-01 round 2) is to run exactly these modules on
