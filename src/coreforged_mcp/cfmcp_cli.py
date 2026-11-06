@@ -1125,6 +1125,15 @@ INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your 
                        "Claude.")
 
 
+def _under_home(path: str) -> str:
+    """``path`` as a line shows it: a place under the home as ~/..., so no line names the buyer's home folder."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    full = os.path.abspath(path)
+    if os.path.normcase(full).startswith(os.path.normcase(home) + os.sep):
+        return "~/" + full[len(home) + 1:].replace(os.sep, "/")
+    return full
+
+
 def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | None:
     """The warning install-plugin prints when the copy it just installed will dock in place of the one the gateway
     ships (cfmcp_plugin_copy.shadow_note), or None."""
@@ -1138,7 +1147,8 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
             bundled = json.load(f)
     except (OSError, ValueError):
         bundled = {}
-    return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+    note = shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+    return note and note.replace(dest, _under_home(dest))  # the folder under the home, with ~
 
 
 def _not_one_folder(name) -> bool:
@@ -1219,12 +1229,13 @@ def cmd_install_plugin(args):
     from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
-    zip_name = os.path.basename(zip_path)  # a refusal names the zip by its file name alone
+    zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
+    zip_shown = repr(zip_name)[1:-1][:120]  # and a kit's refusal escapes what a terminal would act on in it
     if not os.path.isfile(zip_path):
-        print(f"Error: {zip_path} not found", file=sys.stderr)
+        print(f"Error: {zip_name!r:.120} not found", file=sys.stderr)
         sys.exit(1)
     if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
-        _install_refused(f"{zip_path} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
+        _install_refused(f"{zip_name!r:.120} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
@@ -1263,7 +1274,7 @@ def cmd_install_plugin(args):
             manifest_data = json.loads(zf.read(manifest_path))
         except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
             _zip_refused(manifest_path, _FALSE_ENTRY)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
             manifest_data = None
         if not isinstance(manifest_data, dict):
             _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
@@ -1276,12 +1287,12 @@ def cmd_install_plugin(args):
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
         if kit and not kit_signature.enforcing():
-            print(kit_signature.unchecked_note(plugin_name, zip_path, "installed"), file=sys.stderr)
+            print(kit_signature.unchecked_note(plugin_name, f"{zip_name!r:.120}", "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
             try:
                 kit_signature.check_archive(zf, plugin_name)
             except kit_signature.KitRefused as refused:
-                print(kit_signature.install_refusal(zip_name, plugin_name, refused.code), file=sys.stderr)
+                print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
 
         # The files: every path is checked before anything is written or moved.
@@ -1342,8 +1353,8 @@ def cmd_install_plugin(args):
             from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
             # A call that ends in an exception of its own, not a reply it reads, gets install-plugin's own line: a
             # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
-            # reads is "api_error". Neither shows the exception's text.
-            cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError)
+            # reads, or one nested too deeply to read, is "api_error". Neither shows the exception's text.
+            cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError, RecursionError)
             print(f"Validating license key for '{plugin_name}'...")
             try:
                 result = validate_key(args.key, manifest_data.get("organization_id"))
@@ -1416,7 +1427,7 @@ def cmd_install_plugin(args):
                 kit_signature.keep_record(zf, staging)
             _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
         except kit_signature.KitRefused as refused:  # the zip changed after its check
-            print(kit_signature.install_refusal(zip_name, plugin_name, refused.code), file=sys.stderr)
+            print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
             sys.exit(1)
         except OSError as e:  # an antivirus lock or a full disk while unpacking or swapping in
             _install_os_error(e)
