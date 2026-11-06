@@ -567,15 +567,21 @@ def _fault_name(e: BaseException) -> str:
 _CONTROL =re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
-_ALSO_UNSEEN = frozenset("\u3164\uffa0\u115f\u1160")  # the Hangul fillers; the variation selectors go by range
+# Unicode's Default_Ignorable_Code_Point: what renders as nothing, so a key split by one reads as whole to a model.
+_IGNORABLE = re.compile("[" + "".join(re.escape(chr(low)) + "-" + re.escape(chr(high)) for low, high in (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))) + "]")
 
 
 def _unseen_stripped(text: str) -> str:
     """``text`` without what a reader can't see but a model reads: control characters, format characters (Unicode
-    category Cf, such as U+202E, U+200B, U+FEFF and the tag characters) and the line and paragraph separators."""
+    category Cf), the line and paragraph separators, every default-ignorable code point (variation selectors, the
+    Hangul fillers, the Mongolian free variation selectors and the rest) and any lone surrogate, which can't be
+    encoded as UTF-8."""
     import unicodedata
-    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp")
-                   and ch not in _ALSO_UNSEEN and not 0xFE00 <= ord(ch) <= 0xFE0F and not 0xE0100 <= ord(ch) <= 0xE01EF)
+    return "".join(ch for ch in _IGNORABLE.sub("", text)
+                   if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
 
 
 def _plugin_said(e: BaseException) -> dict:
@@ -1189,33 +1195,81 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
 _JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JSON text
 
 
+def _json_text(text: str) -> str:
+    """``text`` as a JSON string, after a plugin's own refusal's rule: unseen characters gone, key shapes cut, 500
+    characters at most."""
+    return json.dumps(cfmcp_errors.scrub(_unseen_stripped(text))[:500], ensure_ascii=False)
+
+
+class _Made(str):
+    """A piece of JSON text already made, as _kept_json's stack holds it beside values still to encode."""
+
+
+def _capped_json_string(text: str) -> str:
+    """``text``'s longest first part whose JSON string fits _JSON_CAP, as that JSON string."""
+    low, high = 0, min(len(text), _JSON_CAP)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(text[:middle], ensure_ascii=False)) <= _JSON_CAP:
+            low = middle
+        else:
+            high = middle - 1
+    return json.dumps(text[:low], ensure_ascii=False)
+
+
 def _kept_json(structured) -> str:
-    """A proxied child's structured content as JSON text, still JSON: each string in it, keys included, gets a
-    plugin's own refusal's rule (unseen characters gone, key shapes cut, 500 characters at most), and content longer
-    than _JSON_CAP is kept as one JSON string of its first part."""
-    def kept(value):
-        if isinstance(value, dict):
-            return {kept(str(key)): kept(inner) for key, inner in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [kept(inner) for inner in value]
-        if value is None or isinstance(value, (bool, int, float)):
-            return value
-        return cfmcp_errors.scrub(_unseen_stripped(str(value)))[:500]
-    text = json.dumps(kept(structured), ensure_ascii=False)
-    if len(text) <= _JSON_CAP:
-        return text
-    size = _JSON_CAP
-    while len(capped := json.dumps(text[:size], ensure_ascii=False)) > _JSON_CAP:
-        size -= len(capped) - _JSON_CAP
-    return capped
+    """A proxied child's structured content as strict JSON text that encodes as UTF-8, _JSON_CAP characters at most.
+    Each string in it, keys included, gets a plugin's own refusal's rule (_json_text). A number that isn't finite is
+    kept as its name, in a string ("NaN", "Infinity" or "-Infinity"). Content longer than the cap is kept as one JSON
+    string of its first part, as much as fits. It's built from a stack, never by recursion, so no depth makes it
+    raise: content nested deeper than the cap can show is long content too."""
+    made: list[str] = []
+    length = 0
+    stack: list = [structured]
+    while stack and length <= _JSON_CAP:
+        item = stack.pop()
+        if isinstance(item, _Made):
+            piece = str(item)
+        elif isinstance(item, dict):
+            entries = list(item.items())
+            stack.append(_Made("}"))
+            for index in range(len(entries) - 1, -1, -1):
+                key, inner = entries[index]
+                if not isinstance(key, str):
+                    key = "null" if key is None else ("true" if key is True else "false" if key is False else str(key))
+                stack.append(inner)
+                stack.append(_Made(_json_text(key) + ": "))
+                if index:
+                    stack.append(_Made(", "))
+            piece = "{"
+        elif isinstance(item, (list, tuple)):
+            stack.append(_Made("]"))
+            for index in range(len(item) - 1, -1, -1):
+                stack.append(item[index])
+                if index:
+                    stack.append(_Made(", "))
+            piece = "["
+        elif item is None or isinstance(item, bool):
+            piece = "null" if item is None else ("true" if item else "false")
+        elif isinstance(item, int):
+            piece = str(item)
+        elif isinstance(item, float):
+            finite = item == item and item not in (float("inf"), float("-inf"))
+            piece = repr(item) if finite else json.dumps("NaN" if item != item else ("Infinity" if item > 0 else "-Infinity"))
+        else:
+            piece = _json_text(str(item))
+        made.append(piece)
+        length += len(piece)
+    text = "".join(made)
+    return text if not stack and length <= _JSON_CAP else _capped_json_string(text)
 
 
 def _from_plugin(category: str, sentence: str, pname: str, said: list, structured=None, **detail) -> dict:
     """A proxied child's failure in the gateway's own sentence and category, never retryable, with what the child
     said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
-    own keys sits where the gateway's do. As with a plugin's own refusal (_plugin_said), each line loses what a reader
-    can't see but a model reads, and is cut of key shapes and capped; the JSON text loses the unseen characters only,
-    which keeps it JSON."""
+    own keys sits where the gateway's do. Each line of text gets a plugin's own refusal's rule (_plugin_said): unseen
+    characters gone, key shapes cut, 500 characters at most. The structured content gets the same rule in every string,
+    keys included, and is kept as strict JSON text, capped (_kept_json)."""
     kept: dict = {"said": [cfmcp_errors.scrub(_unseen_stripped(str(line)).strip())[:500] for line in said]}
     if structured is not None:
         kept["structured"] = _kept_json(structured)
