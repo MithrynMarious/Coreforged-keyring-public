@@ -197,19 +197,25 @@ def read_id(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't find a G- or GTM- ID in what you typed. Could you paste it again?"
 
 
-_ZERO_READ = "That's 0 — not yet."
+_ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries (round 5b)
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is 1000 (round 5b)
+_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])-\s*\d|\d\.\d")  # "-2" and "3.5" are no count of anything (round 5b)
+NOT_A_COUNT_DRAFT = "DRAFT: That isn't a count. How many do you see? Type a whole number."
 
 
 def read_number(text: str) -> tuple[Verdict, str]:
     """Read a number-shaped answer. Any zero — '0', 'none', 'zero' — anywhere in the
     text means not_yet, because the buyer is reporting a zero count. Otherwise the last
     number is the reading, so 'Last 5 minutes: 3' reads as 3."""
+    text = _THOUSANDS.sub("", text)
     lower = text.strip().lower()
     words = re.split(r"[\s,;:]+", lower)
     if "none" in words or "zero" in words:
         return "not_yet", _ZERO_READ
     if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users (round 5d)
         return "not_yet", "DRAFT: Not yet — that isn't a count of users."
+    if _NEGATIVE_OR_FRACTION.search(text):  # asked again, as a word with no number is (D1, as Cadence reads it)
+        return "unclear", NOT_A_COUNT_DRAFT
     matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
     if matches:
         if any(int(m) == 0 for m in matches):
@@ -1126,6 +1132,10 @@ RESOLVED_DRAFT = {
     "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",  # round 4
     "key_events": "DRAFT: Your count of key events is on record, so we're going on.",  # round 4b
     "report_users": "DRAFT: Your number from the reports is on record, so we're going on.",  # round 5
+    "dashboard_users": "DRAFT: Your number from the dashboard is on record, so we're going on.",  # round 5b
+    "dashboard_pages": "DRAFT: You told us your dashboard shows those pages, so we're going on.",  # round 5b
+    "bigquery_active": "DRAFT: You told us your BigQuery link shows Active, so we're going on.",  # round 5b
+    "no_consent_tool": "DRAFT: You confirmed your site uses no consent tool, so we're going on.",  # his words, 5b
 }
 
 
