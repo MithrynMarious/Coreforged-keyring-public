@@ -1149,6 +1149,13 @@ def _retire_proxy(pname: str, proc, readers: list) -> None:
         reader.join(timeout=2.0)
 
 
+def _retire_when_free(pname: str) -> None:
+    """Retire proxied server ``pname`` as after a bad line, once no call holds it: an answer it gave was too deep to
+    encode. The next call starts it afresh."""
+    with _proxy_locks.setdefault(pname, threading.Lock()):
+        _retire_proxy(pname, _proxy_processes.get(pname), [])
+
+
 # DRAFT wording, waiting for approval.
 _PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
 _PROXY_CROSSED = ("DRAFT: Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
@@ -1189,7 +1196,7 @@ def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
                             structured=result.get("structuredContent"))
     content = result.get("content", []) if isinstance(result, dict) else []
     texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
-    return "\n".join(texts) if texts else _strict_text(result)
+    return "\n".join(texts).translate(_NO_SURROGATES) if texts else _strict_text(result)
 
 
 _NO_SURROGATES = dict.fromkeys(range(0xD800, 0xE000))  # str.translate's table that drops every lone surrogate
@@ -1197,9 +1204,15 @@ _NO_SURROGATES = dict.fromkeys(range(0xD800, 0xE000))  # str.translate's table t
 
 def _strict_text(value) -> str:
     """A proxied child's answer with no text, as strict JSON that encodes as UTF-8: a number that isn't finite is kept
-    as its name, in a string, as _kept_json keeps it, and lone surrogates go. Nothing else changes."""
+    as its name, in a string, as _kept_json keeps it, lone surrogates go, and names that then come out alike are
+    marked as _kept_json marks them (_marked). Nothing else changes."""
     raw = json.dumps(value, ensure_ascii=False).translate(_NO_SURROGATES)
-    return json.dumps(json.loads(raw, parse_constant=str))
+    return json.dumps(json.loads(raw, parse_constant=str, object_pairs_hook=_marked_object))
+
+
+def _marked_object(pairs: list) -> dict:
+    """An object's pairs as a dict whose names are marked (_marked), so no value is lost to a name after it."""
+    return dict(zip(_marked([name for name, _ in pairs]), [value for _, value in pairs]))
 
 
 _JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JSON text
@@ -1238,30 +1251,62 @@ def _key_text(key) -> str:
 
 
 def _cut_under(name: str) -> bool:
-    """True when a value under ``name`` is cut, whatever its type: the helper refuses the name, as it refuses a
-    failure's detail key (cfmcp_errors._refused), or the scanner's name-then-value shapes cut a value beside it, as
-    they would in a said line."""
-    if cfmcp_errors._refused(name):
+    """True when a value under ``name`` is cut, whatever its type: the name names a key, by the helper's rule widened
+    with plurals and named words (cfmcp_errors._names_a_key), or the scanner's name-then-value shapes cut a value
+    beside it, as they would in a said line."""
+    if cfmcp_errors._names_a_key(name):
         return True
     return _PROBE not in cfmcp_errors.scrub(json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE))
 
 
-def _kept_names(keys: list) -> list[str]:
-    """Each key's text after a plugin's own refusal's rule, as _json_text keeps it. A name that comes out like one
-    before it in the same object gets its own mark, " (2)", " (3)" and so on, so no two names repeat and no value
-    is lost."""
-    names: list[str] = []
+def _marked(names: list) -> list[str]:
+    """``names``, each that comes out like one before it given its own mark, " (2)", " (3)" and so on, the first that
+    no earlier name holds, so no two repeat."""
+    marked: list[str] = []
     seen: set[str] = set()
-    for key in keys:
-        name = cfmcp_errors.scrub(_unseen_stripped(_key_text(key)))[:500]
+    for name in names:
         if name in seen:
             number = 2
             while f"{name} ({number})" in seen:
                 number += 1
             name = f"{name} ({number})"
         seen.add(name)
-        names.append(name)
-    return names
+        marked.append(name)
+    return marked
+
+
+def _kept_names(keys: list) -> list[str]:
+    """Each key's text after a plugin's own refusal's rule, as _json_text keeps it, marked (_marked), so no two names
+    in one object repeat and no value is lost."""
+    return _marked([cfmcp_errors.scrub(_unseen_stripped(_key_text(key)))[:500] for key in keys])
+
+
+def _labelled_value(item: dict) -> tuple[set, bool]:
+    """For an object that holds a value field beside a name or key field, as env and header lists do: the keys of its
+    name and key fields, which name the value rather than hold a key, and whether one of them names a key
+    (cfmcp_errors._names_a_key), so the value is cut. Any other object has neither."""
+    shown = {key: _unseen_stripped(_key_text(key)).lower() for key in item}
+    labels = {key for key, text in shown.items() if text in ("name", "key")}
+    if not labels or "value" not in shown.values():
+        return set(), False
+    return labels, any(isinstance(item[key], str) and cfmcp_errors._names_a_key(_unseen_stripped(item[key]))
+                       for key in labels)
+
+
+_FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
+
+
+def _keyed_after(items, index: int) -> bool:
+    """True when ``items[index]`` holds a key by where it sits in a list: the second of a pair whose first names a
+    key, or the item right after a flag that names one, such as --password (cfmcp_errors._names_a_key)."""
+    before = items[index - 1] if index else None
+    if not isinstance(before, str):
+        return False
+    before = _unseen_stripped(before).strip()
+    if len(items) == 2 and cfmcp_errors._names_a_key(before):
+        return True
+    flag = _FLAG.fullmatch(before)
+    return bool(flag) and cfmcp_errors._names_a_key(flag.group(1))
 
 
 def _kept_json(structured) -> str:
@@ -1282,10 +1327,13 @@ def _kept_json(structured) -> str:
         elif isinstance(item, dict):
             entries = list(item.items())
             names = _kept_names([key for key, _ in entries])
+            labels, named = _labelled_value(item)
             stack.append(_Made("}"))
             for index in range(len(entries) - 1, -1, -1):
                 key, inner = entries[index]
-                stack.append(_Made(json.dumps("[cut]")) if _cut_under(_unseen_stripped(_key_text(key))) else inner)
+                shown = _unseen_stripped(_key_text(key))
+                cut = key not in labels and (_cut_under(shown) or (named and shown.lower() == "value"))
+                stack.append(_Made(json.dumps("[cut]")) if cut else inner)
                 stack.append(_Made(json.dumps(names[index], ensure_ascii=False) + ": "))
                 if index:
                     stack.append(_Made(", "))
@@ -1293,7 +1341,7 @@ def _kept_json(structured) -> str:
         elif isinstance(item, (list, tuple)):
             stack.append(_Made("]"))
             for index in range(len(item) - 1, -1, -1):
-                stack.append(item[index])
+                stack.append(_Made(json.dumps("[cut]")) if _keyed_after(item, index) else item[index])
                 if index:
                     stack.append(_Made(", "))
             piece = "["
@@ -1391,7 +1439,11 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 if pname not in _proxy_retired and (p is None or p.poll() is not None):
                     return _proxy_answer(pname, tname, "not_running", None)
                 outcome, r = await asyncio.to_thread(_proxy_call, pname, p, tname, kwargs)  # the loop runs on meanwhile
-                return _proxy_answer(pname, tname, outcome, r)
+                try:
+                    return _proxy_answer(pname, tname, outcome, r)
+                except RecursionError:  # an answer too deep to encode reads as a bad line, and the server is retired
+                    await asyncio.to_thread(_retire_when_free, pname)
+                    return _proxy_answer(pname, tname, "bad", None)
             proxy_fn.__name__ = tname
             proxy_fn.__doc__ = tdesc
             return proxy_fn

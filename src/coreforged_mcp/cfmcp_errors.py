@@ -55,6 +55,13 @@ _REFUSED_WORDS = frozenset({
 })
 _REFUSED_PHRASES = (("connection", "string"), ("private", "pem"))
 _LABEL_WORDS = frozenset({"name", "names", "kind", "type", "count"})
+# What names a key in a child's own content (_names_a_key): the helper's words and these, each also with a trailing
+# "s", and these phrases. A word is matched whole, never searched for inside a name, so "monkey" stays readable.
+_KEY_WORDS = _REFUSED_WORDS | frozenset({
+    "cred", "privkey", "keyfile", "accesstoken", "authtoken", "privatekey", "sessionid", "connectionstring", "pin",
+    "pword", "totp", "license",
+})
+_KEY_PHRASES = _REFUSED_PHRASES + (("pass", "word"),)
 
 # Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out. A fixed prefix has no
 # word boundary on its left, and ghp_, AKIA and npm_ none on their right, so a key glued to a word is cut too:
@@ -84,6 +91,11 @@ _KEY_SHAPES = [re.compile(shape) for shape in (
     r"(?m)^[\s\"'`*|]*(?P<value>[0-9a-fA-F]{32,})[\s\"'`*|,;]*$",
     # Beyond the scanner's list: the word secret, a separator and any key-like value of 16 or more.
     r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
+    # Beyond the scanner's list too: a key beside a name that names one (_names_a_key), as JSON text and command
+    # lines hold it: the value field beside a "name" or "key" field, a pair's second item, and the item after a flag.
+    r'(?i)"(?:name|key)"\s*:\s*"(?P<name>[^"\\]{1,200})"\s*,\s*"value"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
+    r'\[\s*"(?P<name>[^"\\]{1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
+    r'(?<![\w-])--?(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:"\s*,\s*"|=|\s+)(?P<value>(?!-)[^\s",\]]+)',
 )]
 # What the scanner lets pass: a digest named in the gap, and a value that is a stand-in, not a key.
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
@@ -102,6 +114,18 @@ def _refused(key: str) -> bool:
     if any(word in _REFUSED_WORDS for word in words):
         return True
     return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _REFUSED_PHRASES for i in range(len(words)))
+
+
+def _names_a_key(name: str) -> bool:
+    """True when ``name`` names something that would hold a key, by the helper's rule (_refused) widened for a child's
+    own content: a word of _KEY_WORDS, also with a trailing "s", or one of _KEY_PHRASES, word by word. A name that ends
+    in a label word names a thing without holding it, as in _refused."""
+    words = [word[:-1] if word.endswith("s") and word[:-1] in _KEY_WORDS else word for word in _words(name)]
+    if len(words) > 1 and words[-1] in _LABEL_WORDS:
+        return False
+    if any(word in _KEY_WORDS for word in words):
+        return True
+    return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _KEY_PHRASES for i in range(len(words)))
 
 
 def _refused_keys(value: Any, path: str = "") -> list[str]:
@@ -124,6 +148,9 @@ def _scrub(text: str) -> str:
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
+        if "name" in match.re.groupindex and (not _names_a_key(match.group("name"))
+                                              or _STAND_INS.search(match.group("value"))):
+            return match.group(0)  # a name that names no key, or a stand-in beside one, spares the match
         # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
         # shape with a gap, and to no other shape.
         if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")
