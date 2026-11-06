@@ -1179,9 +1179,13 @@ def _not_one_folder(name) -> bool:
 
 
 def _repr_shown(text: str) -> str:
-    """``text`` repr'd, with each character that renders as nothing escaped too, where repr would print it as it is."""
+    """``text`` repr'd, always in single quotes with any of its own escaped, and with each character that renders as
+    nothing escaped too, where repr would print it as it is."""
+    shown = repr(text)
+    if shown.startswith('"'):  # repr's double quotes, for a name holding ': its own ' would read as the name's end
+        shown = "'" + shown[1:-1].replace("'", "\\'") + "'"
     return "".join((f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}") if _invisible(c) else c
-                   for c in repr(text))
+                   for c in shown)
 
 
 def _quoted(name, at: int = 120) -> str:
@@ -1308,7 +1312,7 @@ def cmd_install_plugin(args):
 
         manifest_path = manifest_candidates[0]
         if zf.getinfo(manifest_path).file_size > package.MAX_MANIFEST_BYTES:
-            _install_refused(f"{manifest_path!r:.120} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
+            _install_refused(f"{_quoted(manifest_path)} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
         try:
             manifest_data = json.loads(zf.read(manifest_path))
         except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
@@ -1316,12 +1320,12 @@ def cmd_install_plugin(args):
         except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
             manifest_data = None
         if not isinstance(manifest_data, dict):
-            _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
+            _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
         if args.key:  # a licensed install writes the manifest back with its key, so find one too deep to write first
             try:
                 json.dump(manifest_data, io.StringIO(), indent=2)  # as the write below does, through the same encoder
             except RecursionError:
-                _install_refused(f"{manifest_path!r:.120} isn't a JSON object")
+                _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
         if _not_one_folder(plugin_name):
             _install_refused(f"the plugin's name {_quoted(plugin_name, 80)} isn't one folder name in the plugins "
@@ -1349,10 +1353,10 @@ def cmd_install_plugin(args):
             if not rel or rel.endswith("/"):
                 continue
             if ".." in rel.split("/") or ".." in rel.split("\\"):
-                print(f"  Rejected: path traversal in {rel!r:.120}. Nothing was installed.", file=sys.stderr)
+                print(f"  Rejected: path traversal in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
                 sys.exit(1)
             if unsafe_name(rel):
-                print(f"  Rejected: unsafe name {rel!r:.120}. Nothing was installed.", file=sys.stderr)
+                print(f"  Rejected: unsafe name {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
                 sys.exit(1)
             members.append((member, rel))
 
@@ -1372,7 +1376,7 @@ def cmd_install_plugin(args):
                                      "which isn't one folder name in the skills folder")
                 folder = os.path.join(skills_dir, skill_name)
                 if os.path.lexists(folder) and not os.path.isdir(folder):
-                    _install_refused(f"{skill_name!r:.80} in the skills folder is a file, not a skill's folder")
+                    _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
                 skills.append((skill_name, folder, skill_text))
             if len({name.casefold() for name, _, _ in skills}) < len(skills):
                 _install_refused("two of the plugin's skills have the same name")
@@ -1440,7 +1444,7 @@ def cmd_install_plugin(args):
                     continue  # written below, owner-only, with the key
                 target = os.path.join(staging, rel)
                 if not os.path.normcase(os.path.realpath(target)).startswith(root):
-                    print(f"  Rejected: path escape in {rel!r:.120}. Nothing was installed.", file=sys.stderr)
+                    print(f"  Rejected: path escape in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 size = 0
@@ -1450,16 +1454,16 @@ def cmd_install_plugin(args):
                             size += len(chunk)
                             unpacked += len(chunk)
                             if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
-                                print(f"  Rejected: {rel!r:.120} unpacks to more than the installer allows. Nothing "
+                                print(f"  Rejected: {_quoted(rel)} unpacks to more than the installer allows. Nothing "
                                       "was installed.", file=sys.stderr)
                                 sys.exit(1)
                             out.write(chunk)
                 except UnicodeDecodeError:  # the name in the entry's own header, which the zip says is UTF-8
-                    print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its name inside the zip "
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its name inside the zip "
                           "can't be read. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
                 except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum, or a name that differs
-                    print(f"  Rejected: {rel!r:.120} isn't what the zip says it holds: its size or checksum doesn't "
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its size or checksum doesn't "
                           "match. Nothing was installed.", file=sys.stderr)
                     sys.exit(1)
 
