@@ -1280,42 +1280,70 @@ def cmd_install_plugin(args):
         if shadow:
             print(shadow, file=sys.stderr)
 
-        skills_installed = []
+        skills_installed, skills_not_installed = [], 0
         if not getattr(args, "no_skills", False):
             skill_members = sorted(
                 n for n in names if re.match(r"^skills/[^/]+\.md$", n)
             )
             for member in skill_members:
-                skill_text = zf.read(member).decode("utf-8")
+                try:
+                    skill_text = zf.read(member).decode("utf-8")
+                except UnicodeDecodeError:
+                    skills_not_installed += 1
+                    continue
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
                     os.path.basename(member)
                 )[0]
-                skill_dir = os.path.join(
-                    os.path.expanduser("~"), ".claude", "skills", skill_name
-                )
-                os.makedirs(skill_dir, exist_ok=True)
-                with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
-                    out.write(skill_text)
-                skills_installed.append(skill_name)
+                folder = _install_skill(skill_name, skill_text)
+                if folder is None:
+                    skills_not_installed += 1
+                elif folder not in skills_installed:  # each folder once, as it lands on disk
+                    skills_installed.append(folder)
 
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
-    if skills_installed:
-        print(_skills_line(skills_installed))
+    if skills_installed or skills_not_installed:
+        print(_skills_line(skills_installed, skills_not_installed))
     print(INSTALL_PLUGIN_NEXT)
 
 
 _SKILLS_INSTALLED = "DRAFT: Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
 
 
-def _skills_line(skills: list) -> str:
-    """install-plugin's skills line: each skill's name when it's a plain name, by the rule the plugin's own name follows
-    (cfmcp_licensing._shown_name), and a count of the rest, so a zip's skill files can't word the gateway's line."""
+_SKILLS_NAMED_AT_MOST = 3  # the skills line quotes at most this many names, so several can't spell a sentence
+
+
+def _install_skill(skill_name: str, skill_text: str):
+    """Write one skill's SKILL.md to its own folder under ~/.claude/skills, and give that folder's name as it lands on
+    disk: Windows drops a trailing dot and keeps an existing folder's case. A name that isn't a plain name, by the rule
+    the plugin's own name follows (cfmcp_licensing._shown_name), gets None with nothing written, and so does a skill
+    the disk refuses. Neither raises, and neither prints a name or a path."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    if _shown_name(skill_name) != skill_name or skill_name == _UNNAMED_PRODUCT:
+        return None
+    skill_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", skill_name)
+    try:
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
+            out.write(skill_text)
+    except OSError:
+        return None
+    return os.path.basename(os.path.realpath(skill_dir))
+
+
+def _skills_line(skills: list, not_installed: int = 0) -> str:
+    """install-plugin's skills line: how many skill folders landed, at most three of their names, quoted, and how many
+    skills weren't installed. Only a plain name shows, by the rule the plugin's own name follows
+    (cfmcp_licensing._shown_name), and the rest are counted, so no skill file, nor several together, can word it."""
     from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
     named = [skill for skill in skills if _shown_name(skill) == skill != _UNNAMED_PRODUCT]
-    listed = (": " + ", ".join(named)) if named else ""
+    listed = ": " + ", ".join(f"'{skill}'" for skill in named[:_SKILLS_NAMED_AT_MOST]) if named else ""
+    if len(named) > _SKILLS_NAMED_AT_MOST:
+        listed += f" and {len(named) - _SKILLS_NAMED_AT_MOST} more"
     if len(named) < len(skills):
         listed += f" ({len(skills) - len(named)} not named here)"
+    if not_installed:
+        listed += f" ({not_installed} not installed)"
     return _SKILLS_INSTALLED.format(count=len(skills), listed=listed)
 
 
