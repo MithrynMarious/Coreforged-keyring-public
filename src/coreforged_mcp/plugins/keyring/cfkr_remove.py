@@ -167,11 +167,11 @@ def _write_json(path: str, doc: dict) -> None:
     control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
     tmp = path + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(doc, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+        with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+            f.write(data)
         crypto._replace(tmp, path)
-        control_signing.record_write(path)  # S-02: the change a person just made reads back
+        control_signing.record_write(path, data)  # S-02: the change a person just made reads back
     except BaseException:
         try:
             os.remove(tmp)
@@ -349,11 +349,14 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
         try:
             had_entry, service = _remove_entry(manifest, name)
             principals, callers = _remove_grants(permissions, name)
-        except (OSError, RemoveRefused) as e:
+        except (OSError, RemoveRefused, control_signing.ControlFileRefused) as e:
             first = "its value is out of the store, but " if in_store else ""
-            why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
-            message = (f"{first}its manifest entry or its grants could not be updated "
-                       f"({why}); run the same command again to finish.")
+            if isinstance(e, control_signing.ControlFileRefused):  # a file changed on disk after the check
+                message = f"{first}{e}, then run this removal again to finish."
+            else:
+                why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
+                message = (f"{first}its manifest entry or its grants could not be updated "
+                           f"({why}); run the same command again to finish.")
             if not (removed_store or had_entry):
                 raise RemoveRefused(message, "transient") from None
             # Part of it is gone and part is not: the ledger says exactly that, not "denied" and not "removed".

@@ -31,7 +31,7 @@ WAIT_FLAG = "--wait-for-enter"
 
 
 # What a new yes says while standing yeses are held (cfmcp_docked.held_standing).
-CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while your yes was being written, so it "
+CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while your change was being written, so it "
                          "wasn't signed and nothing in it counts. Its yeses are held now: review them with "
                          "`coreforged-mcp dock-keep` or `coreforged-mcp dock-clear`, then run this again.")
 HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "

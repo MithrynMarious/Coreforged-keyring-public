@@ -91,6 +91,15 @@ def _read() -> dict:
     return doc
 
 
+def _signed_on_disk() -> bool:
+    """Does the record on disk verify, as the one its writer last signed?"""
+    try:
+        with open(record_path(), "rb") as f:
+            return _verified(f.read())
+    except OSError:
+        return False
+
+
 def _strings(value) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
@@ -165,8 +174,8 @@ def _write(doc: dict) -> None:
     try:  # only while the record on disk still holds what was written
         signing.record_write(path, data)
     except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
-        raise NotSigned("the approvals record changed on disk while it was being written, so it wasn't signed: run "
-                        "this again") from None
+        raise NotSigned("the approvals record changed on disk while it was being written, so it wasn't signed, and no "
+                        "plugin's approval counts until you approve each one again") from None
 
 
 @contextlib.contextmanager
@@ -198,6 +207,8 @@ def revoke(plugin: str) -> bool:
     with _changing():
         doc = _read()
         if plugin not in doc["approvals"]:
+            if not _signed_on_disk():  # missing or unsigned: an empty record, signed, so one signed before can't return
+                _write(_empty())
             return False
         del doc["approvals"][plugin]
         _write(doc)

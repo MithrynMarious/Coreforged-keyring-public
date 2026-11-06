@@ -507,10 +507,16 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
 
 def _drop_record(file_name: str, name: str) -> bool:
     """``name``'s record taken out of ``file_name``'s object of records, under the lock. Returns whether the file
-    changed. Raises as add_docked does."""
+    changed. Raises as add_docked does. A standing yes that isn't there is written as an empty record and signed, so a
+    yes signed before can't be put back and count."""
     _check(name)
     path = _path(file_name)
     if not os.path.lexists(path):
+        if file_name == STANDING_FILE:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with _locked(path):
+                if not os.path.lexists(path):
+                    _write(path, {})
         return False
     with _locked(path):
         kept = _kept(path)

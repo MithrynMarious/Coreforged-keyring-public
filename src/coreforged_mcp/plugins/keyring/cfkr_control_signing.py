@@ -485,20 +485,32 @@ def check_before_write(path: str) -> None:
             verify(source, identity)
 
 
+class ChangedWhileWritten(ControlFileRefused):
+    """A writer's file changed on disk between its replace and its signing: what the writer wrote is signed, so nothing
+    signed before verifies, and the file on disk, which isn't it, is refused."""
+
+
 def record_write(path: str, data: bytes | None = None) -> None:
     """Sign the bytes a KeyRing writer just wrote. Nothing before adoption (the first run signs it), nor when
     the key or the registry is lost: that state is refused until sign-control mends it. A writer that gives ``data``,
-    the bytes it wrote, gets those signed, and only while the file on disk still holds exactly them: a file another
-    program swapped in after the writer's replace raises ControlFileRefused, and nothing is signed."""
+    the bytes it wrote, gets those signed first, whatever is on disk, so nothing signed before verifies from now on;
+    then a file on disk that isn't exactly them (another program swapped it in, put an old copy back, or took it away
+    after the writer's replace) raises ControlFileRefused."""
     identity = identity_for(path)
-    if identity is None or not os.path.exists(path):
+    if identity is None or (data is None and not os.path.exists(path)):
         return
     registry = _load_registry()
     key = signing_key(create=False)
     if registry is None or key is None:
         return
-    on_disk = _read_bytes(path)
-    if data is not None and on_disk != data:
-        raise ControlFileRefused(f"'{identity}' changed on disk while it was being written, so it wasn't signed and "
-                                 "nothing in it counts")
-    _record(registry, identity, _hmac(key, on_disk if data is None else data), template=_is_template(path, identity))
+    _record(registry, identity, _hmac(key, _read_bytes(path) if data is None else data),
+            template=_is_template(path, identity))
+    if data is not None:
+        try:
+            on_disk = _read_bytes(path)
+        except OSError:
+            on_disk = None
+        if on_disk != data:
+            raise ChangedWhileWritten(f"'{identity}' changed on disk while it was being written, so it wasn't signed "
+                                      "and nothing in it counts. Look at it, put it right, and re-sign it at a "
+                                      f"terminal: {RESIGN_COMMAND}")

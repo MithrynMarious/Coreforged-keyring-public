@@ -184,11 +184,14 @@ def _write_json(path: str, doc: dict) -> None:
         raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+    with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+        f.write(data)
     os.replace(tmp, path)
-    control_signing.record_write(path)  # S-02: the change a person just made reads back
+    try:
+        control_signing.record_write(path, data)  # S-02: the change a person just made reads back
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
 
 
 def _cli_services_for(name: str) -> list[str]:

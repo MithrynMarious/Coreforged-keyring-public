@@ -50,11 +50,11 @@ def _save(path: str, doc: dict) -> None:
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + ".",
                                suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(doc, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        with os.fdopen(fd, "wb") as f:  # the text file's bytes, and the only bytes signed
+            data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+            f.write(data)
         os.replace(tmp, path)
-        control_signing.record_write(path)  # S-02: the binding a person just made reads back
+        control_signing.record_write(path, data)  # S-02: the binding a person just made reads back
     except BaseException:
         # A write that didn't land leaves nothing beside the manifest, which is as it was.
         try:
@@ -191,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def refused_message(manifest: str, e: Exception) -> str:
     """One plain line for a write S-02 refused: the file, and why (which names the re-sign command)."""
+    if isinstance(e, control_signing.ChangedWhileWritten):  # the change landed, then the file changed under it
+        return f"error: your change was written to '{manifest}', but {e}"
     return f"error: nothing was written to '{manifest}': {e}"
 
 
