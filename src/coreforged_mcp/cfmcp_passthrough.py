@@ -30,6 +30,11 @@ class NotSigned(OSError):
     """The approval can't be signed, so nothing was written."""
 
 
+class RecordChangedWhileWritten(NotSigned):
+    """The record changed on disk while it was being written: what was written is signed, so no record signed before
+    counts, and the record on disk, which isn't it, passes nothing."""
+
+
 class NotTheBuyer(OSError):
     """The change isn't the buyer's own, at a real terminal: a product's code or the AI's side asked. Nothing was
     written."""
@@ -174,7 +179,8 @@ def _write(doc: dict) -> None:
     try:  # only while the record on disk still holds what was written
         signing.record_write(path, data)
     except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
-        raise NotSigned("the approvals record changed on disk while it was being written, so it wasn't signed, and no "
+        raise RecordChangedWhileWritten("the approvals record changed on disk while it was being written, so it "
+                                        "wasn't signed, and no "
                         "plugin's approval counts until you approve each one again") from None
 
 

@@ -1165,8 +1165,9 @@ def cmd_passthrough(args):
     if args.action == "revoke":
         try:
             had_one = passthrough.revoke(args.plugin)
-        except passthrough.NotSigned as e:
-            print(f"Error: {e}; nothing was taken back.", file=sys.stderr)
+        except passthrough.NotSigned as e:  # changed under the write: no approval counts, this one included
+            print(f"Error: {e}." if isinstance(e, passthrough.RecordChangedWhileWritten)
+                  else f"Error: {e}; nothing was taken back.", file=sys.stderr)
             sys.exit(1)
         except OSError as e:
             print(f"Error: the approval couldn't be taken back ({type(e).__name__}).", file=sys.stderr)

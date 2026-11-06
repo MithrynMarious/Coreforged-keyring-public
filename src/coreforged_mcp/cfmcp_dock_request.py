@@ -34,6 +34,10 @@ WAIT_FLAG = "--wait-for-enter"
 CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while your change was being written, so it "
                          "wasn't signed and nothing in it counts. Its yeses are held now: review them with "
                          "`coreforged-mcp dock-keep` or `coreforged-mcp dock-clear`, then run this again.")
+# What it says when the standing yes was changed or removed under the write, and nothing of it is held.
+CHANGED_NOTHING_HELD = ("error: another program changed or removed the standing yes while your change was being "
+                        "written, so it wasn't signed and nothing in it counts; no standing yes counts now. Run "
+                        "this again.")
 HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "
               "dock-keep`, or clear them with `coreforged-mcp dock-clear`, then run this again. Nothing was changed.")
 
@@ -148,7 +152,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
             print(HELD_FIRST, file=sys.stderr)
             return 1
         if getattr(e, "code", None) == "changed":
-            print(CHANGED_WHILE_WRITTEN, file=sys.stderr)
+            print(CHANGED_WHILE_WRITTEN if docked.held_standing() else CHANGED_NOTHING_HELD, file=sys.stderr)
             return 1
         print(f"error: the yes wasn't written ({getattr(e, 'code', type(e).__name__)}). Nothing was changed.",
               file=sys.stderr)
