@@ -147,11 +147,12 @@ def _write(doc: dict) -> None:
     signing = _the_buyers_own()
     path = record_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = json.dumps(doc, indent=2).encode("utf-8")  # the bytes written, and the only bytes signed
     tmp = f"{path}.{os.urandom(4).hex()}.new"
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(doc, f, indent=2)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         cfkr_crypto._restrict_or_raise(tmp)
@@ -161,7 +162,11 @@ def _write(doc: dict) -> None:
             os.remove(tmp)
         raise
     signing.register_target(IDENTITY, record_path, adopt=False)  # only this writer signs it
-    signing.record_write(path)
+    try:  # only while the record on disk still holds what was written
+        signing.record_write(path, data)
+    except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
+        raise NotSigned("the approvals record changed on disk while it was being written, so it wasn't signed: run "
+                        "this again") from None
 
 
 @contextlib.contextmanager

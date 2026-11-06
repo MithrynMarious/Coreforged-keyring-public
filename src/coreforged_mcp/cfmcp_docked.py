@@ -323,11 +323,15 @@ def _standing_verifies(path: str, data: bytes | None = None) -> bool:
 def _sign_standing(path: str) -> None:
     """Sign the standing yes a writer just wrote. It is registered now, as a file only its own writers sign, so the
     KeyRing's first run never adopts it as it is. Before that first run nothing is signed, and what was written is
-    held until the buyer keeps it (keep_held)."""
+    held until the buyer keeps it (keep_held). It signs the bytes _write wrote, and only while the file on disk still
+    holds them: a file another program swapped in raises DockedListRefused("changed"), with nothing signed."""
     signing = _signing()
     if signing is not None:
         signing.register_target(STANDING_FILE, lambda: _path(STANDING_FILE), adopt=False)
-        signing.record_write(path)
+        try:
+            signing.record_write(path, getattr(_WROTE, "data", None))
+        except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
+            raise DockedListRefused("changed") from None
 
 
 def allow(name: str, by: str) -> bool:
@@ -593,6 +597,7 @@ def _load_file(path: str, keep: list | None = None) -> tuple[dict | None, str | 
 
 
 _READ = threading.local()  # .raw: the bytes the last _load_file on this thread parsed, so its caller checks those
+_WROTE = threading.local()  # .data: the bytes _write just wrote, so _sign_standing signs those and nothing else
 _load = _load_file  # docked.json's readers' name for it (read_standing says why there are two)
 
 
@@ -654,15 +659,20 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
     its own in the same folder and one replace, so a failure leaves the earlier file as it was and no temporary file
     behind."""
     version, key, _held_in = _form(path)
+    data = json.dumps({"version": version, key: names}).encode("ascii")
     fd, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(json.dumps({"version": version, key: names}).encode("ascii"))
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         _replace(temporary, path)
         if os.path.basename(path) == STANDING_FILE:
-            _sign_standing(path)  # the menu's switch and the "from now on" answer sign what they write
+            _WROTE.data = data
+            try:
+                _sign_standing(path)  # the menu's switch and the "from now on" answer sign what they write
+            finally:
+                _WROTE.data = None
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temporary)
