@@ -1214,6 +1214,10 @@ HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
     "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
     "changed": "the held standing yeses changed while you were asked: run this again to see them",
+    "swapped": "another program changed the standing yes while your keep was being written, so it wasn't signed and "
+               "nothing in it counts: run this again to see what's held",
+    "not_retired": "the KeyRing's signature for the standing yes couldn't be retired, so an old copy of it could "
+                   "still count: run this again",
     "busy": "another program is changing the standing yes: try again in a moment",
     "newer": "a newer gateway wrote the standing yes: update this one",
 }
@@ -1244,7 +1248,7 @@ def cmd_dock_held(args):
         done = docked.keep_held(held) if keep else docked.clear_held()
     except docked.StandingYesRefused as refused:
         why = HELD_REFUSED.get(refused.code, "run this yourself, in your own terminal")
-        print(f"Error: {why}; nothing was changed.", file=sys.stderr)
+        print(f"Error: {why}." if refused.code == "swapped" else f"Error: {why}; nothing was changed.", file=sys.stderr)
         sys.exit(1)
     except OSError as e:
         print(f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)

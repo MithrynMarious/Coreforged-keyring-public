@@ -234,6 +234,7 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
     Refuses, writing nothing: as _the_buyers_own_terminal says; StandingYesRefused("not_signed") before the KeyRing's
     signing is set up, since this never makes the signing key, which would leave the KeyRing's first run unable to
     sign its own files; ("changed") when the held yeses aren't the ones shown, so nothing the buyer didn't see is ever
+    signed; ("swapped") when another program changed the file after the replace, so what's there isn't what was
     signed; ("nothing_held"); and as DockedListRefused's codes, "busy" or "newer"."""
     _the_buyers_own_terminal()
     signing = _signing()
@@ -250,7 +251,10 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
             held = _held_in(path)
             if not held or held != shown:
                 raise StandingYesRefused("nothing_held" if not held else "changed")
-            _write(path, held)
+            try:
+                _write(path, held)
+            except DockedListRefused as refused:  # swapped after the replace: what was signed isn't on disk
+                raise StandingYesRefused("swapped" if refused.code == "changed" else refused.code) from None
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
     return list(held)
@@ -259,7 +263,9 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
 def clear_held() -> list[str]:
     """Clear the held standing yeses: the file no yes signed is taken away, so nothing is held, and an agent needs a new
     yes to dock those products. Returns the plugin names cleared; none when nothing is held, and then nothing changes.
-    Refuses as _the_buyers_own_terminal says. It signs nothing, so it needs no signing set up."""
+    Refuses as _the_buyers_own_terminal says. It signs nothing, but first it retires the standing yes's signature
+    (_retire_standing), when anything is held or the file doesn't verify, so no copy signed before counts again, and
+    it refuses ("not_retired") when it can't."""
     _the_buyers_own_terminal()
     path = _path(STANDING_FILE)
     if not os.path.lexists(path):
@@ -267,6 +273,8 @@ def clear_held() -> list[str]:
     try:
         with _lock_beside(path):
             held = _held_in(path)
+            if held or not _standing_verifies(path):
+                _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
                 os.remove(path)
     except DockedListRefused as refused:
@@ -332,6 +340,20 @@ def _sign_standing(path: str) -> None:
             signing.record_write(path, getattr(_WROTE, "data", None))
         except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
             raise DockedListRefused("changed") from None
+
+
+def _retire_standing() -> bool:
+    """Retire the standing yes's signature (cfkr_control_signing.retire, which takes it out of the registry), so no
+    copy of the file signed before counts again: for a file there that doesn't verify, and before clear_held takes
+    one away. Returns whether there was one. Raises DockedListRefused("not_retired") when it can't, so nothing says
+    "Done." while an old copy could still count."""
+    signing = _signing()
+    if signing is None:
+        raise DockedListRefused("not_retired")
+    try:
+        return signing.retire(STANDING_FILE)
+    except Exception:
+        raise DockedListRefused("not_retired") from None
 
 
 def allow(name: str, by: str) -> bool:
@@ -508,7 +530,8 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
 def _drop_record(file_name: str, name: str) -> bool:
     """``name``'s record taken out of ``file_name``'s object of records, under the lock. Returns whether the file
     changed. Raises as add_docked does. A standing yes that isn't there is written as an empty record and signed, so a
-    yes signed before can't be put back and count."""
+    yes signed before can't be put back and count. One there that doesn't verify has its signature retired
+    (_retire_standing), so no copy of it signed before counts again."""
     _check(name)
     path = _path(file_name)
     if not os.path.lexists(path):
@@ -521,6 +544,9 @@ def _drop_record(file_name: str, name: str) -> bool:
     with _locked(path):
         kept = _kept(path)
         if name not in kept:
+            raw = getattr(_READ, "raw", None)  # the very bytes _kept read and checked
+            if file_name == STANDING_FILE and not (raw is not None and _standing_verifies(path, raw)):
+                _retire_standing()  # there but not verifying: no copy of it signed before may count again
             return False
         _write(path, {entry: record for entry, record in kept.items() if entry != name})
     return True

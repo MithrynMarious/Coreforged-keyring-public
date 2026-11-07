@@ -485,6 +485,19 @@ def check_before_write(path: str) -> None:
             verify(source, identity)
 
 
+def retire(identity: str) -> bool:
+    """Take ``identity``'s signature out of the registry, so no copy of its file signed before verifies again: what a
+    writer does when it meets its file there but not verifying, or takes the file away. Returns whether there was one.
+    With no registry nothing verifies, so there is nothing to retire; with no key it is taken out all the same, so a key
+    put back can't make an old copy verify. Raises OSError when the registry can't be written."""
+    registry = _load_registry()
+    if registry is None or identity not in registry["sigs"]:
+        return False
+    _write_registry({name: sig for name, sig in registry["sigs"].items() if name != identity},
+                    set(registry["defaults"]) - {identity})
+    return True
+
+
 class ChangedWhileWritten(ControlFileRefused):
     """A writer's file changed on disk between its replace and its signing: what the writer wrote is signed, so nothing
     signed before verifies, and the file on disk, which isn't it, is refused."""
