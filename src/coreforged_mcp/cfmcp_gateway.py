@@ -1240,9 +1240,6 @@ def _capped_json_string(text: str) -> str:
     return json.dumps(text[:low], ensure_ascii=False)
 
 
-_PROBE = "Probe0123456789Probe0123"  # a key-like value that each name-then-value shape takes, and no other shape
-
-
 def _key_text(key) -> str:
     """A key as JSON names it: a string as it is, and null, true, false or a number's text for the rest."""
     if isinstance(key, str):
@@ -1254,9 +1251,7 @@ def _cut_under(name: str) -> bool:
     """True when a value under ``name`` is cut, whatever its type: the name names a key, by the helper's rule widened
     with plurals and named words (cfmcp_errors._names_a_key), or the scanner's name-then-value shapes cut a value
     beside it, as they would in a said line."""
-    if cfmcp_errors._names_a_key(name):
-        return True
-    return _PROBE not in cfmcp_errors.scrub(json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE))
+    return cfmcp_errors._holds_key_name(name)
 
 
 def _marked(names: list) -> list[str]:
@@ -1281,32 +1276,61 @@ def _kept_names(keys: list) -> list[str]:
     return _marked([cfmcp_errors.scrub(_unseen_stripped(_key_text(key)))[:500] for key in keys])
 
 
-def _labelled_value(item: dict) -> tuple[set, bool]:
-    """For an object that holds a value field beside a name or key field, as env and header lists do: the keys of its
-    name and key fields, which name the value rather than hold a key, and whether one of them names a key
-    (cfmcp_errors._names_a_key), so the value is cut. Any other object has neither."""
-    shown = {key: _unseen_stripped(_key_text(key)).lower() for key in item}
-    labels = {key for key, text in shown.items() if text in ("name", "key")}
-    if not labels or "value" not in shown.values():
-        return set(), False
-    return labels, any(isinstance(item[key], str) and cfmcp_errors._names_a_key(_unseen_stripped(item[key]))
-                       for key in labels)
+_VALUE_FIELDS = ("value", "data", "val", "content")  # a field that holds what a name field beside it names
+
+
+def _labelled_value(item: dict) -> tuple[set, set, bool]:
+    """For an object that holds a value field beside a name field, as env, header and key lists do: the keys of its
+    name fields (name, key, or a name whose last word is "name", as keyName), the keys of its value fields
+    (_VALUE_FIELDS, or a name whose last word is "value"), and whether a name field names a key (_cut_under), so the
+    values are cut. Any other object has none of them."""
+    shown = {key: _unseen_stripped(_key_text(key)) for key in item}
+    labels = {key for key, text in shown.items()
+              if text.lower() in ("name", "key") or cfmcp_errors._words(text)[-1:] == ["name"]}
+    values = {key for key, text in shown.items()
+              if text.lower() in _VALUE_FIELDS or cfmcp_errors._words(text)[-1:] == ["value"]}
+    if not labels or not values:
+        return set(), set(), False
+    return labels, values, any(isinstance(item[key], str) and _cut_under(_unseen_stripped(item[key])) for key in labels)
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _cut_here(key, inner, labels: set, values: set, named: bool) -> bool:
+    """True when the value ``inner`` under ``key`` is cut (_kept_json): a name field's value only when it's key-like, as
+    a key under "key" is; a value field's when a name field beside it names a key; and any other value when its own
+    name names a key (_cut_under), unless it's a number under a count of tokens, as max_tokens."""
+    if key in labels:
+        return isinstance(inner, str) and bool(cfmcp_errors._KEY_RUN.search(_unseen_stripped(inner)))
+    if key in values and named:
+        return True
+    shown = _unseen_stripped(_key_text(key))
+    return _cut_under(shown) and not (cfmcp_errors._counts_tokens(shown) and _is_number(inner))
 
 
 _FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
 
 
-def _keyed_after(items, index: int) -> bool:
-    """True when ``items[index]`` holds a key by where it sits in a list: the second of a pair whose first names a
-    key, or the item right after a flag that names one, such as --password (cfmcp_errors._names_a_key)."""
-    before = items[index - 1] if index else None
-    if not isinstance(before, str):
-        return False
-    before = _unseen_stripped(before).strip()
-    if len(items) == 2 and cfmcp_errors._names_a_key(before):
-        return True
-    flag = _FLAG.fullmatch(before)
-    return bool(flag) and cfmcp_errors._names_a_key(flag.group(1))
+def _keyed_items(items) -> set:
+    """The indexes of a list's items that hold a key by where they sit: the second of a pair, or a value after its name
+    in names and values in turn, as Node's rawHeaders, whose name names a key (_cut_under); and the item right after a
+    flag that names a credential (cfmcp_errors._credential_flag), as --password. A number after a count of tokens, as
+    --max-tokens, stays. Items past what the cap can show aren't read."""
+    keyed: set = set()
+    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2])
+    for index in range(1, min(len(items), 2 * _JSON_CAP)):
+        before = items[index - 1]
+        if not isinstance(before, str):
+            continue
+        before = _unseen_stripped(before).strip()
+        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_number(items[index]):
+            continue
+        flag = _FLAG.fullmatch(before)
+        if (in_turn and index % 2 and _cut_under(before)) or (flag and cfmcp_errors._credential_flag(flag.group(1))):
+            keyed.add(index)
+    return keyed
 
 
 def _kept_json(structured) -> str:
@@ -1327,21 +1351,20 @@ def _kept_json(structured) -> str:
         elif isinstance(item, dict):
             entries = list(item.items())
             names = _kept_names([key for key, _ in entries])
-            labels, named = _labelled_value(item)
+            labels, values, named = _labelled_value(item)
             stack.append(_Made("}"))
             for index in range(len(entries) - 1, -1, -1):
                 key, inner = entries[index]
-                shown = _unseen_stripped(_key_text(key))
-                cut = key not in labels and (_cut_under(shown) or (named and shown.lower() == "value"))
-                stack.append(_Made(json.dumps("[cut]")) if cut else inner)
+                stack.append(_Made(json.dumps("[cut]")) if _cut_here(key, inner, labels, values, named) else inner)
                 stack.append(_Made(json.dumps(names[index], ensure_ascii=False) + ": "))
                 if index:
                     stack.append(_Made(", "))
             piece = "{"
         elif isinstance(item, (list, tuple)):
+            keyed = _keyed_items(item)
             stack.append(_Made("]"))
             for index in range(len(item) - 1, -1, -1):
-                stack.append(_Made(json.dumps("[cut]")) if _keyed_after(item, index) else item[index])
+                stack.append(_Made(json.dumps("[cut]")) if index in keyed else item[index])
                 if index:
                     stack.append(_Made(", "))
             piece = "["

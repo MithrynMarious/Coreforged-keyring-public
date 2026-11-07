@@ -30,6 +30,7 @@ import json
 import re
 import sys
 import traceback
+import unicodedata
 from typing import Any, Callable
 
 from mcp.types import CallToolResult, TextContent
@@ -62,12 +63,26 @@ _KEY_WORDS = _REFUSED_WORDS | frozenset({
     "pword", "totp", "license",
 })
 _KEY_PHRASES = _REFUSED_PHRASES + (("pass", "word"),)
+# The words of _KEY_WORDS that name a credential, for the flag rule: a flag cuts the word after it only when it names
+# one of these, so --output, --url and --env show their values (his word, 2026-11-06).
+_CREDENTIAL_WORDS = frozenset({
+    "secret", "password", "passwd", "passphrase", "passcode", "pwd", "otp", "token", "jwt", "session",
+    "authorization", "auth", "bearer", "cookie", "cookies", "credential", "credentials", "apikey", "key", "signature",
+    "dsn", "cred", "privkey", "keyfile", "accesstoken", "authtoken", "privatekey", "sessionid", "connectionstring",
+    "pin", "pword", "totp", "license",
+})
+_PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
+# A count of tokens, as max_tokens is: only these words before "tokens", and only for a number (his word, 2026-11-06).
+_COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
+_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_KEY_RUN = re.compile(r"[A-Za-z0-9]{16,}")  # a run as long as the scanner's shortest key-like value
+_PROBE = "Probe0123456789Probe0123"  # a key-like value that each name-then-value shape takes, and no other shape
 
 # Key shapes, after the pre-push scanner's list. What the boundary logs has each match cut out. A fixed prefix has no
 # word boundary on its left, and ghp_, AKIA and npm_ none on their right, so a key glued to a word is cut too:
 # cutting a log too much costs nothing. sk- and re_, which many words hold, are cut unless a lower-case letter
 # comes first.
-_KEY_SHAPES = [re.compile(shape) for shape in (
+_SCANNER_SHAPES = [re.compile(shape) for shape in (
     r"sk-ant-[A-Za-z0-9_-]{20,}",
     r"(?<![a-z])sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}",
     r"AKIA[0-9A-Z]{16}",
@@ -91,12 +106,23 @@ _KEY_SHAPES = [re.compile(shape) for shape in (
     r"(?m)^[\s\"'`*|]*(?P<value>[0-9a-fA-F]{32,})[\s\"'`*|,;]*$",
     # Beyond the scanner's list: the word secret, a separator and any key-like value of 16 or more.
     r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
-    # Beyond the scanner's list too: a key beside a name that names one (_names_a_key), as JSON text and command
-    # lines hold it: the value field beside a "name" or "key" field, a pair's second item, and the item after a flag.
-    r'(?i)"(?:name|key)"\s*:\s*"(?P<name>[^"\\]{1,200})"\s*,\s*"value"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
-    r'\[\s*"(?P<name>[^"\\]{1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
-    r'(?<![\w-])--?(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:"\s*,\s*"|=|\s+)(?P<value>(?!-)[^\s",\]]+)',
+    # Beyond the scanner's list too: a URL's or a DSN's password, before the @.
+    r'(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?P<value>[^\s/@]+)@',
 )]
+# Key shapes that name the key beside them (_spared_by_name): cut only when the name names one (_holds_key_name), or,
+# for a flag, a credential (_credential_flag), and never for a stand-in or a count of tokens. They are the value field
+# beside a name field, a pair in JSON text, a JSON member, NAME=VALUE, a header's "Name: value", and the word after a
+# flag.
+_NAMED_SHAPES = [re.compile(shape) for shape in (
+    (r'(?i)"(?:name|key|[a-z]*name)"\s*:\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*'
+     r'"(?:value|data|val|content|[a-z]*value)"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
+    r'\[\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
+    r'"(?P<name>(?:[^"\\]|\\.){1,200})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
+    r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?P<value>[^\s&;,"\'<>]+)',
+    r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*(?P<value>[^\s,;"\'<>]+)',
+    r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:"\s*,\s*"|=|\s+)(?P<value>(?!-)[^\s",\]]+)',
+)]
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES
 # What the scanner lets pass: a digest named in the gap, and a value that is a stand-in, not a key.
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
 _STAND_INS = re.compile(r"[<>{}$%]|your|example|changeme|password|secret|xxx|\*\*\*", re.I)
@@ -116,16 +142,76 @@ def _refused(key: str) -> bool:
     return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _REFUSED_PHRASES for i in range(len(words)))
 
 
-def _names_a_key(name: str) -> bool:
+def _name_words(name: str) -> list[str]:
+    """``name``'s words as the name rule reads them: a trailing number dropped, as from password2, and a trailing "s"
+    dropped when that leaves a word of _KEY_WORDS, as from tokens."""
+    words = []
+    for word in _words(name):
+        word = word.rstrip("0123456789") or word
+        words.append(word[:-1] if word.endswith("s") and word[:-1] in _KEY_WORDS else word)
+    return words
+
+
+def _names_a_key(name: str, known: frozenset = _KEY_WORDS) -> bool:
     """True when ``name`` names something that would hold a key, by the helper's rule (_refused) widened for a child's
-    own content: a word of _KEY_WORDS, also with a trailing "s", or one of _KEY_PHRASES, word by word. A name that ends
-    in a label word names a thing without holding it, as in _refused."""
-    words = [word[:-1] if word.endswith("s") and word[:-1] in _KEY_WORDS else word for word in _words(name)]
+    own content: a word of ``known``, read by _name_words, or one of _KEY_PHRASES, word by word. A name that ends in a
+    label word names a thing without holding it, as in _refused."""
+    words = _name_words(name)
     if len(words) > 1 and words[-1] in _LABEL_WORDS:
         return False
-    if any(word in _KEY_WORDS for word in words):
+    if any(word in known for word in words):
         return True
     return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _KEY_PHRASES for i in range(len(words)))
+
+
+def _counts_tokens(name: str) -> bool:
+    """True for a count of tokens, as max_tokens, input_tokens or totalTokens: "tokens" after count words alone."""
+    words = _words(name)
+    return len(words) > 1 and words[-1] in ("token", "tokens") and all(word in _COUNT_WORDS for word in words[:-1])
+
+
+def _shapes_name_a_key(name: str) -> bool:
+    """True when the scanner's name-then-value shapes cut a stand-in value beside ``name``, as in a said line."""
+    probe = json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE)
+    return _PROBE not in _scrub(probe, _SCANNER_SHAPES)
+
+
+def _holds_key_name(name: str) -> bool:
+    """True when a value under ``name`` is cut, whatever its type: the name rule (_names_a_key) or the scanner's
+    name-then-value shapes say the name names a key."""
+    return _names_a_key(name) or _shapes_name_a_key(name)
+
+
+def _credential_flag(name: str) -> bool:
+    """True when a flag named ``name`` takes a credential, so the word after it is cut: it names one of
+    _CREDENTIAL_WORDS, or the scanner's shapes say it names a key, and it doesn't take a path, as --key-file does."""
+    if name.lower().endswith(_PATH_ENDINGS):
+        return False
+    return _names_a_key(name, _CREDENTIAL_WORDS) or _shapes_name_a_key(name)
+
+
+def _decoded(name: str) -> str:
+    """A name as text holds it, with any JSON escapes read and unseen characters gone."""
+    try:
+        name = json.loads(f'"{name}"')
+    except ValueError:
+        pass
+    return "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
+
+
+def _spared_by_name(match: re.Match) -> bool:
+    """True when a named shape's match keeps its value: its name names no key (a flag's, no credential), the value is
+    a stand-in or a count of tokens, or the name is "key" and the value isn't key-like, so it names a thing."""
+    groups = match.re.groupindex
+    if "flag" not in groups and "name" not in groups:
+        return False
+    value = match.group("value")
+    name = match.group("flag") if "flag" in groups else _decoded(match.group("name"))
+    if not (_credential_flag(name) if "flag" in groups else _holds_key_name(name)):
+        return True
+    if _STAND_INS.search(value) or (_counts_tokens(name) and _NUMBER.fullmatch(value)):
+        return True
+    return name.strip().lower() == "key" and not _KEY_RUN.search(value)
 
 
 def _refused_keys(value: Any, path: str = "") -> list[str]:
@@ -143,14 +229,13 @@ def _refused_keys(value: Any, path: str = "") -> list[str]:
     return found
 
 
-def _scrub(text: str) -> str:
-    """``text`` with every key shape cut out (for a shape with a value part, the value alone)."""
+def _scrub(text: str, shapes: list | None = None) -> str:
+    """``text`` with every key shape cut out (for a shape with a value part, the value alone), or each of ``shapes``."""
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
-        if "name" in match.re.groupindex and (not _names_a_key(match.group("name"))
-                                              or _STAND_INS.search(match.group("value"))):
-            return match.group(0)  # a name that names no key, or a stand-in beside one, spares the match
+        if _spared_by_name(match):
+            return match.group(0)  # a name that names no key, a stand-in, a count, or a thing named under "key"
         # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
         # shape with a gap, and to no other shape.
         if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")
@@ -158,7 +243,7 @@ def _scrub(text: str) -> str:
             return match.group(0)
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
-    for shape in _KEY_SHAPES:
+    for shape in _KEY_SHAPES if shapes is None else shapes:
         text = shape.sub(cut, text)
     return text
 
