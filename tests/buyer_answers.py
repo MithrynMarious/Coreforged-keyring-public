@@ -27,6 +27,24 @@ def google_setup(measurement_id="G-SEED0001"):
     buyer_said("measurement_id", measurement_id)
 
 
+def consent():
+    """Step 13's answers (S-07 round 4): the buyer's clear yes to both consent questions, as their own channel records
+    them, so the gate passes on either way."""
+    buyer_said("consent_works", "yes")
+    buyer_said("no_consent_tool", "yes")
+
+
+def conversions(count="1"):
+    """Step 17's answer (S-07 round 4b): the buyer's own count of key events after one test conversion, as their own
+    channel records it."""
+    buyer_said("key_events", count)
+
+
+def site_kind(value="leads"):
+    """The commerce question's answer (S-07 round 6b): the buyer's own "sells" or "leads", from their own channel."""
+    buyer_said("site_kind", value)
+
+
 def who(value="me"):
     """The three "who" answers, each the same role."""
     for key in WHO:

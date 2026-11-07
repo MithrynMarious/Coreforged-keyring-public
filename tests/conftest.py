@@ -83,7 +83,7 @@ def _walks_dam(module) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def _discovery_is_answered_unless_the_module_says_otherwise(request,
+def _discovery_is_answered_unless_the_module_says_otherwise(request, monkeypatch,
                                                            _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one):
     """HUMANGATE-279 S-06 round 3 (his D3): every DAM step after discovery waits on discovery's answers. A test whose
     subject isn't discovery runs as a buyer who answered discovery at their own terminal, in its own home: the three
@@ -105,4 +105,18 @@ def _discovery_is_answered_unless_the_module_says_otherwise(request,
         buyer_answers.cloud("yes")
     if not getattr(module, "GOOGLE_SETUP_UNANSWERED", False):
         buyer_answers.google_setup()
+        # Round 3e: on the Cloud way, step 10 passes only on the KeyRing read's 200, so the read answers 200 here, from a
+        # fake that calls nothing. A module that tests steps 6, 9 or 10 opts out with the same flag.
+        from coreforged_mcp import cfmcp_site_scan
+        monkeypatch.setattr(cfmcp_site_scan, "property_access", lambda *args, **kwargs: True)
+    if not getattr(module, "CONSENT_UNANSWERED", False):  # round 4: consent on step 13, answered as above
+        buyer_answers.consent()
+    if not getattr(module, "CONVERSIONS_UNANSWERED", False):  # round 4b: step 17's count, and its Cloud read's
+        buyer_answers.conversions()
+        from coreforged_mcp import cfmcp_site_scan
+        monkeypatch.setattr(cfmcp_site_scan, "key_events", lambda *args, **kwargs: 1)  # a fake that calls nothing
+    if not getattr(module, "COMMERCE_UNANSWERED", False):  # round 6b: a lead site, so step 17B is off the walk
+        buyer_answers.site_kind()
+        from coreforged_mcp import cfmcp_site_scan as _scan
+        monkeypatch.setattr(_scan, "add_to_carts", lambda *args, **kwargs: 1)  # a fake that calls nothing
     yield
