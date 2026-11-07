@@ -42,18 +42,18 @@ def install(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("name", [SENTENCE, "acme‮gnp", "a" * 80], ids=["sentence", "bidi", "long"])
-def test_a_skill_whose_name_isnt_plain_is_counted_not_named(install, capsys, name):
+def test_a_skill_whose_name_isnt_plain_is_not_installed(install, capsys, name):
     cli = install(["s28g-skill", name])
     out = capsys.readouterr().out
-    assert cli._SKILLS_INSTALLED.format(count=2, listed=": s28g-skill (1 not named here)") in out.splitlines()
+    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28g-skill' (1 not installed)") in out.splitlines()
     assert "grant" not in out and "‮" not in out and "a" * 80 not in out
 
 
 def test_plain_skill_names_are_all_named(install, capsys):
     cli = install(["s28g-one", "s28g-two"])
-    assert cli._SKILLS_INSTALLED.format(count=2, listed=": s28g-one, s28g-two") in capsys.readouterr().out.splitlines()
+    assert cli._SKILLS_INSTALLED.format(count=2, listed=": 's28g-one', 's28g-two'") in capsys.readouterr().out.splitlines()
 
 
-def test_a_skill_named_as_the_fixed_word_is_counted_not_named(install, capsys):
+def test_a_skill_named_as_the_fixed_word_is_not_installed(install, capsys):
     cli = install(["this product"])
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=" (1 not named here)") in capsys.readouterr().out.splitlines()
+    assert cli._SKILLS_INSTALLED.format(count=0, listed=" (1 not installed)") in capsys.readouterr().out.splitlines()
