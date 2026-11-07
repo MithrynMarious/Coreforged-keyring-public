@@ -1289,7 +1289,8 @@ def cmd_install_plugin(args):
             for member in skill_members:
                 try:
                     skill_text = zf.read(member).decode("utf-8")
-                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # unreadable, or not UTF-8
+                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError,  # damaged, cut short, not UTF-8
+                        RuntimeError, OSError, _LZMA_ERROR):  # encrypted or unsupported, or bad bzip2 or LZMA data
                     skills_not_installed += 1  # counted, never named: the zip's own error names the entry
                     continue
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
@@ -1308,6 +1309,11 @@ def cmd_install_plugin(args):
     print(INSTALL_PLUGIN_NEXT)
 
 
+try:
+    from lzma import LZMAError as _LZMA_ERROR  # what a damaged LZMA skill entry raises
+except ImportError:  # a Python without lzma can't read an LZMA entry at all, and zipfile says so with a RuntimeError
+    _LZMA_ERROR = RuntimeError
+
 _SKILLS_INSTALLED = "DRAFT: Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
 
 
@@ -1319,7 +1325,8 @@ def _install_skill(skill_name: str, skill_text: str):
     disk: Windows drops a trailing dot and keeps an existing folder's case. A name that isn't a plain name, by the rule
     the plugin's own name follows (cfmcp_licensing._shown_name), gets None with nothing written, and so does a skill
     the disk refuses. Neither raises, and neither prints a name or a path. The SKILL.md is written to a new file beside
-    it and moved into place, so a write that fails partway leaves the old one whole."""
+    it and moved into place, so a write that fails partway leaves the old one whole. A folder it made for a skill whose
+    first write fails is removed again; one already there stays."""
     import secrets
     from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
     if _shown_name(skill_name) != skill_name or skill_name == _UNNAMED_PRODUCT:
@@ -1327,12 +1334,18 @@ def _install_skill(skill_name: str, skill_text: str):
     skill_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", skill_name)
     target = os.path.join(skill_dir, "SKILL.md")
     temporary = f"{target}.{secrets.token_hex(4)}.tmp"
+    made = not os.path.isdir(skill_dir)  # a folder this install makes for this skill goes again if nothing lands in it
     try:
         os.makedirs(skill_dir, exist_ok=True)
         with open(temporary, "x", encoding="utf-8") as out:
             out.write(skill_text)
         os.replace(temporary, target)
     except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        if made:
+            with contextlib.suppress(OSError):  # an empty folder only: anything in it keeps it
+                os.rmdir(skill_dir)
         return None
     finally:
         with contextlib.suppress(OSError):  # there only if the move didn't happen
