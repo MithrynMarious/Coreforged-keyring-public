@@ -199,7 +199,7 @@ def read_id(text: str) -> tuple[Verdict, str]:
 
 _ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries (round 5b)
 _THOUSANDS = re.compile(r"(?<=\d)(?:,\s?|\s)(?=\d{3}\b)")  # "1,000" is 1000 (round 5b)
-_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2212\u2013]\s*\d|\d[.,]\d")  # "-2" and "3.5" are no count of anything (round 5b)
+_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2010-\u2014\u2212\uFE63\uFF0D]\s*\d|\d[.,]\s?\d")  # "-2" and "3.5" are no count of anything (round 5b)
 NOT_A_COUNT_DRAFT = "DRAFT: That isn't a count. How many do you see? Type a whole number."
 
 
