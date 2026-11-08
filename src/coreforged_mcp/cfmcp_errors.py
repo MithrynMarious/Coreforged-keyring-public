@@ -121,13 +121,15 @@ _SCANNER_SHAPES = [re.compile(shape) for shape in (
     r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
     # Beyond the scanner's list too: a URL's or a DSN's password, before the @. It starts at the "://" after a scheme's
     # last character, so no start reads a run of scheme characters, and a scheme of any length is read.
-    r'(?<=[A-Za-z0-9+.-])://[^\s/:@]*:(?P<value>[^\s/@]+)@',
+    # PHP's JSON writes each "/" as "\/", so either is read.
+    r'(?<=[A-Za-z0-9+.-]):\\?/\\?/[^\s/:@]*:(?P<value>[^\s/@]+)@',
 )]
 # Key shapes that name the key beside them (_spared_by_name), never cut for a stand-in, a word of status or a count of
 # tokens. The value field beside a name field and a pair in JSON text cut when the name names a key (_holds_key_name).
-# A JSON member, in double quotes or in single quotes as Python writes one, NAME=VALUE, quoted or bare, and a header's
-# "Name: value", with a scheme as in "Basic <value>", cut when the name names a credential (_credential_name). The word
-# after a flag, quoted or bare, after a space, "=" or ":" or in a quoted list, cuts when the flag names one
+# A JSON member, in double quotes, in single quotes as Python writes one, or escaped inside another JSON string,
+# NAME=VALUE, quoted or bare, with "=" or, quoted, ":" and spaces as YAML, TOML and INI lines have them, and a header's
+# "Name: value", after a scheme as in "Basic <value>", cut when the name names a credential (_credential_name). The
+# word after a flag, quoted or bare, after a space, "=" or ":" or in a quoted list, cuts when the flag names one
 # (_credential_flag).
 _NAMED_SHAPES = [re.compile(shape) for shape in (
     (r'(?i)"(?:name|key|[a-z]*name)"\s*:\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*'
@@ -135,23 +137,28 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     r'\[\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
     r'"(?P<name>(?:[^"\\]|\\.){1,200})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
     r"'(?P<name>(?:[^'\\]|\\.){1,200})'\s*:\s*'(?P<value>(?:[^'\\]|\\.)*)'",
-    (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=\\?(?P<q>["\'])'
-     r'(?P<value>(?:(?!\\?(?P=q))[^\n]){1,200})\\?(?P=q)'),
-    r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?!\\?["\'])(?P<value>[^\s&;,"\'<>]+)',
+    (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*[=:][ \t]*\\?(?P<q>["\'])'
+     r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
+    (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
+     r'(?P<value>[^\s&;,"\'<>]+)'),
     (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
-     r'(?P<value>(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|key|jwt)[ \t]+)?[^\s,;"\'<>]+)'),
+     r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
+     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
-     r'(?P<value>(?:(?!\\?(?P=q))[^\n]){1,200})\\?(?P=q)'),
+     r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
+    r'\\"(?P<name>(?:[^"\\]|\\\\.){1,200})\\"\s*:\s*\\"(?P<value>(?:[^"\\]|\\\\.)*)\\"',
 )]
 (_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE,
- _FLAG_SHAPE, _QUOTED_FLAG_SHAPE) = _NAMED_SHAPES
+ _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE) = _NAMED_SHAPES
 # A user's password after a colon, as curl's --user admin:<password> or -u holds it: the password alone is cut.
 _USER_SHAPE = re.compile(r'(?<![\w-])(?:--user|-u)(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)(?P<user>[^\s:"\',\]]*):'
                          r'(?P<value>[^\s"\',\]]+)')
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE]
-_KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _HEADER_SHAPE)  # under "key", these may name a thing
+# A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
+_GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _GO_DSN_SHAPE]
+_KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE)  # "key" may name a thing
 _DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
