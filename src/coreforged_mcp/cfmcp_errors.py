@@ -143,9 +143,9 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
      r'(?P<value>[^\s&;,"\'<>]+)'),
-    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
+    (r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-     r'(?![A-Za-z][A-Za-z0-9_-]{0,60}:(?:\s|$))(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
+     r'(?!["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:(?:\s|$))(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
@@ -174,7 +174,15 @@ _SMB_SHAPE = re.compile(r'(?<![\w-])smbclient\b[^\n]{0,400}?(?<![\w-])(?:-U|--us
 # A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
 _GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
 _KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE]
-_KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE)  # "key" may name a thing
+# The header shape read again after every other shape (_cut_after_names): at every name, without the first pass's
+# lookahead, and with its value looked at, not taken in, so a key that a colon follows, as api_key: <key>: invalid
+# format, is cut under a credential's name, and no name is swallowed. Its value holds no colon.
+_HEADER_AGAIN_SHAPE = re.compile(
+    r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
+    r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
+    r'(?=(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}:]+))')
+_KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE,  # "key" may name a thing
+                     _HEADER_AGAIN_SHAPE)
 _DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
@@ -184,6 +192,9 @@ _PLAIN = r"[A-Za-z]+(?:[ _-][A-Za-z]+)*"
 # A shell default of plain words after "${NAME:", as -unset} in ${token:-unset}: the one header value inside ${...}
 # that stays readable. Any other value there, as a key after ${API_KEY:-, is cut.
 _SHELL_DEFAULT = re.compile(r"[-=?+](?:" + _PLAIN + r")?\}")
+# A value of plain words that another "Name:" follows is a name in a chain, as config in auth: config: secret_key:.
+_CHAIN_LINK = re.compile(r':[ \t]*["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:')
+_PLAIN_WORDS = re.compile(_PLAIN)
 _ENV_NAME = r"(?:[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:_[a-z]+)*)(?:_[0-9]+)?"
 _STAND_IN = re.compile(r"\$\{" + _ENV_NAME + r"(?::?[-=?+](?:" + _PLAIN + r")?)?\}|\$[A-Z]+(?:_[A-Z]+)*(?:_[0-9]+)?"
                        r"|<" + _PLAIN + r">|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]")
@@ -329,9 +340,12 @@ def _spared_by_name(match: re.Match) -> bool:
         names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else _credential_name(name)
     if not names:
         return True
-    if match.re is _HEADER_SHAPE and match.start() >= 2 and match.string.startswith("${", match.start() - 2) and (
-            _SHELL_DEFAULT.match(match.string, match.start("value"))):
+    if match.re in (_HEADER_SHAPE, _HEADER_AGAIN_SHAPE) and match.start() >= 2 and (
+            match.string.startswith("${", match.start() - 2) and _SHELL_DEFAULT.match(match.string, match.start("value"))):
         return True  # a shell default of plain words, as ${token:-unset}, names no key
+    if match.re is _HEADER_AGAIN_SHAPE and _CHAIN_LINK.match(match.string, match.end("value")) and (
+            _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value)):
+        return True  # a plain name in a chain of names, as config in auth: config: secret_key:, holds no key
     if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
             _counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True
@@ -375,7 +389,23 @@ def _scrub(text: str, shapes: list | None = None) -> str:
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
     for shape in _KEY_SHAPES if shapes is None else shapes:
         text = shape.sub(cut, text)
-    return text
+    return _cut_after_names(text) if shapes is None else text
+
+
+def _cut_after_names(text: str) -> str:
+    """``text`` with the header shape read again at every name (_HEADER_AGAIN_SHAPE), so a key that a colon follows is
+    cut under a credential's name. The first pass has cut any inner key already, and this pass takes no value in, so
+    it swallows no name. One pass, in time linear in the text."""
+    cuts = [(match.start("value"), match.end("value")) for match in _HEADER_AGAIN_SHAPE.finditer(text)
+            if not _spared_by_name(match)]
+    if not cuts:
+        return text
+    pieces, last = [], 0
+    for start, end in cuts:
+        if start >= last:
+            pieces += [text[last:start], "[cut]"]
+            last = end
+    return "".join(pieces) + text[last:]
 
 
 scrub = _scrub  # the same scrub, for a log line that quotes an exception
