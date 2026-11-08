@@ -661,10 +661,10 @@ def _kept(path: str) -> list[str] | dict[str, dict]:
     and repeats, in its order, as a list of names (docked.json) or, in agent_dock.json, an object of each name's record
     as it is, whatever it holds. Nothing when there is no file or it isn't one this gateway reads, which the write then
     replaces. Raises DockedListRefused("newer") for a file a newer gateway wrote."""
+    _READ.raw = None  # first, so a judgment of the file uses this read's bytes or none, never an earlier read's
     held_in = _form(path)[2]
     if not os.path.lexists(path):
         return held_in()
-    _READ.raw = None
     data, problem = _load(path)
     raw = _READ.raw  # the very bytes that parse read, on this thread
     if problem == "newer":
