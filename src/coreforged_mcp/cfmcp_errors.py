@@ -60,11 +60,11 @@ _LABEL_WORDS = frozenset({"name", "names", "kind", "type", "count"})
 # "s", and these phrases. A word is matched whole, never searched for inside a name, so "monkey" stays readable.
 _KEY_WORDS = _REFUSED_WORDS | frozenset({
     "cred", "privkey", "keyfile", "accesstoken", "authtoken", "privatekey", "sessionid", "connectionstring", "pin",
-    "pword", "totp", "license",
+    "pword", "totp", "license", "pw",
 })
 _KEY_PHRASES = _REFUSED_PHRASES + (("pass", "word"),)
-# A word glued onto one of these reads as a key too, as dbtoken, masterkey and dbpass do, but none of _NOT_JOINED.
-_JOINED_ENDS = ("password", "passwd", "secret", "token", "key", "pass")
+# A word glued onto one of these reads as a key too, as dbtoken, masterkey, dbpass and dbpw do, but none of _NOT_JOINED.
+_JOINED_ENDS = ("password", "passwd", "secret", "token", "key", "pass", "pw")
 _NOT_JOINED = frozenset({
     "monkey", "donkey", "turkey", "hockey", "jockey", "whiskey", "lackey", "flunkey", "malarkey", "hotkey", "turnkey",
     "latchkey", "compass", "encompass", "bypass", "surpass", "trespass", "overpass", "underpass", "lowpass",
@@ -77,13 +77,15 @@ _CREDENTIAL_WORDS = frozenset({
     "secret", "password", "passwd", "passphrase", "passcode", "pwd", "otp", "token", "jwt", "session",
     "authorization", "auth", "bearer", "cookie", "cookies", "credential", "credentials", "apikey", "key", "signature",
     "dsn", "cred", "privkey", "keyfile", "accesstoken", "authtoken", "privatekey", "sessionid", "connectionstring",
-    "pin", "pword", "totp", "license",
+    "pin", "pword", "totp", "license", "pw",
 })
 _CREDENTIAL_FLAG_WORDS = _CREDENTIAL_WORDS | frozenset({"pass", "pw", "passin", "passout"})  # as -passin pass:<key>
 _PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
 # A count of tokens, as max_tokens is: only these words before "tokens", and only for a number (his word, 2026-11-06).
-_COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion", "cache", "cached", "read",
-                          "creation", "reasoning", "audio", "accepted", "rejected", "prediction"})
+_COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
+# These count only before the plural "tokens", as in cache_read_input_tokens, so read_token is no count.
+_PLURAL_COUNT_WORDS = _COUNT_WORDS | frozenset({"cache", "cached", "read", "creation", "reasoning", "audio",
+                                                "accepted", "rejected", "prediction"})
 # A word of status, never a key, as in "token: invalid".
 _STATUS = re.compile(r"(?i)invalid|expired|missing|required|revoked|malformed|empty|none|null|unset|undefined|"
                      r"rejected|denied|unauthorized|forbidden|incorrect|wrong|absent|redacted|hidden|masked")
@@ -141,7 +143,7 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
      r'(?P<value>[^\s&;,"\'<>]+)'),
-    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
+    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):(?:[ \t]+|(?!-))'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
      r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
@@ -152,17 +154,24 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
 )]
 (_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE,
  _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE) = _NAMED_SHAPES
-# A user's password after a colon, as curl's --user admin:<password> or -u holds it: the password alone is cut.
-_USER_SHAPE = re.compile(r'(?<![\w-])(?:--user|-u)(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)(?P<user>[^\s:"\',\]]*):'
-                         r'(?P<value>[^\s"\',\]]+)')
+# A user's password after a colon, as curl's --user admin:<password>, --proxy-user, -U and -u, also attached as in
+# -uadmin:<password>, and httpie's -a hold it, quoted or bare: the password alone is cut. A path after the colon, as
+# rsync -a host:/data has, is no password.
+_USER_SHAPE = re.compile(r'(?<![\w-])(?:(?:--(?:proxy-)?user|-a|-[uU])(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)'
+                         r'|-[uU](?=[^\s=\'",-]))'
+                         r'["\']?(?P<user>[^\s:"\',\]]*):(?!/)(?P<value>[^\s"\',\]]+)')
+# openssl's -k takes a passphrase, and curl's -k takes nothing, so -k cuts its word only after openssl.
+_OPENSSL_K_SHAPE = re.compile(r'(?<![\w-])openssl\b[^\n]{0,400}?(?<![\w-])-k(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")'
+                              r'["\']?(?P<value>(?!-)[^\s"\',\]]+)')
 # A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
 _GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _GO_DSN_SHAPE]
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _GO_DSN_SHAPE]
 _KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE)  # "key" may name a thing
 _DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
-_STAND_IN = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^<>]*>|\{\{?[^{}]*\}\}?|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]|"
+_STAND_IN = re.compile(r"\$\{[^{}\s]*\}|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{?[^{}]*\}\}?|"
+                       r"%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]|"
                        r"\*{3,}|[xX]{3,}|(?i:your|example|changeme)[A-Za-z0-9_.-]*|(?i:password|secret)")
 
 
@@ -203,15 +212,27 @@ def _names_a_key(name: str, known: frozenset = _KEY_WORDS) -> bool:
 
 
 def _counts_tokens(name: str) -> bool:
-    """True for a count of tokens, as max_tokens, input_tokens or totalTokens: "tokens" after count words alone."""
+    """True for a count of tokens, as max_tokens, input_tokens or cache_read_input_tokens: "tokens" after count words
+    alone (_PLURAL_COUNT_WORDS), or "token" after _COUNT_WORDS alone, so read_token is no count."""
     words = _words(name)
-    return len(words) > 1 and words[-1] in ("token", "tokens") and all(word in _COUNT_WORDS for word in words[:-1])
+    if len(words) < 2 or words[-1] not in ("token", "tokens"):
+        return False
+    return all(word in (_PLURAL_COUNT_WORDS if words[-1] == "tokens" else _COUNT_WORDS) for word in words[:-1])
+
+
+_PROBED: dict = {}  # each name's answer from _shapes_name_a_key, so a name said many times is probed once
 
 
 def _shapes_name_a_key(name: str) -> bool:
     """True when the scanner's name-then-value shapes cut a stand-in value beside ``name``, as in a said line."""
-    probe = json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE)
-    return _PROBE not in _scrub(probe, _SCANNER_SHAPES)
+    known = _PROBED.get(name)
+    if known is None:
+        probe = json.dumps(name, ensure_ascii=False) + ": " + json.dumps(_PROBE)
+        known = _PROBE not in _scrub(probe, _SCANNER_SHAPES)
+        if len(_PROBED) >= 4096:
+            _PROBED.clear()
+        _PROBED[name] = known
+    return known
 
 
 def _holds_key_name(name: str) -> bool:
@@ -241,8 +262,27 @@ def _credential_flag(name: str) -> bool:
 
 
 def _stand_in(value: str) -> bool:
-    """True when all of ``value`` is a stand-in, as $NAME, <your key>, %s or changeme, so it names no key."""
+    """True when all of ``value`` is a stand-in, as ${NAME}, an all-capitals $NAME, <your key>, %s or changeme, so it
+    names no key."""
     return bool(_STAND_IN.fullmatch(value.strip()))
+
+
+_INNER_NAME = re.compile(r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?!=)')
+
+
+def _reread(value: str) -> str:
+    """A kept NAME=VALUE's value with a key inside it cut, as ?api_key=<key> in a kept url= or query= holds it: all
+    after the first name in it that names a credential (_credential_name), unless that is a stand-in, a word of
+    status or a count. It's one pass, so the value is read again once, in time linear in its length."""
+    for inner in _INNER_NAME.finditer(value):
+        name = inner.group("name")
+        if not _credential_name(name):
+            continue
+        rest = value[inner.end():]
+        if rest and not (_stand_in(rest) or _STATUS.fullmatch(rest)
+                         or (_counts_tokens(name) and _NUMBER.fullmatch(rest))):
+            return value[:inner.end()] + "[cut]"
+    return value
 
 
 def _decoded(name: str) -> str:
@@ -299,8 +339,11 @@ def _scrub(text: str, shapes: list | None = None) -> str:
     def cut(match: re.Match) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
-        if _spared_by_name(match):
-            return match.group(0)  # a name that names no key, a stand-in, a count, or a thing named under "key"
+        if _spared_by_name(match):  # a name that names no key, a stand-in, a count, or a thing named under "key"
+            if match.re is _ASSIGN_SHAPE:  # a kept NAME=VALUE's value is read again, once, for a key inside it
+                start = match.start("value") - match.start()
+                return match.group(0)[:start] + _reread(match.group("value"))
+            return match.group(0)
         # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
         # shape with a gap, and to no other shape.
         if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")

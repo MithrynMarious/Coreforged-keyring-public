@@ -1317,30 +1317,36 @@ def _is_count(value) -> bool:
 
 
 _FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
-_USER_FLAGS = ("user", "u")  # a flag whose value holds a password after a colon, as curl's --user admin:<password>
+# A flag whose value holds a password after a colon, as curl's --user, --proxy-user, -u and -U and httpie's -a hold
+# admin:<password>. A path after the colon, as rsync -a host:/data has, is no password.
+_USER_FLAGS = ("user", "proxy-user", "u", "U", "a")
+_USER_VALUE = re.compile(r"""["']?[^\s:"']*:(?!/)""")
+_NAME_ITEM = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,80}")  # an item that can be a name, as a header's can
 
 
 def _keyed_items(items) -> set:
     """The indexes of a list's items that hold a key by where they sit: a value after its name in names and values in
-    turn, as Node's rawHeaders, whose name names a key (_cut_under), in a list that holds no flag; the item right after
-    a flag that names a credential (cfmcp_errors._credential_flag), as --password; and a user's value that holds a
-    colon, as --user admin:<password>. A count after a count of tokens, as --max-tokens 4096, stays. Items past what
-    the cap can show aren't read."""
+    turn, as Node's rawHeaders, whose name names a key (_cut_under), when no name's place holds a flag; the item right
+    after a flag that names a credential (cfmcp_errors._credential_flag), as --password, or after openssl's -k; and a
+    user's value with a password after a colon, as --user admin:<password>. A count after a count of tokens, as
+    --max-tokens 4096, stays. Items past what the cap can show aren't read."""
     keyed: set = set()
     shown = [_unseen_stripped(item).strip() if isinstance(item, str) else None for item in items[:2 * _JSON_CAP]]
     flags = [_FLAG.fullmatch(item) if item is not None else None for item in shown]
-    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags)
+    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags[::2])
+    openssl = bool(shown) and shown[0] is not None and shown[0].lower().endswith("openssl")
     for index in range(1, min(len(items), 2 * _JSON_CAP)):
-        before, flag = shown[index - 1], flags[index - 1]
+        before, flag, item = shown[index - 1], flags[index - 1], items[index]
         if before is None:
             continue
-        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_count(items[index]):
+        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_count(item):
             continue
         if flag:
-            user = flag.group(1).lower() in _USER_FLAGS and isinstance(items[index], str) and ":" in items[index]
-            if user or cfmcp_errors._credential_flag(flag.group(1)):
+            name = flag.group(1)
+            user = name in _USER_FLAGS and isinstance(item, str) and bool(_USER_VALUE.match(item))
+            if user or (openssl and name == "k") or cfmcp_errors._credential_flag(name):
                 keyed.add(index)
-        elif in_turn and index % 2 and _cut_under(before):
+        elif in_turn and index % 2 and _NAME_ITEM.fullmatch(before) and _cut_under(before):
             keyed.add(index)
     return keyed
 
