@@ -1171,11 +1171,22 @@ def _invisible(c: str) -> bool:
 def _not_one_folder(name) -> bool:
     """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
     each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
-    characters, with no character that renders as nothing or as blank space but the plain one (_invisible), before
-    either goes into a path."""
+    characters, with no character that renders as nothing or as blank space but the plain one (_invisible), and with no
+    space at its start or two in a row (_hidden_spaces), before either goes into a path."""
     from coreforged_mcp.cfmcp_product_install import unsafe_name
     return (not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
-            or any(_invisible(c) for c in name))
+            or any(_invisible(c) for c in name) or bool(_hidden_spaces(name)))
+
+
+def _hidden_spaces(name) -> str:
+    """Why ``name``'s spaces could let it pass for another name in a listing, or "" when they can't: a space at its
+    start, or two in a row. The package's name rule refuses one at its end, and a single space inside a name stays
+    allowed, since it shows as a gap."""
+    if not isinstance(name, str):
+        return ""
+    if name.startswith(" "):
+        return "it starts with a space, which is easy to miss in a listing"
+    return "it holds two spaces in a row, which can look like one in a listing" if "  " in name else ""
 
 
 def _repr_shown(text: str) -> str:
@@ -1190,9 +1201,10 @@ def _repr_shown(text: str) -> str:
 
 def _quoted(name, at: int = 120) -> str:
     """``name`` as a line shows it (_repr_shown), so its quotes show where it starts and ends. A name shown longer than
-    ``at`` characters is cut before it's quoted, never after, and the line says it was cut."""
+    ``at`` characters is cut before it's quoted, never after, and the line says it was cut. A name that isn't text, as a
+    manifest's can be, is shown by its repr's text, cut and quoted the same way."""
     if not isinstance(name, str):
-        return repr(name)[:at]
+        return _quoted(repr(name), at)
     if len(_repr_shown(name)) <= at:
         return _repr_shown(name)
     cut = name[:at]
@@ -1328,9 +1340,9 @@ def cmd_install_plugin(args):
                 _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
         if _not_one_folder(plugin_name):
+            rule = _hidden_spaces(plugin_name) or "1 to 64 characters, with no \"/\", \"\\\", \":\" or \"..\""
             _install_refused(f"the plugin's name {_quoted(plugin_name, 80)} isn't one folder name in the plugins "
-                             "folder (1 to 64 "
-                             "characters, with no \"/\", \"\\\", \":\" or \"..\")")
+                             f"folder ({rule})")
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
@@ -1372,8 +1384,10 @@ def cmd_install_plugin(args):
                     _zip_refused(member, "isn't UTF-8 text")
                 skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
                 if _not_one_folder(skill_name):
+                    spaces = _hidden_spaces(skill_name)
                     _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
-                                     "which isn't one folder name in the skills folder")
+                                     "which isn't one folder name in the skills folder"
+                                     + (f" ({spaces})" if spaces else ""))
                 folder = os.path.join(skills_dir, skill_name)
                 if os.path.lexists(folder) and not os.path.isdir(folder):
                     _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
@@ -1382,7 +1396,7 @@ def cmd_install_plugin(args):
                 _install_refused("two of the plugin's skills have the same name")
             taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
             if taken and not getattr(args, "replace_skills", False):
-                named = ", ".join(repr(name) for name in taken)
+                named = ", ".join(_quoted(name, 80) for name in taken)
                 print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
                       file=sys.stderr)
                 print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
@@ -1394,7 +1408,7 @@ def cmd_install_plugin(args):
 
         if manifest_data.get("license_required", False):
             if not args.key:
-                print(f"Error: plugin '{plugin_name}' requires a license key.", file=sys.stderr)
+                print(f"Error: plugin {_quoted(plugin_name, 80)} requires a license key.", file=sys.stderr)
                 print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
                 sys.exit(1)
 
@@ -1403,7 +1417,7 @@ def cmd_install_plugin(args):
             # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
             # reads, or one nested too deeply to read, is "api_error". Neither shows the exception's text.
             cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError, RecursionError)
-            print(f"Validating license key for '{plugin_name}'...")
+            print(f"Validating license key for {_quoted(plugin_name, 80)}...")
             try:
                 result = validate_key(args.key, manifest_data.get("organization_id"))
             except cut_off:
@@ -1499,7 +1513,7 @@ def cmd_install_plugin(args):
                   f"{', '.join(skills_installed) or 'none'}.", file=sys.stderr)
             sys.exit(1)
 
-    print(f"Installed plugin '{plugin_name}' to {dest}")
+    print(f"Installed plugin {_quoted(plugin_name, 80)} to {dest}")
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
     print(INSTALL_PLUGIN_NEXT)
