@@ -106,8 +106,9 @@ _SCANNER_SHAPES = [re.compile(shape) for shape in (
     r"(?m)^[\s\"'`*|]*(?P<value>[0-9a-fA-F]{32,})[\s\"'`*|,;]*$",
     # Beyond the scanner's list: the word secret, a separator and any key-like value of 16 or more.
     r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
-    # Beyond the scanner's list too: a URL's or a DSN's password, before the @.
-    r'(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?P<value>[^\s/@]+)@',
+    # Beyond the scanner's list too: a URL's or a DSN's password, before the @. It starts at the "://" after a scheme's
+    # last character, so no start reads a run of scheme characters, and a scheme of any length is read.
+    r'(?<=[A-Za-z0-9+.-])://[^\s/:@]*:(?P<value>[^\s/@]+)@',
 )]
 # Key shapes that name the key beside them (_spared_by_name): cut only when the name names one (_holds_key_name), or,
 # for a flag, a credential (_credential_flag), and never for a stand-in or a count of tokens. They are the value field
@@ -123,6 +124,8 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:"\s*,\s*"|=|\s+)(?P<value>(?!-)[^\s",\]]+)',
 )]
 _KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES
+_KEY_SPARE_SHAPES = (_NAMED_SHAPES[2], _NAMED_SHAPES[4])  # a JSON member and a header: under "key", these may name a thing
+_DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is a stand-in, not a key.
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
 _STAND_INS = re.compile(r"[<>{}$%]|your|example|changeme|password|secret|xxx|\*\*\*", re.I)
@@ -201,7 +204,8 @@ def _decoded(name: str) -> str:
 
 def _spared_by_name(match: re.Match) -> bool:
     """True when a named shape's match keeps its value: its name names no key (a flag's, no credential), the value is
-    a stand-in or a count of tokens, or the name is "key" and the value isn't key-like, so it names a thing."""
+    a stand-in or a count of tokens, or, in a member or a header, the name is "key" and the value has no digit and
+    nothing key-like, so it names a thing."""
     groups = match.re.groupindex
     if "flag" not in groups and "name" not in groups:
         return False
@@ -211,7 +215,10 @@ def _spared_by_name(match: re.Match) -> bool:
         return True
     if _STAND_INS.search(value) or (_counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True
-    return name.strip().lower() == "key" and not _KEY_RUN.search(value)
+    # Under "key", only a member or a header can name a thing, as {"key": "region"} does, and only with no digit and
+    # nothing key-like: after a flag, in a pair or beside a value field, the value under "key" is the key.
+    return (match.re in _KEY_SPARE_SHAPES and name.strip().lower() == "key" and not _DIGIT.search(value)
+            and not _KEY_RUN.search(value))
 
 
 def _refused_keys(value: Any, path: str = "") -> list[str]:
