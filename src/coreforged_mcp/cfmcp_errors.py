@@ -396,8 +396,14 @@ def _cut_after_names(text: str) -> str:
     """``text`` with the header shape read again at every name (_HEADER_AGAIN_SHAPE), so a key that a colon follows is
     cut under a credential's name. The first pass has cut any inner key already, and this pass takes no value in, so
     it swallows no name. One pass, in time linear in the text."""
-    cuts = [(match.start("value"), match.end("value")) for match in _HEADER_AGAIN_SHAPE.finditer(text)
-            if not _spared_by_name(match)]
+    asked: dict = {}  # each name's answer from _credential_name, so a name said many times is asked once
+    cuts = []
+    for match in _HEADER_AGAIN_SHAPE.finditer(text):
+        name = match.group("name")
+        if name not in asked:
+            asked[name] = _credential_name(name)
+        if asked[name] and not _spared_by_name(match):
+            cuts.append((match.start("value"), match.end("value")))
     if not cuts:
         return text
     pieces, last = [], 0
