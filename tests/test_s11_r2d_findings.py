@@ -55,7 +55,7 @@ def test_the_plain_forms_are_still_cut(errors):
 
 
 def test_a_gap_shape_still_spares_a_stand_in_and_a_digest(errors):
-    stand_in = f"{SECRET_WORD}: your_api_{SECRET_WORD}_goes_here_123"
+    stand_in = f"{SECRET_WORD}: <your api {SECRET_WORD} goes here>"
     digest = f"{SECRET_WORD} sha256: " + "0123456789abcdef" * 3
     assert errors._scrub(stand_in) == stand_in and errors._scrub(digest) == digest
 

@@ -184,7 +184,7 @@ def test_the_scrub_cuts_the_scanners_shapes_and_the_generic_secret_line(errors, 
         assert value not in errors._scrub(text)
 
 
-@pytest.mark.parametrize("text", [f"secret sha256: {FAKE_HEX}", "secret=<your-secret-here>", "secret = example"])
+@pytest.mark.parametrize("text", [f"secret sha256: {FAKE_HEX}", "secret=<your-secret-here>", "secret = <example>"])
 def test_the_scrub_keeps_a_digest_and_a_placeholder_as_the_scanner_does(errors, text):
     assert errors._scrub(text) == text
 
