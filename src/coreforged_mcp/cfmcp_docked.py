@@ -265,14 +265,19 @@ def clear_held() -> list[str]:
     yes to dock those products. Returns the plugin names cleared; none when nothing is held, and then nothing changes.
     Refuses as _the_buyers_own_terminal says. It signs nothing, but first it retires the standing yes's signature
     (_retire_standing), when anything is held or the file doesn't verify, so no copy signed before counts again, and
-    it refuses ("not_retired") when it can't."""
+    it refuses ("not_retired") when it can't. A file the system won't open under the lock, as a folder put in its
+    place, has the signature retired before the error is raised."""
     _the_buyers_own_terminal()
     path = _path(STANDING_FILE)
     if not os.path.lexists(path):
         return []
     try:
         with _lock_beside(path):
-            held = _held_in(path)
+            try:
+                held = _held_in(path)
+            except OSError:  # retired first, so no copy signed before counts while the file can't be read
+                _retire_standing()
+                raise
             if held or not _standing_verifies(path):
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
@@ -531,7 +536,9 @@ def _drop_record(file_name: str, name: str) -> bool:
     """``name``'s record taken out of ``file_name``'s object of records, under the lock. Returns whether the file
     changed. Raises as add_docked does. A standing yes that isn't there is written as an empty record and signed, so a
     yes signed before can't be put back and count. One there that doesn't verify has its signature retired
-    (_retire_standing), so no copy of it signed before counts again."""
+    (_retire_standing), so no copy of it signed before counts again, and so has one the system won't open under the
+    lock, as a folder put in its place, before the error is raised. One taken away while this waited for the lock
+    counts as changed, so its revoke writes its line."""
     _check(name)
     path = _path(file_name)
     if not os.path.lexists(path):
@@ -542,11 +549,17 @@ def _drop_record(file_name: str, name: str) -> bool:
                     _write(path, {})
         return False
     with _locked(path):
-        kept = _kept(path)
+        try:
+            kept = _kept(path)
+        except OSError:  # a file the system won't open, as a folder put in its place: retired before the error
+            if file_name == STANDING_FILE:
+                _retire_standing()
+            raise
         if name not in kept:
             raw = getattr(_READ, "raw", None)  # the very bytes _kept read and checked
             if file_name == STANDING_FILE and not (raw is not None and _standing_verifies(path, raw)):
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
+                return not os.path.lexists(path)  # taken away while this waited: a change, which disallow logs
             return False
         _write(path, {entry: record for entry, record in kept.items() if entry != name})
     return True
