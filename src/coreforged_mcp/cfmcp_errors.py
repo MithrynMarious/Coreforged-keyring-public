@@ -145,7 +145,7 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>[^\s&;,"\'<>]+)'),
     (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
+     r'(?![A-Za-z][A-Za-z0-9_-]{0,60}:(?:\s|$))(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
@@ -162,14 +162,18 @@ _USER_SHAPE = re.compile(r'(?:(?<![\w-])(?:--(?:proxy-)?user|-[uU])(?:\'\s*,\s*\
                          r'|(?<![\w/.:-])(?:https?|httpie)(?=[\s"\',])[^\n]{0,400}?(?<![\w-])-a'
                          r'(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+))'
                          r'["\']?(?P<user>[^\s:"\',\]]*):(?P<value>[^\s"\',\]]+)')
-# A command's own flag that takes a key: openssl's -k passphrase and -K raw key, and redis-cli's -a password. curl's
-# -k takes nothing, so each cuts its word only after its own command.
+# A command's own flag that takes a key: openssl's -k passphrase and -K raw key, redis-cli's -a password, and the -p
+# password of sshpass and mongosh. curl's -k and ssh's -p take no key, so each cuts its word only after its own command.
 _OPENSSL_K_SHAPE = re.compile(r'(?<![\w-])(?:openssl\b[^\n]{0,400}?(?<![\w-])-[kK]'
-                              r'|redis-cli\b[^\n]{0,400}?(?<![\w-])-a)'
+                              r'|redis-cli\b[^\n]{0,400}?(?<![\w-])-a'
+                              r'|(?:sshpass|mongosh)\b[^\n]{0,400}?(?<![\w-])-p)'
                               r'(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")["\']?(?P<value>(?!-)[^\s"\',\]]+)')
+# smbclient's -U user%<password>: the password alone is cut.
+_SMB_SHAPE = re.compile(r'(?<![\w-])smbclient\b[^\n]{0,400}?(?<![\w-])(?:-U|--user)(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")'
+                        r'["\']?[^\s%"\',\]]*%(?P<value>[^\s"\',\]]+)')
 # A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
 _GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _GO_DSN_SHAPE]
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE]
 _KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE)  # "key" may name a thing
 _DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
@@ -280,7 +284,7 @@ def _stand_in(value: str) -> bool:
     return bool(_STAND_IN.fullmatch(value)) and not _KEY_RUN.search(value)
 
 
-_INNER_NAME = re.compile(r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?!=)')
+_INNER_NAME = re.compile(r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})(?:=(?!=)|:)')
 
 
 def _reread(value: str) -> str:
@@ -291,6 +295,8 @@ def _reread(value: str) -> str:
         name = inner.group("name")
         if not _credential_name(name):
             continue
+        if inner.start() >= 2 and value.startswith("${", inner.start() - 2) and _SHELL_DEFAULT.match(value, inner.end()):
+            continue  # a shell default of plain words, as ${token:-unset}, names no key
         rest = value[inner.end():]
         if rest and not (_stand_in(rest) or _STATUS.fullmatch(rest)
                          or (_counts_tokens(name) and _NUMBER.fullmatch(rest))):
@@ -356,7 +362,7 @@ def _scrub(text: str, shapes: list | None = None) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
         if _spared_by_name(match):  # a name that names no key, a stand-in, a count, or a thing named under "key"
-            if match.re is _ASSIGN_SHAPE:  # a kept NAME=VALUE's value is read again, once, for a key inside it
+            if match.re in (_ASSIGN_SHAPE, _HEADER_SHAPE):  # a kept value is read again, once, for a key inside it
                 start = match.start("value") - match.start()
                 return match.group(0)[:start] + _reread(match.group("value"))
             return match.group(0)

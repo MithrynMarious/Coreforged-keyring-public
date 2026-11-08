@@ -1323,19 +1323,21 @@ _USER_FLAGS = ("user", "proxy-user", "u", "U")
 _USER_VALUE = re.compile(r"""["']?[^\s:"']*:""")
 _HTTPIE = ("http", "https", "httpie")
 # A command's own flags that take a key, in a list that runs it: openssl's -k and -K, and redis-cli's -a.
-_COMMAND_FLAGS = {"openssl": ("k", "K"), "redis-cli": ("a",)}
+_COMMAND_FLAGS = {"openssl": ("k", "K"), "redis-cli": ("a",), "sshpass": ("p",), "mongosh": ("p",)}
+_SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")  # an env NAME=value before the command, as env VAR=x openssl
 
 
 def _command(shown: list) -> str:
-    """The command a list runs, named by its first item past sudo or env, without its folder or .exe, as openssl is for
-    ["sudo", "C:/OpenSSL/bin/openssl.exe", ...]."""
-    for item in shown[:3]:
+    """The command a list runs, named by its first item past sudo, doas or env, their flags and their NAME=value
+    settings, without its folder or .exe, as openssl is for ["sudo", "-E", "C:/OpenSSL/bin/openssl.exe", ...]."""
+    for item in shown[:8]:
         if item is None:
             return ""
         name = re.split(r"[/\\]", item)[-1].lower()
         name = name[:-4] if name.endswith(".exe") else name
-        if name not in ("sudo", "env"):
-            return name
+        if name in ("sudo", "doas", "env") or item.startswith("-") or _SETTING.fullmatch(item):
+            continue
+        return name
     return ""
 # A path, as ./keys, ~/keys or keys/id_rsa is, sits in no name's place in a command line, a list that holds a flag, so
 # the item after it there is no value. Anywhere else, as in a pair, a path is a name like any other (/app/db_password,
@@ -1366,7 +1368,8 @@ def _keyed_items(items) -> set:
         if flag:
             name = flag.group(1)
             user = name in users and isinstance(item, str) and bool(_USER_VALUE.match(item))
-            if user or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name):
+            smb = command == "smbclient" and name in ("U", "user") and isinstance(item, str) and "%" in item
+            if user or smb or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name):
                 keyed.add(index)
         elif in_turn and index % 2 and not (command_line and _PATH_ITEM.match(before)) and _cut_under(before):
             keyed.add(index)
