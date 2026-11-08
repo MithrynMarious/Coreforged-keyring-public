@@ -1321,7 +1321,9 @@ _FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as
 # admin:<password>. A path after the colon, as rsync -a host:/data has, is no password.
 _USER_FLAGS = ("user", "proxy-user", "u", "U", "a")
 _USER_VALUE = re.compile(r"""["']?[^\s:"']*:(?!/)""")
-_NAME_ITEM = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,80}")  # an item that can be a name, as a header's can
+# A path, as ./keys, ~/keys or keys/id_rsa is: it sits in no name's place, so the item after it is no value. Any other
+# item there, with spaces, a colon or other marks in it, is read as a name, as a pair's always was.
+_PATH_ITEM = re.compile(r"[./~\\]|[A-Za-z]:[\\/]|[^/\\]*[/\\]")
 
 
 def _keyed_items(items) -> set:
@@ -1346,7 +1348,7 @@ def _keyed_items(items) -> set:
             user = name in _USER_FLAGS and isinstance(item, str) and bool(_USER_VALUE.match(item))
             if user or (openssl and name == "k") or cfmcp_errors._credential_flag(name):
                 keyed.add(index)
-        elif in_turn and index % 2 and _NAME_ITEM.fullmatch(before) and _cut_under(before):
+        elif in_turn and index % 2 and not _PATH_ITEM.match(before) and _cut_under(before):
             keyed.add(index)
     return keyed
 
