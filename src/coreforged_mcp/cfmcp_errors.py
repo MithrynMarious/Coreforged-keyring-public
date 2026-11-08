@@ -63,17 +63,30 @@ _KEY_WORDS = _REFUSED_WORDS | frozenset({
     "pword", "totp", "license",
 })
 _KEY_PHRASES = _REFUSED_PHRASES + (("pass", "word"),)
-# The words of _KEY_WORDS that name a credential, for the flag rule: a flag cuts the word after it only when it names
-# one of these, so --output, --url and --env show their values (his word, 2026-11-06).
+# A word glued onto one of these reads as a key too, as dbtoken, masterkey and dbpass do, but none of _NOT_JOINED.
+_JOINED_ENDS = ("password", "passwd", "secret", "token", "key", "pass")
+_NOT_JOINED = frozenset({
+    "monkey", "donkey", "turkey", "hockey", "jockey", "whiskey", "lackey", "flunkey", "malarkey", "hotkey", "turnkey",
+    "latchkey", "compass", "encompass", "bypass", "surpass", "trespass", "overpass", "underpass", "lowpass",
+    "highpass", "bandpass", "allpass", "multipass", "renderpass", "subpass", "betoken",
+})
+# The words of _KEY_WORDS that name a credential, for the flag rule and a said line's member, header and NAME=VALUE:
+# a flag cuts the word after it only when it names one of these, so --output, --url and --env show their values (his
+# word, 2026-11-06), and "url": or env= keeps its value in a said line.
 _CREDENTIAL_WORDS = frozenset({
     "secret", "password", "passwd", "passphrase", "passcode", "pwd", "otp", "token", "jwt", "session",
     "authorization", "auth", "bearer", "cookie", "cookies", "credential", "credentials", "apikey", "key", "signature",
     "dsn", "cred", "privkey", "keyfile", "accesstoken", "authtoken", "privatekey", "sessionid", "connectionstring",
     "pin", "pword", "totp", "license",
 })
+_CREDENTIAL_FLAG_WORDS = _CREDENTIAL_WORDS | frozenset({"pass", "pw", "passin", "passout"})  # as -passin pass:<key>
 _PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
 # A count of tokens, as max_tokens is: only these words before "tokens", and only for a number (his word, 2026-11-06).
-_COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
+_COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion", "cache", "cached", "read",
+                          "creation", "reasoning", "audio", "accepted", "rejected", "prediction"})
+# A word of status, never a key, as in "token: invalid".
+_STATUS = re.compile(r"(?i)invalid|expired|missing|required|revoked|malformed|empty|none|null|unset|undefined|"
+                     r"rejected|denied|unauthorized|forbidden|incorrect|wrong|absent|redacted|hidden|masked")
 _NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{16,}")  # a run as long as the scanner's shortest key-like value
 _PROBE = "Probe0123456789Probe0123"  # a key-like value that each name-then-value shape takes, and no other shape
@@ -110,25 +123,40 @@ _SCANNER_SHAPES = [re.compile(shape) for shape in (
     # last character, so no start reads a run of scheme characters, and a scheme of any length is read.
     r'(?<=[A-Za-z0-9+.-])://[^\s/:@]*:(?P<value>[^\s/@]+)@',
 )]
-# Key shapes that name the key beside them (_spared_by_name): cut only when the name names one (_holds_key_name), or,
-# for a flag, a credential (_credential_flag), and never for a stand-in or a count of tokens. They are the value field
-# beside a name field, a pair in JSON text, a JSON member, NAME=VALUE, a header's "Name: value", and the word after a
-# flag.
+# Key shapes that name the key beside them (_spared_by_name), never cut for a stand-in, a word of status or a count of
+# tokens. The value field beside a name field and a pair in JSON text cut when the name names a key (_holds_key_name).
+# A JSON member, in double quotes or in single quotes as Python writes one, NAME=VALUE, quoted or bare, and a header's
+# "Name: value", with a scheme as in "Basic <value>", cut when the name names a credential (_credential_name). The word
+# after a flag, quoted or bare, after a space, "=" or ":" or in a quoted list, cuts when the flag names one
+# (_credential_flag).
 _NAMED_SHAPES = [re.compile(shape) for shape in (
     (r'(?i)"(?:name|key|[a-z]*name)"\s*:\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*'
      r'"(?:value|data|val|content|[a-z]*value)"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
     r'\[\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
     r'"(?P<name>(?:[^"\\]|\\.){1,200})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
-    r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?P<value>[^\s&;,"\'<>]+)',
-    r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*(?P<value>[^\s,;"\'<>]+)',
-    r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:"\s*,\s*"|=|\s+)(?P<value>(?!-)[^\s",\]]+)',
+    r"'(?P<name>(?:[^'\\]|\\.){1,200})'\s*:\s*'(?P<value>(?:[^'\\]|\\.)*)'",
+    (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=\\?(?P<q>["\'])'
+     r'(?P<value>(?:(?!\\?(?P=q))[^\n]){1,200})\\?(?P=q)'),
+    r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?!\\?["\'])(?P<value>[^\s&;,"\'<>]+)',
+    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
+     r'(?P<value>(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|key|jwt)[ \t]+)?[^\s,;"\'<>]+)'),
+    (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
+     r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
+    (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
+     r'(?P<value>(?:(?!\\?(?P=q))[^\n]){1,200})\\?(?P=q)'),
 )]
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES
-_KEY_SPARE_SHAPES = (_NAMED_SHAPES[2], _NAMED_SHAPES[4])  # a JSON member and a header: under "key", these may name a thing
+(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE,
+ _FLAG_SHAPE, _QUOTED_FLAG_SHAPE) = _NAMED_SHAPES
+# A user's password after a colon, as curl's --user admin:<password> or -u holds it: the password alone is cut.
+_USER_SHAPE = re.compile(r'(?<![\w-])(?:--user|-u)(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)(?P<user>[^\s:"\',\]]*):'
+                         r'(?P<value>[^\s"\',\]]+)')
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE]
+_KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _HEADER_SHAPE)  # under "key", these may name a thing
 _DIGIT = re.compile(r"[0-9]")
-# What the scanner lets pass: a digest named in the gap, and a value that is a stand-in, not a key.
+# What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
-_STAND_INS = re.compile(r"[<>{}$%]|your|example|changeme|password|secret|xxx|\*\*\*", re.I)
+_STAND_IN = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^<>]*>|\{\{?[^{}]*\}\}?|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]|"
+                       r"\*{3,}|[xX]{3,}|(?i:your|example|changeme)[A-Za-z0-9_.-]*|(?i:password|secret)")
 
 
 def _words(key: str) -> list[str]:
@@ -162,7 +190,7 @@ def _names_a_key(name: str, known: frozenset = _KEY_WORDS) -> bool:
     words = _name_words(name)
     if len(words) > 1 and words[-1] in _LABEL_WORDS:
         return False
-    if any(word in known for word in words):
+    if any(word in known or _joined(word) for word in words):
         return True
     return any(tuple(words[i:i + len(phrase)]) == phrase for phrase in _KEY_PHRASES for i in range(len(words)))
 
@@ -185,12 +213,29 @@ def _holds_key_name(name: str) -> bool:
     return _names_a_key(name) or _shapes_name_a_key(name)
 
 
+def _joined(word: str) -> bool:
+    """True for one word glued onto a word of _JOINED_ENDS, as dbtoken or masterkeys, unless it's one of _NOT_JOINED."""
+    word = word[:-1] if word.endswith("s") and not word.endswith("ss") else word
+    return word not in _NOT_JOINED and any(word.endswith(end) and len(word) > len(end) for end in _JOINED_ENDS)
+
+
+def _credential_name(name: str, known: frozenset = _CREDENTIAL_WORDS) -> bool:
+    """True when ``name`` names a credential: a word of ``known``, read as _names_a_key reads, or the scanner's shapes
+    say it names a key. A said line's member, header and NAME=VALUE ask this, so "url": and env= keep their values."""
+    return _names_a_key(name, known) or _shapes_name_a_key(name)
+
+
 def _credential_flag(name: str) -> bool:
     """True when a flag named ``name`` takes a credential, so the word after it is cut: it names one of
-    _CREDENTIAL_WORDS, or the scanner's shapes say it names a key, and it doesn't take a path, as --key-file does."""
+    _CREDENTIAL_FLAG_WORDS (_credential_name), and it doesn't take a path, as --key-file does."""
     if name.lower().endswith(_PATH_ENDINGS):
         return False
-    return _names_a_key(name, _CREDENTIAL_WORDS) or _shapes_name_a_key(name)
+    return _credential_name(name, _CREDENTIAL_FLAG_WORDS)
+
+
+def _stand_in(value: str) -> bool:
+    """True when all of ``value`` is a stand-in, as $NAME, <your key>, %s or changeme, so it names no key."""
+    return bool(_STAND_IN.fullmatch(value.strip()))
 
 
 def _decoded(name: str) -> str:
@@ -203,17 +248,23 @@ def _decoded(name: str) -> str:
 
 
 def _spared_by_name(match: re.Match) -> bool:
-    """True when a named shape's match keeps its value: its name names no key (a flag's, no credential), the value is
-    a stand-in or a count of tokens, or, in a member or a header, the name is "key" and the value has no digit and
-    nothing key-like, so it names a thing."""
+    """True when a named shape's match keeps its value: its name names no key (a value field's or a pair's), or no
+    credential (a member's, a header's, NAME=VALUE's or a flag's); all of the value is a stand-in, a word of status or a
+    count of tokens; or, in a member or a header, the name is "key" and the value has no digit and nothing key-like,
+    so it names a thing."""
     groups = match.re.groupindex
     if "flag" not in groups and "name" not in groups:
         return False
     value = match.group("value")
     name = match.group("flag") if "flag" in groups else _decoded(match.group("name"))
-    if not (_credential_flag(name) if "flag" in groups else _holds_key_name(name)):
+    if "flag" in groups:
+        names = _credential_flag(name)
+    else:
+        names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else _credential_name(name)
+    if not names:
         return True
-    if _STAND_INS.search(value) or (_counts_tokens(name) and _NUMBER.fullmatch(value)):
+    if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
+            _counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True
     # Under "key", only a member or a header can name a thing, as {"key": "region"} does, and only with no digit and
     # nothing key-like: after a flag, in a pair or beside a value field, the value under "key" is the key.
@@ -246,7 +297,7 @@ def _scrub(text: str, shapes: list | None = None) -> str:
         # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
         # shape with a gap, and to no other shape.
         if "gap" in match.re.groupindex and (_DIGEST_WORDS.search(match.group("gap") or "")
-                                             or _STAND_INS.search(match.group("value"))):
+                                             or _stand_in(match.group("value"))):
             return match.group(0)
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]

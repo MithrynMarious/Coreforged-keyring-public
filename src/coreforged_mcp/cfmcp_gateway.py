@@ -1301,34 +1301,46 @@ def _is_number(value) -> bool:
 def _cut_here(key, inner, labels: set, values: set, named: bool) -> bool:
     """True when the value ``inner`` under ``key`` is cut (_kept_json): a name field's value only when it's key-like, as
     a key under "key" is; a value field's when a name field beside it names a key; and any other value when its own
-    name names a key (_cut_under), unless it's a number under a count of tokens, as max_tokens."""
+    name names a key (_cut_under), unless it's a count under a count of tokens, as max_tokens."""
     if key in labels:
         return isinstance(inner, str) and bool(cfmcp_errors._KEY_RUN.search(_unseen_stripped(inner)))
     if key in values and named:
         return True
     shown = _unseen_stripped(_key_text(key))
-    return _cut_under(shown) and not (cfmcp_errors._counts_tokens(shown) and _is_number(inner))
+    return _cut_under(shown) and not (cfmcp_errors._counts_tokens(shown) and _is_count(inner))
+
+
+def _is_count(value) -> bool:
+    """True for a count: a number, or a string that holds one alone, as "4096" after --max-tokens."""
+    return _is_number(value) or (isinstance(value, str)
+                                 and bool(cfmcp_errors._NUMBER.fullmatch(_unseen_stripped(value).strip())))
 
 
 _FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
+_USER_FLAGS = ("user", "u")  # a flag whose value holds a password after a colon, as curl's --user admin:<password>
 
 
 def _keyed_items(items) -> set:
-    """The indexes of a list's items that hold a key by where they sit: the second of a pair, or a value after its name
-    in names and values in turn, as Node's rawHeaders, whose name names a key (_cut_under); and the item right after a
-    flag that names a credential (cfmcp_errors._credential_flag), as --password. A number after a count of tokens, as
-    --max-tokens, stays. Items past what the cap can show aren't read."""
+    """The indexes of a list's items that hold a key by where they sit: a value after its name in names and values in
+    turn, as Node's rawHeaders, whose name names a key (_cut_under), in a list that holds no flag; the item right after
+    a flag that names a credential (cfmcp_errors._credential_flag), as --password; and a user's value that holds a
+    colon, as --user admin:<password>. A count after a count of tokens, as --max-tokens 4096, stays. Items past what
+    the cap can show aren't read."""
     keyed: set = set()
-    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2])
+    shown = [_unseen_stripped(item).strip() if isinstance(item, str) else None for item in items[:2 * _JSON_CAP]]
+    flags = [_FLAG.fullmatch(item) if item is not None else None for item in shown]
+    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags)
     for index in range(1, min(len(items), 2 * _JSON_CAP)):
-        before = items[index - 1]
-        if not isinstance(before, str):
+        before, flag = shown[index - 1], flags[index - 1]
+        if before is None:
             continue
-        before = _unseen_stripped(before).strip()
-        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_number(items[index]):
+        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_count(items[index]):
             continue
-        flag = _FLAG.fullmatch(before)
-        if (in_turn and index % 2 and _cut_under(before)) or (flag and cfmcp_errors._credential_flag(flag.group(1))):
+        if flag:
+            user = flag.group(1).lower() in _USER_FLAGS and isinstance(items[index], str) and ":" in items[index]
+            if user or cfmcp_errors._credential_flag(flag.group(1)):
+                keyed.add(index)
+        elif in_turn and index % 2 and _cut_under(before):
             keyed.add(index)
     return keyed
 
