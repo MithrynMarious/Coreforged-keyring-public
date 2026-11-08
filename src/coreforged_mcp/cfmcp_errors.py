@@ -143,9 +143,9 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
      r'(?P<value>[^\s&;,"\'<>]+)'),
-    (r'(?<![A-Za-z0-9_-])(?<!\$\{)(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
+    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>]+)'),
+     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
@@ -177,6 +177,9 @@ _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
 # The four stand-in forms, each holding a name or plain words: ${NAME} or ${name}, with a default of plain words as
 # in ${token:-unset}; an all-capitals $NAME; <plain words>; and %s or %(name)s.
 _PLAIN = r"[A-Za-z]+(?:[ _-][A-Za-z]+)*"
+# A shell default of plain words after "${NAME:", as -unset} in ${token:-unset}: the one header value inside ${...}
+# that stays readable. Any other value there, as a key after ${API_KEY:-, is cut.
+_SHELL_DEFAULT = re.compile(r"[-=?+](?:" + _PLAIN + r")?\}")
 _ENV_NAME = r"(?:[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:_[a-z]+)*)(?:_[0-9]+)?"
 _STAND_IN = re.compile(r"\$\{" + _ENV_NAME + r"(?::?[-=?+](?:" + _PLAIN + r")?)?\}|\$[A-Z]+(?:_[A-Z]+)*(?:_[0-9]+)?"
                        r"|<" + _PLAIN + r">|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]")
@@ -320,6 +323,9 @@ def _spared_by_name(match: re.Match) -> bool:
         names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else _credential_name(name)
     if not names:
         return True
+    if match.re is _HEADER_SHAPE and match.start() >= 2 and match.string.startswith("${", match.start() - 2) and (
+            _SHELL_DEFAULT.match(match.string, match.start("value"))):
+        return True  # a shell default of plain words, as ${token:-unset}, names no key
     if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
             _counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True

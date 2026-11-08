@@ -1337,8 +1337,9 @@ def _command(shown: list) -> str:
         if name not in ("sudo", "env"):
             return name
     return ""
-# A path, as ./keys, ~/keys or keys/id_rsa is: it sits in no name's place, so the item after it is no value. Any other
-# item there, with spaces, a colon or other marks in it, is read as a name, as a pair's always was.
+# A path, as ./keys, ~/keys or keys/id_rsa is, sits in no name's place in a command line, a list that holds a flag, so
+# the item after it there is no value. Anywhere else, as in a pair, a path is a name like any other (/app/db_password,
+# secret/api_key), and so is any item with spaces, a colon or other marks in it.
 _PATH_ITEM = re.compile(r"[./~\\]|[A-Za-z]:[\\/]|[^/\\]*[/\\]")
 
 
@@ -1353,6 +1354,7 @@ def _keyed_items(items) -> set:
     shown = [_unseen_stripped(item).strip() if isinstance(item, str) else None for item in items[:2 * _JSON_CAP]]
     flags = [_FLAG.fullmatch(item) if item is not None else None for item in shown]
     in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags[::2])
+    command_line = any(flags)  # a list that holds a flag, where a path in a name's place is no name
     command = _command(shown)
     users = _USER_FLAGS + (("a",) if command in _HTTPIE else ())
     for index in range(1, min(len(items), 2 * _JSON_CAP)):
@@ -1366,7 +1368,7 @@ def _keyed_items(items) -> set:
             user = name in users and isinstance(item, str) and bool(_USER_VALUE.match(item))
             if user or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name):
                 keyed.add(index)
-        elif in_turn and index % 2 and not _PATH_ITEM.match(before) and _cut_under(before):
+        elif in_turn and index % 2 and not (command_line and _PATH_ITEM.match(before)) and _cut_under(before):
             keyed.add(index)
     return keyed
 
