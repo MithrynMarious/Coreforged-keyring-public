@@ -1317,10 +1317,26 @@ def _is_count(value) -> bool:
 
 
 _FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
-# A flag whose value holds a password after a colon, as curl's --user, --proxy-user, -u and -U and httpie's -a hold
-# admin:<password>. A path after the colon, as rsync -a host:/data has, is no password.
-_USER_FLAGS = ("user", "proxy-user", "u", "U", "a")
-_USER_VALUE = re.compile(r"""["']?[^\s:"']*:(?!/)""")
+# A flag whose value holds a password after a colon, as curl's --user, --proxy-user, -u and -U hold admin:<password>,
+# whatever the password starts with; httpie's -a does too, in a list that runs http, https or httpie.
+_USER_FLAGS = ("user", "proxy-user", "u", "U")
+_USER_VALUE = re.compile(r"""["']?[^\s:"']*:""")
+_HTTPIE = ("http", "https", "httpie")
+# A command's own flags that take a key, in a list that runs it: openssl's -k and -K, and redis-cli's -a.
+_COMMAND_FLAGS = {"openssl": ("k", "K"), "redis-cli": ("a",)}
+
+
+def _command(shown: list) -> str:
+    """The command a list runs, named by its first item past sudo or env, without its folder or .exe, as openssl is for
+    ["sudo", "C:/OpenSSL/bin/openssl.exe", ...]."""
+    for item in shown[:3]:
+        if item is None:
+            return ""
+        name = re.split(r"[/\\]", item)[-1].lower()
+        name = name[:-4] if name.endswith(".exe") else name
+        if name not in ("sudo", "env"):
+            return name
+    return ""
 # A path, as ./keys, ~/keys or keys/id_rsa is: it sits in no name's place, so the item after it is no value. Any other
 # item there, with spaces, a colon or other marks in it, is read as a name, as a pair's always was.
 _PATH_ITEM = re.compile(r"[./~\\]|[A-Za-z]:[\\/]|[^/\\]*[/\\]")
@@ -1329,14 +1345,16 @@ _PATH_ITEM = re.compile(r"[./~\\]|[A-Za-z]:[\\/]|[^/\\]*[/\\]")
 def _keyed_items(items) -> set:
     """The indexes of a list's items that hold a key by where they sit: a value after its name in names and values in
     turn, as Node's rawHeaders, whose name names a key (_cut_under), when no name's place holds a flag; the item right
-    after a flag that names a credential (cfmcp_errors._credential_flag), as --password, or after openssl's -k; and a
-    user's value with a password after a colon, as --user admin:<password>. A count after a count of tokens, as
-    --max-tokens 4096, stays. Items past what the cap can show aren't read."""
+    after a flag that names a credential (cfmcp_errors._credential_flag), as --password, or after the command's own key
+    flag (_COMMAND_FLAGS), as openssl's -k; and a user's value with a password after a colon, as --user
+    admin:<password>. A count after a count of tokens, as --max-tokens 4096, stays. Items past what the cap can show
+    aren't read."""
     keyed: set = set()
     shown = [_unseen_stripped(item).strip() if isinstance(item, str) else None for item in items[:2 * _JSON_CAP]]
     flags = [_FLAG.fullmatch(item) if item is not None else None for item in shown]
     in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags[::2])
-    openssl = bool(shown) and shown[0] is not None and shown[0].lower().endswith("openssl")
+    command = _command(shown)
+    users = _USER_FLAGS + (("a",) if command in _HTTPIE else ())
     for index in range(1, min(len(items), 2 * _JSON_CAP)):
         before, flag, item = shown[index - 1], flags[index - 1], items[index]
         if before is None:
@@ -1345,8 +1363,8 @@ def _keyed_items(items) -> set:
             continue
         if flag:
             name = flag.group(1)
-            user = name in _USER_FLAGS and isinstance(item, str) and bool(_USER_VALUE.match(item))
-            if user or (openssl and name == "k") or cfmcp_errors._credential_flag(name):
+            user = name in users and isinstance(item, str) and bool(_USER_VALUE.match(item))
+            if user or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name):
                 keyed.add(index)
         elif in_turn and index % 2 and not _PATH_ITEM.match(before) and _cut_under(before):
             keyed.add(index)

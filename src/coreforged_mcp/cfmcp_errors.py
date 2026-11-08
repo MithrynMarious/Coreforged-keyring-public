@@ -143,7 +143,7 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
      r'(?P<value>[^\s&;,"\'<>]+)'),
-    (r'(?<![A-Za-z0-9_-])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):(?:[ \t]+|(?!-))'
+    (r'(?<![A-Za-z0-9_-])(?<!\$\{)(?P<name>[A-Za-z][A-Za-z0-9_-]{0,60}):[ \t]*'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
      r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
@@ -155,14 +155,18 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
 (_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE,
  _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE) = _NAMED_SHAPES
 # A user's password after a colon, as curl's --user admin:<password>, --proxy-user, -U and -u, also attached as in
-# -uadmin:<password>, and httpie's -a hold it, quoted or bare: the password alone is cut. A path after the colon, as
-# rsync -a host:/data has, is no password.
-_USER_SHAPE = re.compile(r'(?<![\w-])(?:(?:--(?:proxy-)?user|-a|-[uU])(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)'
-                         r'|-[uU](?=[^\s=\'",-]))'
-                         r'["\']?(?P<user>[^\s:"\',\]]*):(?!/)(?P<value>[^\s"\',\]]+)')
-# openssl's -k takes a passphrase, and curl's -k takes nothing, so -k cuts its word only after openssl.
-_OPENSSL_K_SHAPE = re.compile(r'(?<![\w-])openssl\b[^\n]{0,400}?(?<![\w-])-k(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")'
-                              r'["\']?(?P<value>(?!-)[^\s"\',\]]+)')
+# -uadmin:<password>, hold it, quoted or bare, and so does httpie's -a after http, https or httpie: the password alone
+# is cut, whatever it starts with. rsync's -a takes no user, so rsync -a host:data keeps its source.
+_USER_SHAPE = re.compile(r'(?:(?<![\w-])(?:--(?:proxy-)?user|-[uU])(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+)'
+                         r'|(?<![\w-])-[uU](?=[^\s=\'",-])'
+                         r'|(?<![\w/.:-])(?:https?|httpie)(?=[\s"\',])[^\n]{0,400}?(?<![\w-])-a'
+                         r'(?:\'\s*,\s*\'|"\s*,\s*"|=|\s+))'
+                         r'["\']?(?P<user>[^\s:"\',\]]*):(?P<value>[^\s"\',\]]+)')
+# A command's own flag that takes a key: openssl's -k passphrase and -K raw key, and redis-cli's -a password. curl's
+# -k takes nothing, so each cuts its word only after its own command.
+_OPENSSL_K_SHAPE = re.compile(r'(?<![\w-])(?:openssl\b[^\n]{0,400}?(?<![\w-])-[kK]'
+                              r'|redis-cli\b[^\n]{0,400}?(?<![\w-])-a)'
+                              r'(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")["\']?(?P<value>(?!-)[^\s"\',\]]+)')
 # A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
 _GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
 _KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _GO_DSN_SHAPE]
@@ -170,9 +174,12 @@ _KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HE
 _DIGIT = re.compile(r"[0-9]")
 # What the scanner lets pass: a digest named in the gap, and a value that is all a stand-in, not a key (_stand_in).
 _DIGEST_WORDS = re.compile(r"sha-?(?:1|256)|hash|digest|checksum", re.I)
-_STAND_IN = re.compile(r"\$\{[^{}\s]*\}|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{?[^{}]*\}\}?|"
-                       r"%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]|"
-                       r"\*{3,}|[xX]{3,}|(?i:your|example|changeme)[A-Za-z0-9_.-]*|(?i:password|secret)")
+# The four stand-in forms, each holding a name or plain words: ${NAME} or ${name}, with a default of plain words as
+# in ${token:-unset}; an all-capitals $NAME; <plain words>; and %s or %(name)s.
+_PLAIN = r"[A-Za-z]+(?:[ _-][A-Za-z]+)*"
+_ENV_NAME = r"(?:[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:_[a-z]+)*)(?:_[0-9]+)?"
+_STAND_IN = re.compile(r"\$\{" + _ENV_NAME + r"(?::?[-=?+](?:" + _PLAIN + r")?)?\}|\$[A-Z]+(?:_[A-Z]+)*(?:_[0-9]+)?"
+                       r"|<" + _PLAIN + r">|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[sdr]")
 
 
 def _words(key: str) -> list[str]:
@@ -262,9 +269,12 @@ def _credential_flag(name: str) -> bool:
 
 
 def _stand_in(value: str) -> bool:
-    """True when all of ``value`` is a stand-in, as ${NAME}, an all-capitals $NAME, <your key>, %s or changeme, so it
-    names no key."""
-    return bool(_STAND_IN.fullmatch(value.strip()))
+    """True when all of ``value`` is one of the four stand-in forms (_STAND_IN), holding a name or plain words and
+    nothing key-like, as ${API_KEY}, $DB_PASSWORD, <your key> or %s. A placeholder word, alone or with anything
+    added as in changeme123, is no stand-in: a value that could be either is cut, since a cut stand-in costs a word
+    and a kept password leaks."""
+    value = value.strip()
+    return bool(_STAND_IN.fullmatch(value)) and not _KEY_RUN.search(value)
 
 
 _INNER_NAME = re.compile(r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})=(?!=)')
