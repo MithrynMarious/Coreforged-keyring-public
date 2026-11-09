@@ -72,8 +72,8 @@ _NOT_JOINED = frozenset({
     "highpass", "bandpass", "allpass", "multipass", "renderpass", "subpass", "betoken",
 })
 # The words of _KEY_WORDS that name a credential, for the flag rule and a said line's member, header and NAME=VALUE:
-# a flag cuts the word after it only when it names one of these, so --output, --url and --env show their values (his
-# word, 2026-11-06), and "url": or env= keeps its value in a said line.
+# a flag cuts the word after it only when it names one of these, so --output, --url and --env show their values, and
+# "url": or env= keeps its value in a said line.
 _CREDENTIAL_WORDS = frozenset({
     "secret", "password", "passwd", "passphrase", "passcode", "pwd", "otp", "token", "jwt", "session",
     "authorization", "auth", "bearer", "cookie", "cookies", "credential", "credentials", "apikey", "key", "signature",
@@ -83,9 +83,9 @@ _CREDENTIAL_WORDS = frozenset({
 _CREDENTIAL_FLAG_WORDS = _CREDENTIAL_WORDS | frozenset({"pass", "pw", "passin", "passout"})  # as -passin pass:<key>
 _PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
 # On a line that also says --type SecureString, as aws ssm put-parameter does for a secret, --value is a credential
-# flag too, so its word is cut (his word, 2026-11-08, DEC-033). On any other line --value keeps its word.
+# flag too, so its word is cut. On any other line --value keeps its word.
 _SECURE_STRING = re.compile(r'(?i)(?<![\w-])--type(?:=|\s+|["\']\s*,\s*["\'])["\']?securestring(?![\w-])')
-# A count of tokens, as max_tokens is: only these words before "tokens", and only for a number (his word, 2026-11-06).
+# A count of tokens, as max_tokens is: only these words before "tokens", and only for a number.
 _COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
 # These count only before the plural "tokens", as in cache_read_input_tokens, so read_token is no count.
 _PLURAL_COUNT_WORDS = _COUNT_WORDS | frozenset({"cache", "cached", "read", "creation", "reasoning", "audio",
@@ -175,7 +175,7 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
-    (r'(?P<bs>\\+)"(?P<name>(?:[^"\\]|\\+[^"\\]|(?!(?P=bs)")\\+"){1,200}?)(?P=bs)"\s*:\s*(?P=bs)"'
+    (r'(?<!\\)(?P<bs>\\{1,16})"(?P<name>(?:[^"\\]|\\+[^"\\]|(?!(?P=bs)")\\+"){1,200}?)(?P=bs)"\s*:\s*(?P=bs)"'
      r'(?P<value>(?:[^"\\]|\\+[^"\\]|(?!(?P=bs)")\\+")*?)(?P=bs)"'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=[ \t]*(?P<q>"""|\'\'\')'
      r'(?P<value>(?:(?!(?P=q))[\s\S]){1,400}?)(?P=q)'),

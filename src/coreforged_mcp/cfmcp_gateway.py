@@ -1415,8 +1415,8 @@ def _keyed_items(items) -> set:
     command_line = any(flags)  # a list that holds a flag, where a path in a name's place is no name
     command = _command(shown)
     users = _USER_FLAGS + (("a",) if command in _HTTPIE else ())
-    # A list that says --type SecureString, as aws ssm put-parameter does for a secret, makes --value a credential flag
-    # (his word, 2026-11-08, DEC-033), as cfmcp_errors reads a line that says it.
+    # A list that says --type SecureString, as aws ssm put-parameter does for a secret, makes --value a credential flag,
+    # as cfmcp_errors reads a line that says it.
     lowered = [item.lower() if item is not None else None for item in shown]
     secure = any(item == "--type=securestring" or (item == "--type" and index + 1 < len(lowered)
                                                    and lowered[index + 1] == "securestring")
