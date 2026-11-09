@@ -87,8 +87,9 @@ _COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completi
 _PLURAL_COUNT_WORDS = _COUNT_WORDS | frozenset({"cache", "cached", "read", "creation", "reasoning", "audio",
                                                 "accepted", "rejected", "prediction"})
 # A word of status, never a key, as in "token: invalid".
-_STATUS = re.compile(r"(?i)invalid|expired|missing|required|revoked|malformed|empty|none|null|unset|undefined|"
-                     r"rejected|denied|unauthorized|forbidden|incorrect|wrong|absent|redacted|hidden|masked")
+_STATUS_WORDS = (r"invalid|expired|missing|required|revoked|malformed|empty|none|null|unset|undefined|rejected|denied|"
+                 r"unauthorized|forbidden|incorrect|wrong|absent|redacted|hidden|masked")
+_STATUS = re.compile("(?i)" + _STATUS_WORDS)
 _NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{16,}")  # a run as long as the scanner's shortest key-like value
 _PROBE = "Probe0123456789Probe0123"  # a key-like value that each name-then-value shape takes, and no other shape
@@ -123,39 +124,61 @@ _SCANNER_SHAPES = [re.compile(shape) for shape in (
     r"(?i)secret(?P<gap>(?:(?!secret).){0,200}?[:=|][\s\"'`*]*)(?P<value>[A-Za-z0-9_+/=.~-]{16,})",
     # Beyond the scanner's list too: a URL's or a DSN's password, before the @. It starts at the "://" after a scheme's
     # last character, so no start reads a run of scheme characters, and a scheme of any length is read.
-    # PHP's JSON writes each "/" as "\/", so either is read.
-    r'(?<=[A-Za-z0-9+.-]):\\?/\\?/[^\s/:@]*:(?P<value>[^\s/@]+)@',
+    # PHP's JSON writes each "/" as "\/", so either is read. The password may hold "@": it ends at the "@" that a host
+    # with no "@" of its own follows.
+    r'(?<=[A-Za-z0-9+.-]):\\?/\\?/[^\s/:@]*:(?P<value>[^\s/]+?)@(?=[^\s/@]*(?:[/?#\s]|$))',
 )]
+# A header's "Name: value". The name may be quoted, and INI writes "name : value", so spaces may come before the colon.
+# A scheme may come before the value, as in "Basic <value>"; under an authorization name (RFC 7235), any one word of
+# letters and dashes is the scheme, as Splunk, Client-ID and DeepL-Auth-Key are, with a known scheme before it at most,
+# as in "Bearer Token <value>", and the value may then be quoted. Under any other name a word is the value, so a password
+# of plain letters before a status word is still cut. YAML's anchors and tags (&k, !!str) may come before the value too,
+# and a block scalar's indicator (|, >-) puts the value on the next line. A value may not be a scheme word with more
+# after it, unless that is a word of status, so a key after the scheme and a colon is left for the second pass.
+_SCHEMES = r"(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)"
+_ANY_SCHEME = r"[A-Za-z][A-Za-z-]{0,30}"
+_HEADER_NAME = (r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>(?P<auth>(?i:[A-Za-z0-9_-]{0,50}authorization))|'
+                r'(?!(?i:[A-Za-z0-9_-]{0,50}authorization)(?P=hq)[ \t]*:)[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq)[ \t]*:[ \t]*')
+_HEADER_BEFORE = (r'(?:(?P<sch>' + _SCHEMES + r')[ \t]+)?(?(auth)(?:(?P<any>' + _ANY_SCHEME + r')[ \t]+)?)'
+                  r'(?:(?P<tag>(?:(?:&[A-Za-z0-9_-]+|![A-Za-z0-9_!:-]*)[ \t]+)+))?'
+                  r'(?:(?P<block>[|>][-+0-9]{0,2}[ \t]*\n[ \t]*))?'
+                  r'(?!(?(auth)' + _ANY_SCHEME + r'|' + _SCHEMES + r')[ \t]+(?!(?i:' + _STATUS_WORDS + r')\b)\S)')
+_QUOTED_VALUE = r'"[^"\n]{1,400}"'  # only after a scheme, an anchor or a tag
+_HEADER_VALUE = (r'<[^<>\n]{0,200}>|(?(block)[^\n]+|(?!))|(?(sch)' + _QUOTED_VALUE + r'|(?(any)' + _QUOTED_VALUE
+                 + r'|(?(tag)' + _QUOTED_VALUE + r'|(?!))))|')
 # Key shapes that name the key beside them (_spared_by_name), never cut for a stand-in, a word of status or a count of
 # tokens. The value field beside a name field and a pair in JSON text cut when the name names a key (_holds_key_name).
-# A JSON member, in double quotes, in single quotes as Python writes one, or escaped inside another JSON string,
-# NAME=VALUE, quoted or bare, with "=" or, quoted, ":" and spaces as YAML, TOML and INI lines have them, and a header's
-# "Name: value", after a scheme as in "Basic <value>", cut when the name names a credential (_credential_name). The
-# word after a flag, quoted or bare, after a space, "=" or ":" or in a quoted list, cuts when the flag names one
-# (_credential_flag).
+# A JSON member, in double quotes, in single quotes as Python writes one, or escaped once or more inside another JSON
+# string, .NET's <add key="Name" value="..."/>, NAME=VALUE, quoted or bare, with "=" or, quoted, ":" and spaces as YAML,
+# TOML and INI lines have them, TOML's triple-quoted value, the header's "Name: value" above, and an XML element's text,
+# cut when the name names a credential (_credential_name). The word after a flag, quoted or bare, after a space, "=" or
+# ":" or in a quoted list, cuts when the flag names one (_credential_flag).
 _NAMED_SHAPES = [re.compile(shape) for shape in (
     (r'(?i)"(?:name|key|[a-z]*name)"\s*:\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*'
      r'"(?:value|data|val|content|[a-z]*value)"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
     r'\[\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
     r'"(?P<name>(?:[^"\\]|\\.){1,200})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
     r"'(?P<name>(?:[^'\\]|\\.){1,200})'\s*:\s*'(?P<value>(?:[^'\\]|\\.)*)'",
+    r'(?i)\b(?:key|name)[ \t]*=[ \t]*"(?P<name>[^"\n]{1,200})"[^<>\n]{0,200}?\bvalue[ \t]*=[ \t]*"(?P<value>[^"\n]*)"',
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*[=:][ \t]*\\?(?P<q>["\'])'
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
      r'(?P<value>[^\s&;,"\'<>]+)'),
-    (r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
-     r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-     r'(?!["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:(?:\s|$))'
-     r'(?!(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+\S)'
-     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
+    (_HEADER_NAME + _HEADER_BEFORE
+     + r'(?!["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:(?:\s|$))'
+     + r'(?P<value>' + _HEADER_VALUE + r'[^\s,;"\'<>}]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
-    r'\\"(?P<name>(?:[^"\\]|\\\\.){1,200})\\"\s*:\s*\\"(?P<value>(?:[^"\\]|\\\\.)*)\\"',
+    (r'(?P<bs>\\+)"(?P<name>(?:[^"\\]|\\+[^"\\]|(?!(?P=bs)")\\+"){1,200}?)(?P=bs)"\s*:\s*(?P=bs)"'
+     r'(?P<value>(?:[^"\\]|\\+[^"\\]|(?!(?P=bs)")\\+")*?)(?P=bs)"'),
+    (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=[ \t]*(?P<q>"""|\'\'\')'
+     r'(?P<value>(?:(?!(?P=q))[\s\S]){1,400}?)(?P=q)'),
+    r'<(?P<name>[A-Za-z_][A-Za-z0-9_.:-]{0,60})(?:\s[^<>\n]{0,200})?>(?P<value>[^<>\n]{1,400})</(?P=name)\s*>',
 )]
-(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE,
- _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE) = _NAMED_SHAPES
+(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ATTR_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE,
+ _HEADER_SHAPE, _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE, _TOML_SHAPE, _XML_SHAPE) = _NAMED_SHAPES
 # A user's password after a colon, as curl's --user admin:<password>, --proxy-user, -U and -u, also attached as in
 # -uadmin:<password>, hold it, quoted or bare, and so does httpie's -a after http, https or httpie: the password alone
 # is cut, whatever it starts with. rsync's -a takes no user, so rsync -a host:data keeps its source.
@@ -173,17 +196,19 @@ _OPENSSL_K_SHAPE = re.compile(r'(?<![\w-])(?:openssl\b[^\n]{0,400}?(?<![\w-])-[k
 # smbclient's -U user%<password>: the password alone is cut.
 _SMB_SHAPE = re.compile(r'(?<![\w-])smbclient\b[^\n]{0,400}?(?<![\w-])(?:-U|--user)(?:\s+|=|\'\s*,\s*\'|"\s*,\s*")'
                         r'["\']?[^\s%"\',\]]*%(?P<value>[^\s"\',\]]+)')
-# A Go DSN's password, as user:<password>@tcp(host)/db, @unix(...)/db or @/db holds it: the password alone is cut.
-_GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/@]{1,128})@(?:[a-z][a-z0-9-]{0,15}\(|/)')
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE]
+# A DSN's password with no scheme before it, as user:<password>@tcp(host)/db, @unix(...)/db or @/db hold it, and as
+# Snowflake's user:<password>@account/db and user:<password>@host:5432/db do: the password alone is cut. It may hold
+# "@", so it ends at the "@" that the host follows.
+_GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/]{1,128}?)@'
+                           r'(?:[a-z][a-z0-9-]{0,15}\(|/|[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/)')
+# Oracle's user/<password>@//host/service, or @service: the password alone is cut.
+_ORACLE_SHAPE = re.compile(r'(?<![\w/@.:-])[A-Za-z][A-Za-z0-9_$#.-]{0,30}/(?P<value>[^\s/@]{1,128})@(?://|(?=[A-Za-z]))')
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE, _ORACLE_SHAPE]
 # The header shape read again after every other shape (_cut_after_names): at every name, without the first pass's
 # lookahead, and with its value looked at, not taken in, so a key that a colon follows, as api_key: <key>: invalid
 # format, is cut under a credential's name, and no name is swallowed. Its value holds no colon.
-_HEADER_AGAIN_SHAPE = re.compile(
-    r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
-    r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-    r'(?!(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+\S)'
-    r'(?=(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}:]+))')
+_HEADER_AGAIN_SHAPE = re.compile(_HEADER_NAME + _HEADER_BEFORE
+                                 + r'(?=(?P<value>' + _HEADER_VALUE + r'[^\s,;"\'<>}:]+))')
 # A name that holds other names, as auth: config: secret_key: does: a chain link of plain words under it is a name, and
 # under any other credential name, as password or token, it's the key.
 _CONTAINER_WORDS = frozenset({"auth", "authentication", "config", "configuration", "credentials", "credential", "creds",
@@ -200,7 +225,7 @@ _PLAIN = r"[A-Za-z]+(?:[ _-][A-Za-z]+)*"
 # that stays readable. Any other value there, as a key after ${API_KEY:-, is cut.
 _SHELL_DEFAULT = re.compile(r"[-=?+](?:" + _PLAIN + r")?\}")
 # A value of plain words that another "Name:" follows is a name in a chain, as config in auth: config: secret_key:.
-_CHAIN_LINK = re.compile(r':[ \t]*["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:')
+_CHAIN_LINK = re.compile(r':[ \t]*["\']?(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})["\']?:')
 _PLAIN_WORDS = re.compile(_PLAIN)
 _ENV_NAME = r"(?:[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:_[a-z]+)*)(?:_[0-9]+)?"
 _STAND_IN = re.compile(r"\$\{" + _ENV_NAME + r"(?::?[-=?+](?:" + _PLAIN + r")?)?\}|\$[A-Z]+(?:_[A-Z]+)*(?:_[0-9]+)?"
@@ -299,6 +324,8 @@ def _stand_in(value: str) -> bool:
     added as in changeme123, is no stand-in: a value that could be either is cut, since a cut stand-in costs a word
     and a kept password leaks."""
     value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]  # a quoted value after a scheme word or a tag, as Token "<value>", is read without its quotes
     return bool(_STAND_IN.fullmatch(value)) and not _KEY_RUN.search(value)
 
 
@@ -350,10 +377,15 @@ def _spared_by_name(match: re.Match) -> bool:
     if match.re in (_HEADER_SHAPE, _HEADER_AGAIN_SHAPE) and match.start() >= 2 and (
             match.string.startswith("${", match.start() - 2) and _SHELL_DEFAULT.match(match.string, match.start("value"))):
         return True  # a shell default of plain words, as ${token:-unset}, names no key
-    if match.re is _HEADER_AGAIN_SHAPE and _CHAIN_LINK.match(match.string, match.end("value")) and (
-            _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value)) and (
+    if match.re is _HEADER_AGAIN_SHAPE and _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value) and (
             all(word in _CONTAINER_WORDS for word in _words(name) or ["?"])):
-        return True  # a plain name in a chain under a container, as config in auth: config: secret_key:, holds no key
+        link = _CHAIN_LINK.match(match.string, match.end("value"))
+        if link and (all(word in _CONTAINER_WORDS for word in _words(value) or ["?"])
+                     or _credential_name(link.group("name"))):
+            # A link in a chain under a container holds no key when it's a container word itself, as config in
+            # auth: config: secret_key:, or comes before a credential's name, as aws in auth: aws: secret_key:. Any
+            # other plain link there, as aws in credentials: aws: region:, is cut, as the key it may be.
+            return True
     if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
             _counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True
@@ -361,6 +393,20 @@ def _spared_by_name(match: re.Match) -> bool:
     # nothing key-like: after a flag, in a pair or beside a value field, the value under "key" is the key.
     return (match.re in _KEY_SPARE_SHAPES and name.strip().lower() == "key" and not _DIGIT.search(value)
             and not _KEY_RUN.search(value))
+
+
+def _word_before_status(match: re.Match) -> tuple[int, int] | None:
+    """The span of the one word read as a scheme under an authorization name when the value after it is a word of
+    status, as in Authorization: <key> expired: that word is the value, and the key, unless it's a stand-in or a word
+    of status itself. None for any other match."""
+    if "any" not in match.re.groupindex or not match.group("any"):
+        return None
+    if not _STATUS.fullmatch(match.group("value").strip().rstrip(".!")):
+        return None
+    word = match.group("any")
+    if _stand_in(word) or _STATUS.fullmatch(word):
+        return None
+    return match.span("any")
 
 
 def _refused_keys(value: Any, path: str = "") -> list[str]:
@@ -380,13 +426,21 @@ def _refused_keys(value: Any, path: str = "") -> list[str]:
 
 def _scrub(text: str, shapes: list | None = None) -> str:
     """``text`` with every key shape cut out (for a shape with a value part, the value alone), or each of ``shapes``."""
-    def cut(match: re.Match) -> str:
+    def cut(match: re.Match, depth: int = 2) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
         if _spared_by_name(match):  # a name that names no key, a stand-in, a count, or a thing named under "key"
+            word = _word_before_status(match)
+            if word:  # the word read as a scheme is the value, as in Authorization: <key> expired
+                start, end = word[0] - match.start(), word[1] - match.start()
+                return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
             if match.re in (_ASSIGN_SHAPE, _HEADER_SHAPE):  # a kept value is read again, once, for a key inside it
                 start = match.start("value") - match.start()
                 return match.group(0)[:start] + _reread(match.group("value"))
+            if match.re is _ESCAPED_MEMBER_SHAPE and depth:  # a kept value may hold a member escaped once more
+                start, end = match.start("value") - match.start(), match.end("value") - match.start()
+                inner = _ESCAPED_MEMBER_SHAPE.sub(lambda m: cut(m, depth - 1), match.group("value"))
+                return match.group(0)[:start] + inner + match.group(0)[end:]
             return match.group(0)
         # A digest word in the gap, or a stand-in for the value, spares the match. Both checks apply to every
         # shape with a gap, and to no other shape.
@@ -410,8 +464,14 @@ def _cut_after_names(text: str) -> str:
         name = match.group("name")
         if name not in asked:
             asked[name] = _credential_name(name)
-        if asked[name] and not _spared_by_name(match):
+        if not asked[name]:
+            continue
+        if not _spared_by_name(match):
             cuts.append((match.start("value"), match.end("value")))
+        else:
+            word = _word_before_status(match)
+            if word:
+                cuts.append(word)
     if not cuts:
         return text
     pieces, last = [], 0

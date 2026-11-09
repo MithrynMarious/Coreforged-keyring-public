@@ -1325,19 +1325,75 @@ _HTTPIE = ("http", "https", "httpie")
 # A command's own flags that take a key, in a list that runs it: openssl's -k and -K, and redis-cli's -a.
 _COMMAND_FLAGS = {"openssl": ("k", "K"), "redis-cli": ("a",), "sshpass": ("p",), "mongosh": ("p",)}
 _SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")  # an env NAME=value before the command, as env VAR=x openssl
+# A wrapper runs the command after its own flags, those flags' values (the flags that take one are named here) and any
+# NAME=value settings: sudo, doas and env, nohup and time, nice, and timeout, whose duration comes first. A runner names
+# where the command runs before the command: docker or podman exec or run (a container or an image), and kubectl exec
+# (a pod), each with its own flags, and "--" may close them.
+_WRAPPER_VALUE_FLAGS = {
+    "sudo": {"u", "g", "C", "D", "h", "p", "r", "R", "t", "T", "U", "user", "group", "chdir", "host", "prompt", "role",
+             "type", "other-user", "close-from", "command-timeout"},
+    "doas": {"u", "C"},
+    "env": {"u", "C", "S", "unset", "chdir", "split-string"},
+    "nice": {"n", "adjustment"},
+    "timeout": {"s", "k", "signal", "kill-after"},
+    "nohup": set(),
+    "time": set(),
+}
+_RUNNERS = {"docker": ("exec", "run"), "podman": ("exec", "run"), "kubectl": ("exec",)}
+_RUNNER_VALUE_FLAGS = {"e", "env", "u", "user", "w", "workdir", "env-file", "name", "v", "volume", "p", "publish",
+                       "network", "entrypoint", "h", "hostname", "l", "label", "mount", "platform", "n", "namespace",
+                       "c", "container", "context", "kubeconfig"}
+_DURATION = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
+
+
+def _name_of(item: str) -> str:
+    """``item`` as a command's name: without its folder or .exe, in lower case."""
+    name = re.split(r"[/\\]", item)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _past_flags(shown: list, index: int, value_flags: set) -> int:
+    """The index of the first item from ``index`` on that is no flag, no value of a flag in ``value_flags`` and no
+    NAME=value setting; "--" ends the flags, and the item after it is the first."""
+    while index < len(shown) and shown[index] is not None:
+        item = shown[index]
+        if item == "--":
+            return index + 1
+        if item.startswith("-"):
+            index += 1
+            flag = _FLAG.fullmatch(item)
+            if flag and flag.group(1) in value_flags:
+                index += 1
+            continue
+        if _SETTING.fullmatch(item):
+            index += 1
+            continue
+        return index
+    return index
 
 
 def _command(shown: list) -> str:
-    """The command a list runs, named by its first item past sudo, doas or env, their flags and their NAME=value
-    settings, without its folder or .exe, as openssl is for ["sudo", "-E", "C:/OpenSSL/bin/openssl.exe", ...]."""
-    for item in shown[:8]:
+    """The command a list runs, named by its first item past any wrapper (_WRAPPER_VALUE_FLAGS), the wrapper's flags,
+    their values and its NAME=value settings, and past any runner (_RUNNERS) and where it runs, as openssl is for
+    ["sudo", "-u", "admin", "C:/OpenSSL/bin/openssl.exe", ...] and redis-cli for ["docker", "exec", "cache",
+    "redis-cli", ...]."""
+    index = 0
+    while index < min(len(shown), 16):
+        item = shown[index]
         if item is None:
             return ""
-        name = re.split(r"[/\\]", item)[-1].lower()
-        name = name[:-4] if name.endswith(".exe") else name
-        if name in ("sudo", "doas", "env") or item.startswith("-") or _SETTING.fullmatch(item):
-            continue
-        return name
+        name = _name_of(item)
+        if name in _WRAPPER_VALUE_FLAGS:
+            index = _past_flags(shown, index + 1, _WRAPPER_VALUE_FLAGS[name])
+            if name == "timeout" and index < len(shown) and shown[index] is not None and _DURATION.fullmatch(shown[index]):
+                index += 1
+        elif name in _RUNNERS and index + 1 < len(shown) and shown[index + 1] in _RUNNERS[name]:
+            index = _past_flags(shown, index + 2, _RUNNER_VALUE_FLAGS)  # the runner's own flags
+            index = _past_flags(shown, index + 1, _RUNNER_VALUE_FLAGS)  # then where it runs, and flags after that
+        elif item.startswith("-") or _SETTING.fullmatch(item):
+            index += 1
+        else:
+            return name
     return ""
 # A path, as ./keys, ~/keys or keys/id_rsa is, sits in no name's place in a command line, a list that holds a flag, so
 # the item after it there is no value. Anywhere else, as in a pair, a path is a name like any other (/app/db_password,
