@@ -23,6 +23,7 @@ fault (internal).
 """
 from __future__ import annotations
 
+import bisect
 import functools
 from contextlib import nullcontext
 import inspect
@@ -81,6 +82,9 @@ _CREDENTIAL_WORDS = frozenset({
 })
 _CREDENTIAL_FLAG_WORDS = _CREDENTIAL_WORDS | frozenset({"pass", "pw", "passin", "passout"})  # as -passin pass:<key>
 _PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
+# On a line that also says --type SecureString, as aws ssm put-parameter does for a secret, --value is a credential
+# flag too, so its word is cut (his word, 2026-11-08, DEC-033). On any other line --value keeps its word.
+_SECURE_STRING = re.compile(r'(?i)(?<![\w-])--type(?:=|\s+|["\']\s*,\s*["\'])["\']?securestring(?![\w-])')
 # A count of tokens, as max_tokens is: only these words before "tokens", and only for a number (his word, 2026-11-06).
 _COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
 # These count only before the plural "tokens", as in cache_read_input_tokens, so read_token is no count.
@@ -318,6 +322,27 @@ def _credential_flag(name: str) -> bool:
     return _credential_name(name, _CREDENTIAL_FLAG_WORDS)
 
 
+def _secure_lines(text: str) -> tuple[list[int], list[int]]:
+    """Where each line of ``text`` that says --type SecureString (_SECURE_STRING) starts and ends, in order. Each such
+    line is found once, so this is one pass over ``text``."""
+    starts: list[int] = []
+    ends: list[int] = []
+    for found in _SECURE_STRING.finditer(text):
+        if ends and found.start() < ends[-1]:
+            continue  # the same line as the last
+        end = text.find("\n", found.end())
+        starts.append(text.rfind("\n", 0, found.start()) + 1)
+        ends.append(len(text) if end < 0 else end)
+    return starts, ends
+
+
+def _on_secure_line(lines: tuple[list[int], list[int]], at: int) -> bool:
+    """True when ``at`` sits on one of the lines ``_secure_lines`` found."""
+    starts, ends = lines
+    index = bisect.bisect_right(starts, at) - 1
+    return index >= 0 and at < ends[index]
+
+
 def _stand_in(value: str) -> bool:
     """True when all of ``value`` is one of the four stand-in forms (_STAND_IN), holding a name or plain words and
     nothing key-like, as ${API_KEY}, $DB_PASSWORD, <your key> or %s. A placeholder word, alone or with anything
@@ -358,18 +383,18 @@ def _decoded(name: str) -> str:
     return "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
 
 
-def _spared_by_name(match: re.Match) -> bool:
+def _spared_by_name(match: re.Match, secure_value: bool = False) -> bool:
     """True when a named shape's match keeps its value: its name names no key (a value field's or a pair's), or no
-    credential (a member's, a header's, NAME=VALUE's or a flag's); all of the value is a stand-in, a word of status or a
-    count of tokens; or, in a member or a header, the name is "key" and the value has no digit and nothing key-like,
-    so it names a thing."""
+    credential (a member's, a header's, NAME=VALUE's or a flag's, where ``secure_value`` makes --value one, on a line
+    that says --type SecureString); all of the value is a stand-in, a word of status or a count of tokens; or, in a
+    member or a header, the name is "key" and the value has no digit and nothing key-like, so it names a thing."""
     groups = match.re.groupindex
     if "flag" not in groups and "name" not in groups:
         return False
     value = match.group("value")
     name = match.group("flag") if "flag" in groups else _decoded(match.group("name"))
     if "flag" in groups:
-        names = _credential_flag(name)
+        names = _credential_flag(name) or (secure_value and name.lower() == "value")
     else:
         names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else _credential_name(name)
     if not names:
@@ -426,10 +451,13 @@ def _refused_keys(value: Any, path: str = "") -> list[str]:
 
 def _scrub(text: str, shapes: list | None = None) -> str:
     """``text`` with every key shape cut out (for a shape with a value part, the value alone), or each of ``shapes``."""
+    secure: tuple[list[int], list[int]] = ([], [])  # the lines that say --type SecureString, read for the flag shapes
+
     def cut(match: re.Match, depth: int = 2) -> str:
         if "value" not in match.re.groupindex:
             return "[cut]"
-        if _spared_by_name(match):  # a name that names no key, a stand-in, a count, or a thing named under "key"
+        secure_value = bool(secure[0]) and _on_secure_line(secure, match.start())
+        if _spared_by_name(match, secure_value):  # a name that names no key, a stand-in, a count, or a thing named under "key"
             word = _word_before_status(match)
             if word:  # the word read as a scheme is the value, as in Authorization: <key> expired
                 start, end = word[0] - match.start(), word[1] - match.start()
@@ -450,6 +478,8 @@ def _scrub(text: str, shapes: list | None = None) -> str:
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
     for shape in _KEY_SHAPES if shapes is None else shapes:
+        # The lines are read again for each flag shape, since the shapes before it moved the text's offsets.
+        secure = _secure_lines(text) if shape in (_FLAG_SHAPE, _QUOTED_FLAG_SHAPE) and "ecure" in text else ([], [])
         text = shape.sub(cut, text)
     return _cut_after_names(text) if shapes is None else text
 

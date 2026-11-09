@@ -1415,9 +1415,18 @@ def _keyed_items(items) -> set:
     command_line = any(flags)  # a list that holds a flag, where a path in a name's place is no name
     command = _command(shown)
     users = _USER_FLAGS + (("a",) if command in _HTTPIE else ())
+    # A list that says --type SecureString, as aws ssm put-parameter does for a secret, makes --value a credential flag
+    # (his word, 2026-11-08, DEC-033), as cfmcp_errors reads a line that says it.
+    lowered = [item.lower() if item is not None else None for item in shown]
+    secure = any(item == "--type=securestring" or (item == "--type" and index + 1 < len(lowered)
+                                                   and lowered[index + 1] == "securestring")
+                 for index, item in enumerate(lowered) if item is not None)
     for index in range(1, min(len(items), 2 * _JSON_CAP)):
         before, flag, item = shown[index - 1], flags[index - 1], items[index]
         if before is None:
+            continue
+        if secure and lowered[index] is not None and lowered[index].startswith("--value="):
+            keyed.add(index)  # the item holds the flag and its word
             continue
         if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_count(item):
             continue
@@ -1425,7 +1434,8 @@ def _keyed_items(items) -> set:
             name = flag.group(1)
             user = name in users and isinstance(item, str) and bool(_USER_VALUE.match(item))
             smb = command == "smbclient" and name in ("U", "user") and isinstance(item, str) and "%" in item
-            if user or smb or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name):
+            if (user or smb or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name)
+                    or (secure and name.lower() == "value")):
                 keyed.add(index)
         elif in_turn and index % 2 and not (command_line and _PATH_ITEM.match(before)) and _cut_under(before):
             keyed.add(index)
