@@ -1204,6 +1204,8 @@ def cmd_passthrough(args):
 # What dock-keep and dock-clear say.
 HELD_LINE = "  {product} ({plugin}): the record says since {since}, given by {by}"
 HELD_NONE = "No standing yeses are held. Nothing was changed."
+HELD_RETIRED = ("The file changed while it was being cleared, so the standing yes's signature was retired: each product "
+                "needs a new yes.")
 HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signature, so they're held and don't count:\n"
              "{lines}\nThat can happen to a yes from an earlier version, one given before the KeyRing first ran, or one "
              "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
@@ -1256,7 +1258,10 @@ def cmd_dock_held(args):
               f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
         sys.exit(1)
     products = ", ".join(product_name(plugin) or plugin for plugin in done)
-    print((HELD_KEPT if keep else HELD_CLEARED).format(products=products) if done else HELD_NONE)
+    if done:
+        print((HELD_KEPT if keep else HELD_CLEARED).format(products=products))
+    else:  # nothing held to clear, but a file that changed under the lock has its signature retired all the same
+        print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
 
 
 def cmd_install_plugin(args):

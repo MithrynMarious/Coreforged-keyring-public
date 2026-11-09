@@ -2304,10 +2304,11 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
     not_the_users, and no_ledger when allow couldn't write the ledger's line first, so it gave no yes), or write_failed
-    when the file couldn't be written. on, since and by are the standing yes once this answers, read afresh
+    when the file couldn't be written, or retired when the signature was retired before the error, so each product
+    needs a new yes. on, since and by are the standing yes once this answers, read afresh
     (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
     and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records, retired_words
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no event loop runs on this thread, as in the page's
@@ -2339,11 +2340,18 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
             (allow if on else disallow)(plugin_name, by="menu")
         except StandingYesRefused as refused:
             code = refused.code
+            if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
+                log.warning("  %s: %s", plugin_name, retired_words(refused))
+                code = "retired"
         except ValueError:  # not a product's plugin name; _product_refusal says so first
             code = "unknown_product"
         except OSError as e:
-            log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
-            code = "write_failed"
+            if retired_words(e):  # a write that failed after its read retired the signature first
+                log.warning("  %s: %s", plugin_name, retired_words(e))
+                code = "retired"
+            else:
+                log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
+                code = "write_failed"
     if code is None and not on:
         return {**_standing_state(None), "code": None}
     records, problem = read_standing_records()

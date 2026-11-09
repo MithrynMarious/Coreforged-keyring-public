@@ -278,13 +278,22 @@ def clear_held() -> list[str]:
             except OSError as error:  # retired first, so no copy signed before counts while the file can't be read
                 _retired(STANDING_FILE, error, "read")
                 raise
-            if held or not _standing_verifies(path):
+            retire = bool(held) or not _standing_verifies(path)
+            if retire:
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
                 os.remove(path)
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
-    return list(held)
+    cleared = Cleared(held)
+    cleared.retired = retire and not held  # nothing held, but a file that changed under the lock was retired
+    return cleared
+
+
+class Cleared(list):
+    """clear_held's plugin names, and .retired: True when it held nothing to clear but retired the signature all the
+    same, since the file had changed under its lock, as when a newer gateway's file is put in its place."""
+    retired = False
 
 
 def _signing():
