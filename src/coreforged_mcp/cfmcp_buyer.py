@@ -1,10 +1,10 @@
-"""The buyer's own facts: one store on the buyer's computer that every product they own reads (HUMANGATE-279 S-06).
+"""The buyer's own facts: one store on the buyer's computer that every product they own reads.
 
-His D5 (2026-11-03): "One shared buyer file", structured to grow. It holds what a product learned from the buyer, so
+His decision (2026-11-03): "One shared buyer file", structured to grow. It holds what a product learned from the buyer, so
 a later product, or a bundle, reads it instead of asking again: discovery's answers first, and later a business plan,
 patents or a logo brief, each a document of its own.
 
-Where it lives, on the buyer's computer only (his D2), in ~/.coreforged/buyer/ (the folder 0o700, its files 0o600
+Where it lives, on the buyer's computer only, in ~/.coreforged/buyer/ (the folder 0o700, its files 0o600
 where the platform allows):
 - ``manifest.json``: {"version": 1, "documents": {<name>: {"file": "<name>.json", "added_by": <product>, "at": <utc>}}}
 - ``<name>.json``: {"version": 1, "facts": {<key>: {"value": ..., "source": ..., "product": ..., "at": <utc>}}}
@@ -13,12 +13,12 @@ A product or bundle adds a document by recording into a new name: the manifest l
 the shape never needs a migration. Each fact keeps where it came from (elicit, page or tty for the buyer's own answer,
 discover for a product's own record), as gate verdicts do, and a reader may ask for it (``with_source``).
 
-It fails safe, not stale (CipherWard, round 2b): a document is read and rewritten from itself alone, never from a
+It fails safe, not stale: a document is read and rewritten from itself alone, never from a
 backup, so one that won't parse counts as unknown and the buyer is asked again. Writes are atomic, so a backup buys
 nothing. Only the manifest, which holds no facts, may heal from its own backup.
 
 What it never holds or does:
-- No person's name (D4: roles only). Names, for a buyer who wants them kept, are Pinax's, later.
+- No person's name (roles only). Names, for a buyer who wants them kept, are Pinax's, later.
 - Nothing from it is logged, put in a URL, sent to CoreForged or analytics, or returned in a reply to the AI: this
   module logs nothing, and no tool returns a fact. A product reads a fact to decide its own way, never to quote it.
 
@@ -153,7 +153,7 @@ def facts_for(product: str, document: str, *, with_source: bool = False, with_ti
     facts = _load(document).get("facts")
     if not isinstance(facts, dict):
         return {}
-    if with_source or with_time:  # with_time adds when each fact was recorded (S-07 rounds 6 and 6b)
+    if with_source or with_time:  # with_time adds when each fact was recorded
         return {key: {"value": fact.get("value"), **({"source": fact.get("source")} if with_source else {}),
                       **({"at": fact.get("at")} if with_time else {})}
                 for key, fact in facts.items() if isinstance(fact, dict)}

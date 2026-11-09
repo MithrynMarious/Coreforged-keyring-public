@@ -642,7 +642,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     if gate_name == REOPENED:
         return _confirm_at_terminal(product, gates)
 
-    questions = _load_product_questions(product)  # discovery's questions answer here as gates do (S-06)
+    questions = _load_product_questions(product)  # discovery's questions answer here as gates do
     if gate_name not in gates and gate_name not in questions:
         print(f'{display} has no step called "{gate_name}". '
               f"Its steps are: {", ".join(gates)}.",
@@ -656,7 +656,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     waiting = waiting_on_question(gate, journey_state)
     if waiting is not None:
         # Its way follows an answer not given yet, so it asks for that, whatever way is named: no way passes the gate
-        # before the answer is recorded (S-06, Gauge's HIGH on round 1).
+        # before the answer is recorded.
         print(f"\n  {waiting['assumption']}\n")
         print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
               f"coreforged-mcp gate {product} {waiting['asking'][0]}")
@@ -694,7 +694,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
-        if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide (S-07)
+        if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide
             result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
             words, answer = answer, None
         if answer and paused:  # yes asks the way's own prompt next, a number is the count, and no is not yet
@@ -711,21 +711,21 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                 result = {"verdict": "not_yet" if reading == "no" else "unclear", "source": "tty", "waiting": False,
                           "assumption": check.pause_help if reading == "no" else (check.pause_again or check.pause)}
                 answer = None
-        if answer and gate.question:  # a discovery question: its choice or its yes or no (S-06 round 3)
+        if answer and gate.question:  # a discovery question: its choice or its yes or no
             from coreforged_mcp.cfmcp_gate import question_reply, read_question
             verdict, value = read_question(gate, answer)
             result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
                       "waiting": False, "value": value}
         elif answer:
             verdict, assumption = read_answer(answer, check.expects)
-            assumption = unclear_line(check, verdict, assumption)  # the way's own line (S-07 round 2b)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line
             result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
             words = answer
 
     if result["verdict"] in ("pass", "refuse", "error"):
         from coreforged_mcp.cfmcp_gate import _record
         journey_path = _get_product_journey_path(product)
-        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store (S-06)
+        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store
             _record(journey_path, gate, result["verdict"], result.get("source"), words=words,
                     value=result.get("value"), path=path_name)
 
@@ -752,8 +752,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
 
 def _confirm_at_terminal(product: str, gates: dict) -> int:
-    """`coreforged-mcp gate <product> reopened`: one confirm for all (HUMANGATE-279 S-02, his D4), typed at the buyer's
-    own terminal. It asks the confirm's question, and a yes counts every human step the journey finished before S-02.
+    """`coreforged-mcp gate <product> reopened`: one confirm for all, typed at the buyer's
+    own terminal. It asks the confirm's question, and a yes counts every human step the journey finished before the reopen rule shipped.
     Its other lines are run_gate's. Returns 0 on pass, 1 otherwise."""
     import asyncio
     from coreforged_mcp.cfmcp_gate import (
@@ -809,8 +809,8 @@ def _load_product_gates(product: str) -> dict:
 
 
 def _load_product_questions(product: str) -> dict:
-    """A product's discovery questions (HUMANGATE-279 S-06), found where its gates are; {} for a product, or an
-    installed copy from before S-06, that declares none."""
+    """A product's discovery questions, found where its gates are; {} for a product, or an
+    installed copy from before discovery questions existed, that declares none."""
     from coreforged_mcp.cfmcp_gate import product_journey
     plugin = {"dam": "digital-analytics", "digital-analytics": "digital-analytics",
               "pmm": "paid-media", "paid-media": "paid-media"}.get(product)

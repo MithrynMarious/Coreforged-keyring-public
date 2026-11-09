@@ -117,7 +117,7 @@ WORDS: dict[str, str] = {
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
     # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
-    # words stand in only for a refusal that came without one. Added in S-03, on the product owner's word.
+    # words stand in only for a refusal that came without one. Added on the product owner's word.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
                     "your CoreForged menu: run coreforged-mcp welcome and add the product there with the shard from "
                     "your purchase email."),
@@ -493,7 +493,7 @@ def _gate_owner(gate_name: str) -> tuple[object, str] | None:
     for plugin in _GATE_PLUGINS:
         journey = product_journey(plugin)
         gate = journey.GATES.get(gate_name) if journey is not None else None
-        if gate is None and journey is not None:  # discovery's questions answer here as gates do (S-06)
+        if gate is None and journey is not None:  # discovery's questions answer here as gates do
             questions = getattr(journey, "QUESTIONS", None)
             gate = questions.get(gate_name) if isinstance(questions, dict) else None
         if gate is not None:
@@ -502,7 +502,7 @@ def _gate_owner(gate_name: str) -> tuple[object, str] | None:
 
 
 def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
-    """The page's answer to one confirm for all (HUMANGATE-279 S-02, his D4): {"gate": "reopened", "product": <plugin>,
+    """The page's answer to one confirm for all: {"gate": "reopened", "product": <plugin>,
     "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
     journey file where the buyer has it, as for a gate. The answer goes to confirm_reopened with the page as its
     source."""
@@ -527,7 +527,7 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     The payload is {"gate": str, "answer": str}. A "path" is accepted and ignored: the gateway picks the gate from its
     name, the journey file from the gate, and the path from the journey (resolve_page_path). The answer goes to
     answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its source;
-    only this route hands it a typed answer, and no tool can. The page cards themselves are S-08.
+    only this route hands it a typed answer, and no tool can. The page cards themselves come later.
     """
     if payload is None:
         return 400, {"error": "bad_request"}
@@ -551,7 +551,7 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     try:
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
-        if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that (S-06)
+        if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
             prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}

@@ -360,7 +360,7 @@ def _remove_shard_from_keyring(product: str | None = None):
         raise _unclaim_refusal(e) from e
 
     # The names this removal chooses, from what the read above found. The write hands the writer those names
-    # and nothing else, so a key another KeyRing writer added or renewed since the read is kept (S-06, L-2).
+    # and nothing else, so a key another KeyRing writer added or renewed since the read is kept.
     names = set()
     if product:
         names.update(key for key in (f"identity-shard-{product}", f"identity-product-{product}") if key in secrets)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add a secret to the KeyRing and grant it to a caller (KEYRING-220 S-44, S-70, S-71).
+"""Add a secret to the KeyRing and grant it to a caller.
 
 The door for a machine's own key, such as a second machine's service-account key:
 
@@ -7,12 +7,12 @@ The door for a machine's own key, such as a second machine's service-account key
         --from-file /path/to/key.json --grant teammate
 
 A short value (a token, an account ID) is typed or pasted at a hidden prompt instead, in a
-terminal the person opened themselves (S-70):
+terminal the person opened themselves:
 
     python -m coreforged_mcp.plugins.keyring.intake add cf-gads-customer-id --prompt --grant pmm
 
 An OAuth refresh token comes from a consent in the browser and goes straight to the ring;
-nobody types it (S-71):
+nobody types it:
 
     python -m coreforged_mcp.plugins.keyring.intake oauth google-ads --grant pmm [--testing]
 
@@ -179,7 +179,7 @@ def _read_json(path: str) -> dict:
 def _write_json(path: str, doc: dict) -> None:
     import cfkr_control_signing as control_signing
     try:
-        control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
+        control_signing.check_before_write(path)  # a control file edited on disk is refused, never blessed
     except control_signing.ControlFileRefused as e:
         raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -189,7 +189,7 @@ def _write_json(path: str, doc: dict) -> None:
         f.write(data)
     os.replace(tmp, path)
     try:
-        control_signing.record_write(path, data)  # S-02: the change a person just made reads back
+        control_signing.record_write(path, data)  # the change a person just made reads back
     except control_signing.ControlFileRefused as e:
         raise IntakeError(str(e)) from None
 
@@ -269,7 +269,7 @@ def _grant_principal(caller: str) -> str:
 def _google_ads():
     """adapters/cfkr_google_ads.py, loaded by its path under a name of its own, so another
     'adapters' package on sys.path can never stand in for the declarations. The loader is
-    cfkr_declarations.py's, shared with the CLI adapter registry (S-67)."""
+    cfkr_declarations.py's, shared with the CLI adapter registry."""
     return declarations.google_ads()
 
 
@@ -287,7 +287,7 @@ def _declaration(name: str):
     return decl
 
 
-# --- The hidden prompt (S-70) ----------------------------------------------------------------
+# --- The hidden prompt ----------------------------------------------------------------
 
 def _windows_console_input(fd: int) -> bool:
     """True when ``fd`` is a console input handle. On Windows os.isatty is true for every
@@ -507,7 +507,7 @@ def cmd_add(args) -> int:
     return 0
 
 
-# --- keyring oauth (S-71) -------------------------------------------------------------------
+# --- keyring oauth -------------------------------------------------------------------
 
 def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
     """The date the refresh token stops working, if known: 7 days under --testing, or
@@ -624,7 +624,7 @@ def cmd_oauth(args) -> int:
     return 0
 
 
-# --- keyring remove (S-06) ------------------------------------------------------------------
+# --- keyring remove ------------------------------------------------------------------
 
 def cmd_remove(args) -> int:
     """Take one secret off the ring, named exactly. Not gated by cfkr_intake_gate: removing a key

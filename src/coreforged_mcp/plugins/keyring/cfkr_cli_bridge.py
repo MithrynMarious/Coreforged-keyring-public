@@ -18,7 +18,7 @@ How the bridge keeps a command contained:
 - The child's environment is a strict list: the few inherited names a process needs
   to run on this OS, plus the inherited names the adapter declares in ``inherit_env``, then the
   adapter's own variables. Every other inherited name is dropped. A declaration is signed with
-  the adapter (S-02), so a name added by an edit on disk is refused with the adapter.
+  the adapter, so a name added by an edit on disk is refused with the adapter.
 - A timeout kills the command and everything it started, so a grandchild holding the
   output pipes cannot keep the call open past its bound.
 """
@@ -39,7 +39,7 @@ _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
+import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get)
 
 try:
     from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
@@ -215,8 +215,8 @@ def _build_env(adapter_cfg: dict, secret: str) -> dict[str, str]:
 
 # Launchers that run code named on the command line: a script file, or (npx) a package. The
 # secret sits in the child's environment, so whoever picks that code can transform the secret
-# and print it past the exact-match scrubber (S-44). For these the adapter PINS what may run
-# (S-65 r4 P6c): ``argv_prefixes`` lists [interpreter, script] pairs (npx: [npx, package]).
+# and print it past the exact-match scrubber. For these the adapter PINS what may run
+# : ``argv_prefixes`` lists [interpreter, script] pairs (npx: [npx, package]).
 # An interpreter with no pin is refused outright.
 _INTERPRETERS = {"python", "python3", "python2", "node", "npx", "deno", "ruby",
                  "bun", "sh", "bash", "zsh", "pwsh", "powershell", "perl", "php"}
@@ -395,7 +395,7 @@ def _check_command_allowed(command: list[str], adapter_cfg: dict,
     if executable in _INTERPRETERS:
         return _check_pinned(executable, suffix, command, adapter_cfg, working_dir)[0]
     # A program takes the caller's arguments, so its subcommands and flags are bounded too:
-    # by the keyring's own policy for it, and by what its adapter declares (S-67).
+    # by the keyring's own policy for it, and by what its adapter declares.
     return (_check_binary(executable, suffix, command)
             or cli_policy.check(executable, command[1:], adapter_cfg))
 

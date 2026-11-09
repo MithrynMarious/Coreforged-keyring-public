@@ -1,12 +1,12 @@
-"""Secret names whose destination is declared, and names retired from the ring (S-67, S-72, S-45).
+"""Secret names whose destination is declared, and names retired from the ring.
 
 A declared name (adapters/cfkr_google_ads.py, adapters/cfkr_google_analytics.py, adapters/cfkr_anthropic.py)
 travels only where its declaration says: a header, a path, a query parameter, a token endpoint's form body,
 on one host. A CLI adapter is none of those, so no adapter, built in or yours, may receive a declared or a
 retired name. The registry refuses such an adapter when it loads, and keyring_run_cli refuses the
 secret again before it is read. keyring_authenticated_request's generic path is none of those
-either: a declared name goes only by its own route, the google-ads route (S-72) or the DAM route
-(BIAB-261 S-45), each of which builds the request itself. Each route is one product's, and the names
+either: a declared name goes only by its own route, the google-ads route or the DAM route
+, each of which builds the request itself. Each route is one product's, and the names
 that go by it are that product's keys (route_principal).
 
 The Anthropic API key is the one declared name whose route is no product's: it goes only by the
@@ -126,7 +126,7 @@ def protected(name) -> str | None:
 def off_route(name) -> str | None:
     """Why keyring_authenticated_request's generic path may not send ``name`` (a declared or
     retired name, in any case); None for any other name. Whatever a manifest says, a declared
-    name goes only by its own route (S-72, S-45)."""
+    name goes only by its own route."""
     found, decl, why, adapter = _match(name)
     if decl is not None:
         if adapter is google_analytics():

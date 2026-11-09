@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List, bind and unbind the hosts a secret may be sent to (KEYRING-220 S-65).
+"""List, bind and unbind the hosts a secret may be sent to.
 
 A secret's host binding lives in ``secret_manifest.json`` under its ``hosts`` key.
 The server refuses a caller-directed request to any host not in the list (exact, or
@@ -30,10 +30,10 @@ if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
 from cfkr_keyring_paths import resolve_path  # noqa: E402  (the server's own resolver)
-import cfkr_control_signing as control_signing  # noqa: E402  (S-02: sign what bind writes)
+import cfkr_control_signing as control_signing  # noqa: E402  (sign what bind writes)
 
 # The manifest the server reads: ~/.coreforged/keyring first (where consolidate.py
-# writes), else the plugin dir — resolved exactly as server.MANIFEST_PATH (S-65 r4).
+# writes), else the plugin dir — resolved exactly as server.MANIFEST_PATH.
 DEFAULT_MANIFEST = resolve_path("secret_manifest.json", _KEYRING_DIR)
 
 
@@ -45,7 +45,7 @@ def _load(path: str) -> dict:
 
 
 def _save(path: str, doc: dict) -> None:
-    control_signing.check_before_write(path)  # S-02: a manifest edited on disk is refused, never blessed
+    control_signing.check_before_write(path)  # a manifest edited on disk is refused, never blessed
     # A temp file of its own, beside the manifest: two writes at once can't share one half-written file.
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + ".",
                                suffix=".tmp")
@@ -54,7 +54,7 @@ def _save(path: str, doc: dict) -> None:
             data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
             f.write(data)
         os.replace(tmp, path)
-        control_signing.record_write(path, data)  # S-02: the binding a person just made reads back
+        control_signing.record_write(path, data)  # the binding a person just made reads back
     except BaseException:
         # A write that didn't land leaves nothing beside the manifest, which is as it was.
         try:
@@ -116,7 +116,7 @@ def cmd_bind(doc: dict, args) -> int:
     before = list(entry.get("hosts", []))
     after = sorted(set(before) | set(args.hosts))
     # A wildcard is refused whenever the secret is (or becomes) custom — not only
-    # when --custom is on this same command (S-65 r2 #10). A custom secret must be
+    # when --custom is on this same command. A custom secret must be
     # bound to exact hosts so a caller cannot pick any tenant under a wildcard.
     will_be_custom = args.custom or bool(entry.get("custom"))
     if will_be_custom and any("*" in h for h in after):
@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def refused_message(manifest: str, e: Exception) -> str:
-    """One plain line for a write S-02 refused: the file, and why (which names the re-sign command)."""
+    """One plain line for a write the signature check refused: the file, and why (which names the re-sign command)."""
     if isinstance(e, control_signing.ChangedWhileWritten):  # the change landed, then the file changed under it
         return f"error: your change was written to '{manifest}', but {e}"
     return f"error: nothing was written to '{manifest}': {e}"

@@ -1,4 +1,4 @@
-"""Where the keyring plugin's state lives (KEYRING-220 S-65 r4).
+"""Where the keyring plugin's state lives.
 
 The server and the binding CLI must read and write the same manifest. A
 consolidated install keeps its state in ~/.coreforged/keyring (consolidate.py
@@ -46,7 +46,7 @@ def resolve_path(filename: str, plugin_dir: str) -> str:
 def principal_for(name: str | None, aliases_path: str) -> str:
     """Map a launch name (or a claimed inbox/DID) to a permissions principal through the
     alias map at ``aliases_path``, case-insensitively. An unlisted name passes through
-    unchanged. The server and the intake command both resolve callers here (S-44), so a
+    unchanged. The server and the intake command both resolve callers here, so a
     grant lands on the principal the server checks."""
     if not name:
         return ""

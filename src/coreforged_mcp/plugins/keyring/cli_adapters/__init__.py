@@ -1,4 +1,4 @@
-"""CLI adapter registry for keyring_run_cli (KEYRING-220 S-44).
+"""CLI adapter registry for keyring_run_cli.
 
 An adapter names the KeyRing secret a command needs, the environment variables that carry
 it, and the commands that may receive it. Adapters are yours: JSON files in
@@ -15,7 +15,7 @@ Every adapter, built in or yours, passes ``validate`` before it is used. The sch
 (service, description, secret_name, env_mapping, allowed_commands,
 argv_prefixes, stdin_inject, executable_pins) plus ``pin_root_env``, the launch-environment
 variable that names the directory a relative pin resolves against, ``subcommands``, the
-subcommands each program may run (S-67), and ``inherit_env``, the names from the keyring's own
+subcommands each program may run, and ``inherit_env``, the names from the keyring's own
 environment the command needs beyond the bridge's base list (the strict env list; every
 other inherited name is dropped). Reading on every call is safe to keep because of
 what ``validate`` refuses for every adapter: a program that runs whatever it is handed
@@ -37,7 +37,7 @@ if _KEYRING_DIR not in sys.path:
 
 import cfkr_cli_bridge as cli_bridge  # noqa: E402
 import cfkr_cli_policy as cli_policy  # noqa: E402
-import cfkr_control_signing as control_signing  # noqa: E402  (S-02: refuse a tampered adapter)
+import cfkr_control_signing as control_signing  # noqa: E402  (refuse a tampered adapter)
 import cfkr_declarations as declarations  # noqa: E402
 from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
@@ -99,7 +99,7 @@ def validate(cfg) -> list[str]:
             if not (isinstance(var, str) and _VAR.match(var)):
                 errs.append(f"'{var}' is not a variable name")
             elif cli_bridge.network_name(var) or cli_bridge.points_elsewhere(var):
-                # S-02: a proxy, CA-bundle, host or endpoint name is pinned here as a literal, signed with the
+                # A proxy, CA-bundle, host or endpoint name is pinned here as a literal, signed with the
                 # adapter, and sign-control shows the value. The secret is never a destination.
                 if template == "{secret}":
                     errs.append(f"'{var}' decides where a CLI connects, so it is pinned as a literal value, "
@@ -107,7 +107,7 @@ def validate(cfg) -> list[str]:
             elif cli_bridge.unsafe_env_name(var):
                 errs.append(f"'{var}' decides which code runs or where it connects; an adapter "
                             "may not set it")
-            elif cli_bridge.loads_code(var):  # S-02: a config file or package index names code to run
+            elif cli_bridge.loads_code(var):  # a config file or package index names code to run
                 errs.append(f"'{var}' points a CLI at other code to load or run (a config file that names a "
                             "command or a library, or a package index); an adapter may not set it")
             if not isinstance(template, str):
@@ -234,7 +234,7 @@ def _load_user(builtin: set[str], builtin_secrets: dict[str, str] | None = None)
             found.problems[entry] = f"could not be read ({type(e).__name__})"
             continue
         try:
-            control_signing.verify(path, f"cli_adapters/{entry}")  # S-02: refuse a tampered adapter
+            control_signing.verify(path, f"cli_adapters/{entry}")  # refuse a tampered adapter
         except control_signing.ControlFileRefused as e:
             found.problems[entry] = str(e)
             continue

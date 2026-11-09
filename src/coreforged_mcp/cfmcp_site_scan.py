@@ -1,15 +1,15 @@
-"""What a buyer's site shows of its Google tag, and the read of GA4 Realtime, for every channel (HUMANGATE-279 S-07).
+"""What a buyer's site shows of its Google tag, and the read of GA4 Realtime, for every channel.
 
 The scan lives in the gateway, so every channel has it. That includes an installed product copy loaded on its own at
-the buyer's terminal, which can't import its own files (round 1c). A product passes its own door to the KeyRing as
+the buyer's terminal, which can't import its own files. A product passes its own door to the KeyRing as
 `creds`, which PageSpeed's lab run and Realtime need. With no door, the scan reads the HTML alone, and Realtime is no
 answer. The scan never touches the KeyRing itself: the door adds the key, and nothing here sees, logs or returns it.
 
-The scan reads two things: the site's HTML, and the requests PageSpeed's lab run makes (his D2, "PageSpeed plus
-HTML (Recommended)"). Its URL comes only from the buyer's own answer, never from an AI argument (his D1).
+The scan reads two things: the site's HTML, and the requests PageSpeed's lab run makes (his decision, "PageSpeed plus
+HTML (Recommended)"). Its URL comes only from the buyer's own answer, never from an AI argument.
 
-A read fails the gate only on a failure it positively sees, and passes it only on proof that's the buyer's own (round
-1b). Anything less is "unknown", and the buyer is asked. The scan's result is one of:
+A read fails the gate only on a failure it positively sees, and passes it only on proof that's the buyer's own.
+Anything less is "unknown", and the buyer is asked. The scan's result is one of:
 - "tag_fires": a GA4 hit (/g/collect) for the buyer's own recorded measurement ID fires in the lab run. A tag hidden
   from the buyer's own browser, by an ad blocker or by consent denied by default, still fires there. With no ID
   recorded, or with a hit for anyone else's ID, the scan never passes;
@@ -20,14 +20,14 @@ A read fails the gate only on a failure it positively sees, and passes it only o
   buyer's ID on record, that ID is missing from the page, the lab run's requests and every container the page loads;
 - "unknown": anything else. A tag that waits for consent, or fires on a trigger other than page view, sends no hit in
   the lab run, and a missing hit is never a failure. A debug marker (gtm_debug) or Tag Assistant alone is no proof
-  either (round 1f).
+  either.
 
 With no lab run, the scan reads the HTML alone. It sees a tag's snippet, not whether the tag fires, so it catches a UA-
 snippet but can't tell an unpublished container or a preview-only tag from a working one.
 
 Every fetch and every KeyRing call has a deadline, and none of them raises: a slow, broken or odd answer is no answer.
 The scan refuses localhost and literal loopback, private, link-local and reserved addresses, at every hop.
-It reads the page in one pass, whatever the page holds, so a hostile page can't stall the gateway (round 1g).
+It reads the page in one pass, whatever the page holds, so a hostile page can't stall the gateway.
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone, a
 
 
 class Page(str):
-    """A fetched page's text, with the HTTP status it came with (round 1d)."""
+    """A fetched page's text, with the HTTP status it came with."""
     status: int | None = None
 
 
@@ -115,7 +115,7 @@ def safe_url(url) -> str | None:
 
 def _refuse_private_peer(sock) -> None:
     """Refuses a connection whose peer is a private address, whatever name led there, a name that resolves to one
-    or one rebound after the check included (round 1e). The request is never sent."""
+    or one rebound after the check included. The request is never sent."""
     try:
         peer = sock.getpeername()[0]
     except (OSError, AttributeError, IndexError, TypeError):
@@ -129,7 +129,7 @@ def _refuse_private_peer(sock) -> None:
 
 
 def _public_connection(address, *args, **kwargs):
-    """socket.create_connection, refusing a private peer before a byte goes out, not even a TLS hello (round 1f)."""
+    """socket.create_connection, refusing a private peer before a byte goes out, not even a TLS hello."""
     sock = socket.create_connection(address, *args, **kwargs)
     _refuse_private_peer(sock)
     return sock
@@ -217,7 +217,7 @@ def _within(seconds: float, call, *args, **kwargs):
 def pagespeed_requests(url: str, creds=None, deadline: float | None = None) -> list[dict] | None:
     """The requests PageSpeed's lab run made, as {url, status}, through the product's KeyRing door, or None with no
     door, no key, no answer or an odd one. The address goes to Google without its query or fragment, so a pasted
-    preview token never leaves (CipherWard)."""
+    preview token never leaves."""
     if creds is None:
         return None
     parts = urllib.parse.urlsplit(url)
@@ -256,7 +256,7 @@ def _hit_ids(urls) -> set[str]:
 
 
 class Found(dict):
-    """A scan's result, with the container it's about kept beside it rather than in it (round 1e)."""
+    """A scan's result, with the container it's about kept beside it rather than in it."""
     container: str | None = None
 
 
@@ -270,7 +270,7 @@ def _found(result: str, by: str = "pagespeed", cannot_see: str | None = None, de
 
 
 def _google_container(cid: str) -> str:
-    """Google's own address for a container: never a host that a page or a third party names (round 1e)."""
+    """Google's own address for a container: never a host that a page or a third party names."""
     return f"https://www.googletagmanager.com/gtm.js?id={cid}"
 
 
@@ -282,7 +282,7 @@ def _site_base(url: str) -> str:
 def _container_request(request_url: str, base: str) -> tuple[str, bool] | None:
     """(the container's ID, whether Google served it) for a lab request that loads a Tag Manager container: Google's
     own, or one from the site's own domain under server-side tagging. A request that only names the path elsewhere,
-    in its query or on another host, is never a container (round 1e)."""
+    in its query or on another host, is never a container."""
     try:
         parts = urllib.parse.urlsplit(request_url)
     except ValueError:
@@ -302,7 +302,7 @@ def _seen(mine: str, texts) -> bool:
 
 def _strip_comments(html: str) -> str:
     """The page without its HTML comments, in one pass. An unterminated comment drops the rest of the page, as a
-    browser does (round 1g), and a "<!--" inside script or style text starts no comment (round 2)."""
+    browser does, and a "<!--" inside script or style text starts no comment."""
     low = html.translate(_ASCII_LOWER)
     closes = {"<!--": "-->", "<script": "</script", "<style": "</style"}
     nexts = {start: low.find(start) for start in closes}
@@ -327,7 +327,7 @@ def _strip_comments(html: str) -> str:
 
 
 def _attrs(open_tag: str) -> dict:
-    """A tag's src and type attributes, from its opening text, with every run bounded (round 2)."""
+    """A tag's src and type attributes, from its opening text, with every run bounded."""
     found = {}
     for match in _ATTR.finditer(open_tag):
         found.setdefault(match.group(1).lower(), match.group(2) or match.group(3) or match.group(4) or "")
@@ -336,7 +336,7 @@ def _attrs(open_tag: str) -> dict:
 
 def _tag_parts(html: str) -> list[tuple[str, dict, str]]:
     """(name, attributes, body) for the page's script and noscript elements and its iframe tags, the only places a
-    Tag Manager snippet lives. One pass, with each tag's next place found only once (rounds 1g and 2)."""
+    Tag Manager snippet lives. One pass, with each tag's next place found only once."""
     low = html.translate(_ASCII_LOWER)
     ends = dict(_TAG_ENDS)
     nexts = {start: low.find(start) for start in ends}
@@ -359,7 +359,7 @@ def _tag_parts(html: str) -> list[tuple[str, dict, str]]:
 
 
 def _address_ids(text: str) -> set[str]:
-    """Container IDs from Tag Manager's gtm.js and ns.html addresses, in one pass with no backtracking (round 1g)."""
+    """Container IDs from Tag Manager's gtm.js and ns.html addresses, in one pass with no backtracking."""
     ids, at = set(), 0
     while (start := text.find(_ADDRESS, at)) >= 0:
         at = start + len(_ADDRESS)
@@ -378,7 +378,7 @@ def _address_ids(text: str) -> set[str]:
 def _snippet_ids(html: str) -> list[str]:
     """The containers the page's own Tag Manager snippet names: a JavaScript script's src or its canonical call, an
     iframe's src, or the iframe inside a noscript. Script text that isn't code (JSON-LD, page data, templates), an
-    address in a script's text, a comment or the page's text names nothing (rounds 1f, 1g and 2)."""
+    address in a script's text, a comment or the page's text names nothing."""
     ids = set()
     for name, attrs, body in _tag_parts(html):
         if name == "script":
@@ -397,7 +397,7 @@ def _snippet_ids(html: str) -> list[str]:
 
 def _script_code(html: str) -> str:
     """The page's JavaScript, each script's src and code, where a tag really lives. A UA ID in the page's text names
-    no tag (round 2b)."""
+    no tag."""
     return "\n".join(f"{attrs.get('src', '')}\n{body}" for name, attrs, body in _tag_parts(html)
                      if name == "script" and attrs.get("type", "").strip().lower() in _JS_TYPES)
 
@@ -405,14 +405,14 @@ def _script_code(html: str) -> str:
 def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
     """What the live containers say, each read from Google's own address (his word on preview-only, part a). A
     container's own 404 is ("unpublished_container", its ID). With the buyer's ID on record and missing from the page,
-    the lab run's requests and every container, it's ("preview_only", their IDs) (round 1e). Anything else is None, and
+    the lab run's requests and every container, it's ("preview_only", their IDs). Anything else is None, and
     the ID being there is no pass on its own."""
     readable, holds_mine = True, False
     for cid in ids:
         body = fetch(_google_container(cid))
         status = getattr(body, "status", None)
         if status == 404:
-            if loaded is None or cid in loaded:  # in the lab run, only a container it loaded (round 1f)
+            if loaded is None or cid in loaded:  # in the lab run, only a container it loaded
                 return "unpublished_container", cid
             continue
         if not body or status not in (None, 200):
@@ -461,7 +461,7 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     for item, cid, google in containers:
         if google and item["status"] == 404:  # Google's 404 for the container: never published
             return _found("unpublished_container", container=cid)
-    if not hits:  # an environment's snippet counts only while no GA4 hit fires (round 1d)
+    if not hits:  # an environment's snippet counts only while no GA4 hit fires
         for item, cid, _google in containers:
             if _ENVIRONMENT.search(item["url"]):
                 return _found("preview_only", detail="environment", container=cid)
@@ -482,13 +482,13 @@ def realtime_users(property_id, creds=None, deadline: float | None = None) -> in
 
 
 def key_events(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
-    """GA4 Realtime's key events for the buyer's property, by the same allowlisted call, or None as above (round 4b)."""
+    """GA4 Realtime's key events for the buyer's property, by the same allowlisted call, or None as above."""
     return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate", minutes=minutes)
 
 
 def add_to_carts(property_id, creds=None, deadline: float | None = None) -> int | None:
     """GA4 Realtime's add_to_cart events for the buyer's property, by the same allowlisted runRealtimeReport call as
-    key_events, or None as it gives None (S-07 round 6b)."""
+    key_events, or None as it gives None."""
     return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart")
 
 
@@ -527,7 +527,7 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
     """Whether the product's KeyRing key reaches the buyer's GA4 property, by the allowlisted runRealtimeReport call
     on it: True on Google's 200, False on its 403 or 404, and None with no door, no property, no answer by the
     deadline, or any other reply, so the buyer is asked. The KeyRing alone touches the key, and Google's own error
-    text is never passed on (round 3c)."""
+    text is never passed on."""
     if creds is None or not property_id:
         return None
     try:
@@ -548,7 +548,7 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
 
 def _realtime_body(metric: str, event: str | None, minutes: int | None = None) -> dict:
     """The Realtime request: one metric; with ``event``, only that event's rows; with ``minutes``, only the last that
-    many minutes, up to the 29 Realtime keeps (round 6c)."""
+    many minutes, up to the 29 Realtime keeps."""
     body = {"metrics": [{"name": metric}]}
     if minutes:
         body["minuteRanges"] = [{"startMinutesAgo": max(0, min(29, int(minutes))), "endMinutesAgo": 0}]

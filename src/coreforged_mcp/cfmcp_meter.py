@@ -25,7 +25,7 @@ The allowance is the manifest's "included" until CoreForged has answered, then C
 larger of the ledger's cases and CoreForged's count. A known case always passes, even over the allowance: only a new
 case past it is refused, and that case isn't written.
 
-Nothing here talks to CoreForged: S-17's client calls note_coreforged with its answer. Nothing logged, and no error,
+Nothing here talks to CoreForged: the check-in client calls note_coreforged with its answer. Nothing logged, and no error,
 carries a case, a shard or an email. A case id may appear in a log line, shortened.
 """
 import contextlib
@@ -539,7 +539,7 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
     answer CoreForged ordered by its seq, as admit's check-in keeps one, is never replaced here, so its acknowledged
     ids still rule what is known; the call then only marks synced ids, and comes back stale. From then on CoreForged's allowance rules, and the count is the larger of the
     ledger's and CoreForged's. The cases in ``synced``, the ones CoreForged has acknowledged, are marked synced, from
-    an older answer too, and an id the ledger doesn't hold is skipped. S-17's client calls this; nothing here talks to
+    an older answer too, and an id the ledger doesn't hold is skipped. the check-in client calls this; nothing here talks to
     CoreForged. Raises MeterError for a bad slug or answer, without a shard, or when the ledger is held or can't be
     opened just now ("busy") or can't be set aside or written ("unwritable")."""
     slug = _checked(slug)
@@ -559,7 +559,7 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
             data, restored = _load_for_write(path, slug)
             license_ = _license(data, fingerprint)
             kept = license_.get("coreforged")
-            # An answer CoreForged ordered by its seq (S-18's check-in) outranks any answer noted here without one.
+            # An answer CoreForged ordered by its seq (the check-in) outranks any answer noted here without one.
             stale = kept is not None and (_whole(kept.get("seq")) or _outranks(kept["at"], stamp))
             if not stale:
                 license_["coreforged"] = {"count": count, "allowance": allowance, "at": stamp}
@@ -581,7 +581,7 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
 
 
 def unsynced_cases(slug: str) -> list[str]:
-    """The ids of the license's cases CoreForged doesn't have yet, in the order they were first seen, for S-17 and S-18
+    """The ids of the license's cases CoreForged doesn't have yet, in the order they were first seen, for the check-in
     to send. While the ledger itself can't be used, its last good copy answers. Raises MeterError for a bad slug or
     without a shard."""
     slug = _checked(slug)
@@ -623,7 +623,7 @@ def _decide(license_: dict | None, case: str, terms: Terms) -> Decision:
 
 def _measure(license_: dict | None, terms: Terms) -> tuple[int, int, str]:
     """The count used, the allowance, and where the allowance came from: the manifest's until CoreForged has answered,
-    then CoreForged's, with the count the larger of the ledger's and CoreForged's (AC5). S-18 sends unsynced cases
+    then CoreForged's, with the count the larger of the ledger's and CoreForged's. The check-in sends unsynced cases
     before it reads the count; this only keeps their flag."""
     local = len(license_["cases"]) if license_ else 0
     answer = license_.get("coreforged") if license_ else None
@@ -886,7 +886,7 @@ def _put(target: str, content: bytes, temporary: str) -> None:
 
 
 def unsynced_with_first_seen(slug: str) -> list[dict]:
-    """The same cases as unsynced_cases, in the same order, each as its id and first_seen, the way S-17's check-in
+    """The same cases as unsynced_cases, in the same order, each as its id and first_seen, the way the check-in
     takes them. Raises MeterError for a bad slug or without a shard."""
     slug = _checked(slug)
     shard, problem = _shard(slug)
@@ -898,11 +898,11 @@ def unsynced_with_first_seen(slug: str) -> list[dict]:
              if not entry["synced"]] if license_ else [])
 
 
-# --- the mid-stream check: admit, and the check-in it makes (S-18) -----------------------------------------------
+# --- the mid-stream check: admit, and the check-in it makes -----------------------------------------------
 
 SUPPORT = "support@coreforged.com"  # the gateway's support contact, as its welcome page gives it
-EXTENSION_LINK = ""  # where an extension is bought; empty until extensions are on sale (S-19), so stops send to support
-CHECK_IN = "license-check-in"  # S-17's endpoint, on the Supabase functions base the gateway calls verify-shard on
+EXTENSION_LINK = ""  # where an extension is bought; empty until extensions are on sale, so stops send to support
+CHECK_IN = "license-check-in"  # the check-in endpoint, on the Supabase functions base the gateway calls verify-shard on
 TIMEOUT = 5.0  # seconds a check-in may take in all, so a slow CoreForged never holds a product up
 BATCH = 50  # cases per check-in, as many as the endpoint takes
 DUE = datetime.timedelta(days=30)  # a check-in falls due this long after CoreForged last answered
@@ -998,7 +998,7 @@ def stop_words(stop: str, kind: str) -> str:
 
 
 def admit(slug: str, terms: Terms | None, raw, *, transport=None) -> Admission:
-    """Whether work on the case may begin: the step every product calls first (S-18). A known case passes whatever the
+    """Whether work on the case may begin: the step every product calls first. A known case passes whatever the
     count, and so does localhost. A new case asks CoreForged first, in one check-in that carries the unsynced cases,
     and CoreForged's answer rules, so an extension bought a minute earlier counts at once. When CoreForged can't be
     reached, answers 503 or 429, or gives an answer this meter can't read, this computer's ledger decides within the
@@ -1213,7 +1213,7 @@ def _mark_refused(slug: str, fingerprint: str, refused: bool) -> None:
 
 
 def _read_answer(status_code, body, asked: bool) -> tuple[dict | None, str | None]:
-    """CoreForged's answer as S-17's handler gives it, or None and why not: "refused" for its 404, "http_<status>" for
+    """CoreForged's answer as the check-in handler gives it, or None and why not: "refused" for its 404, "http_<status>" for
     any other status but 200 (its 429 and 503 among them), and "garbage" for a 200 this meter can't read."""
     if status_code == 404:
         return None, "refused"

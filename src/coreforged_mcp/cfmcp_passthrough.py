@@ -6,7 +6,7 @@ back. Only that command writes an approval, and only after a real terminal's yes
 a name passes only if the manifest lists it, the approval holds it, it is set, and it is past the deny list, the name
 check and the cap (cfmcp_gateway._passthrough_names).
 
-The record is ~/.coreforged/passthrough_approvals.json, signed as S-10's standing yes is: each write is recorded in the
+The record is ~/.coreforged/passthrough_approvals.json, signed as the standing yes is: each write is recorded in the
 KeyRing's control-file signatures (cfkr_control_signing, with its control-signing key), and each read checks the bytes
 it parses against them. A record that is unsigned, edited, restored from an older copy, or that can't be checked,
 passes nothing. Approve and revoke hold the record's lock from the read to the signed write, so neither undoes the

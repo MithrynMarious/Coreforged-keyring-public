@@ -1,4 +1,4 @@
-"""GA4, Search Console and PageSpeed on the KeyRing: DAM's three names, and where each may go (BIAB-261 S-45).
+"""GA4, Search Console and PageSpeed on the KeyRing: DAM's three names, and where each may go.
 
 Each name is declared here once, the way adapters/cfkr_google_ads.py declares the Google Ads names: its
 service label, the one host it may be sent to, where on that request it travels, and the check its

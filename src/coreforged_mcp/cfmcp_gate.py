@@ -41,11 +41,11 @@ class Check:
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
     remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry his line once (3f, 3h)
-    pause: str | None = None  # a first prompt the way asks before its own, such as the count's (S-06 round 5c)
+    pause: str | None = None  # a first prompt the way asks before its own, such as the count's
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
-    again: str | None = None  # the way's own ask-again line, for an unclear count (S-07 round 2)
-    fails_on_lines: tuple = ()  # (condition, sentence) pairs: the way's own failure lines, first (S-07 2f)
+    again: str | None = None  # the way's own ask-again line, for an unclear count
+    fails_on_lines: tuple = ()  # (condition, sentence) pairs: the way's own failure lines, first
 
 
 @dataclass(frozen=True)
@@ -59,18 +59,18 @@ class Gate:
     # Picks the path from the journey's state, for a gate whose path follows a discovery answer rather than a name in
     # active_paths. It returns a path name; one the gate doesn't declare is ignored. (resolve_gate_path)
     pick_path: Callable[[dict], str | None] | None = None
-    # A discovery question the buyer answers, not a step they do (HUMANGATE-279 S-06): its yes and its no are both
+    # A discovery question the buyer answers, not a step they do: its yes and its no are both
     # answers, recorded under the journey's "answers" by its name (``step``), so a no never routes to another way.
     question: bool = False
     # The question whose answer pick_path reads. Until the buyer answers it, the gate takes no way: every channel waits
     # with that question, and none falls back to the gate's first way (waiting_on_question).
     asks: "Gate | None" = None
     # For a question: the product that asks it. Its answer is a fact in the buyer's own store (cfmcp_buyer), under
-    # "discovery", and this names the fact's product (S-06 round 2).
+    # "discovery", and this names the fact's product.
     owner: str = ""
-    # For a choice question: its choices, (key, label) in order. Empty for a yes-or-no question (S-06 round 3).
+    # For a choice question: its choices, (key, label) in order. Empty for a yes-or-no question.
     choices: tuple = ()
-    # S-06 round 4, the refusals. on_refused_way(way, source) runs when the buyer's own channel refuses one of this
+    # The refusals. on_refused_way(way, source) runs when the buyer's own channel refuses one of this
     # gate's ways. For a question, on_answer(value, source) acts on the answer instead of storing it, and yes_reply is
     # its reply to a yes. guide_section names the step's own part of the human guide, for when every way is refused.
     on_refused_way: Callable[[str, str | None], None] | None = None
@@ -78,10 +78,10 @@ class Gate:
     yes_reply: str = ""
     guide_section: str = ""
 
-# His own sentence, his word first-hand on 2026-11-03 (S-06 round 3f), so it carries no "DRAFT: " mark; Sofer added
+# His own sentence, his word first-hand on 2026-11-03, so it carries no "DRAFT: " mark; added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
 # or the stop-Cloud question (a Check marked remembered; on stop-Cloud, his word first-hand on 2026-11-03, "Yes, there
-# too (Recommended)", round 3h). A later scan for "DRAFT: " must let it through.
+# too (Recommended)"). A later scan for "DRAFT: " must let it through.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will invalidate the product and may result in a substandard experience.")
 
@@ -112,7 +112,7 @@ _OBSERVABLE_BY_SOURCE: dict[Source, frozenset[str]] = {
         "ua_id", "unpublished_container", "preview_only", "preview_bleed",
         "wrong_account", "no_events", "missing_permission",
     }),
-    # The buyer's own words decide one failure only: a UA- ID they type (S-07 round 1). The rest need a product read.
+    # The buyer's own words decide one failure only: a UA- ID they type. The rest need a product read.
     "elicit": frozenset({"ua_id"}),
     "page": frozenset({"ua_id"}),
     "tty": frozenset({"ua_id"}),
@@ -197,9 +197,9 @@ def read_id(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't find a G- or GTM- ID in what you typed. Could you paste it again?"
 
 
-_ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries (round 5b)
-_THOUSANDS = re.compile(r"(?<=\d)(?:,\s?|\s)(?=\d{3}\b)")  # "1,000" is 1000 (round 5b)
-_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2010-\u2014\u2212\uFE63\uFF0D]\s*\d|\d[.,]\s?\d")  # "-2" and "3.5" are no count of anything (round 5b)
+_ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries
+_THOUSANDS = re.compile(r"(?<=\d)(?:,\s?|\s)(?=\d{3}\b)")  # "1,000" is 1000
+_NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2010-\u2014\u2212\uFE63\uFF0D]\s*\d|\d[.,]\s?\d")  # "-2" and "3.5" are no count of anything
 NOT_A_COUNT_DRAFT = "DRAFT: That isn't a count. How many do you see? Type a whole number."
 
 
@@ -212,9 +212,9 @@ def read_number(text: str) -> tuple[Verdict, str]:
     words = re.split(r"[\s,;:]+", lower)
     if "none" in words or "zero" in words:
         return "not_yet", _ZERO_READ
-    if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users (round 5d)
+    if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users
         return "not_yet", "DRAFT: Not yet — that isn't a count of users."
-    if _NEGATIVE_OR_FRACTION.search(text):  # asked again, as a word with no number is (D1, as Cadence reads it)
+    if _NEGATIVE_OR_FRACTION.search(text):  # asked again, as a word with no number is
         return "unclear", NOT_A_COUNT_DRAFT
     matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
     if matches:
@@ -225,18 +225,18 @@ def read_number(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't catch a number in '{text.strip()}'. How many do you see?"
 
 
-# Round 3g (Gauge on round 4): the no-Cloud way asks how many users the buyer sees, so a bare "no" or "nope" most likely
+# The no-Cloud way asks how many users the buyer sees, so a bare "no" or "nope" most likely
 # means none. It reads as not yet, like "0", and a refusal there needs words that clearly refuse. Unsure words, such as
 # "I can't", ask again, so being sent to the human guide never comes from a reading of "none".
-_CLEAR_REFUSALS = frozenset({  # no bare "refused" or "declined": after the cookie banner they may describe it (round 5)
+_CLEAR_REFUSALS = frozenset({  # no bare "refused" or "declined": after the cookie banner they may describe it
     "refuse", "i refuse", "decline", "i decline", "i won't", "i will not", "i won't do it", "i will not do it",
     "skip it", "skip this", "skip this step", "i don't want to", "i'd rather not"})
 _BARE_NOS = frozenset({"no", "nope", "n", "nah"})  # the zero a bare no most likely means
 
 
 def read_refusal(text: str) -> tuple[Verdict, str]:
-    """A refusal of a way that otherwise wants a number or an ID (S-06 round 4), in words that clearly refuse (round
-    3g). A bare "no" or "nope" reads as not yet, the zero it most likely means. Anything else is unclear, so the way's
+    """A refusal of a way that otherwise wants a number or an ID, in words that clearly refuse.
+    A bare "no" or "nope" reads as not yet, the zero it most likely means. Anything else is unclear, so the way's
     own reader speaks."""
     raw = (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!")
     if raw in _CLEAR_REFUSALS:
@@ -271,7 +271,7 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 
 # --- Gate wait (the tool the agent calls) ---
 
-# --- A product read never stalls or breaks a gate (S-07 round 1b, CipherWard) ---
+# --- A product read never stalls or breaks a gate ---
 # A read can fetch the buyer's site and call the KeyRing. It runs off the gateway's event loop, with one deadline for
 # the whole read, and a read that raises or runs past it is not yet, so the buyer is asked.
 READ_DEADLINE_S = 45.0
@@ -318,14 +318,14 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
-            verdict = _read_within(check, journey_state)  # with a deadline (S-07 round 1b)
+            verdict = _read_within(check, journey_state)  # with a deadline
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
                 if source in ("elicit", "page", "tty"):
                     return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
                             "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
                 verdict = "not_yet"
-            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
+            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure
                 condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
                     return {"verdict": "error", "source": "read", "waiting": False, "fails_on": condition,
@@ -501,7 +501,7 @@ def _record_verdict(journey_path: str, step: str, verdict: str, source: str | No
 
     ``words`` is the buyer's own answer text, handed over by the channel they typed it in (elicit, page or tty). It is
     kept beside the verdict, under the journey's ``gate_words``, so the verdict entry itself stays {verdict, source}.
-    His D2 (2026-11-03): the words stay in the buyer's journey file on their own computer, never in a log, a URL, an
+    His decision (2026-11-03): the words stay in the buyer's journey file on their own computer, never in a log, a URL, an
     error's message or anything sent, so nothing here logs, raises or returns them. A product's own read has no words,
     so a verdict from any other source keeps none, and each verdict replaces the words of the one before it.
     """
@@ -513,7 +513,7 @@ def _record_verdict(journey_path: str, step: str, verdict: str, source: str | No
         vd = state.setdefault("gate_verdicts", {})
         vd[step] = {"verdict": verdict, "source": source}
         guide = state.get("human_guide")
-        if verdict == "pass" and isinstance(guide, dict) and step in guide:  # done the buyer's own way (S-06 r4)
+        if verdict == "pass" and isinstance(guide, dict) and step in guide:  # done the buyer's own way
             del guide[step]
             if not guide:
                 del state["human_guide"]
@@ -530,7 +530,7 @@ def _record_verdict(journey_path: str, step: str, verdict: str, source: str | No
     update_journey(journey_path, _updater)
 
 
-# --- Whether a human step counts (S-02) ---
+# --- Whether a human step counts ---
 
 StepState = Literal["done", "waiting", "pending"]
 
@@ -541,7 +541,7 @@ def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
     A step with a gate is done only when the journey holds a recorded pass for it, in gate_verdicts, which only the
     gateway writes, from the buyer's side. The step's status and proof text are the record of what the agent did, never
     the gate: a step marked done with no recorded pass is "waiting" on the buyer, which is how a journey saved before
-    S-02 reopens. A step that isn't marked done is "pending", with or without a pass. A step with no gate (``gate`` is
+    the reopen rule shipped reopens. A step that isn't marked done is "pending", with or without a pass. A step with no gate (``gate`` is
     None) is done when its status says so and pending otherwise, and never waiting.
 
     A gate for another step is a caller's mistake, and raises ValueError.
@@ -561,11 +561,11 @@ def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
     return "waiting"
 
 
-# --- A journey saved before S-02 reopens waiting, and one confirm covers it (S-02, his D4) ---
+# --- A journey saved before the reopen rule shipped reopens waiting, and one confirm covers it ---
 
 REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on the gate tool, the page and the terminal
 
-# His words: he approved these four sentences first-hand on 2026-11-03 (HUMANGATE-279 S-02), and a change to their words
+# His words: he approved these four sentences first-hand on 2026-11-03, and a change to their words
 # goes back to him. The names keep _DRAFT because tests read them by name.
 WAITING_LINE_DRAFT = "DRAFT: This step is marked done. It counts once you answer its question."  # marked (6b)
 REOPEN_MESSAGE_DRAFT = ("DRAFT: Steps you finished before this update now need your own yes. "
@@ -574,7 +574,7 @@ CONFIRM_QUESTION_DRAFT = ("DRAFT: Before this update, you finished: {steps}. Did
                           "or no.")
 NOTHING_TO_CONFIRM_DRAFT = "DRAFT: Nothing is waiting on your confirm."
 
-# His words, approved first-hand on 2026-11-03 (his ruling on Gauge's first MEDIUM): an answer given through elicit is
+# His words, approved first-hand on 2026-11-03 (his ruling on a review finding): an answer given through elicit is
 # answered in the AI app, so the reply says only how the answer was read and never quotes the buyer. The page and the
 # terminal keep read_yes's quoting lines, on the buyer's own screen. A change to their words goes back to him.
 _ELICIT_REPLIES: dict[str, str] = {
@@ -590,34 +590,34 @@ _ELICIT_REPLIES: dict[str, str] = {
 _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number do you see?"
 
 
-# A yes to a discovery question isn't a step done, so the gates' "as Done" line doesn't fit it (S-06). Its no, not yet
+# A yes to a discovery question isn't a step done, so the gates' "as Done" line doesn't fit it. Its no, not yet
 # and unclear lines are the approved ones above.
 _QUESTION_YES_DRAFT = "DRAFT: I'm taking your answer as a yes."
 
 
 def unclear_line(check: "Check", verdict: str, assumption: str) -> str:
     """The way's own ask-again line for an unclear count, where it has one, on the page and at the terminal as in elicit
-    (S-07 round 2b); otherwise the line the answer was read with."""
+    ; otherwise the line the answer was read with."""
     return check.again if verdict == "unclear" and check.again and "number" in check.expects else assumption
 
 
 def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, again: str | None = None) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
     if verdict == "unclear" and "number" in expects:
-        return again or _ELICIT_NUMBER_UNCLEAR  # the way's own line, where it has one (S-07 round 2)
+        return again or _ELICIT_NUMBER_UNCLEAR  # the way's own line, where it has one
     if question and verdict == "pass":
         return _QUESTION_YES_DRAFT
     return _ELICIT_REPLIES.get(verdict, _ELICIT_REPLIES["unclear"])
 
 
-# A role choice read loosely, no model, and failing closed (S-06 rounds 3 to 3d). The harm is storing, as the buyer's
+# A role choice read loosely, no model, and failing closed. The harm is storing, as the buyer's
 # own answer, a role the answer negates or excludes, or one role when it names two; asking again is the safe outcome.
 # The unknown phrases are read whole, with their own subject ("I'm not sure", "I do not know"), and taken out before
-# any role is looked for, so the "I'm" or "I do" in them never names Me (round 3e).
-# Round 3f, his word first-hand (2026-11-03): "only known words count". A typed answer reads as a choice only when
+# any role is looked for, so the "I'm" or "I do" in them never names Me.
+# His word first-hand (2026-11-03): "only known words count". A typed answer reads as a choice only when
 # every word in it is one the reader knows. Any other word, or any sign that isn't a word or a clause mark, asks again
-# with the numbered choices. The cue test was a list, so it failed closed only on the words it named (Gauge's recheck
-# of rounds 3d and 3e). Now the list holds the words that may pass, and everything else fails closed.
+# with the numbered choices. The cue test was a list, so it failed closed only on the words it named.
+# Now the list holds the words that may pass, and everything else fails closed.
 # The known words: the choices' own words; the role words, as before; a few plain fillers and the discovery questions'
 # own words; and the cues, which still mark a clause negated, so "not me, our agency" stays outside. No filler negates,
 # excludes or points at someone else: "else", "other", "anyone", "everyone" and "you" are never fillers, and
@@ -629,10 +629,10 @@ _FILLERS = frozenset((
     "the a an it it's its was is just yes at did does do and or with who that that's of one my our web "
     "set up website google account accounts has have phone get gets 2-step verification code codes admin "
     "setup money time cloud tools "
-    "hired marketing business built site handles really lol probably think"  # Gauge's list (round 3g)
+    "hired marketing business built site handles really lol probably think"
 ).split())
-_FILLER_PHRASES = ("of course", "i think")  # "I think" is a hedge, so its "I" names no one (round 3g)
-# Never known (Gauge's list, round 3g): "we" and "us" name the buyer's side, so "we and our agency" would read as
+_FILLER_PHRASES = ("of course", "i think")  # "I think" is a hedge, so its "I" names no one
+# Never known: "we" and "us" name the buyer's side, so "we and our agency" would read as
 # one role; "too", "also" and "all" add someone; "years ago", "used to", "former" and "anymore" move a role into
 # the past; and "use" and "browser" never name a choice on their own. Each asks again wherever it stands, unless
 # a known phrase, such as a choice's own label, holds it.
@@ -645,8 +645,8 @@ _ROLE_PHRASES = {
     "outside": ("agency", "designer", "developer", "freelancer", "contractor", "consultant", "web guy", "it company"),
     "me": ("me", "myself", "mine", "i", "i'm", "i am", "i did", "i do"),  # "I do" and "I'm the admin" answer as Me
 }
-# "I don't know" and its kin, read whole with their own subject, so their "I'm" or "I do" never names Me (round 3e).
-_UNKNOWN_PHRASES = tuple(  # "really" may stand after the subject: "I really don't know" (round 3g)
+# "I don't know" and its kin, read whole with their own subject, so their "I'm" or "I do" never names Me.
+_UNKNOWN_PHRASES = tuple(  # "really" may stand after the subject: "I really don't know"
     [f"{i}{neg} know" for i in ("", "i ", "i really ") for neg in ("don't", "dont", "do not")]
     + [f"{i}{sure}" for i in ("", "i'm ", "i am ", "i'm really ", "i am really ") for sure in ("not sure", "unsure")]
     + [f"{i}{have}no idea" for i in ("", "i ", "i really ") for have in ("", "have ")]
@@ -664,7 +664,7 @@ _LONGEST = 5  # the words in the longest known phrase, "someone who works with m
 
 class ExactOnly(str):
     """A choice's label that reads only by its number or its exact words, never by its key or by its words inside
-    another answer: consent that can mean nothing else, such as letting the AI use the buyer's browser (round 3g)."""
+    another answer: consent that can mean nothing else, such as letting the AI use the buyer's browser."""
 
 
 def _one_word(word: str, others: list) -> bool:
@@ -697,7 +697,7 @@ def _lexicon(choices: tuple, exact: tuple = ()) -> dict:
         for word in _NEUTRAL:
             put(word, ("filler", None))
         for key, words in labels.items():
-            for word in words:  # a word and its plural are one word: "tags" is shared with "tag" (round 3c)
+            for word in words:  # a word and its plural are one word: "tags" is shared with "tag"
                 alone = word not in _NEUTRAL and not any(_one_word(word, other) for k, other in labels.items()
                                                          if k != key)
                 put(word, ("choice", key) if alone else ("filler", None))
@@ -717,7 +717,7 @@ def _lexicon(choices: tuple, exact: tuple = ()) -> dict:
 
 def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool, bool] | None:
     """What one clause names, as (choices, cue, unknown, opened by "but" alone), or None when it holds a word or a
-    sign the reader doesn't know, a word that's never known, or "not just", which adds a role (round 3g)."""
+    sign the reader doesn't know, a word that's never known, or "not just", which adds a role."""
     if _BETWEEN.fullmatch(_TOKEN.sub(" ", clause)) is None:
         return None
     words = _TOKEN.findall(clause)
@@ -748,8 +748,8 @@ def read_choice(text: str, choices: tuple) -> str | None:
     """The choice's key a typed answer names, or None, which asks again: its number, its label, or, when every word
     in it is one the reader knows, the one choice named by the last clause that names one with no cue (a negation or
     an exclusion), when no clause after it undoes it and none before it names another. A clause that names two reads
-    as None, and so does any word the reader doesn't know (round 3f). "I don't know" and "not sure" read unknown,
-    unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label (round 3g)."""
+    as None, and so does any word the reader doesn't know. "I don't know" and "not sure" read unknown,
+    unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label."""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     exact = tuple(key for key, label in choices if isinstance(label, ExactOnly))
@@ -758,7 +758,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
     if raw.rstrip(".").isdigit():
         try:
             number = int(raw.rstrip("."))
-        except ValueError:  # a digit int() can't read, such as a superscript: it asks again, never raises (round 5)
+        except ValueError:  # a digit int() can't read, such as a superscript: it asks again, never raises
             return None
         return keys[number - 1] if 1 <= number <= len(keys) else None
     bare = raw.rstrip(".!")
@@ -775,7 +775,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
                 return None
             reads.append(read)
     # A "but" that opens a clause after one that names a role is a contrast, not an exclusion, so "my agency, but I
-    # did" names two roles and asks again (round 3g). "anyone but me" and "Besides me, my staff" read as before.
+    # did" names two roles and asks again. "anyone but me" and "Besides me, my staff" read as before.
     named = [(roles, cue and not (but_only and any(earlier[0] for earlier in reads[:i])), unknown)
              for i, (roles, cue, unknown, but_only) in enumerate(reads)]
     if any(unknown for _roles, _cue, unknown in named):
@@ -801,26 +801,26 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     if gate.choices:
         value = read_choice(text, gate.choices)
         return ("pass", value) if value else ("unclear", None)
-    if _asks_url(gate):  # the site's address (S-07 round 1)
+    if _asks_url(gate):  # the site's address
         value = read_url(text)
         return ("pass", value) if value else ("unclear", None)
-    if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly (round 3, his D1)
+    if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly
         return read_measurement_id(text)
-    if _asks_number(gate):  # a count the buyer types, read loosely (round 4b, D1); a zero records nothing
+    if _asks_number(gate):  # a count the buyer types, read loosely; a zero records nothing
         verdict, said = read_number(text)
         if verdict == "pass":
             return "pass", said.split()[-1].rstrip(".")
-        if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here (round 5)
+        if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here
             return "pass", "0"
         return verdict, None
-    if _asks_clear_yes(gate):  # only a clear yes or no (round 4, D1)
+    if _asks_clear_yes(gate):  # only a clear yes or no
         plain = (text or "").strip().strip(".!").strip().lower()
         return {"yes": ("pass", "yes"), "no": ("refuse", "no")}.get(plain, ("unclear", None))
     verdict, _quoted = read_yes(text)
     return verdict, {"pass": "yes", "refuse": "no"}.get(verdict)
 
 
-# A choice question's replies name the choice, in the product's words, never the buyer's (his D2).
+# A choice question's replies name the choice, in the product's words, never the buyer's.
 _CHOICE_READ_DRAFT = "DRAFT: I'm taking your answer as: {label}."
 _CHOICE_UNCLEAR_DRAFT = "DRAFT: I couldn't match your answer to one of the choices. Which number fits best?"
 
@@ -831,12 +831,12 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
         if value:
             return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
         numbered = " ".join(f"{i}. {label}" for i, (_key, label) in enumerate(gate.choices, 1))
-        return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again (round 3c)
-    if _asks_url(gate):  # the address read, never quoted back (his D2)
+        return f"{_CHOICE_UNCLEAR_DRAFT} {numbered}"  # the choice line again
+    if _asks_url(gate):  # the address read, never quoted back
         return _URL_READ_DRAFT if value else _URL_UNCLEAR_DRAFT
-    if _asks_id(gate):  # the ID read, never quoted back (his D2); a UA- ID gets its own line (round 3)
+    if _asks_id(gate):  # the ID read, never quoted back; a UA- ID gets its own line
         return _ID_READ_DRAFT if value else (UA_ID_TYPED_DRAFT if verdict == "refuse" else _ID_UNCLEAR_DRAFT)
-    if _asks_number(gate):  # a count, never quoted back (round 4b): a zero gets the question's own line, if it has one
+    if _asks_number(gate):  # a count, never quoted back: a zero gets the question's own line, if it has one
         check = next(iter(gate.paths.values()))
         if value:
             return _COUNT_READ_DRAFT
@@ -848,13 +848,13 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
 
 
 def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
-    """Record the buyer's answer to a discovery question (S-06) as a fact in the buyer's own store (cfmcp_buyer,
+    """Record the buyer's answer to a discovery question as a fact in the buyer's own store (cfmcp_buyer,
     document "discovery") under the question's name, with the channel it came through and the product that asked.
     No value records nothing, so the question stays asked. No words are kept: the choice is the whole answer, and the
-    journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer (his D1)."""
+    journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer."""
     if value is None:
         return
-    if gate.on_answer is not None:  # a question that acts on its answer, such as stopping Cloud (S-06 round 4)
+    if gate.on_answer is not None:  # a question that acts on its answer, such as stopping Cloud
         gate.on_answer(value, source)
         return
     from coreforged_mcp.cfmcp_buyer import record
@@ -865,7 +865,7 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
             value: str | None = None, path: str | None = None) -> None:
     """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
     under the journey's "gate_verdicts". A way the buyer's own channel refuses goes to the gate's on_refused_way."""
-    if gate.question:  # a refused ID records nothing, never a "no" in its place (round 3b)
+    if gate.question:  # a refused ID records nothing, never a "no" in its place
         fallback = None if _asks_id(gate) else {"pass": "yes", "refuse": "no"}.get(verdict)
         _record_answer(gate, value if value is not None else fallback, source)
         return
@@ -880,7 +880,7 @@ def _record_on(path: str, journey_path: str, gate: "Gate", verdict: str, source:
 
 
 def waiting_on_question(gate: "Gate", journey_state: dict) -> dict | None:
-    """The waiting result for a gate whose way follows a question the buyer hasn't answered yet (S-06), else None.
+    """The waiting result for a gate whose way follows a question the buyer hasn't answered yet, else None.
 
     It carries the question itself, so the AI app, the page and the terminal all ask it rather than fall back to the
     gate's first way, which for DAM's tag gate is Cloud's."""
@@ -892,7 +892,7 @@ def waiting_on_question(gate: "Gate", journey_state: dict) -> dict | None:
 
 
 def _reopen_record(state: dict, gates: dict[str, Gate]) -> dict:
-    """The reopen record for a journey saved before S-02: the human steps it marks done with no recorded pass."""
+    """The reopen record for a journey saved before the reopen rule shipped: the human steps it marks done with no recorded pass."""
     by_step = {g.step: g for g in gates.values()}
     steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
     return {"steps": [s for s in steps if s in by_step and human_step_state(state, s, by_step[s]) == "waiting"],
@@ -900,10 +900,10 @@ def _reopen_record(state: dict, gates: dict[str, Gate]) -> dict:
 
 
 def reopen_on_read(path: str, gates: dict[str, Gate]) -> dict:
-    """Read a journey, writing its reopen record the first time it's read after S-02, in one hold of the journey lock.
+    """Read a journey, writing its reopen record the first time it's read after the reopen rule shipped, in one hold of the journey lock.
 
-    A journey with no ``reopened`` key was saved before S-02 or has never been read since. Its record lists the human
-    steps it marks done with no recorded pass, which then show as waiting until the buyer confirms them (his D4). The
+    A journey with no ``reopened`` key was saved before the reopen rule shipped or has never been read since. Its record lists the human
+    steps it marks done with no recorded pass, which then show as waiting until the buyer confirms them. The
     record is written once, so a second read writes nothing, and a step marked done later is never added to it. Step
     records and their proof are left as they are. If the write fails, the old file stays whole (the backup and the
     atomic replace see to that), the record is still returned in memory, and a later read writes it.
@@ -934,7 +934,7 @@ def reopened_waiting(state: dict) -> list[str]:
     listed = record.get("steps") if isinstance(record, dict) else None
     if not isinstance(listed, list):
         return []
-    # The confirm is asked once (CipherWard's LOW): a step it already counted is left out, so a step the buyer later
+    # The confirm is asked once: a step it already counted is left out, so a step the buyer later
     # refuses at its own gate waits on that gate, never on a second confirm.
     confirmed = set(_confirmed_steps(record))
     steps = state.get("steps") if isinstance(state.get("steps"), dict) else {}
@@ -962,7 +962,7 @@ def _record_confirm(journey_path: str, gates: dict[str, Gate], source: str, word
     hold of the journey lock. Returns the steps it counted.
 
     If the reopen record never reached the disk (the read's own write failed), it's written here, in the same write as
-    the passes, so the passes land with it (Gauge's LOW 5). If this write fails, the error is raised and nothing counts.
+    the passes, so the passes land with it. If this write fails, the error is raised and nothing counts.
     """
     said = words.strip() if isinstance(words, str) else ""
     counted: list[str] = []
@@ -991,7 +991,7 @@ def _record_confirm(journey_path: str, gates: dict[str, Gate], source: str, word
 
 async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], labels: dict | None = None, *,
                            page_answer: str | None = None, tty_answer: str | None = None) -> dict:
-    """One confirm for all (his D4): the buyer says once that they did the human steps they finished before S-02.
+    """One confirm for all: the buyer says once that they did the human steps they finished before the reopen rule shipped.
 
     The answer comes from the buyer's side only, as a gate's does. The page route hands over ``page_answer``, the
     terminal command ``tty_answer``, and otherwise the buyer is asked through ``ctx`` if their app elicits. No tool
@@ -1024,7 +1024,7 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
     return {"verdict": "pass", "assumption": assumption, "source": source, "waiting": False, "steps": counted}
 
 
-# --- A way's first prompt (S-06 round 5c) ---
+# --- A way's first prompt ---
 # His words, first-hand (2026-11-03): "Separate it with another question. "Do you see the dashboard?" Or a "we are
 # almost done" statement to force a pause", and on a count typed straight away, "A number counts too (Recommended)".
 # A way with a pause asks it first, on every channel. Its answer reads only yes, no or a number: a number is the count
@@ -1039,10 +1039,10 @@ def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
     return bool(check is not None and check.pause) and gate.step not in passed
 
 
-# Round 5d, his words first-hand: "only known words count" and "A number counts too (Recommended)". At the first
+# His words first-hand: "only known words count" and "A number counts too (Recommended)". At the first
 # prompt a number is the count only when the whole answer is shaped like one: the number alone, or with known count
 # words. A no, a not or another negation, a time word or "step" makes the answer not yet, with the help line, and any
-# other word asks again (Gauge's HIGH on round 5c: "I waited 5 minutes, no dashboard" read as 5 users).
+# other word asks again ("I waited 5 minutes, no dashboard" read as 5 users).
 _COUNT_WORDS = frozenset(
     "users user people person visitors visitor active i i'm see can there are is about around roughly "
     "approximately yes yeah yep ok okay now right currently just in on the realtime ga4 dashboard report".split())
@@ -1060,17 +1060,17 @@ def _count_words(text: str) -> list[str]:
 
 
 def holds_a_negation(text: str) -> bool:
-    """Whether an answer holds a no, a not or another negation, so a number in it is never a count (round 5d)."""
+    """Whether an answer holds a no, a not or another negation, so a number in it is never a count."""
     return any(word in _NEGATIONS or word.endswith("n't") for word in _count_words(text))
 
 
 def holds_a_no(text: str) -> bool:
-    """Whether an answer holds a negation, a time word or "step", so a number in it is never a count (round 5d)."""
+    """Whether an answer holds a negation, a time word or "step", so a number in it is never a count."""
     return any(word in _NOT_A_COUNT or word.endswith("n't") for word in _count_words(text))
 
 
 def count_shaped(text: str) -> bool:
-    """Whether the whole answer is shaped like a count: one number, alone or with known count words (round 5d)."""
+    """Whether the whole answer is shaped like a count: one number, alone or with known count words."""
     words = _count_words(text)
     numbers = [word for word in words if word.isdigit() and word.isascii() or word in ("none", "zero")]
     return len(numbers) == 1 and all(word in _COUNT_WORDS for word in words if word not in numbers)
@@ -1106,9 +1106,9 @@ def pause_check(check: Check) -> Check:
     return Check(buyer_does=check.pause, sources=check.sources, expects=("yes", "number"))
 
 
-# --- The four failures (S-07 round 1) ---
+# --- The four failures ---
 # A product read decides unpublished_container and preview_only, and the site scan or a typed UA- ID decides ua_id. The
-# buyer's own words decide nothing else (his D1). Each failure stops the gate with its line.
+# buyer's own words decide nothing else. Each failure stops the gate with its line.
 FAILS_ON_DRAFT = {
     "ua_id": ("DRAFT: Your site still uses an old Universal Analytics ID (UA-), which stopped collecting data in 2023. "
               "Your GA4 tag, with its G- ID, needs to replace it. Then we'll check again."),
@@ -1117,27 +1117,27 @@ FAILS_ON_DRAFT = {
                               "again."),
     "preview_only": ("DRAFT: Your Tag Manager container is live, but the GA4 tag isn't in its published version, so it "
                      "only fires in Preview. Publish the container with the tag in it, and we'll check again."),
-    # An environment's snippet (gtm_auth and gtm_preview) with no GA4 hit: publishing can't change it (round 1d).
+    # An environment's snippet (gtm_auth and gtm_preview) with no GA4 hit: publishing can't change it.
     "preview_only:environment": ("DRAFT: Your site loads a Tag Manager environment's snippet, not your live container, "
                                  "and no GA4 tag fires from it. In Tag Manager, open Admin, then Install Google Tag "
                                  "Manager, put that live snippet on your site in place of this one, and we'll check "
                                  "again."),
 }
 
-# The buyer's own word resolving a failure a read saw, worded as theirs and recorded from their channel (round 1e).
+# The buyer's own word resolving a failure a read saw, worded as theirs and recorded from their channel.
 RESOLVED_DRAFT = {
     "published": "DRAFT: You told us you published it, so we're taking your word and going on.",
     "swapped": "DRAFT: You told us you put the live snippet on, so we're taking your word and going on.",
     "access": "DRAFT: You told us you can see your property in Google Analytics, so we're going on.",
     "measurement_id": "DRAFT: Your Measurement ID is on record, so we're going on.",
-    "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",  # round 4
-    "key_events": "DRAFT: Your count of key events is on record, so we're going on.",  # round 4b
-    "report_users": "DRAFT: Your number from the reports is on record, so we're going on.",  # round 5
-    "dashboard_users": "DRAFT: Your number from the dashboard is on record, so we're going on.",  # round 5b
-    "dashboard_pages": "DRAFT: You told us your dashboard shows those pages, so we're going on.",  # round 5b
-    "bigquery_active": "DRAFT: You told us your BigQuery link shows Active, so we're going on.",  # round 5b
+    "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",
+    "key_events": "DRAFT: Your count of key events is on record, so we're going on.",
+    "report_users": "DRAFT: Your number from the reports is on record, so we're going on.",
+    "dashboard_users": "DRAFT: Your number from the dashboard is on record, so we're going on.",
+    "dashboard_pages": "DRAFT: You told us your dashboard shows those pages, so we're going on.",
+    "bigquery_active": "DRAFT: You told us your BigQuery link shows Active, so we're going on.",
     "no_consent_tool": "DRAFT: You confirmed your site uses no consent tool, so we're going on.",  # his words, 5b
-    "cart_adds": "DRAFT: Your count of cart adds is on record, so we're going on.",  # round 6b
+    "cart_adds": "DRAFT: Your count of cart adds is on record, so we're going on.",
 }
 
 
@@ -1155,7 +1155,7 @@ def _typed_failure(path_name: str, journey_path: str, gate: "Gate", check: Check
     return {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": source, "waiting": False}
 
 
-# --- The site's address, typed by the buyer (S-07 round 1): the only URL the site scan reads (his D1) ---
+# --- The site's address, typed by the buyer: the only URL the site scan reads ---
 _URL_READ_DRAFT = "DRAFT: Thanks. I'll check your site from that address."
 _URL_UNCLEAR_DRAFT = "DRAFT: That doesn't look like a web address. Type it starting with https://."
 
@@ -1208,7 +1208,7 @@ async def answer_from_buyer(
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
-            verdict = await _read_off_loop(check, journey_state)  # off the loop (S-07 round 1b)
+            verdict = await _read_off_loop(check, journey_state)  # off the loop
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
                 if source in ("elicit", "page", "tty"):
@@ -1216,7 +1216,7 @@ async def answer_from_buyer(
                     return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
                             "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
                 verdict = "not_yet"
-            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure (S-07)
+            if isinstance(verdict, str) and verdict.startswith("fails_on:"):  # a product read names a failure
                 condition, _, detail = verdict.split(":", 1)[1].partition(":")  # and its kind (1d)
                 if condition in check.fails_on:
                     _record_on(path_name, journey_path, gate, "error", "read")
@@ -1274,7 +1274,7 @@ async def answer_from_buyer(
                         "source": "elicit", "waiting": False}
 
         if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)
-                                                            or _asks_clear_yes(gate) or _asks_number(gate)):  # a choice, address or ID (round 3)
+                                                            or _asks_clear_yes(gate) or _asks_number(gate)):  # a choice, address or ID
             verdict, value = read_question(gate, page_answer)
             _record_answer(gate, value, "page")
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
@@ -1290,7 +1290,7 @@ async def answer_from_buyer(
                 return {"verdict": "not_yet", "assumption": check.buyer_does, "source": "page", "waiting": True}
             if reading == "no":
                 return {"verdict": "not_yet", "assumption": check.pause_help, "source": "page", "waiting": False}
-            if reading == "unclear":  # its own question again, never the count's line or a refusal's (round 5d)
+            if reading == "unclear":  # its own question again, never the count's line or a refusal's
                 return {"verdict": "unclear", "assumption": check.pause_again or check.pause,
                         "source": "page", "waiting": False}
         if source == "page" and page_answer is not None:
@@ -1298,7 +1298,7 @@ async def answer_from_buyer(
             if failed:
                 return failed
             verdict, assumption = read_answer(page_answer, check.expects)
-            assumption = unclear_line(check, verdict, assumption)  # the way's own line (S-07 round 2b)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line
             _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": "page", "waiting": False}
@@ -1388,7 +1388,7 @@ def resolve_page_path(gate: Gate, journey_state: dict) -> str:
     if picked in gate.paths:
         return picked
     if waiting_on_question(gate, journey_state) is not None:
-        return ""  # no way yet: the buyer answers the gate's question first (S-06), never the first way by default
+        return ""  # no way yet: the buyer answers the gate's question first, never the first way by default
     for path_name, check in gate.paths.items():
         if "page" in check.sources:
             return path_name
@@ -1439,7 +1439,7 @@ HUMAN_GUIDE_LINE = "None of the ways worked, so here's how to do this step by ha
 
 
 def _route_to_the_guide(journey_path: str, gate: Gate) -> None:
-    """Record that a gate's step went to the human guide, with its section (S-06 round 4, his D6). A later pass on the
+    """Record that a gate's step went to the human guide, with its section. A later pass on the
     gate clears it (_record_verdict), so the walk resumes."""
     def _updater(state: dict) -> dict:
         guide = state.get("human_guide") if isinstance(state.get("human_guide"), dict) else {}
@@ -1455,7 +1455,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
     This is the function the MCP gate tools call — it handles the full walk including
-    on_refuse routing, stage_after (stub for S-04), and verdict recording.
+    on_refuse routing, stage_after (a stub), and verdict recording.
 
     When ``start_path`` is empty, the path is resolved from the journey state's
     ``active_paths`` (the buyer's discovery answers). The caller never chooses the path.
@@ -1463,7 +1463,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
     if not start_path:
         journey_state = read_journey(journey_path)
         waiting = waiting_on_question(gate, journey_state)
-        if waiting is not None:  # the way follows an answer the buyer hasn't given: ask that, never default (S-06)
+        if waiting is not None:  # the way follows an answer the buyer hasn't given: ask that, never default
             return waiting
         start_path = resolve_gate_path(gate, journey_state)
 
@@ -1491,7 +1491,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
 
 
 def failure_line(check: Check, condition: str, detail: str = "") -> str:
-    """A failure's sentence for the buyer: the way's own line first, then the shared FAILS_ON_DRAFT (S-07 round 2f)."""
+    """A failure's sentence for the buyer: the way's own line first, then the shared FAILS_ON_DRAFT."""
     own = dict(check.fails_on_lines)
     for key in (f"{condition}:{detail}", condition):
         if key in own:
@@ -1500,8 +1500,8 @@ def failure_line(check: Check, condition: str, detail: str = "") -> str:
 
 
 
-# --- Round 3: the buyer's GA4 measurement ID, as a discovery question's answer ---
-# His D1, Cadence's default: IDs read strictly. A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
+# --- The buyer's GA4 measurement ID, as a discovery question's answer ---
+# His decision (the default): IDs read strictly. A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
 # the buyer hears the plan's sentence 4; anything else, a GTM- container ID included, is asked again.
 _MEASUREMENT_ID = re.compile(r"\bG-([A-Z0-9]{4,14})\b", re.I)
 UA_ID_TYPED_DRAFT = ("DRAFT: That's a Universal Analytics ID. Universal Analytics stopped collecting data in 2023, so we "
@@ -1515,17 +1515,17 @@ _COUNT_READ_DRAFT = "DRAFT: Thanks, I've noted the count."
 
 
 def _asks_number(gate: "Gate") -> bool:
-    """A question that takes a count (round 4b): read loosely, as the tag gate's count is (his D1)."""
+    """A question that takes a count: read loosely, as the tag gate's count is."""
     return gate.question and any({"number", "any_number"} & set(check.expects) for check in gate.paths.values())
 
 
 def _asks_any_number(gate: "Gate") -> bool:
-    """A count where 0 is an answer too, such as yesterday's users in the reports (round 5)."""
+    """A count where 0 is an answer too, such as yesterday's users in the reports."""
     return gate.question and any("any_number" in check.expects for check in gate.paths.values())
 
 
 def _asks_clear_yes(gate: "Gate") -> bool:
-    """A question read strictly: only "yes" or "no" counts (round 4, his D1 for consent)."""
+    """A question read strictly: only "yes" or "no" counts (his decision for consent)."""
     return any("clear_yes" in check.expects for check in gate.paths.values())
 
 
@@ -1537,7 +1537,7 @@ def read_measurement_id(text: str) -> tuple[Verdict, str | None]:
     """(verdict, value): a G- ID passes, upper-cased; a UA- ID is refused with nothing recorded; else unclear.
 
     The shape is GA4's own, G- and ten capital letters or digits. A shorter or longer one passes only with a digit in
-    it, so a word such as "G-Suite" or "g-mail" is never read as an ID (round 3c)."""
+    it, so a word such as "G-Suite" or "g-mail" is never read as an ID."""
     text = text or ""
     if _UA_ID.search(text):
         return "refuse", None

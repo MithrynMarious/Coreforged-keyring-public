@@ -49,7 +49,7 @@ log = logging.getLogger("keyring.old_names")
 
 # Each KeyRing module's old name, below the plugin's package, and the name that replaced it. The
 # packages adapters and cli_adapters, their __init__ files and plugin.json kept their names. Only a name
-# that existed at 414a86a, the layout S-14 renamed from, or that a shipped zip reaches: an alias for a name
+# that existed at 414a86a, the layout the rename started from, or that a shipped zip reaches: an alias for a name
 # that never existed is a way in nobody asked for (tests/test_up265_s14_cfkr_prefix.py holds the table to it).
 RENAMED = {
     "agent_identity": "cfkr_agent_identity",

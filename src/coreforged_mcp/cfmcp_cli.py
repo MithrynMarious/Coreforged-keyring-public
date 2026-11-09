@@ -17,7 +17,7 @@ _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plu
 # (the keyring's intake refuses the same ones).
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
-# Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
+# Commands whose stdout is the answer an agent reads. The first-run welcome would print ahead of it, and be marked
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
 # init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
 _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
@@ -79,7 +79,7 @@ def cmd_run(args):
         return rc
     from coreforged_mcp.cfmcp_gateway import gateway
     from coreforged_mcp import cfmcp_buyer
-    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked (S-06)
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked
     gateway.run()
 
 
@@ -2218,7 +2218,7 @@ def _run_intake(func_name: str, ns: argparse.Namespace):
 
 
 def _cmd_keyring_oauth(args):
-    """Run an OAuth consent in the browser and put the refresh token on the KeyRing (S-71).
+    """Run an OAuth consent in the browser and put the refresh token on the KeyRing.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_oauth, as `keyring add` delegates to
     cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake oauth` behaves the same.
@@ -2328,7 +2328,7 @@ def _run_hostbind(func_name: str, **fields):
         sys.exit(1)
     try:
         rc = getattr(hostbind, func_name)(doc, argparse.Namespace(manifest=manifest, **fields))
-    except hostbind.control_signing.ControlFileRefused as e:  # S-02: a manifest edited on disk
+    except hostbind.control_signing.ControlFileRefused as e:  # a manifest edited on disk
         print(hostbind.refused_message(manifest, e), file=sys.stderr)
         sys.exit(1)
     except OSError as e:

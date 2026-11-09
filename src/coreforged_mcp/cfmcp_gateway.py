@@ -313,7 +313,7 @@ def _not_from_the_list(name: str, registry: dict, claimed: set[str] | None) -> s
 
 
 # The one plugin a plugin.json may require: the KeyRing that ships in the gateway. Nothing else,
-# so "requires" can't widen what a loadout docks (BIAB-261 S-45).
+# so "requires" can't widen what a loadout docks.
 _KEYRING = "keyring"
 
 # The products that reach Google only through the KeyRing. A copy of one whose plugin.json doesn't
@@ -2455,7 +2455,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
 
     A claim is the user's own act, and the ledger's line says so ("claim"); the menu's Dock ("menu") goes on only on
     the user's standing yes (``consent`` "standing"). An agent's dock goes on only on the yes ``consent`` names, checked
-    again here, inside the lock, with X-6's gate (_the_agents_yes_holds): "standing", the user's standing yes, or
+    again here, inside the lock, with the dock gate (_the_agents_yes_holds): "standing", the user's standing yes, or
     "tty", the yes they typed at the terminal just now. A dock that names no consent doesn't go on."""
     if _docked_now(name):
         return _dock_result("already_docked")
@@ -2611,7 +2611,7 @@ def _product_refusal(plugin_name: str) -> str | None:
 
 
 def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> str | None:
-    """Why ``plugin_name`` can't be docked by name while the gateway runs, or None: X-6's one gate, which the menu's
+    """Why ``plugin_name`` can't be docked by name while the gateway runs, or None: the one dock gate, which the menu's
     Dock and coreforged_dock both pass (_dock_by_name) and status's ready_to_dock asks too, so what status offers is
     what either takes. The name must be exactly a product's plugin in the product table, and not the KeyRing's
     (_product_refusal), and is never joined into a path. The product must be claimed here (``claimed``, None when the
@@ -2621,7 +2621,7 @@ def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> st
 
 async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str | None = None) -> dict:
     """Dock a product by its name while the gateway runs, the one way the menu's Dock (``by`` "menu") and the agent's
-    coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
+    coreforged_dock ("agent") both take, on the event loop: the dock gate (_dock_gate), the checks load_gateway makes
     (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
     a licence can take a while, so each runs in a thread of its own while the loop goes on; the licence isn't checked
     while another dock or undock holds the lock, which makes the answer busy. The menu's Dock docks only on the user's
@@ -2761,7 +2761,7 @@ async def _the_agents_yes_holds(name: str, consent: str | None) -> str | None:
     """Inside the lock, just before an agent's dock: None when it may go on, else why not. With ``consent`` "standing"
     the user's standing yes is read here, so one taken back before this dock holds for it (_NO_STANDING_YES when there
     is none); "tty" is the yes the user typed at the terminal a moment ago, and any other consent, None too, is no
-    yes. Then X-6's gate runs again, so a product that stopped passing it while the user was asked isn't docked, and
+    yes. Then the dock gate runs again, so a product that stopped passing it while the user was asked isn't docked, and
     its code is the answer."""
     if consent == "standing":
         if name not in await asyncio.to_thread(_standing_yes):
@@ -3148,5 +3148,5 @@ load_gateway()
 
 if __name__ == "__main__":
     from coreforged_mcp import cfmcp_buyer
-    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked (S-06)
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked
     gateway.run()

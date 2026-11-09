@@ -4,8 +4,8 @@ The grants (``permissions.json``), host bindings (``secret_manifest.json``), the
 (``caller_aliases.json``) and the CLI adapters (``cli_adapters/*.json``) are plain JSON the KeyRing
 re-reads on every call. An edit to any of them -- by a prompt-injected agent's own shell, say --
 could send any key to any host and be logged as a normal checkout. This module keys an
-HMAC-SHA256 over each control file's exact bytes with a second secret kept in S-01's OS keystore
-(its own account, with the file fallback where no keystore exists, as S-01 does), and refuses any
+HMAC-SHA256 over each control file's exact bytes with a second secret kept in the OS keystore
+(its own account, with the file fallback where no keystore exists, as the master key does), and refuses any
 control file whose HMAC does not match.
 
 Only an interactive command at a real terminal (``stdin_is_terminal``) may re-sign these files; an
@@ -25,7 +25,7 @@ signature is refused with the one command that re-signs it -- never re-signed si
 
 Forcing a re-adoption of tampered files therefore means removing BOTH the registry and the key; on
 a machine with an OS keystore the key is not a file a reader of ~/.coreforged can reach. Where no
-keystore exists the key is a file beside the store, the same residual S-01 accepts for the master
+keystore exists the key is a file beside the store, the same residual accepted for the master
 key, and the re-sign command is still terminal-only, so an agent's shell cannot bless an edit.
 """
 from __future__ import annotations
@@ -43,17 +43,17 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cfkr_keystore import get_master_key_store, KeyStoreError  # noqa: E402  (S-01's OS keystore)
+from cfkr_keystore import get_master_key_store, KeyStoreError  # noqa: E402  (the OS keystore)
 from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
 log = logging.getLogger("keyring.control_signing")
 
-# The signing key is a second secret beside S-01's master key: the same keystore service, its own
+# The signing key is a second secret beside the master key: the same keystore service, its own
 # account, so it never collides with the master key and a self-check's throwaway namespace (set via
 # COREFORGED_KEYSTORE_SERVICE) covers it too. Overridable for a test that wants its own account.
 SIGN_KEY_ACCOUNT = os.environ.get("COREFORGED_CONTROL_SIGN_ACCOUNT") or "control_sign_key"
 
-_SIGN_KEY_FILENAME = ".control_sign_key"       # the file fallback, beside S-01's .master_key
+_SIGN_KEY_FILENAME = ".control_sign_key"       # the file fallback, beside the .master_key
 _REGISTRY_FILENAME = "control_sigs.json"
 _REGISTRY_MARKER = "__coreforged_control_sigs__"
 _REGISTRY_VERSION = 1
@@ -141,7 +141,7 @@ def _sign_key_file() -> str:
     return os.path.join(_state_dir(), _SIGN_KEY_FILENAME)
 
 
-# --- the signing key: S-01's keystore, with the file fallback --------------------------------------
+# --- the signing key: the keystore, with the file fallback --------------------------------------
 
 def _new_sign_key() -> bytes:
     """A fresh 32-byte key, URL-safe-base64 like the master key, so it is plain ASCII on disk."""
@@ -179,11 +179,11 @@ def _remove_sign_key_file() -> None:
 
 
 def signing_key(*, create: bool) -> bytes | None:
-    """The HMAC signing key, from S-01's OS keystore when there is one, else the file fallback.
+    """The HMAC signing key, from the OS keystore when there is one, else the file fallback.
 
     ``create`` mints and persists one when none exists (adoption and re-signing); without it, the
     key is read only, so a verifier can tell "not adopted" (``None``) from a present key. A key left
-    in the file by a run before a keystore was reachable is migrated into the keystore, like S-01's
+    in the file by a run before a keystore was reachable is migrated into the keystore, like the
     master key. A keystore that refuses the write keeps the key in the file, so the key always
     persists somewhere and a buyer is never locked out.
     """

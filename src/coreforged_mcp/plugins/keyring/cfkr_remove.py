@@ -27,7 +27,7 @@ import re
 
 import cfkr_crypto as crypto
 from cfkr_keyring_paths import user_keyring_dir
-import cfkr_control_signing as control_signing  # S-02: sign what remove writes
+import cfkr_control_signing as control_signing  # sign what remove writes
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
@@ -166,14 +166,14 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
-    control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
+    control_signing.check_before_write(path)  # a control file edited on disk is refused, never blessed
     tmp = path + ".tmp"
     try:
         data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
         with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
             f.write(data)
         crypto._replace(tmp, path)
-        control_signing.record_write(path, data)  # S-02: the change a person just made reads back
+        control_signing.record_write(path, data)  # the change a person just made reads back
     except BaseException:
         try:
             os.remove(tmp)
@@ -334,7 +334,7 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
     granted = bool(_drop_grants(_read_json(permissions), name))
     if not (in_store or listed or granted):
         raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
-    for path in (manifest, permissions):  # S-02: refuse before anything is taken off, never part-way
+    for path in (manifest, permissions):  # refuse before anything is taken off, never part-way
         try:
             control_signing.check_before_write(path)
         except control_signing.ControlFileRefused as e:
