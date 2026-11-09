@@ -178,6 +178,16 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     # The same <add> with value= before key=, read before NAME=VALUE would cut the key's name.
     (r'(?i)\bvalue[ \t]*=[ \t]*(?P<vq>["\'])(?P<value>(?:(?!(?P=vq))[^\n])*)(?P=vq)[^<>\n]{0,200}?'
      r'\b(?:key|name)[ \t]*=[ \t]*(?P<aq>["\'])(?P<name>(?:(?!(?P=aq))[^\n]){1,200})(?P=aq)'),
+    # The same two <add> shapes with the gap free to cross a newline, as when value="..." comes on the line after
+    # <add key="Name", or each attribute sits on its own line. Their gap holds no other key=, name= or value= of the
+    # kind it starts from, so an attribute before the pair can't take the pair in. They are read before NAME=VALUE for
+    # the same reason: that cuts the name, and a pair whose name is cut can't be told from one whose name is harmless.
+    (r'(?i)\b(?:key|name)[ \t]*=[ \t]*(?P<aq>["\'])(?P<name>(?:(?!(?P=aq))[^\n]){1,200})(?P=aq)'
+     r'(?:(?!\b(?:key|name)[ \t]*=)[^<>]){0,200}?'
+     r'\bvalue[ \t]*=[ \t]*(?P<vq>["\'])(?P<value>(?:(?!(?P=vq))[^\n])*)(?P=vq)'),
+    (r'(?i)\bvalue[ \t]*=[ \t]*(?P<vq>["\'])(?P<value>(?:(?!(?P=vq))[^\n])*)(?P=vq)'
+     r'(?:(?!\bvalue[ \t]*=)[^<>]){0,200}?'
+     r'\b(?:key|name)[ \t]*=[ \t]*(?P<aq>["\'])(?P<name>(?:(?!(?P=aq))[^\n]){1,200})(?P=aq)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*[=:][ \t]*\\?(?P<q>["\'])'
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
@@ -198,9 +208,9 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     (r'<(?P<name>[A-Za-z_][A-Za-z0-9_.:-]{0,60})(?:\s[^<>\n]{0,200})?><!\[CDATA\['
      r'(?P<value>(?:(?!\]\]>)[^\n]){1,400})\]\]></(?P=name)\s*>'),
 )]
-(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ATTR_SHAPE, _ATTR_REVERSED_SHAPE, _QUOTED_ASSIGN_SHAPE,
- _ASSIGN_SHAPE, _HEADER_SHAPE, _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE, _TOML_SHAPE, _XML_SHAPE,
- _CDATA_SHAPE) = _NAMED_SHAPES
+(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ATTR_SHAPE, _ATTR_REVERSED_SHAPE, _ATTR_LINES_SHAPE,
+ _ATTR_LINES_REVERSED_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE, _HEADER_SHAPE, _FLAG_SHAPE, _QUOTED_FLAG_SHAPE,
+ _ESCAPED_MEMBER_SHAPE, _TOML_SHAPE, _XML_SHAPE, _CDATA_SHAPE) = _NAMED_SHAPES
 # A user's password after a colon, as curl's --user admin:<password>, --proxy-user, -U and -u, also attached as in
 # -uadmin:<password>, hold it, quoted or bare, and so does httpie's -a after http, https or httpie: the password alone
 # is cut, whatever it starts with. rsync's -a takes no user, so rsync -a host:data keeps its source.
