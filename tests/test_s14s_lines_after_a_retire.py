@@ -40,7 +40,7 @@ def test_the_switch_after_a_newer_file_raced_in_says_the_signature_was_retired(s
     _once_held(monkeypatch, path, lambda: path.write_bytes(NEWER))
     with caplog.at_level(logging.WARNING):
         answer = gateway._switch_from_the_menu(PRODUCT, False)
-    assert answer["code"] == "retired", answer
+    assert answer["code"] == "newer_retired", answer
     assert f"{PRODUCT}: a newer gateway wrote the file, {RETIRED}" in caplog.text
 
 

@@ -48,14 +48,15 @@ def _refuse_read(monkeypatch, path, error) -> list:
 
 def _write_fails(monkeypatch, path, swap=True) -> list:
     """The revoke's write fails after its read: the file is swapped for a folder just before it (swap), or the system
-    refuses the write with an I/O error."""
+    refuses the write with an I/O error on every try, so the failure lasts past the revoke's one retry."""
     real, failed = docked._write, []
 
     def write(where, *args, **kwargs):
+        if not swap and _same(where, path):  # every try, so the retry fails too
+            failed.append(True)
+            raise OSError(errno.EIO, "an I/O error", str(where))
         if not failed and _same(where, path):
             failed.append(True)
-            if not swap:
-                raise OSError(errno.EIO, "an I/O error", str(where))
             path.unlink()
             path.mkdir()
         return real(where, *args, **kwargs)
