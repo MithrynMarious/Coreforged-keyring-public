@@ -368,15 +368,25 @@ def _retire_standing() -> bool:
     """Retire the standing yes's signature (cfkr_control_signing.retire, which takes it out of the registry), so no
     copy of the file signed before counts again: for a file there that doesn't verify, and before clear_held takes
     one away. Returns whether there was one. Raises DockedListRefused("not_retired") when it can't, so nothing says
-    "Done." while an old copy could still count."""
+    "Done." while an old copy could still count. When it retires the signature but can't write the generation
+    (_bump_retire_generation), it raises that OSError, marked "guard", so the line says the signature was retired."""
     signing = _signing()
     if signing is None:
         raise DockedListRefused("not_retired")
     try:
         _bump_retire_generation()  # first, so a writer that read before this retire never signs (_sign_standing)
-        return signing.retire(STANDING_FILE)
+    except OSError as error:  # the signature is retired all the same, which alone stops an old copy counting
+        unguarded = error
+    else:
+        unguarded = None
+    try:
+        there = signing.retire(STANDING_FILE)
     except Exception:
         raise DockedListRefused("not_retired") from None
+    if unguarded is not None:  # retired, but a writer that read before it isn't stopped, so it's said, then raised
+        unguarded.retired = "guard"
+        raise unguarded
+    return there
 
 
 # Beside the standing yes: its retire generation, which each retire changes (_bump_retire_generation).
@@ -646,7 +656,8 @@ _RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer g
                "changed": "another program changed the file while it was being written",
                "remove": "the file couldn't be removed ({kind})", "busy": "another program held the file",
                "spend": "the yes for one dock couldn't be spent ({kind})",
-               "held": "the file had been changed outside CoreForged", "vanished": "the file was taken away"}
+               "held": "the file had been changed outside CoreForged", "vanished": "the file was taken away",
+               "guard": "the retire's guard file couldn't be written ({kind})"}
 
 
 def retire_for_a_spend(error: BaseException) -> None:
