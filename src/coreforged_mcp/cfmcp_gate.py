@@ -83,7 +83,7 @@ class Gate:
 # or the stop-Cloud question (a Check marked remembered; on stop-Cloud, approved on 2026-11-03, "Yes, there
 # too (Recommended)"). A later scan for "DRAFT: " must let it through.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
-                   "invalid replies will invalidate the product and may result in a substandard experience.")
+                   "invalid replies will weaken your setup and may result in a substandard experience.")
 
 
 def asked_as(check: Check) -> str:
