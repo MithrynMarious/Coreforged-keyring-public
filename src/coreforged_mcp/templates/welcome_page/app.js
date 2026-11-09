@@ -496,6 +496,10 @@
   // needs (said in the restart notice's words, an instruction rather than news), or neither. A product docked already,
   // as by the agent since the list was shown, reads as docked; one the agent was docking or undocking, as busy.
   function outcome(answer, undocking) {
+    if (typeof answer.standing_yes === "string") {  // the one-dock yes's spend ended every standing yes
+      const [said] = outcome({ ...answer, standing_yes: undefined }, undocking);
+      return [`${said} ${WORDS.standing_retired}`, "failed"];
+    }
     if (answer.restart_needed === true) return [WORDS.restart, "restart"];
     if (answer.code === null || answer.code === "already_docked") {
       return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];

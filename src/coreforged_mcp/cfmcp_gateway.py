@@ -2042,11 +2042,18 @@ def _a_yes_for_one_dock(plugin_name: str) -> bool:
 
 def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
     """A yes typed at a terminal for one dock is spent by the dock it was for. Returns the line the buyer is shown when
-    the spend retired the standing yes's signature instead (retired_words), so every yes ended, else None."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow, retired_words
+    the spend retired the standing yes's signature instead (retired_words), so every yes ended, else None. One that
+    finds the lock busy retires it too (retire_for_a_spend): the yes can't be taken away, and would count again."""
+    from coreforged_mcp.cfmcp_docked import (DockedListRefused, StandingYesRefused, disallow, retire_for_a_spend,
+                                             retired_words)
     try:
         disallow(plugin_name, by="terminal")
     except (StandingYesRefused, ValueError, OSError) as e:
+        if getattr(e, "code", None) == "busy":  # the yes can't be taken away now, so its signature is retired
+            try:
+                retire_for_a_spend(e)
+            except DockedListRefused:  # not retired either: the log below says the yes wasn't spent
+                pass
         said = retired_words(e)
         if said:
             log.warning("  %s: %s", plugin_name, said)
@@ -2285,9 +2292,13 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
         _WAITING_FOR_THE_TERMINAL[plugin_name] = time.monotonic() + ONCE_FOR.total_seconds()
         return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
                 **open_terminal(["dock", plugin_name])}
+    said = None
     if once and answer["code"] not in ("busy", "no_session", "timeout"):
-        _spend_the_yes_for_one_dock(plugin_name)
-    return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+        said = _spend_the_yes_for_one_dock(plugin_name)
+    reply = {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+    if said:  # the spend ended every standing yes, so the page says why (standing_retired)
+        reply["standing_yes"] = said
+    return reply
 
 
 def _undock_from_the_menu(plugin_name: str) -> dict:
@@ -2418,6 +2429,8 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
             "tools": list(_docked_tools.get(name, [])) if answer["docked"] else []}
     if answer["code"] == "needs_your_yes":
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
+    if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
+        said["standing_yes"] = answer["standing_yes"]
     return said
 
 

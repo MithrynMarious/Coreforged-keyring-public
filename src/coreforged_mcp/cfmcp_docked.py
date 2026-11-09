@@ -589,6 +589,9 @@ def _drop_record(file_name: str, name: str) -> bool:
         except DockedListRefused as error:  # the signing refused ("changed"): a file swapped in after the replace
             _retired(file_name, error, "changed")
             raise
+        except Exception as error:  # any other error from the write or its signing: retired too, so no door opens
+            _retired(file_name, error, "write")
+            raise
     return True
 
 
@@ -606,7 +609,14 @@ def _retired(file_name: str, error: BaseException, stage: str) -> None:
 _RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer gateway wrote the file",
                "write": "the file couldn't be written ({kind})",
                "changed": "another program changed the file while it was being written",
-               "remove": "the file couldn't be removed ({kind})"}
+               "remove": "the file couldn't be removed ({kind})", "busy": "another program held the file"}
+
+
+def retire_for_a_spend(error: BaseException) -> None:
+    """For a one-dock yes's spend that found the standing yes's lock busy (``error``): the yes can't be taken away now
+    and would count at the next dock, so its signature is retired, and ``error`` is marked "busy" (retired_words).
+    Raises DockedListRefused("not_retired") when it can't retire it."""
+    _retired(STANDING_FILE, error, "busy")
 
 
 def retired_words(error: BaseException) -> str | None:
