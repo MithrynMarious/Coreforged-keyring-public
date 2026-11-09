@@ -247,6 +247,7 @@ def value_looks_like_a_key(value) -> bool:
     """Whether ``value``, a variable's value where it is known, looks like a key or a password."""
     if not isinstance(value, str) or not value:
         return False
-    from coreforged_mcp.cfmcp_errors import _KEY_SHAPES
-    return (any(shape.search(value) for shape in _KEY_SHAPES) or bool(_URL_WITH_A_PASSWORD.search(value))
-            or _looks_random(value))
+    from coreforged_mcp.cfmcp_errors import _HEADER_SHAPE, _KEY_SHAPES
+    # The header shape reads "Name: value" lines in output; on a bare value it takes a URL's scheme for a name.
+    return (any(shape.search(value) for shape in _KEY_SHAPES if shape is not _HEADER_SHAPE)
+            or bool(_URL_WITH_A_PASSWORD.search(value)) or _looks_random(value))
