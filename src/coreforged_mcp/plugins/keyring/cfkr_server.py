@@ -68,7 +68,8 @@ _REASON_CATEGORY = {
     "admin_caller": "permission", "caller_not_allowed": "permission", "identity_claim_conflict": "permission",
     "no_principal": "permission", "not_granted_by_name": "permission", "permission_denied": "permission",
     "unverified_admin": "permission",
-    "ads_route": "validation", "bad_body": "validation", "bad_command": "validation", "bad_customer_id": "validation",
+    "ads_route": "validation", "anthropic_route": "validation",
+    "bad_body": "validation", "bad_command": "validation", "bad_customer_id": "validation",
     "bad_endpoint": "validation", "bad_name": "validation", "bad_params": "validation", "bad_service": "validation",
     "bad_timeout": "validation", "bad_url": "validation", "bad_working_dir": "validation",
     "caller_destination": "validation", "dam_route": "validation", "insecure_scheme": "validation",
@@ -1736,7 +1737,7 @@ def keyring_authenticated_request(
     # every caller gets the same answer, and its value is never read here.
     if declarations.is_anthropic_name(secret_name):
         _log_denial(caller, secret_name, service, "anthropic_route")
-        return {"error": declarations.off_route(secret_name)}
+        return _refusal("anthropic_route", declarations.off_route(secret_name))
 
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
