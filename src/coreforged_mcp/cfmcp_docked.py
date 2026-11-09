@@ -369,25 +369,33 @@ def _retire_standing() -> bool:
     """Retire the standing yes's signature (cfkr_control_signing.retire, which takes it out of the registry), so no
     copy of the file signed before counts again: for a file there that doesn't verify, and before clear_held takes
     one away. Returns whether there was one. Raises DockedListRefused("not_retired") when it can't, so nothing says
-    "Done." while an old copy could still count. When it retires the signature but can't write the generation
-    (_bump_retire_generation), it raises that OSError, marked "guard", so the line says the signature was retired."""
+    "Done." while an old copy could still count. The retire generation changes before the signature is retired and
+    again right after, so a writer that read the generation in between, with the file still signed, finds it changed
+    once it has signed (_sign_standing). When it retires the signature but can't write a generation
+    (_bump_retire_generation), it raises that OSError, marked "guard", so the line says the signature was retired and
+    a writer may still have signed again."""
     signing = _signing()
     if signing is None:
         raise DockedListRefused("not_retired")
-    try:
-        _bump_retire_generation()  # first, so a writer that read before this retire never signs (_sign_standing)
-    except OSError as error:  # the signature is retired all the same, which alone stops an old copy counting
-        unguarded = error
-    else:
-        unguarded = None
+    unguarded = _bumped()  # first, so a writer that read before this retire never signs (_sign_standing)
     try:
         there = signing.retire(STANDING_FILE)
     except Exception:
         raise DockedListRefused("not_retired") from None
-    if unguarded is not None:  # retired, but a writer that read before it isn't stopped, so it's said, then raised
+    unguarded = _bumped() or unguarded  # right after, so a writer that read in between never signs either
+    if unguarded is not None:  # retired all the same, but a writer isn't surely stopped, so it's said, then raised
         unguarded.retired = "guard"
         raise unguarded
     return there
+
+
+def _bumped() -> OSError | None:
+    """Change the retire generation (_bump_retire_generation): None when it changed, else the OSError that stopped it."""
+    try:
+        _bump_retire_generation()
+    except OSError as error:
+        return error
+    return None
 
 
 # Beside the standing yes: its retire generation, which each retire changes (_bump_retire_generation).
@@ -675,16 +683,21 @@ def retired_here() -> str | None:
     return stage
 
 
-def retired_words(error: BaseException) -> str | None:
+def retired_words(error: BaseException, plugin: str | None = None) -> str | None:
     """The words a line says for ``error`` when its revoke or clear retired the standing yes's signature first, with no
     closing full stop, or None when it retired nothing (_retired). One retire ends every standing yes, so each product
-    needs a new one."""
+    needs a new one, except at the "guard" stage: with no guard file a program that was writing may sign a yes again,
+    so the words say how to revoke it, for ``plugin`` when it is named."""
     stage = getattr(error, "retired", None)
     if stage not in _RETIRED_AT:
         return None
     kind = getattr(error, "code", None) or type(error).__name__
-    return (_RETIRED_AT[stage].format(kind=kind)
-            + ", so the standing yes's signature was retired: each product needs a new yes")
+    if stage == "guard":
+        ended = (", so the standing yes's signature was retired, but a program that was writing could sign a yes "
+                 f"again: if one still counts, revoke it with `coreforged-mcp dock-revoke {plugin or '<plugin>'}`")
+    else:
+        ended = ", so the standing yes's signature was retired: each product needs a new yes"
+    return _RETIRED_AT[stage].format(kind=kind) + ended
 
 
 def _path(file_name: str = FILE_NAME) -> str:

@@ -2061,7 +2061,7 @@ def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
         if not retired_words(e):  # nothing retired yet, and the yes would count again
             try:
                 retire_for_a_spend(e)
-            except DockedListRefused:  # not even the retire: the buyer is told the yes wasn't spent
+            except (DockedListRefused, OSError):  # not even the retire, or its guard file: the yes wasn't spent
                 kind = getattr(e, "code", None) or type(e).__name__
                 log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, kind)
                 spent = _Spent(f"the yes for one dock wasn't spent ({kind}), so it can still count: revoke it with "
@@ -2075,7 +2075,7 @@ def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
             return None
         error = Exception()
         error.retired = stage
-    said = retired_words(error)
+    said = retired_words(error, plugin_name)
     log.warning("  %s: %s", plugin_name, said)
     spent = _Spent(f"{said}.")
     spent.stage = error.retired
