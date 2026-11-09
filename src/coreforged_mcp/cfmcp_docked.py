@@ -248,11 +248,12 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
     path = _path(STANDING_FILE)
     try:
         with _lock_beside(path):
+            generation = _retire_generation()  # before the file, so a retire after this read stops the keep's signing
             held = _held_in(path)
             if not held or held != shown:
                 raise StandingYesRefused("nothing_held" if not held else "changed")
             try:
-                _write(path, held)
+                _write(path, held, generation)
             except DockedListRefused as refused:  # swapped after the replace: what was signed isn't on disk
                 raise StandingYesRefused("swapped" if refused.code == "changed" else refused.code) from None
     except DockedListRefused as refused:
@@ -656,7 +657,7 @@ _RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer g
                "changed": "another program changed the file while it was being written",
                "remove": "the file couldn't be removed ({kind})", "busy": "another program held the file",
                "spend": "the yes for one dock couldn't be spent ({kind})",
-               "held": "the file had been changed outside CoreForged", "vanished": "the file was taken away",
+               "held": "the file didn't match its signature", "vanished": "the file was taken away",
                "guard": "the retire's guard file couldn't be written ({kind})"}
 
 

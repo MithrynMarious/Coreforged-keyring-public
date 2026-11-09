@@ -2053,12 +2053,11 @@ def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
     the spend retired the standing yes's signature instead (retired_words), so every yes ended, as a _Spent with its
     stage, else None. Any failure retires it (retire_for_a_spend), since the yes would count again, and when even that
     fails the line says the yes wasn't spent."""
-    from coreforged_mcp.cfmcp_docked import (DockedListRefused, StandingYesRefused, disallow, retire_for_a_spend,
-                                             retired_here, retired_words)
+    from coreforged_mcp.cfmcp_docked import DockedListRefused, disallow, retire_for_a_spend, retired_here, retired_words
     retired_here()  # cleared, so a mark read below is this spend's own
     try:
         disallow(plugin_name, by="terminal")
-    except (StandingYesRefused, ValueError, OSError) as e:
+    except Exception as e:  # any failure, so the buyer always gets the spend's line, never a crash
         if not retired_words(e):  # nothing retired yet, and the yes would count again
             try:
                 retire_for_a_spend(e)
