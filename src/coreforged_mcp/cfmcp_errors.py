@@ -145,7 +145,9 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
      r'(?P<value>[^\s&;,"\'<>]+)'),
     (r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
      r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
-     r'(?!["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:(?:\s|$))(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
+     r'(?!["\']?[A-Za-z_][A-Za-z0-9_.-]{0,60}["\']?:(?:\s|$))'
+     r'(?!(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+\S)'
+     r'(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}]+)'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:(?P<sq>\')\s*,\s*\'|"\s*,\s*"|[=:]|\s+)'
      r'(?P<value>(?!\\?["\'])(?!-)(?:<[^<>\n]{0,200}>|(?(sq)[^\s\',\]]+|[^\s",\]]+)))'),
     (r'(?<![\w-])--?(?P<flag>[A-Za-z][A-Za-z0-9_.-]{0,60})(?:[=:]|\s+)\\?(?P<q>["\'])'
@@ -180,7 +182,12 @@ _KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, 
 _HEADER_AGAIN_SHAPE = re.compile(
     r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq):[ \t]*'
     r'(?:(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+)?'
+    r'(?!(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt|bot|ssws)[ \t]+\S)'
     r'(?=(?P<value><[^<>\n]{0,200}>|[^\s,;"\'<>}:]+))')
+# A name that holds other names, as auth: config: secret_key: does: a chain link of plain words under it is a name, and
+# under any other credential name, as password or token, it's the key.
+_CONTAINER_WORDS = frozenset({"auth", "authentication", "config", "configuration", "credentials", "credential", "creds",
+                              "settings", "options"})
 _KEY_SPARE_SHAPES = (_MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ESCAPED_MEMBER_SHAPE, _HEADER_SHAPE,  # "key" may name a thing
                      _HEADER_AGAIN_SHAPE)
 _DIGIT = re.compile(r"[0-9]")
@@ -344,8 +351,9 @@ def _spared_by_name(match: re.Match) -> bool:
             match.string.startswith("${", match.start() - 2) and _SHELL_DEFAULT.match(match.string, match.start("value"))):
         return True  # a shell default of plain words, as ${token:-unset}, names no key
     if match.re is _HEADER_AGAIN_SHAPE and _CHAIN_LINK.match(match.string, match.end("value")) and (
-            _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value)):
-        return True  # a plain name in a chain of names, as config in auth: config: secret_key:, holds no key
+            _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value)) and (
+            all(word in _CONTAINER_WORDS for word in _words(name) or ["?"])):
+        return True  # a plain name in a chain under a container, as config in auth: config: secret_key:, holds no key
     if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
             _counts_tokens(name) and _NUMBER.fullmatch(value)):
         return True
