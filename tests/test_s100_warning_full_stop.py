@@ -48,7 +48,7 @@ def test_the_v3_whole_file_warning_has_one_full_stop(gmod, capsys):
 def test_a_failure_whose_text_has_no_full_stop_still_gets_exactly_one(gmod, capsys):
     returned, err = _warning(gmod, capsys, BAD_PADDING)
     assert err == f"WARNING: whole-file decryption failed — Incorrect padding. {CHECK}\n"
-    assert returned == "[DECRYPTION FAILED — whole-file: Incorrect padding]"
+    assert returned == "[DECRYPTION FAILED — whole-file: binascii.Error]"
 
 
 def test_the_section_warning_is_as_it_was(gmod, capsys):

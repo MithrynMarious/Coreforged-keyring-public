@@ -11,6 +11,7 @@ import os
 import time
 import urllib.request
 import urllib.error
+from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
 
 log = logging.getLogger("coreforged.licensing")
 
@@ -60,6 +61,18 @@ def _polar_post(url: str, body: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+# DRAFT wording, waiting for approval.
+_KEY_REFUSED = "DRAFT: The licensing server didn't accept the key."
+_UNREACHABLE = "DRAFT: The licensing server could not be reached ({fault})."
+_SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code})."
+_NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
+
+
+def _answer_category(status: int) -> str:
+    """The category of the licensing server's error answer: a busy or failing server is transient."""
+    return "transient" if status == 429 or status >= 500 else "validation"
+
+
 def validate_key(key: str, organization_id: str | None = None) -> dict:
     """Validate a license key against Polar.
 
@@ -81,12 +94,11 @@ def validate_key(key: str, organization_id: str | None = None) -> dict:
             "expires_at": resp.get("expires_at"),
         }
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode("utf-8", errors="replace")[:300]
         if e.code == 404 or e.code == 422:
-            return {"valid": False, "status": "invalid", "error": body_text}
-        return {"valid": False, "status": "api_error", "error": f"HTTP {e.code}: {body_text}"}
+            return tool_error("validation", _KEY_REFUSED, valid=False, status="invalid")
+        return tool_error(_answer_category(e.code), _SERVER_FAILED.format(code=e.code), valid=False, status="api_error")
     except (urllib.error.URLError, TimeoutError) as e:
-        return {"valid": False, "status": "unreachable", "error": str(e)}
+        return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), valid=False, status="unreachable")
 
 
 def activate_key(key: str, label: str, organization_id: str | None = None) -> dict:
@@ -105,10 +117,10 @@ def activate_key(key: str, label: str, organization_id: str | None = None) -> di
             "activation_id": resp.get("id"),
         }
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode("utf-8", errors="replace")[:300]
-        return {"activated": False, "error": f"HTTP {e.code}: {body_text}"}
+        return tool_error(_answer_category(e.code), _NOT_ACTIVATED.format(code=e.code), retryable=False,
+                          activated=False)
     except (urllib.error.URLError, TimeoutError) as e:
-        return {"activated": False, "error": str(e)}
+        return tool_error("transient", _UNREACHABLE.format(fault=type(e).__name__), retryable=False, activated=False)
 
 
 def _machine_label() -> str:

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -274,7 +275,32 @@ SKIP_DIRS = frozenset({
     ".tox", "dist", "build", ".next", ".nuxt", ".cache", ".idea",
     ".vscode", "Thumbs.db", ".Trash", ".Spotlight-V100",
     "Library", "AppData",
+    ".coreforged",  # the KeyRing's own folder: its master key and its store are never keys to offer
 })
+# The KeyRing's master key locks the ring, so a sweep never offers it, wherever the scan starts.
+_NEVER_OFFERED = frozenset({".master_key"})
+
+
+def _coreforged_folder():
+    """~/.coreforged by real path, with case folded the way the platform folds it (os.path.normcase)."""
+    return os.path.normcase(os.path.realpath(os.path.join(os.path.expanduser("~"), ".coreforged")))
+
+
+def _inside(path, folder):
+    """Whether ``path`` is ``folder`` or inside it, both by real path, so a link under another name still counts."""
+    here = os.path.normcase(os.path.realpath(path))
+    return here == folder or here.startswith(folder + os.sep)
+
+
+def _leads_into(path, folder):
+    """Whether ``path`` is a link, a symlink or on Windows a junction, that leads into ``folder``."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)) and _inside(path, folder)
+
 
 _ENV_TEMPLATE_SUFFIXES = frozenset({
     ".example", ".sample", ".template", ".defaults", ".dist",
@@ -327,11 +353,19 @@ def _is_text_key(name):
 def scan_directory(root, verbose=False):
     found = []
     root = os.path.normpath(root)
+    # The KeyRing's folder is skipped by name when a walk meets it. A root inside it never meets it, and a link under
+    # another name leads in, so both are told by real path.
+    keyrings_folder = _coreforged_folder()
+    if _inside(root, keyrings_folder):
+        return found
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames
+                       if d not in SKIP_DIRS and not _leads_into(os.path.join(dirpath, d), keyrings_folder)]
 
         for name in filenames:
+            if name.lower() in _NEVER_OFFERED:
+                continue
             filepath = os.path.join(dirpath, name)
             try:
                 relpath = os.path.relpath(filepath, root)
@@ -618,7 +652,7 @@ def _read_existing_secrets(path):
         raise RuntimeError(
             f"{path} exists but could not be decrypted ({type(e).__name__}: {e}). "
             f"Not written -- consolidating now would overwrite secrets this run "
-            f"can no longer read. Check ~/.coreforged/keyring/.master_key."
+            f"can no longer read. Its master key could not be loaded."
         ) from e
     if not isinstance(secrets, dict):
         raise RuntimeError(f"{path} does not hold a JSON object; not written.")

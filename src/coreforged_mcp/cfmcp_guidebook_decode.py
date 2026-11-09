@@ -31,6 +31,7 @@ import shutil
 import struct
 import sys
 import time
+from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
 
 
 CIPHERTEXT_OPEN = re.compile(r"<!--\s*CIPHERTEXT:(\d+)\s*-->")
@@ -181,6 +182,10 @@ def derive_key(shard: str, product_slug: str) -> bytes:
     return base64.urlsafe_b64encode(raw)
 
 
+class _DecodeFailure(ValueError):
+    """A failure in this module's own words: the one kind whose sentence a decoded guide shows."""
+
+
 def fernet_decrypt(token: bytes, key: bytes) -> bytes:
     """Fernet-compatible decryption using XOR-with-hash stream cipher."""
     decoded_key = base64.urlsafe_b64decode(key)
@@ -193,7 +198,7 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
 
     expected = hmac.new(signing_key, payload, hashlib.sha256).digest()
     if not hmac.compare_digest(sig, expected):
-        raise ValueError("Decryption failed — wrong shard or corrupted file.")
+        raise _DecodeFailure("Decryption failed — wrong shard or corrupted file.")
 
     iv = payload[9:25]
     ciphertext = payload[25:]
@@ -266,10 +271,10 @@ def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
     """
     envelope = WHOLE_FILE_ENVELOPE_V3.match(source)
     if not envelope:
-        raise ValueError(_V3_FAILED)
+        raise _DecodeFailure(_V3_FAILED)
     raw = _v3_blob(envelope.group("blob"))
     if raw is None or not _v3_key_check_matches(envelope.group("key_check"), shard, product_slug):
-        raise ValueError(_V3_FAILED)
+        raise _DecodeFailure(_V3_FAILED)
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -277,7 +282,7 @@ def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
     try:
         return AESGCM(derive_keys_v3(shard, product_slug)[0]).decrypt(raw[:_V3_NONCE_LEN], raw[_V3_NONCE_LEN:], aad)
     except InvalidTag:
-        raise ValueError(_V3_FAILED) from None
+        raise _DecodeFailure(_V3_FAILED) from None
 
 
 def _load_shard_from_keyring() -> tuple[str, str] | None:
@@ -471,6 +476,21 @@ def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str,
     return _opener(source, choices) or choices[0]
 
 
+# DRAFT wording, waiting for approval.
+_NOT_DECODED = "DRAFT: The guide could not be decoded ({fault})."
+_NOT_READ = "DRAFT: The guide could not be read ({fault})."
+
+
+def _failure_words(e: BaseException) -> str:
+    """The words a decoded guide shows for a failure: this module's own sentence, raised as _DecodeFailure, with any
+    key shape cut, and for anything else only the exception's type, never its text."""
+    if isinstance(e, _DecodeFailure):
+        from coreforged_mcp.cfmcp_errors import scrub
+        return scrub(str(e)) or type(e).__name__
+    kind = type(e)
+    return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+
+
 def decode_guide(source: str, shard: str, product_slug: str) -> str:
     """Decrypt all Layer 3 sections in a .guidebook string.
 
@@ -492,7 +512,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
-            return f"[DECRYPTION FAILED — whole-file: {e}]"
+            return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     whole_file = WHOLE_FILE_ENVELOPE.match(source)
     if whole_file:
@@ -507,7 +527,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 f"Check that the shard and product slug are correct.",
                 file=sys.stderr,
             )
-            return f"[DECRYPTION FAILED — whole-file: {e}]"
+            return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     key = derive_key(shard, product_slug)
 
@@ -537,7 +557,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
                 output.append(cleartext.decode("utf-8"))
                 decrypted_count += 1
             except (ValueError, Exception) as e:
-                output.append(f"[DECRYPTION FAILED — section {current_section}: {e}]")
+                output.append(f"[DECRYPTION FAILED — section {current_section}: {_failure_words(e)}]")
                 failed_count += 1
 
             cipher_buf = []
@@ -641,11 +661,11 @@ def _seal_whole_file_v3(data: bytes, shard: str, product_slug: str, source: str,
     and either one empty, and a nonce that is not 12 bytes.
     """
     if not product_slug or "\r" in product_slug or "\n" in product_slug:
-        raise ValueError("the product slug can't go into a v3 envelope")
+        raise _DecodeFailure("the product slug can't go into a v3 envelope")
     if not source or "\r" in source or "\n" in source or "-->" in source:
-        raise ValueError("the source path can't go into a v3 envelope")
+        raise _DecodeFailure("the source path can't go into a v3 envelope")
     if not isinstance(nonce, (bytes, bytearray)) or len(nonce) != _V3_NONCE_LEN:
-        raise ValueError(f"the nonce must be {_V3_NONCE_LEN} bytes")
+        raise _DecodeFailure(f"the nonce must be {_V3_NONCE_LEN} bytes")
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     aead_key, key_check = derive_keys_v3(shard, product_slug)
@@ -763,7 +783,7 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
                 result["backup"] = os.path.basename(backup)
             results.append(result)
         except Exception as e:
-            results.append({"file": fname, "status": "error", "error": str(e)})
+            results.append(tool_error("internal", _NOT_DECODED.format(fault=type(e).__name__), file=fname, status="error"))
 
     return results
 
@@ -921,7 +941,7 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str,
         with open(path, encoding="utf-8") as f:
             source = f.read()
     except (OSError, UnicodeDecodeError) as e:
-        return {"file": path, "status": "error", "error": str(e)}
+        return tool_error("internal", _NOT_READ.format(fault=type(e).__name__), file=path, status="error")
 
     if not _looks_encrypted(source):
         return {"file": path, "status": "not_encrypted"}

@@ -10,6 +10,7 @@ Works docked:     coreforged-mcp run  (auto-discovered via plugin.json)
 
 import base64
 import hashlib
+import datetime
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import cfkr_old_names
 import cfkr_remove
 import cfkr_cli_bridge as cli_bridge
 import cli_adapters
+import cfkr_control_signing as control_signing
 import cfkr_declarations as declarations
 import cfkr_oauth_loopback as oauth_loopback
 
@@ -45,9 +47,82 @@ try:
     from coreforged_mcp import cfmcp_principal  # the variable the gateway's wrapper sets, by the name it uses too
 except ImportError:  # run without the gateway's package, or beside one that predates it
     cfmcp_principal = None
+try:
+    from coreforged_mcp import cfmcp_meter  # the license meter, for a product docked beside this KeyRing
+except ImportError:  # as above; then no docked product's case can start here
+    cfmcp_meter = None
+try:
+    from coreforged_mcp.cfmcp_errors import flag_failures, tool_error  # one shape for every failure
+except ImportError:  # as above; then a failure keeps its old shape, the sentence alone
+    def tool_error(category, message, *, retryable=None, tried=None, partial=None, **detail):
+        return {"error": message, **detail}
+
+    def flag_failures(fn, tool_name=None):
+        return fn
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("keyring")
+
+# The category each refusal reason goes out under (cfmcp_errors' five), which tells an agent what to do next.
+_REASON_CATEGORY = {
+    "admin_caller": "permission", "caller_not_allowed": "permission", "identity_claim_conflict": "permission",
+    "no_principal": "permission", "not_granted_by_name": "permission", "permission_denied": "permission",
+    "unverified_admin": "permission",
+    "ads_route": "validation", "bad_body": "validation", "bad_command": "validation", "bad_customer_id": "validation",
+    "bad_endpoint": "validation", "bad_name": "validation", "bad_params": "validation", "bad_service": "validation",
+    "bad_timeout": "validation", "bad_url": "validation", "bad_working_dir": "validation",
+    "caller_destination": "validation", "dam_route": "validation", "insecure_scheme": "validation",
+    "no_adapter": "validation", "no_base_url": "validation", "secret_not_found": "validation",
+    "wrong_secret": "validation",
+    "command_refused": "business", "declared_secret": "business", "host_binding": "business",
+    "launch_refused": "business", "licence_meter": "business", "license_record": "business",
+    "no_binding": "business", "not_custom": "business", "private_key_material": "business",
+    "lookup_later": "transient", "remove_refused": "internal", "signing_key": "business", "ssrf": "business", "unusable_secret": "business",
+    "wildcard_custom": "business",
+    "store_unreadable": "internal",
+}
+
+# DRAFT wording, waiting for approval.
+_NO_BODY = "DRAFT: The service answered HTTP {status}, with no readable body."
+_TRIED_FRESH_TOKEN = "DRAFT: Google refused the token, so a fresh one was minted and the request sent once more."
+_TRIED_AGAIN = "DRAFT: The first try failed for a moment, so the request was sent once more."
+
+
+def _refusal(reason: str, message: str, **detail) -> dict:
+    """A refusal's body, under its reason's category (permission for a reason the table doesn't name)."""
+    return tool_error(_REASON_CATEGORY.get(reason, "permission"), message, **detail)
+
+
+def _status_category(status) -> str:
+    """The category of a service's HTTP error answer, by its status."""
+    if status in (401, 403):
+        return "permission"
+    if status == 409:
+        return "business"
+    if status == 429 or (isinstance(status, int) and status >= 500):
+        return "transient"
+    return "validation"
+
+
+def _safe_to_resend(method) -> bool:
+    """Whether a request that may already have reached the service can be sent again as it is."""
+    return str(method or "GET").upper() in ("GET", "HEAD", "OPTIONS")
+
+
+def _http_failed(status, text: str, method) -> dict:
+    """The body for a service's HTTP error answer: its category by the status, and for a transient one a retry
+    only when the request is safe to send again, since the service had it."""
+    category = _status_category(status)
+    return tool_error(category, text or _NO_BODY.format(status=status), status=status,
+                      retryable=_safe_to_resend(method) if category == "transient" else None)
+
+
+def _request_failed(e: BaseException, retryable: bool = False, **detail) -> dict:
+    """The body for a request that raised. It names the exception's type only, never its text, which can quote
+    the request. A timeout or a lost connection is transient; anything else is internal."""
+    transient = isinstance(e, (TimeoutError, ConnectionError, urllib.error.URLError))
+    return tool_error("transient" if transient else "internal", f"Request failed ({type(e).__name__}).",
+                      retryable=retryable if transient else None, **detail)
 
 _USER_KEYRING_DIR = user_keyring_dir()
 
@@ -89,7 +164,19 @@ def keep_old_names() -> tuple[str, ...]:
     return cfkr_old_names.taken_bare_names()
 
 
+def _control_identity(path: str) -> str | None:
+    """The signed-control identity of ``path`` when it is one of the files S-02 signs, else None.
+    The paths are read from the module globals on each call, so a test that repoints one is matched."""
+    for identity, const in (("permissions.json", PERMISSIONS_PATH), ("secret_manifest.json", MANIFEST_PATH)):
+        if path == const:
+            return identity
+    return None
+
+
 def _load_json(path: str) -> dict:
+    identity = _control_identity(path)
+    if identity is not None:
+        control_signing.verify(path, identity)  # refuse a tampered or unsigned control file (S-02)
     if not os.path.exists(path):
         return {}
     with open(path, encoding="utf-8") as f:
@@ -127,8 +214,7 @@ def _load_secrets() -> dict:
     except Exception as e:
         raise StoreDecryptError(
             f"the KeyRing store at '{SECRETS_PATH}' could not be read "
-            f"({type(e).__name__}: {e}); check that ~/.coreforged/keyring/.master_key "
-            f"is the key that encrypted it"
+            f"({type(e).__name__}: {e}); its master key could not be loaded"
         ) from None
 
 
@@ -352,6 +438,14 @@ def _host_matches(hostname: str, allowed: str) -> bool:
     return hostname == allowed
 
 
+class _LookupLater(Exception):
+    """A host's name lookup failed for now (EAI_AGAIN) and may work in a moment. Nothing is sent: it fails closed."""
+
+
+# DRAFT: what a send says when its host's lookup failed for now, waiting for the wording pass.
+_LOOKUP_LATER = "DRAFT: '{host}' couldn't be looked up just now, so nothing was sent. Try again in a moment."
+
+
 def _resolve_ips(host: str) -> list[str]:
     """Every address a host resolves to; a literal IP resolves to itself.
     Isolated so a test can stub it. Unresolvable → empty (treated as blocked)."""
@@ -364,7 +458,11 @@ def _resolve_ips(host: str) -> list[str]:
         pass
     try:
         return [info[4][0] for info in socket.getaddrinfo(host, None)]
-    except (socket.gaierror, UnicodeError, ValueError):
+    except socket.gaierror as e:
+        if e.errno == getattr(socket, "EAI_AGAIN", None):  # a lookup that may work in a moment
+            raise _LookupLater() from None
+        return []
+    except (UnicodeError, ValueError):
         # A label over 63 chars raises UnicodeError from the idna codec; fail
         # closed rather than let it escape as a 500 (S-65 r2 P4).
         return []
@@ -482,6 +580,7 @@ def principal_for(name: str | None) -> str:
 
     In a gateway that manages principals, an entry naming a product's principal on either side is
     ignored, so a product's principal is never another name's, and no other name maps to it."""
+    control_signing.verify(_CALLER_ALIASES_PATH, "caller_aliases.json")  # refuse a tampered caller map (S-02)
     mapped = _alias_principal(name, _CALLER_ALIASES_PATH)
     if GATEWAY_PRINCIPALS is not None and any(isinstance(n, str) and n.lower() in GATEWAY_PRINCIPALS
                                               for n in (name, mapped)):
@@ -533,10 +632,108 @@ def _managed() -> bool:
     return GATEWAY_PRINCIPALS is not None and cfmcp_principal is not None
 
 
+# Which caller a run may use. The launch names its caller (COREFORGED_CALLER, else KEYRING_DEFAULT_CALLER), and an
+# agent that can write the client's config or the environment can name any caller. So once the control files are
+# signed, a caller that holds grants of its own is served only when it is the signed default caller (callers.json)
+# or a standing caller there, which a person makes at a real terminal (keyring allow-caller), for good or until a
+# set time. A caller with no grants of its own, the KeyRing's default names and a product's principal are served
+# as before. The time comes from the system clock (_now), never from anything a launch or a file names.
+CALLERS_FILE = "callers.json"
+
+_ALLOW_FIX = "coreforged-mcp keyring allow-caller {name} [--for 8h]"
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _callers_path() -> str:
+    return os.path.join(user_keyring_dir(), CALLERS_FILE)
+
+
+def signed_callers() -> dict:
+    """{"default": the signed default caller, or None when the file was refused; "standing": the standing callers;
+    "until": each time-limited standing caller's end, as written}. No file means the KeyRing's own default,
+    "default", and no standing caller."""
+    path = _callers_path()
+    if not os.path.exists(path):
+        return {"default": "default", "standing": [], "until": {}}
+    try:
+        control_signing.verify(path, CALLERS_FILE)
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (control_signing.ControlFileRefused, OSError, ValueError):
+        return {"default": None, "standing": [], "until": {}}
+    data = data if isinstance(data, dict) else {}
+    default = data.get("default") if isinstance(data.get("default"), str) else "default"
+    standing = data.get("standing") if isinstance(data.get("standing"), list) else []
+    until = data.get("until") if isinstance(data.get("until"), dict) else {}
+    return {"default": default, "standing": [s for s in standing if isinstance(s, str)],
+            "until": {k: v for k, v in until.items() if isinstance(k, str)}}
+
+
+def _ran_out(until) -> bool:
+    """Whether a standing caller's time limit has passed by the system clock. No limit never runs out; a limit that
+    can't be read has run out."""
+    if until is None:
+        return False
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return True
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=datetime.timezone.utc)
+    return _now() >= end
+
+
+def _holds_grants(caller: str) -> bool:
+    own = _load_json(PERMISSIONS_PATH).get(caller)
+    return isinstance(own, list) and bool(own)
+
+
+def caller_refusal(caller: str | None) -> str | None:
+    """Why this run may not use ``caller``'s keys, or None when it may: the one place that decides it. Nothing is
+    refused before the control files are signed, as on a fresh install."""
+    # A product's principal the launch names is a caller like any other here. A product's own tools run as its
+    # principal through the gateway's wrapper, which never comes through this launch-caller path.
+    if (caller is None or not isinstance(caller, str) or caller.lower() in _DEFAULTS
+            or not control_signing.adopted() or not _holds_grants(caller)):
+        return None
+    callers = signed_callers()
+    names = {caller, _launch_name()}  # as the launch names it, and the principal it is served as
+    if callers["default"] in names:
+        return None
+    standing = sorted(names & set(callers["standing"]))
+    if any(not _ran_out(callers["until"].get(name)) for name in standing):
+        return None
+    fix = (f"run this yourself at a real terminal: {_ALLOW_FIX.format(name=caller)} (or coreforged-mcp keyring "
+           f"set-caller {caller} to make it the default)")
+    if standing:
+        return (f"This launch names the caller '{caller}', whose standing yes ran out at "
+                f"{callers['until'].get(standing[0])}, so this run gets none of its keys. To allow it again, {fix}.")
+    default = (f"the default caller is '{callers['default']}'" if callers["default"]
+               else f"the KeyRing's {CALLERS_FILE} was refused, so no caller is the default")
+    return (f"This launch names the caller '{caller}', which holds grants, but {default} and '{caller}' is not a "
+            f"standing caller, so this run gets none of its keys. If you meant to use it, {fix}.")
+
+
+def _approved(caller: str | None) -> str | None:
+    return caller if caller_refusal(caller) is None else None
+
+
+def _no_principal() -> tuple[str, str]:
+    """(reason code, message) for a call that runs as no principal: the launch's caller refused by the caller check,
+    or no principal at all (a call no wrapper gave one, or a launch naming a product's principal it didn't launch)."""
+    on_launch_path = not _managed() or cfmcp_principal.principal.get() is cfmcp_principal.LAUNCH_CALLER
+    candidate = _launch_candidate() if on_launch_path else None
+    refusal = caller_refusal(candidate) if candidate is not None else None
+    return ("caller_not_allowed", refusal) if refusal else ("no_principal", _NO_PRINCIPAL)
+
+
 def _caller() -> str | None:
     """The principal this call runs as, None for none (see GATEWAY_PRINCIPALS)."""
     if not _managed():
-        return _launch_caller()
+        return _approved(_launch_caller())
     current = cfmcp_principal.principal.get()
     if current is cfmcp_principal.LAUNCH_CALLER:
         return _served_launch_caller()
@@ -547,9 +744,16 @@ def _served_launch_caller() -> str | None:
     """The launch caller, as this KeyRing's own tools run as it in a gateway that manages principals: read at each
     call, and None when the name the launch gives, or the principal it maps to, is a product's principal, unless it is
     the one the loadout named at launch runs them as (LAUNCHED_PRODUCT). Only a product's own tools run as its
-    principal otherwise, so code that changes the environment while the gateway runs gains nothing by naming one."""
+    principal otherwise, so code that changes the environment while the gateway runs gains nothing by naming one. The
+    caller that is left, a product's principal included, is served only as caller_refusal allows."""
+    return _approved(_launch_candidate())
+
+
+def _launch_candidate() -> str | None:
+    """The launch caller before the caller check: None in a gateway that manages principals when the launch names a
+    product's principal other than the one the loadout launched (LAUNCHED_PRODUCT)."""
     caller = _launch_caller()
-    if (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
+    if _managed() and (_is_product(_launch_name()) or _is_product(caller)) and caller != LAUNCHED_PRODUCT:
         return None
     return caller
 
@@ -593,6 +797,18 @@ def _claim_conflict(caller: str, agent_id, did, agentmail_inbox) -> str | None:
             return (f"caller identity is set by the launch configuration ({caller}); "
                     f"the request claimed '{claim}'.")
     return None
+
+
+def _tool(**options):
+    """This server's mcp.tool: it registers the function through flag_failures, so a failure goes out with isError
+    set and its body as structured content. The module keeps the plain function: a direct call still gets a dict."""
+    def register(fn):
+        mcp.add_tool(flag_failures(fn, options.get("name") or fn.__name__), **options)
+        return fn
+    return register
+
+
+mcp.tool = _tool
 
 
 @mcp.tool()
@@ -839,6 +1055,16 @@ def _ads_needles(*values) -> list[str]:
             needles.update(form for form in (urllib.parse.quote(value, safe=""),
                                              urllib.parse.quote_plus(value)) if len(form) > 8)
             needles.update(_b64_embedded_forms(value.encode("utf-8")))
+            # As a service's JSON may echo it: as JavaScript writes it ('"' and '\' escaped, the rest as it is), as
+            # Go does ("<", ">", "&" and the line separators escaped too), as ASCII JSON, and each with PHP's "/" as
+            # "\/", on every slash or on the first alone.
+            plain_json = json.dumps(value, ensure_ascii=False)[1:-1]
+            go = (plain_json.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+                  .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+            ascii_json = json.dumps(value)[1:-1]
+            forms = {form for base in (value, plain_json, go, ascii_json)
+                     for form in (base, base.replace("/", "\\/"), base.replace("/", "\\/", 1))}
+            needles.update(form for form in forms if form != value and len(form) > 8)
     return sorted(needles, key=len, reverse=True)
 
 
@@ -863,6 +1089,7 @@ def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
     if login_id is not None:
         headers["login-customer-id"] = login_id
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
     try:
         with safe_urlopen(req, timeout=30) as resp:
             status = resp.status
@@ -871,18 +1098,24 @@ def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
                 return status, {"status": status, "redirect": redirect_location(resp),
                                 "note": "redirect not followed; credential not forwarded"}
             try:
-                return status, {"status": status, "data": json.loads(resp.read().decode("utf-8"))}
+                raw = resp.read()
             except Exception as e:
-                return status, {"error": f"Request failed ({type(e).__name__})."}
+                # Delivered, and the reply broke off: a failure, but never one to send again.
+                return status, _request_failed(e)
+            try:
+                reply = json.loads(raw.decode("utf-8")) if raw.strip() else None
+            except ValueError:
+                reply = None  # delivered, but not JSON: still a success
+            return status, {"status": status, "data": reply}
     except urllib.error.HTTPError as e:
         try:
             text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
         except Exception:
             text = ""
-        return e.code, {"status": e.code, "error": text}
+        return e.code, _http_failed(e.code, text, method)
     except Exception as e:
         # Never str(e): it can quote the request (S-65 r2).
-        return None, {"error": f"Request failed ({type(e).__name__})."}
+        return None, _request_failed(e, _safe_to_resend(method))
 
 
 def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
@@ -893,6 +1126,80 @@ def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
                 f"--grant {caller}, adding --testing if the OAuth consent screen is still in "
                 "Testing.")
     return f"The Google Ads access token could not be minted: {e}."
+
+
+_PAID_MEDIA = "paid-media"  # the plugin whose cases this route counts, while it is docked
+_PAID_MEDIA_NO_TERMS = ("Paid Media's license terms in its plugin.json couldn't be read, so nothing was sent. "
+                        "Reinstall Paid Media, or write to support@coreforged.com.")
+_PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's license meter, so nothing was sent. Upgrade the gateway "
+                        "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart Claude.")
+
+
+def _ads_admission(customer_id: str) -> tuple[str | None, str | None]:
+    """(None, the meter's notice or None) when work in this customer account may begin; otherwise (the words that
+    are the request's answer, the notice or None). The notice names, in the meter's words, accounts a check-in stopped.
+
+    The account is Paid Media's case while Paid Media is docked beside this KeyRing, where the gateway docks it
+    (sys.modules["_coreforged_plugin_paid-media"]): the meter admits it with the terms in Paid Media's own plugin.json
+    and the slug Paid Media is claimed under here. With Paid Media not docked the route is the KeyRing's own, and the
+    KeyRing is free. The id goes to the meter and nowhere else, as the meter keeps a keyed digest of it; the words
+    carry none of it. Nothing here remembers an answer of the meter's, so a known account passes as admit says."""
+    product = sys.modules.get(f"_coreforged_plugin_{_PAID_MEDIA}")
+    if product is None:
+        return None, None
+    terms, refusal = _docked_terms(product, _PAID_MEDIA_NO_TERMS)
+    if refusal is not None:
+        return (_PAID_MEDIA_NO_METER if cfmcp_meter is None else refusal), None
+    if terms is None:
+        return None, None
+    slug = cfmcp_meter.slug_for(_PAID_MEDIA)
+    if slug is None:
+        return cfmcp_meter.stop_words("unclaimed", terms.kind), None
+    try:
+        admission = cfmcp_meter.admit(slug, terms, customer_id)
+    except Exception:  # a case the meter can't key, or its own failure: nothing starts, and nothing is quoted
+        return cfmcp_meter.stop_words("try_again", terms.kind), None
+    return (None if admission.allowed else admission.message), admission.notice
+
+
+def _docked_terms(product, unreadable: str):
+    """(the docked product's terms, from the plugin.json in its server module's folder, or None when it isn't
+    metered; None), or (None, why they can't be read): ``unreadable``, which also stands when the meter is missing."""
+    if cfmcp_meter is None:
+        return None, unreadable
+    source = getattr(product, "__file__", None)
+    if not isinstance(source, str) or not source:
+        return None, unreadable
+    try:
+        return cfmcp_meter.terms_in(os.path.dirname(os.path.abspath(source))), None
+    except cfmcp_meter.MeterError:
+        return None, unreadable
+
+
+_DAM = "digital-analytics"  # the plugin whose GA4 and Search Console work the DAM route counts, while it is docked
+DAM_ONLY_THROUGH_DAM = ("While DAM is docked, its GA4 and Search Console requests go only through DAM's own tools, "
+                        "which count each website on its license. Nothing was sent.")
+
+
+def _dam_gate(ga, service: str, endpoint: str) -> str | None:
+    """Why this GA4 or Search Console request can't go, or None. While DAM is docked and metered, one goes only under
+    DAM's pass for that service and endpoint (cfmcp_meter.passing), which DAM's credentials.request sets around its own
+    call once the website is admitted. A call an agent makes to this tool carries none, as no tool argument can carry
+    a context variable. PageSpeed isn't metered. With DAM not docked the route is the KeyRing's own, and free."""
+    if service == ga.SERVICE_PAGESPEED:
+        return None
+    product = sys.modules.get(f"_coreforged_plugin_{_DAM}")
+    if product is None:
+        return None
+    terms, refusal = _docked_terms(product, DAM_ONLY_THROUGH_DAM)
+    if refusal is not None:
+        return refusal
+    if terms is None:
+        return None  # a DAM older than the meter, which sets no pass and counts nothing
+    granted = cfmcp_meter.current_pass()
+    if granted is not None and (granted.plugin, granted.service, granted.endpoint) == (_DAM, service, endpoint):
+        return None
+    return DAM_ONLY_THROUGH_DAM
 
 
 def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
@@ -911,7 +1218,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
 
     def deny(reason: str, message: str, name: str = gads.REFRESH_TOKEN) -> dict:
         _log_denial(caller, name, service, reason)
-        return {"error": message}
+        return _refusal(reason, message)
 
     # Only a request in ADS_READ_ONLY goes, and the check comes before any grant is read, any
     # token minted or anything sent: an agent can call this tool directly (S-72 C1).
@@ -982,6 +1289,14 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
                         "so nothing was sent. Replace it in your own terminal: coreforged-mcp "
                         f"keyring add {name} --prompt --grant {caller} --replace.", name)
         ids[placeholder] = values[name]
+    # The customer account is the case, admitted before a bearer is minted or anything is sent. The manager account
+    # the request signs in through, {login_customer_id}, is never one.
+    notice = None
+    if "customer_id" in ids:
+        halt, notice = _ads_admission(ids["customer_id"])
+        if halt is not None:
+            refused = deny("licence_meter", halt, gads.CUSTOMER_ID)
+            return {**refused, "notice": notice} if notice else refused
     login_id = ids.get("login_customer_id")
     path = _ADS_PLACEHOLDER.sub(lambda m: ids[m.group(1)], endpoint)
     url = gads.ADS_BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
@@ -990,7 +1305,7 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
     # endpoint as the caller wrote it (never the IDs filled in) and the status. No values.
     ledger = _open_ledger()
     if ledger is None:
-        return {"error": "The checkout ledger could not be written, so nothing was sent."}
+        return tool_error("transient", "The checkout ledger could not be written, so nothing was sent.")
     entry = {"agent": caller, "secret": gads.REFRESH_TOKEN,
              "secrets": needed + [name for name in optional if name in values],
              "service": service, "purpose": purpose, "method": verb, "endpoint": endpoint,
@@ -1021,13 +1336,15 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
             _ads_tokens.drop(key)
             entry["retried"] = True
             status, result = _ads_send(url, verb, data, bearer(True), login_id)
+            if "errorCategory" in result:
+                result["tried"] = [_TRIED_FRESH_TOKEN]
             if status == 401:
                 _ads_tokens.drop(key)
     except oauth_loopback.TokenRefused as e:
         entry["oauth_error"] = e.error
-        result = {"error": _mint_refusal(e, caller), "oauth_error": e.error}
+        result = tool_error("permission", _mint_refusal(e, caller), oauth_error=e.error)
     except Exception as e:
-        result = {"error": f"Request failed ({type(e).__name__})."}
+        result = _request_failed(e)
     finally:
         entry["http_status"] = status
         try:
@@ -1040,6 +1357,8 @@ def _google_ads_request(caller: str, method, endpoint, params, body, purpose) ->
                                             values[gads.OAUTH_CLIENT], *bearers))
     if "status" in result and isinstance(result.get("error"), str):
         result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    if notice:
+        result["notice"] = notice  # the meter's words about accounts a check-in stopped, which carry no id
     return result
 
 
@@ -1164,6 +1483,7 @@ def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
     if method == "POST":
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
     try:
         with safe_urlopen(req, timeout=_DAM_TIMEOUT) as resp:
             status = resp.status
@@ -1172,18 +1492,24 @@ def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
                 return status, {"status": status, "redirect": redirect_location(resp),
                                 "note": "redirect not followed; credential not forwarded"}
             try:
-                return status, {"status": status, "data": json.loads(resp.read().decode("utf-8"))}
+                raw = resp.read()
             except Exception as e:
-                return status, {"error": f"Request failed ({type(e).__name__})."}
+                # Delivered, and the reply broke off: a failure, but never one to send again.
+                return status, _request_failed(e)
+            try:
+                reply = json.loads(raw.decode("utf-8")) if raw.strip() else None
+            except ValueError:
+                reply = None  # delivered, but not JSON: still a success
+            return status, {"status": status, "data": reply}
     except urllib.error.HTTPError as e:
         try:
             text = e.read(_ADS_ERROR_READ).decode("utf-8", errors="replace")
         except Exception:
             text = ""
-        return e.code, {"status": e.code, "error": text}
+        return e.code, _http_failed(e.code, text, method)
     except Exception as e:
         # Never str(e): it can quote the request, and PageSpeed's key rides in its URL (S-65 r2).
-        return None, {"error": f"Request failed ({type(e).__name__})."}
+        return None, _request_failed(e, _safe_to_resend(method))
 
 
 def _dam_mint_refusal(e: oauth_loopback.TokenRefused, secret_name: str, caller: str) -> str:
@@ -1217,7 +1543,7 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
 
     def deny(reason: str, message: str) -> dict:
         _log_denial(caller, secret_name, service, reason)
-        return {"error": message}
+        return _refusal(reason, message)
 
     verb = method.upper() if isinstance(method, str) else ""
     shape, refusal = _dam_refusal(ga, service, verb, endpoint)
@@ -1247,6 +1573,10 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     if scope is not None:
         if not _check_permission(caller, secret_name):
             return deny("permission_denied", _permission_refusal(caller, secret_name))
+        # The KeyRing's own refusals come first. Then, while DAM is docked, only DAM's admitted request goes.
+        gate = _dam_gate(ga, service, endpoint)
+        if gate:
+            return deny("licence_meter", gate)
         try:
             value = _get_secret(secret_name)
         except Exception as e:
@@ -1275,13 +1605,14 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
                             "nothing was sent. Replace it in your own terminal: coreforged-mcp keyring "
                             f"add {secret_name} --prompt --grant {caller} --replace.")
             query["key"] = api_key
-    url = ga.BASES[service] + endpoint + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
+    base = ga.SHAPE_BASES.get(shape, ga.BASES[service])
+    url = base + endpoint + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
 
     # One ledger line per call, on a ledger opened before anything is sent: the name, the service,
     # the request's shape and the purpose. Never a value, a token, an assertion or an ID.
     ledger = _open_ledger()
     if ledger is None:
-        return {"error": "The checkout ledger could not be written, so nothing was sent."}
+        return tool_error("transient", "The checkout ledger could not be written, so nothing was sent.")
     entry = {"agent": caller, "secret": secret_name, "service": service, "purpose": purpose,
              "method": verb, "endpoint": shape, **_call_fields()}
     if scope is not None:
@@ -1320,13 +1651,15 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
                 cache.drop(digest)
                 entry["retried"] = True
                 status, result = _dam_send(url, verb, data, bearer(True))
+                if "errorCategory" in result:
+                    result["tried"] = [_TRIED_FRESH_TOKEN]
                 if status == 401:
                     cache.drop(digest)
     except oauth_loopback.TokenRefused as e:
         entry["oauth_error"] = e.error
-        result = {"error": _dam_mint_refusal(e, secret_name, caller), "oauth_error": e.error}
+        result = tool_error("permission", _dam_mint_refusal(e, secret_name, caller), oauth_error=e.error)
     except Exception as e:
-        result = {"error": f"Request failed ({type(e).__name__})."}
+        result = _request_failed(e)
     finally:
         entry["http_status"] = status
         try:
@@ -1404,19 +1737,20 @@ def keyring_authenticated_request(
     # argument (S-65). A claimed agent_id/did/agentmail_inbox may only agree with it.
     caller = _caller()
     if caller is None:
-        _log_denial(None, secret_name, service, "no_principal")
-        return {"error": _NO_PRINCIPAL}
+        code, message = _no_principal()
+        _log_denial(None, secret_name, service, code)
+        return _refusal(code, message)
     conflict = _claim_conflict(caller, agent_id, did, agentmail_inbox)
     if conflict:
         _log_denial(caller, secret_name, service, "identity_claim_conflict")
-        return {"error": conflict}
+        return _refusal("identity_claim_conflict", conflict)
 
     # Admin grants are never handed out on a bare launch default; require proof.
     if caller in _ADMIN_PRINCIPALS:
         identity = _resolve_caller_identity(agent_id, did, agentmail_inbox)
         if not identity.is_verified:
             _log_denial(caller, secret_name, service, "unverified_admin")
-            return {"error": "Admin access requires a verified did or agentmail_inbox."}
+            return _refusal("unverified_admin", "Admin access requires a verified did or agentmail_inbox.")
 
     # A Google Ads request takes its own route: the KeyRing mints the bearer and fills the
     # customer IDs, and the caller sets no host or auth (S-72).
@@ -1432,34 +1766,34 @@ def keyring_authenticated_request(
 
     if not _check_permission(caller, secret_name):
         _log_denial(caller, secret_name, service, "permission_denied")
-        return {"error": _permission_refusal(caller, secret_name)}
+        return _refusal("permission_denied", _permission_refusal(caller, secret_name))
 
     # Whitespace or a control char in the endpoint would ride into an InvalidURL
     # error whose message can echo a secret embedded in the path (S-65 r2 P6a).
     if _has_forbidden_chars(endpoint):
         _log_denial(caller, secret_name, service, "bad_endpoint")
-        return {"error": "endpoint contains whitespace or control characters."}
+        return _refusal("bad_endpoint", "endpoint contains whitespace or control characters.")
 
     # A DAM name goes only by the DAM route, whatever the manifest says, so its value is never
     # read for a request this path would build (S-45).
     if declarations.is_analytics_name(secret_name):
         _log_denial(caller, secret_name, service, "dam_route")
-        return {"error": declarations.off_route(secret_name)}
+        return _refusal("dam_route", declarations.off_route(secret_name))
 
     try:
         secret = _get_secret(secret_name)
     except Exception as e:
         _log_denial(caller, secret_name, service, "store_unreadable")
-        return {"error": _store_unreadable(e)}
+        return _refusal("store_unreadable", _store_unreadable(e))
     if secret is None:
         _log_denial(caller, secret_name, service, "secret_not_found")
-        return {"error": f"Secret '{secret_name}' not found in store."}
+        return _refusal("secret_not_found", f"Secret '{secret_name}' not found in store.")
 
     # A signing key never leaves the keyring on any path (S-64). The product
     # carries only the refusal.
     if _manifest_entry(secret_name).get("service") == "git-signing":
         _log_denial(caller, secret_name, service, "signing_key")
-        return {"error": f"'{secret_name}' is a signing key and never leaves the keyring."}
+        return _refusal("signing_key", f"'{secret_name}' is a signing key and never leaves the keyring.")
 
     # Private-key material is refused on every path in this product: there is no
     # token-minting adapter here (the exemption is keyed on a dispatched minting
@@ -1467,8 +1801,8 @@ def keyring_authenticated_request(
     # path from sending a raw service-account JSON as a Bearer token (S-65 r2).
     if _is_private_key_material(secret) and not _service_mints_tokens(service):
         _log_denial(caller, secret_name, service, "private_key_material")
-        return {"error": f"'{secret_name}' is private-key material and is not sent to any host "
-                         f"by this keyring; use a plain token, or a keyring with a minting adapter."}
+        return _refusal("private_key_material", f"'{secret_name}' is private-key material and is not sent to any host "
+                         f"by this keyring; use a plain token, or a keyring with a minting adapter.")
 
     auth_type = (params or {}).pop("auth_type", "bearer")
     # Popped with auth_type, before the URL is built: popped later, the header NAME
@@ -1483,29 +1817,29 @@ def keyring_authenticated_request(
         host = urllib.parse.urlparse(base_url).hostname or ""
         if binding is not None and not any(_host_matches(host, h) for h in binding):
             _log_denial(caller, secret_name, service, "host_binding")
-            return {"error": f"'{secret_name}' is bound to {binding}, which excludes the "
-                             f"'{service}' host {host}."}
+            return _refusal("host_binding", f"'{secret_name}' is bound to {binding}, which excludes the "
+                             f"'{service}' host {host}.")
     else:
         # Caller-directed generic path: only a custom, bound secret may travel here.
         base_url = (params or {}).pop("base_url", None)
         if not base_url:
             _log_denial(caller, secret_name, service, "no_base_url")
-            return {"error": f"No base_url for service '{service}'. Pass base_url in params."}
+            return _refusal("no_base_url", f"No base_url for service '{service}'. Pass base_url in params.")
         if not _service_is_custom(secret_name):
             _log_denial(caller, secret_name, service, "not_custom")
-            return {"error": f"'{secret_name}' is not marked custom in the manifest; only a custom "
-                             f"secret may be sent to a caller-chosen destination."}
+            return _refusal("not_custom", f"'{secret_name}' is not marked custom in the manifest; only a custom "
+                             f"secret may be sent to a caller-chosen destination.")
         if binding is None:
             _log_denial(caller, secret_name, service, "no_binding")
-            return {"error": f"'{secret_name}' has no host binding, so it cannot be sent to a "
-                             f"caller-chosen destination."}
+            return _refusal("no_binding", f"'{secret_name}' has no host binding, so it cannot be sent to a "
+                             f"caller-chosen destination.")
         # A custom secret must be bound to exact hosts; a wildcard would let a caller
         # pick any tenant under it. Refuse at send time even if a stale manifest
         # carries one, so hostbind_cli is not the only line of defence (S-65 r2 #10).
         if any("*" in h for h in binding):
             _log_denial(caller, secret_name, service, "wildcard_custom")
-            return {"error": f"'{secret_name}' is custom but its binding {binding} contains a "
-                             f"wildcard; a custom secret must be bound to exact hosts."}
+            return _refusal("wildcard_custom", f"'{secret_name}' is custom but its binding {binding} contains a "
+                             f"wildcard; a custom secret must be bound to exact hosts.")
         # A malformed base_url must not escape as a 500 with no ledger line: parsing
         # .hostname can raise ValueError (bad port, unterminated IPv6) (S-65 r2 P6b).
         try:
@@ -1514,25 +1848,29 @@ def keyring_authenticated_request(
             scheme = (parsed.scheme or "").lower()
         except ValueError:
             _log_denial(caller, secret_name, service, "bad_url")
-            return {"error": "base_url could not be parsed."}
+            return _refusal("bad_url", "base_url could not be parsed.")
         # A caller-directed credential travels only over TLS (S-65 r2 residual).
         if scheme != "https":
             _log_denial(caller, secret_name, service, "insecure_scheme")
-            return {"error": "a caller-directed base_url must use https."}
+            return _refusal("insecure_scheme", "a caller-directed base_url must use https.")
         if not any(_host_matches(host, h) for h in binding):
             _log_denial(caller, secret_name, service, "host_binding")
-            return {"error": f"'{host}' is not in {secret_name}'s host binding {binding}."}
+            return _refusal("host_binding", f"'{host}' is not in {secret_name}'s host binding {binding}.")
         # The binding is authoritative for a custom host; only SSRF remains.
-        ssrf = _ssrf_error(host)
+        try:
+            ssrf = _ssrf_error(host)
+        except _LookupLater:  # still refused, but as a lookup that may work in a moment, not as a rule
+            _log_denial(caller, secret_name, service, "lookup_later")
+            return _refusal("lookup_later", _LOOKUP_LATER.format(host=host))
         if ssrf:
             _log_denial(caller, secret_name, service, "ssrf")
-            return {"error": ssrf}
+            return _refusal("ssrf", ssrf)
 
     # Checked last, so the binding refusals above keep their wording (S-72).
     off_route = _off_ads_route(service, secret_name, host)
     if off_route:
         _log_denial(caller, secret_name, service, "ads_route")
-        return {"error": off_route}
+        return _refusal("ads_route", off_route)
 
     _log_checkout(caller, secret_name, service, purpose)
 
@@ -1558,28 +1896,48 @@ def keyring_authenticated_request(
 
     data = json.dumps(body).encode("utf-8") if body else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    method = req.get_method()  # the method urllib sends: POST for a body with no method named, or GET
 
-    try:
-        with safe_urlopen(req, timeout=30) as resp:
-            # A redirect is not followed (safe_http): the credential stays on the
-            # approved host. Surface the 3xx instead of chasing it.
-            if 300 <= resp.status < 400:
-                return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
-                                  "note": "redirect not followed; credential not forwarded"}, needles)
-            response_data = json.loads(resp.read().decode("utf-8"))
-            return {"status": resp.status, "data": _scrubbed(response_data, needles)}
-    except urllib.error.HTTPError as e:
-        # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
-        # characters behind.
-        body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
-        return {"status": e.code, "error": _scrubbed(body_text, needles)[:_ERROR_CHARS]}
-    except (urllib.error.URLError, TimeoutError) as e:
-        # str(e) on a URLError can echo the request URL, which may carry a secret in
-        # a query string; return only the exception class (S-65 r2 P6a).
-        return {"error": f"Request failed ({type(e).__name__})."}
-    except Exception as e:
-        # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
-        return {"error": f"Request failed ({type(e).__name__})."}
+    def attempt() -> dict:
+        try:
+            with safe_urlopen(req, timeout=30) as resp:
+                # A redirect is not followed (safe_http): the credential stays on the
+                # approved host. Surface the 3xx instead of chasing it.
+                if 300 <= resp.status < 400:
+                    return _scrubbed({"status": resp.status, "redirect": redirect_location(resp),
+                                      "note": "redirect not followed; credential not forwarded"}, needles)
+                try:
+                    raw = resp.read()
+                except Exception as e:
+                    # Delivered, and the reply broke off: a failure, but never one to send again.
+                    return _request_failed(e, status=resp.status)
+                try:
+                    response_data = json.loads(raw.decode("utf-8")) if raw.strip() else None
+                except ValueError:  # delivered, but not JSON (a decode error is a ValueError too)
+                    response_data = None
+                # A delivered request is a success, whatever its body: an agent must never send it again.
+                return {"status": resp.status, "data": _scrubbed(response_data, needles)}
+        except urllib.error.HTTPError as e:
+            # Scrubbed before the cut: cut first, and a key that straddles it leaves its first
+            # characters behind.
+            body_text = e.read(_ERROR_READ).decode("utf-8", errors="replace")
+            return _http_failed(e.code, _scrubbed(body_text, needles)[:_ERROR_CHARS], method)
+        except (urllib.error.URLError, TimeoutError) as e:
+            # str(e) on a URLError can echo the request URL, which may carry a secret in
+            # a query string; return only the exception class (S-65 r2 P6a).
+            return _request_failed(e, _safe_to_resend(method))
+        except Exception as e:
+            # Nothing else — a bad JSON body, a decode error — may leak either (S-65 r2).
+            return _request_failed(e, _safe_to_resend(method))
+
+    result = attempt()
+    # One local retry at most, and never a loop: only a GET whose failure is transient and safe to send again. A 429
+    # isn't sent again here: the service asked for a wait, which the agent can give it, and an at-once resend can't.
+    if (str(method).upper() == "GET" and result.get("errorCategory") == "transient" and result.get("isRetryable")
+            and result.get("status") != 429):
+        result = attempt()
+        result["tried"] = [_TRIED_AGAIN, *result.get("tried", [])]
+    return result
 
 
 # --- KEYRING-220 S-44: run a CLI tool with a secret in its environment. ---
@@ -1626,7 +1984,7 @@ def keyring_run_cli(
 
     def refuse(reason: str, message: str, secret_name: str = "", **extra) -> dict:
         _log_denial(caller, secret_name, service, reason, via="run_cli", command=shown, detail=message)
-        return {"error": message, **extra}
+        return _refusal(reason, message, **extra)
 
     if not _valid_service_name(service):
         return refuse("bad_service", "invalid service name; use the adapter's lower-case name.")
@@ -1648,7 +2006,7 @@ def keyring_run_cli(
     secret_name = adapter["secret_name"]
 
     if caller is None:
-        return refuse("no_principal", _NO_PRINCIPAL, secret_name)
+        return refuse(*_no_principal(), secret_name)
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict, secret_name)
@@ -1701,12 +2059,12 @@ def keyring_run_cli(
 
     # No ledger line, no run.
     if not _log_checkout(caller, secret_name, service, purpose, via="run_cli", command=shown):
-        return {"error": "The checkout ledger could not be written, so the command was not run."}
+        return tool_error("transient", "The checkout ledger could not be written, so the command was not run.")
     try:
         result = cli_bridge.run_cli(adapter_cfg=adapter, secret=secret, command=command,
                                     working_dir=working_dir, timeout=timeout)
     except Exception as e:
-        result = {"error": f"The command could not be run ({type(e).__name__}).", "exit_code": -1}
+        result = tool_error("internal", f"The command could not be run ({type(e).__name__}).", exit_code=-1)
     _append_ledger({"status": "completed", "agent": caller, "secret": secret_name, "service": service,
                     "via": "run_cli", "exit_code": result.get("exit_code"),
                     "timed_out": bool(result.get("timed_out")), **_call_fields()})
@@ -1799,13 +2157,11 @@ def keyring_add_note(
     """
     valid = {"What Works", "Gotchas", "What Doesn't Work"}
     if subsection not in valid:
-        return {"error": f"subsection must be one of: {', '.join(sorted(valid))}"}
+        return tool_error("validation", f"subsection must be one of: {', '.join(sorted(valid))}")
     ok = append_to_section(service, subsection, text)
     if not ok:
-        return {
-            "error": f"No notes section for '{service}'. "
-                     "Run `coreforged-mcp consolidate` to create it.",
-        }
+        return tool_error("validation", f"No notes section for '{service}'. "
+                     "Run `coreforged-mcp consolidate` to create it.")
     return {"status": "appended", "service": service, "subsection": subsection}
 
 
@@ -1828,13 +2184,16 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
     caller = _caller()
     exact = cfkr_remove.is_exact_name(name)
 
-    def refuse(reason: str, message: str) -> dict:
-        service = _manifest_entry(name).get("service", "") if exact else ""
+    def refuse(reason: str, message: str, category: str | None = None) -> dict:
+        try:
+            service = _manifest_entry(name).get("service", "") if exact else ""
+        except Exception:  # a manifest that isn't a JSON object names no service, and the refusal still goes out
+            service = ""
         _log_denial(caller, name if exact else "(not a name)", service, reason, via="remove")
-        return {"error": message}
+        return tool_error(category, message) if category else _refusal(reason, message)
 
     if caller is None:
-        return refuse("no_principal", _NO_PRINCIPAL)
+        return refuse(*_no_principal())
     conflict = _claim_conflict(caller, agent_id, None, None)
     if conflict:
         return refuse("identity_claim_conflict", conflict)
@@ -1863,9 +2222,9 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
                                          agent=caller, via="tool")
     except cfkr_remove.RemoveIncomplete as e:
         # Part of it is already off the ring, and remove_secret has ledgered what: a denial line would be untrue.
-        return {"error": str(e)}
+        return tool_error("transient", e.reply, retryable=True, partial=e.partial)
     except cfkr_remove.RemoveRefused as e:
-        return refuse("remove_refused", str(e))
+        return refuse("remove_refused", e.reply, e.category)
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
     if done["callers_removed"]:
@@ -1979,8 +2338,82 @@ _SERVICE_RECIPES = {
 }
 
 
+def _first_run_default_caller() -> str | None:
+    """On the first run, before the control files are signed: the caller this launch names becomes the signed default
+    caller, unless it is one of the KeyRing's default names, so nothing that worked before is refused, even once grants
+    are added for it later. Returns that caller, or None."""
+    if control_signing.adopted() or os.path.exists(_callers_path()):
+        return None
+    name = _launch_name()
+    if name.lower() in _DEFAULTS:
+        return None
+    os.makedirs(os.path.dirname(_callers_path()), exist_ok=True)
+    with open(_callers_path(), "w", encoding="utf-8") as f:
+        json.dump({"default": name, "standing": []}, f, indent=2)
+    return name
+
+
+def _callers_report(named: str | None) -> str:
+    """What the first run signed of the callers: the default caller and each standing caller with its limit, read
+    from the signed file whoever wrote it, so the person sees what was signed."""
+    callers = signed_callers()
+    origin = ("the caller this launch serves" if named and callers["default"] == named
+              else f"from the {CALLERS_FILE} that was already there")
+    standing = ", ".join(f"'{name}' ({'until ' + str(callers['until'][name]) if name in callers['until'] else 'no limit'})"
+                         for name in callers["standing"]) or "none"
+    return f". The default caller is '{callers['default']}', {origin}. Standing callers: {standing}"
+
+
+def adopt_on_first_run(*, report_at_exit: bool = False) -> list[str] | None:
+    """First run after the upgrade: sign the existing control files as they are and say so.
+    Only when neither the signing key nor the registry exists yet; never a silent re-sign after that.
+    Returns what it signed, or None when the files were already adopted (or signing was skipped).
+    ``report_at_exit`` holds the report until the process ends, for a route whose stderr must open with
+    a line of its own."""
+    try:
+        named = _first_run_default_caller()
+        signed = control_signing.adopt_if_fresh()
+    except Exception as e:  # signing must never stop the server from starting
+        log.warning("control-file signing was skipped at startup (%s)", type(e).__name__)
+        return None
+    if signed:
+        report = f"KeyRing: first run -- signed {len(signed)} control file(s): {', '.join(signed)}"
+        if CALLERS_FILE in signed:
+            report += _callers_report(named)
+        if report_at_exit:
+            import atexit
+            atexit.register(_say, report)
+        else:
+            _say(report)
+    return signed
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 def main():
+    adopt_on_first_run()
     mcp.run()
+
+
+# The gateway docks this module under this name and never calls main(): on `coreforged-mcp run` (the route
+# "mcp", the common path) and on the terminal route (`tools` and `call`, the route "cli"). Either way the first
+# run's adoption happens as the module loads, before any tool docks. The terminal route's stderr opens with the
+# line naming the entry and loadout it used, so there the report waits for the process to end and follows that
+# line. A test or tool that imports cfkr_server by its own name is not a run and adopts nothing.
+_DOCKED_MODULE_NAME = "_coreforged_plugin_keyring"
+
+
+def _docked_route() -> str | None:
+    """The route the gateway docked this module on ("mcp" for run, "cli" for the terminal route), or None."""
+    if __name__ != _DOCKED_MODULE_NAME:
+        return None
+    return getattr(sys.modules.get("coreforged_mcp"), "_route", "mcp")
+
+
+_ROUTE = _docked_route()
+FIRST_RUN_SIGNED: list[str] | None = adopt_on_first_run(report_at_exit=_ROUTE != "mcp") if _ROUTE else None
 
 
 if __name__ == "__main__":

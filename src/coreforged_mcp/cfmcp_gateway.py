@@ -79,6 +79,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import itertools
 import re
 import subprocess
 import sys
@@ -94,6 +95,7 @@ from mcp.types import ToolAnnotations
 
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
+from coreforged_mcp import cfmcp_errors
 
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
@@ -125,6 +127,10 @@ _plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins"
 _user_plugin_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
 _plugin_status: dict[str, dict] = {}
 _proxy_processes: dict[str, subprocess.Popen] = {}
+_proxy_locks: dict[str, threading.Lock] = {}  # one call at a time to each proxied server: its request, then its reply
+_proxy_ids: dict[str, itertools.count] = {}  # each proxied server's next request id; 1 and 2 are its handshake's
+_proxy_starts: dict[str, dict] = {}  # each proxied server's manifest, so a retired one can be started afresh
+_proxy_retired: set[str] = set()  # proxied servers a call stopped, because it left their pipe in an unknown state
 _active_loadout: str | None = None
 _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
@@ -180,6 +186,7 @@ def _discover_plugins() -> dict[str, dict]:
     instead (cfmcp_plugin_copy.choose_copy), by the product owner's ruling. Of two copies in the one folder
     claiming one name, the later one listed is the one that counts, as it always was.
     """
+    from coreforged_mcp.cfmcp_kit_signature import shadow_note
     from coreforged_mcp.cfmcp_plugin_copy import dock_copy, dock_note
 
     bundled_copies, installed_copies = _scan_plugins(_plugin_dir), _scan_plugins(_user_plugin_dir)
@@ -191,6 +198,10 @@ def _discover_plugins() -> dict[str, dict]:
         if loss and loss not in _said:  # once, so a status call doesn't say it again
             _said.add(loss)
             log.warning("%s", loss)
+        shadow = shadow_note(name, bundled, installed)
+        if shadow and shadow not in _said:  # loud, and once, as the loss is
+            _said.add(shadow)
+            log.warning("%s", shadow)
     return registry
 
 
@@ -495,8 +506,8 @@ def _note_not_installed(names: list[str]) -> list[str]:
     bought = {product.plugin: product.name for product in _PRODUCTS.values() if not product.bundled}
     for name in names:
         if name in bought:
-            _not_installed[name] = {"status": "not_installed", "error": _NOT_INSTALLED.format(name=bought[name]),
-                                    "fix": _NOT_INSTALLED_FIX}
+            _not_installed[name] = cfmcp_errors.tool_error("business", _NOT_INSTALLED.format(name=bought[name]),
+                                                           status="not_installed", fix=_NOT_INSTALLED_FIX)
             log.warning("  %s: not docked: it isn't installed here", name)
     return [name for name in names if name not in bought]
 
@@ -516,10 +527,78 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
             "coreforged-mcp). Then restart Claude.")
 
 
+# The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
+_NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
+# DRAFT wording, waiting for approval.
+_DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
+_PLUGIN_REFUSED = "DRAFT: {name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
+_CLAIMS_UNREADABLE = ("DRAFT: The licenses claimed on this computer couldn't be read, so status can't say which "
+                      "products are claimed here.")
+
+
+# DAM's and Paid Media's own lines asking for a newer gateway, shown though neither raises PluginRefusal yet.
+# debt: matched by its text, not by the gateway's class | revisit: when DAM's and Paid Media's code raise PluginRefusal
+# Until then, Paid Media's own line for a plugin.json that names no minimum gateway shows only its type.
+_UPDATE_LINE = re.compile(r"[A-Z][A-Za-z ]{0,40} \d{1,4}(\.\d{1,4}){2} needs coreforged-mcp "
+                          r"\d{1,4}(\.\d{1,4}){2} or later\. Update it with: pipx upgrade coreforged-mcp")
+
+
+def _dock_failure_words(name: str, e: BaseException) -> str:
+    """What a plugin's failed dock says in coreforged_status: the gateway's own sentence when the plugin raised
+    PluginRefusal, whose words go under from_plugin (_plugin_said); DAM's or Paid Media's update line; and otherwise
+    only the fault's type. A path, a buyer's details or a traceback in any other exception's text never goes out."""
+    words = str(e).strip()
+    if _plugin_said(e):
+        return _PLUGIN_REFUSED.format(name=name)
+    if _UPDATE_LINE.fullmatch(words):
+        return words
+    return _DOCK_FAULT.format(name=name, fault=_fault_name(e))
+
+
+_UNNAMED_FAULT = cfmcp_errors.UNNAMED_FAULT  # DRAFT: in _DOCK_FAULT's brackets, waiting for the wording pass
+
+
+def _fault_name(e: BaseException) -> str:
+    """The type name of a fault a plugin raised, for status and the log, by the tool boundary's own rule
+    (cfmcp_errors.type_name): the name when it's a plain identifier, and otherwise a fixed phrase."""
+    return cfmcp_errors.type_name(e)
+
+
+_CONTROL =re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+# Unicode's Default_Ignorable_Code_Point: what renders as nothing, so a key split by one reads as whole to a model.
+_IGNORABLE = re.compile("[" + "".join(re.escape(chr(low)) + "-" + re.escape(chr(high)) for low, high in (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))) + "]")
+
+
+def _unseen_stripped(text: str) -> str:
+    """``text`` without what a reader can't see but a model reads: control characters, format characters (Unicode
+    category Cf), the line and paragraph separators, every default-ignorable code point (variation selectors, the
+    Hangul fillers, the Mongolian free variation selectors and the rest) and any lone surrogate, which can't be
+    encoded as UTF-8."""
+    import unicodedata
+    return "".join(ch for ch in _IGNORABLE.sub("", text)
+                   if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
+
+
+def _plugin_said(e: BaseException) -> dict:
+    """A PluginRefusal's own words, kept apart under from_plugin as the plugin's, with control characters stripped
+    and any key shape cut and capped; nothing for any other exception, or for one with no words."""
+    # By name and module, so the class still counts when that module has been loaded again.
+    if not any(c.__name__ == "PluginRefusal" and c.__module__ == cfmcp_errors.__name__ for c in type(e).__mro__):
+        return {}
+    words = _unseen_stripped(str(e)).strip()
+    return {"from_plugin": {"said": [cfmcp_errors.scrub(words)[:500]]}} if words else {}
+
+
 def _not_docked(manifest: dict, status: str, error: str, fix: str, **detail) -> dict:
     """The coreforged_status entry for a plugin the gateway left undocked."""
-    return {"status": status, "type": manifest.get("type", "native"), **detail,
-            "error": error, "fix": fix, "description": manifest.get("description", "")}
+    return cfmcp_errors.tool_error(_NOT_DOCKED_CATEGORY.get(status, "business"), error, status=status,
+                                   type=manifest.get("type", "native"), **detail, fix=fix,
+                                   description=manifest.get("description", ""))
 
 
 def _missing_requirement(name: str, manifest: dict, requirement: str, installed: bool) -> dict:
@@ -534,6 +613,7 @@ def _missing_requirement(name: str, manifest: dict, requirement: str, installed:
 # Tool names that start like the KeyRing's own or the gateway's, which only those two may use, so that no plugin's tool
 # can pass for one of theirs. Compared without regard to case.
 _RESERVED_PREFIXES = ("keyring_", "coreforged_")
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")  # a plain tool name, and nothing more
 
 
 class _ToolNamesRefused(Exception):
@@ -550,6 +630,8 @@ def _check_tool_names(name: str, tool_names: list) -> None:
     of them or none. A name may not start with a reserved prefix, unless ``name`` is the KeyRing, and may not be one
     the gateway has already, the gateway's own or another plugin's, nor one ``tool_names`` lists twice."""
     names = [tool for tool in tool_names if isinstance(tool, str)]  # what isn't a name fails as the tool docks
+    if any(not _TOOL_NAME.fullmatch(tool) for tool in names):  # a name carrying other text, a newline say
+        raise _ToolNamesRefused("unplain_tool_name", [])
     if name != _KEYRING:
         reserved = sorted({tool for tool in names if tool.lower().startswith(_RESERVED_PREFIXES)})
         if reserved:
@@ -560,17 +642,23 @@ def _check_tool_names(name: str, tool_names: list) -> None:
         raise _ToolNamesRefused("tool_name_collision", taken)
 
 
+_UNPLAIN_TOOL_NAME = "DRAFT: {name} has a tool whose name isn't a plain tool name, so {name} was not docked."
+_NAMES_FIX = "Install a version of {name} whose tools have {names}, then restart Claude."
+
+
 # DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
 def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dict:
     """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
+    if refused.status == "unplain_tool_name":  # its names carry other text, so none of them is shown
+        return _not_docked(manifest, refused.status, _UNPLAIN_TOOL_NAME.format(name=name),
+                           _NAMES_FIX.format(name=name, names="plain names"), tool_names=[])
     named = ("a tool named " if len(refused.names) == 1 else "tools named ") + ", ".join(refused.names)
     if refused.status == "reserved_tool_name":
         error = (f"{name} has {named}, and only the KeyRing's and the gateway's own tools may have a name that starts "
                  f"keyring_ or coreforged_, so {name} was not docked.")
     else:
         error = f"{name} has {named}, which this gateway has already, so {name} was not docked."
-    return _not_docked(manifest, refused.status, error,
-                       f"Install a version of {name} whose tools have names of their own, then restart Claude.",
+    return _not_docked(manifest, refused.status, error, _NAMES_FIX.format(name=name, names="names of their own"),
                        tool_names=refused.names)
 
 
@@ -641,9 +729,12 @@ def _product_package(name: str, folder: str) -> str:
     package = "_coreforged_product_" + name.replace(".", "_")
     for loaded in [module for module in sys.modules if module == package or module.startswith(package + ".")]:
         del sys.modules[loaded]
+    from coreforged_mcp.cfmcp_kit_signature import loader_for  # a kit's __init__.py runs from its source alone
+
     init = os.path.join(folder, "__init__.py")
     if os.path.isfile(init):
-        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder])
+        spec = importlib.util.spec_from_file_location(package, init, submodule_search_locations=[folder],
+                                                      loader=loader_for(package, init))
     else:
         spec = importlib.util.spec_from_loader(package, None, is_package=True)
         spec.submodule_search_locations = [folder]
@@ -768,10 +859,20 @@ def _as_principal(fn, who, tool_name: str):
     return run_as
 
 
+def _docked_fn(fn, who, tool_name: str):
+    """A docked tool's function, run as ``who``. One its plugin registered through the failure boundary is wrapped
+    once, by that boundary running it as ``who``, so the wrapper still holds the tool's own function, its kind
+    and its signature."""
+    own = cfmcp_errors.unflagged(fn)
+    if own is None:
+        return _as_principal(fn, who, tool_name)
+    return cfmcp_errors.flag_failures(own, tool_name, around=lambda: cfmcp_principal.running_as(who, tool_name))
+
+
 def _ledger_docking(name: str, principal: str, docked: bool) -> None:
     """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
     asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
-    (_consent: "claim", "menu", "standing", "elicited" or "tty"), which the gateway decides, never a caller."""
+    (_consent: "claim", "menu", "standing" or "tty"), which the gateway decides, never a caller."""
     said = {"by": _changed_by} if _changed_by else {}
     if docked and _consent:
         said["consent"] = _consent
@@ -815,6 +916,46 @@ def _undock_principal(name: str) -> None:
         _ledger_docking(name, principal, False)
 
 
+class _KitRefused(Exception):
+    """A CoreForged kit in the plugins folder whose files aren't the ones the release key signed (_check_kit). The
+    message names the kit, what failed and how to fetch the signed copy; ``code`` is cfmcp_kit_signature's."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _check_kit(name: str, manifest: dict) -> None:
+    """Raise _KitRefused unless ``name`` may dock from ``manifest``'s folder. A CoreForged kit (cfmcp_kit_signature
+    .is_kit) that isn't the gateway's own copy docks only when its files are the ones the release key signed, as kept
+    at install, once a key is pinned (enforcing); with none pinned it docks unchecked, with a warning. Every other
+    plugin docks as it always did. Both dock functions call this
+    first, so no route docks a kit without it."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if manifest.get("_source") == "bundled" or not kit_signature.is_kit(name):
+        return
+    plugin_dir = manifest.get("_plugin_dir", "")
+    if not kit_signature.enforcing():  # no key pinned, as in a development build: dock as before, and say so once
+        note = kit_signature.unchecked_note(name, plugin_dir, "docked")
+        if note not in _said:
+            _said.add(note)
+            log.warning("%s", note)
+        return
+    try:
+        kit_signature.check_installed(plugin_dir, name)
+    except kit_signature.KitRefused as refused:
+        raise _KitRefused(refused.code, kit_signature.load_refusal(name, plugin_dir, refused.code)) from None
+
+
+def _kit_refused(manifest: dict, refused: _KitRefused) -> dict:
+    """The coreforged_status entry of a kit _check_kit refused: its error names the kit, what failed and the fix."""
+    from coreforged_mcp.cfmcp_kit_signature import GET_SIGNED
+
+    return cfmcp_errors.tool_error("permission", str(refused), status="refused_kit", type=manifest.get("type", "native"),
+                                   fix=GET_SIGNED, description=manifest.get("description", ""))
+
+
 def _dock_native_plugin(name: str, manifest: dict) -> dict:
     """Import a native plugin and dock its tools onto the gateway.
 
@@ -827,9 +968,14 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     records their names. The KeyRing is told the gateway manages principals (its GATEWAY_PRINCIPALS), and where to find
     each product's tools (its PRODUCT_TOOLS) and which product's principal the loadout named at launch runs its own
     tools as (its LAUNCHED_PRODUCT), before any tool of its docks."""
+    _check_kit(name, manifest)
     plugin_path = manifest["_plugin_dir"]
     module_name = manifest.get("module", "server")
     mcp_attr = manifest.get("mcp_attr", "mcp")
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if manifest.get("_source") != "bundled" and kit_signature.is_kit(name):
+        kit_signature.load_from_source(plugin_path)  # every import of this kit's code, now and later, reads its source
 
     stashed = {}
     collision_prefixes = ("tools", "config", "models", "adapters")
@@ -842,7 +988,8 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
     try:
         qualified = (f"_coreforged_plugin_{name}" if name == _KEYRING
                      else f"{_product_package(name, plugin_path)}.{module_name}")
-        spec = importlib.util.spec_from_file_location(qualified, os.path.join(plugin_path, f"{module_name}.py"))
+        source = os.path.join(plugin_path, f"{module_name}.py")
+        spec = importlib.util.spec_from_file_location(qualified, source, loader=kit_signature.loader_for(qualified, source))
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot find {module_name}.py in {plugin_path}")
 
@@ -870,11 +1017,11 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
                 # meta carries the tool's marks, such as the one the terminal route refuses a tool by
                 # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
                 # that tell a client which tools only read and which change or spend.
-                gateway.add_tool(_as_principal(tool.fn, who, tool.name), name=tool.name, description=tool.description,
+                gateway.add_tool(_docked_fn(tool.fn, who, tool.name), name=tool.name, description=tool.description,
                                  annotations=tool.annotations, meta=tool.meta)
                 added.append(tool.name)
             except Exception as e:
-                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, e)
+                log.warning("Failed to dock tool %s from %s: %s", tool.name, name, cfmcp_errors.scrub(str(e)))
         _docked_tools[name] = added
         _dock_principal(name)
         return {"tools": len(added)}
@@ -910,10 +1057,496 @@ def _jsonrpc_read(proc: subprocess.Popen, timeout: float = 30.0) -> dict | None:
     return result[0]
 
 
-def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
-    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
-    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
-    than this process: the proxied server runs in its own."""
+def _jsonrpc_reply(proc, req_id: int, timeout: float = 60.0, readers: list | None = None) -> tuple[str, dict | None]:
+    """The proxied server's answer to request ``req_id``, read line by line until ``timeout``: ("ok", reply), or
+    ("timeout", None) when none came in time, ("not_running", None) when its output ended, ("bad", None) for a line
+    that isn't JSON-RPC, and ("crossed", reply) for a reply to another request. A notification has no id, and a
+    late reply to an earlier request has a lower one: both are passed over. Each reader thread it starts joins
+    ``readers``, when that is given, so the caller can wait for it."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "timeout", None
+        line = [None]
+        reader = threading.Thread(target=lambda: line.__setitem__(0, proc.stdout.readline()), daemon=True)
+        if readers is not None:
+            readers.append(reader)
+        reader.start()
+        reader.join(timeout=left)
+        if reader.is_alive():
+            return "timeout", None
+        if not line[0]:
+            return "not_running", None
+        try:
+            message = json.loads(line[0].decode("utf-8") if isinstance(line[0], bytes) else line[0])
+        except (ValueError, RecursionError):  # a decode error is a ValueError too; a reply too deep to read is bad
+            return "bad", None
+        if not isinstance(message, dict):
+            return "bad", None
+        if "id" not in message:
+            continue
+        if type(message["id"]) is int and message["id"] < req_id:
+            continue  # a late reply to an earlier call, one that stopped waiting for it
+        return ("ok" if message.get("id") == req_id else "crossed"), message
+
+
+def _proxy_call(pname: str, proc, tname: str, arguments: dict, timeout: float = 60.0) -> tuple[str, dict | None]:
+    """One tools/call to proxied server ``pname``, read as _jsonrpc_reply reads it. Its request is written and its
+    reply read under the server's lock, with an id no earlier call to it had, so parallel calls take turns and each
+    reads only its own answer. A call still waiting for its turn after ``timeout`` gives up as busy, having sent
+    nothing. A call that times out, or reads a line that isn't JSON-RPC or a reply to another request, leaves the
+    pipe in a state nobody knows, so it retires the server (_retire_proxy), and the next call starts it afresh
+    before it asks."""
+    lock = _proxy_locks.setdefault(pname, threading.Lock())
+    if not lock.acquire(timeout=timeout):
+        return "busy", None  # nothing was sent
+    try:
+        if pname in _proxy_retired:
+            try:
+                proc = _start_proxy(pname, _proxy_starts[pname])
+            except Exception as e:  # a server that won't start again isn't running, and what did start is stopped
+                _retire_proxy(pname, _proxy_processes.get(pname, proc), [])
+                log.warning("  %s: not started again (%s)", pname, type(e).__name__)
+                return "not_running", None
+            _proxy_retired.discard(pname)
+        req_id = next(_proxy_ids.setdefault(pname, itertools.count(3)))
+        proc.stdin.write(_jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": arguments}))
+        proc.stdin.flush()
+        readers: list = []
+        outcome, reply = _jsonrpc_reply(proc, req_id, timeout, readers)
+        if outcome in ("timeout", "bad", "crossed"):
+            _retire_proxy(pname, proc, readers)
+        return outcome, reply
+    finally:
+        lock.release()
+
+
+def _stop_tree(proc) -> None:
+    """Stop ``proc``, and on Windows every process it started, then close its input. Stopping cmd.exe alone leaves the
+    server it ran, which never sees its input end; taskkill /T stops the tree by the process's id."""
+    pid = getattr(proc, "pid", None)
+    if sys.platform == "win32" and isinstance(pid, int):
+        import subprocess as processes  # the module itself, whatever stands in its name here
+        try:
+            processes.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=10)
+        except (OSError, processes.SubprocessError):
+            pass
+    for stop in (getattr(proc, "terminate", None), getattr(getattr(proc, "stdin", None), "close", None)):
+        try:
+            if stop:
+                stop()
+        except Exception:  # already gone, or already closed
+            pass
+
+
+def _retire_proxy(pname: str, proc, readers: list) -> None:
+    """Stop proxied server ``pname``, whose pipe a call left in a state nobody knows, and wait for that call's
+    readers, which end with its output, so none outlives the call. The next call starts the server afresh."""
+    _proxy_retired.add(pname)
+    _stop_tree(proc)
+    for reader in readers:
+        reader.join(timeout=2.0)
+
+
+def _retire_when_free(pname: str) -> None:
+    """Retire proxied server ``pname`` as after a bad line, once no call holds it: an answer it gave was too deep to
+    encode. The next call starts it afresh."""
+    with _proxy_locks.setdefault(pname, threading.Lock()):
+        _retire_proxy(pname, _proxy_processes.get(pname), [])
+
+
+# DRAFT wording, waiting for approval.
+_PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
+_PROXY_CROSSED = ("DRAFT: Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
+                  "can't be trusted. The gateway stopped it, and the next call starts it afresh.")
+_PROXY_FAILED = ("DRAFT: {pname} reported that {tname} failed. Its own words are under from_plugin; they aren't the "
+                 "gateway's.")
+_PROXY_REFUSED = ("DRAFT: {pname} answered the call to {tname} with an error of its own. Its own words are under "
+                  "from_plugin; they aren't the gateway's.")
+_PROXY_BUSY = ("DRAFT: Proxy {pname} was still busy with another call when {tname} stopped waiting for its turn, "
+               "so nothing was sent. It's safe to try again.")
+
+
+def _proxy_answer(pname: str, tname: str, outcome: str, reply: dict | None):
+    """What a proxied tool's call answers, from how its read went (_jsonrpc_reply). It leaves by one of three kinds of
+    exit: the gateway's own five failures (not running, busy, timed out, a bad reply, a crossed one); the child's two
+    failures (a JSON-RPC error and an isError result), each through _from_plugin; and the child's answer, as text."""
+    if outcome == "not_running":
+        return cfmcp_errors.tool_error("transient", f"Proxy {pname} is not running", retryable=False)
+    if outcome == "busy":  # nothing was sent, so sending it again can't act twice
+        return cfmcp_errors.tool_error("transient", _PROXY_BUSY.format(pname=pname, tname=tname), retryable=True)
+    if outcome == "timeout":
+        return cfmcp_errors.tool_error("transient", f"Proxy {pname} timed out on {tname}", retryable=False)
+    if outcome == "bad":
+        return cfmcp_errors.tool_error("internal", _PROXY_BAD.format(pname=pname, tname=tname))
+    if outcome == "crossed":
+        return cfmcp_errors.tool_error("internal", _PROXY_CROSSED.format(pname=pname, tname=tname))
+    if "error" in reply:
+        error = reply["error"] if isinstance(reply["error"], dict) else {}
+        code = error.get("code") if type(error.get("code")) is int else None
+        said = str(error.get("message") or "").strip()
+        return _from_plugin("validation" if code in (-32600, -32601, -32602) else "internal",
+                            _PROXY_REFUSED.format(pname=pname, tname=tname), pname, [said] if said else [], code=code)
+    result = reply.get("result", {})
+    if isinstance(result, dict) and result.get("isError"):
+        content = result.get("content") if isinstance(result.get("content"), list) else []
+        said = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        return _from_plugin("internal", _PROXY_FAILED.format(pname=pname, tname=tname), pname, said,
+                            structured=result.get("structuredContent"))
+    content = result.get("content", []) if isinstance(result, dict) else []
+    texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+    return "\n".join(texts).translate(_NO_SURROGATES) if texts else _strict_text(result)
+
+
+_NO_SURROGATES = dict.fromkeys(range(0xD800, 0xE000))  # str.translate's table that drops every lone surrogate
+
+
+def _strict_text(value) -> str:
+    """A proxied child's answer with no text, as strict JSON that encodes as UTF-8: a number that isn't finite is kept
+    as its name, in a string, as _kept_json keeps it, lone surrogates go, and names that then come out alike are
+    marked as _kept_json marks them (_marked). Nothing else changes."""
+    raw = json.dumps(value, ensure_ascii=False).translate(_NO_SURROGATES)
+    return json.dumps(json.loads(raw, parse_constant=str, object_pairs_hook=_marked_object))
+
+
+def _marked_object(pairs: list) -> dict:
+    """An object's pairs as a dict whose names are marked (_marked), so no value is lost to a name after it."""
+    return dict(zip(_marked([name for name, _ in pairs]), [value for _, value in pairs]))
+
+
+_JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JSON text
+
+
+def _json_text(text: str) -> str:
+    """``text`` as a JSON string, after a plugin's own refusal's rule: unseen characters gone, key shapes cut, 500
+    characters at most."""
+    return json.dumps(_scrubbed(text)[:500], ensure_ascii=False)
+
+
+class _Made(str):
+    """A piece of JSON text already made, as _kept_json's stack holds it beside values still to encode."""
+
+
+def _capped_json_string(text: str) -> str:
+    """``text``'s longest first part whose JSON string fits _JSON_CAP, as that JSON string."""
+    low, high = 0, min(len(text), _JSON_CAP)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(text[:middle], ensure_ascii=False)) <= _JSON_CAP:
+            low = middle
+        else:
+            high = middle - 1
+    return json.dumps(text[:low], ensure_ascii=False)
+
+
+def _key_text(key) -> str:
+    """A key as JSON names it: a string as it is, and null, true, false or a number's text for the rest."""
+    if isinstance(key, str):
+        return key
+    return "null" if key is None else ("true" if key is True else "false" if key is False else str(key))
+
+
+def _cut_under(name: str) -> bool:
+    """True when a value under ``name`` is cut, whatever its type: the name names a key, by the helper's rule widened
+    with plurals and named words (cfmcp_errors._names_a_key), or the scanner's name-then-value shapes cut a value
+    beside it, as they would in a said line."""
+    return cfmcp_errors._holds_key_name(name)
+
+
+def _marked(names: list) -> list[str]:
+    """``names``, each that comes out like one before it given its own mark, " (2)", " (3)" and so on, the first that
+    no earlier name holds, so no two repeat."""
+    marked: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            number = 2
+            while f"{name} ({number})" in seen:
+                number += 1
+            name = f"{name} ({number})"
+        seen.add(name)
+        marked.append(name)
+    return marked
+
+
+def _kept_names(keys: list) -> list[str]:
+    """Each key's text after a plugin's own refusal's rule, as _json_text keeps it, marked (_marked), so no two names
+    in one object repeat and no value is lost."""
+    return _marked([cfmcp_errors.scrub(_unseen_stripped(_key_text(key)))[:500] for key in keys])
+
+
+_VALUE_FIELDS = ("value", "data", "val", "content")  # a field that holds what a name field beside it names
+
+
+def _labelled_value(item: dict) -> tuple[set, set, bool]:
+    """For an object that holds a value field beside a name field, as env, header and key lists do: the keys of its
+    name fields (name, key, or a name whose last word is "name", as keyName), the keys of its value fields
+    (_VALUE_FIELDS, or a name whose last word is "value"), and whether a name field names a key (_cut_under), so the
+    values are cut. Any other object has none of them."""
+    shown = {key: _unseen_stripped(_key_text(key)) for key in item}
+    labels = {key for key, text in shown.items()
+              if text.lower() in ("name", "key") or cfmcp_errors._words(text)[-1:] == ["name"]}
+    values = {key for key, text in shown.items()
+              if text.lower() in _VALUE_FIELDS or cfmcp_errors._words(text)[-1:] == ["value"]}
+    if not labels or not values:
+        return set(), set(), False
+    return labels, values, any(isinstance(item[key], str) and _cut_under(_unseen_stripped(item[key])) for key in labels)
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _cut_here(key, inner, labels: set, values: set, named: bool) -> bool:
+    """True when the value ``inner`` under ``key`` is cut (_kept_json): a name field's value only when it's key-like, as
+    a key under "key" is; a value field's when a name field beside it names a key; and any other value when its own
+    name names a key (_cut_under), unless it's a count under a count of tokens, as max_tokens."""
+    if key in labels:
+        return isinstance(inner, str) and bool(cfmcp_errors._KEY_RUN.search(_unseen_stripped(inner)))
+    if key in values and named:
+        return True
+    shown = _unseen_stripped(_key_text(key))
+    return _cut_under(shown) and not (cfmcp_errors._counts_tokens(shown) and _is_count(inner))
+
+
+def _is_count(value) -> bool:
+    """True for a count: a number, or a string that holds one alone, as "4096" after --max-tokens."""
+    return _is_number(value) or (isinstance(value, str)
+                                 and bool(cfmcp_errors._NUMBER.fullmatch(_unseen_stripped(value).strip())))
+
+
+_FLAG = re.compile(r"--?([A-Za-z][A-Za-z0-9_.-]*)")  # a command line's flag, as --password or -token
+# A flag whose value holds a password after a colon, as curl's --user, --proxy-user, -u and -U hold admin:<password>,
+# whatever the password starts with; httpie's -a does too, in a list that runs http, https or httpie.
+_USER_FLAGS = ("user", "proxy-user", "u", "U")
+_USER_VALUE = re.compile(r"""["']?[^\s:"']*:""")
+_HTTPIE = ("http", "https", "httpie")
+# A command's own flags that take a key, in a list that runs it: openssl's -k and -K, and redis-cli's -a.
+_COMMAND_FLAGS = {"openssl": ("k", "K"), "redis-cli": ("a",), "sshpass": ("p",), "mongosh": ("p",)}
+_SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")  # an env NAME=value before the command, as env VAR=x openssl
+# A wrapper runs the command after its own flags, those flags' values (the flags that take one are named here) and any
+# NAME=value settings: sudo, doas and env, nohup and time, nice, and timeout, whose duration comes first. A runner names
+# where the command runs before the command: docker or podman exec or run (a container or an image), and kubectl exec
+# (a pod), each with its own flags, and "--" may close them.
+_WRAPPER_VALUE_FLAGS = {
+    "sudo": {"u", "g", "C", "D", "h", "p", "r", "R", "t", "T", "U", "user", "group", "chdir", "host", "prompt", "role",
+             "type", "other-user", "close-from", "command-timeout"},
+    "doas": {"u", "C"},
+    "env": {"u", "C", "S", "unset", "chdir", "split-string"},
+    "nice": {"n", "adjustment"},
+    "timeout": {"s", "k", "signal", "kill-after"},
+    "nohup": set(),
+    "time": set(),
+}
+_RUNNERS = {"docker": ("exec", "run"), "podman": ("exec", "run"), "kubectl": ("exec",)}
+_RUNNER_VALUE_FLAGS = {"e", "env", "u", "user", "w", "workdir", "env-file", "name", "v", "volume", "p", "publish",
+                       "network", "entrypoint", "h", "hostname", "l", "label", "mount", "platform", "n", "namespace",
+                       "c", "container", "context", "kubeconfig"}
+_DURATION = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
+# docker compose and docker-compose run a service's command after exec or run, and ssh runs one on its host.
+_COMPOSE = ("docker-compose", "podman-compose")
+_COMPOSE_VERBS = ("exec", "run")
+# Before the verb, docker compose and docker-compose also take -f or --file (a compose file, given as often as the list
+# likes), a profile, a project name and a project directory, each with its value; --env-file is a runner flag already.
+_COMPOSE_VALUE_FLAGS = _RUNNER_VALUE_FLAGS | {"f", "file", "profile", "project-name", "project-directory"}
+_SSH_VALUE_FLAGS = {"p", "i", "l", "o", "F", "J", "L", "R", "D", "b", "c", "e", "m", "O", "Q", "S", "W", "w", "E", "B", "I"}
+
+
+def _name_of(item: str) -> str:
+    """``item`` as a command's name: without its folder or .exe, in lower case."""
+    name = re.split(r"[/\\]", item)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _past_flags(shown: list, index: int, value_flags: set) -> int:
+    """The index of the first item from ``index`` on that is no flag, no value of a flag in ``value_flags`` and no
+    NAME=value setting; "--" ends the flags, and the item after it is the first."""
+    while index < len(shown) and shown[index] is not None:
+        item = shown[index]
+        if item == "--":
+            return index + 1
+        if item.startswith("-"):
+            index += 1
+            flag = _FLAG.fullmatch(item)
+            short = flag and not item.startswith("--") and len(flag.group(1)) > 1 and flag.group(1).isalpha()
+            if flag and (flag.group(1) in value_flags or (short and flag.group(1)[-1] in value_flags)):
+                index += 1  # its value, as admin after -u, or after -iu, whose last letter takes one
+            continue
+        if _SETTING.fullmatch(item):
+            index += 1
+            continue
+        return index
+    return index
+
+
+def _command(shown: list) -> str:
+    """The command a list runs, named by its first item past any wrapper (_WRAPPER_VALUE_FLAGS), the wrapper's flags,
+    their values and its NAME=value settings, and past any runner (_RUNNERS) and where it runs, as openssl is for
+    ["sudo", "-u", "admin", "C:/OpenSSL/bin/openssl.exe", ...] and redis-cli for ["docker", "exec", "cache",
+    "redis-cli", ...]."""
+    index = 0
+    while index < min(len(shown), 16):
+        item = shown[index]
+        if item is None:
+            return ""
+        name = _name_of(item)
+        if name in _WRAPPER_VALUE_FLAGS:
+            index = _past_flags(shown, index + 1, _WRAPPER_VALUE_FLAGS[name])
+            if name == "timeout" and index < len(shown) and shown[index] is not None and _DURATION.fullmatch(shown[index]):
+                index += 1
+        elif name in _RUNNERS or name in _COMPOSE:
+            flags = _COMPOSE_VALUE_FLAGS if name in _COMPOSE else _RUNNER_VALUE_FLAGS
+            verb = _past_flags(shown, index + 1, flags)  # flags before the verb, as kubectl -n ns exec
+            if name in ("docker", "podman") and verb < len(shown) and shown[verb] == "compose":
+                verb = _past_flags(shown, verb + 1, _COMPOSE_VALUE_FLAGS)
+                verbs = _COMPOSE_VERBS
+            else:
+                verbs = _RUNNERS.get(name, _COMPOSE_VERBS)
+            if verb >= len(shown) or shown[verb] not in verbs:
+                return name
+            index = _past_flags(shown, verb + 1, _RUNNER_VALUE_FLAGS)  # the verb's own flags
+            index = _past_flags(shown, index + 1, _RUNNER_VALUE_FLAGS)  # then where it runs, and flags after that
+        elif name == "ssh":
+            index = _past_flags(shown, index + 1, _SSH_VALUE_FLAGS) + 1  # ssh's flags, then the host
+        elif item.startswith("-") or _SETTING.fullmatch(item):
+            index += 1
+        else:
+            return name
+    return ""
+# A path, as ./keys, ~/keys or keys/id_rsa is, sits in no name's place in a command line, a list that holds a flag, so
+# the item after it there is no value. Anywhere else, as in a pair, a path is a name like any other (/app/db_password,
+# secret/api_key), and so is any item with spaces, a colon or other marks in it.
+_PATH_ITEM = re.compile(r"[./~\\]|[A-Za-z]:[\\/]|[^/\\]*[/\\]")
+
+
+def _keyed_items(items) -> set:
+    """The indexes of a list's items that hold a key by where they sit: a value after its name in names and values in
+    turn, as Node's rawHeaders, whose name names a key (_cut_under), when no name's place holds a flag; the item right
+    after a flag that names a credential (cfmcp_errors._credential_flag), as --password, or after the command's own key
+    flag (_COMMAND_FLAGS), as openssl's -k; and a user's value with a password after a colon, as --user
+    admin:<password>. A count after a count of tokens, as --max-tokens 4096, stays. Items past what the cap can show
+    aren't read."""
+    keyed: set = set()
+    shown = [_unseen_stripped(item).strip() if isinstance(item, str) else None for item in items[:2 * _JSON_CAP]]
+    flags = [_FLAG.fullmatch(item) if item is not None else None for item in shown]
+    in_turn = len(items) % 2 == 0 and all(isinstance(item, str) for item in items[::2]) and not any(flags[::2])
+    command_line = any(flags)  # a list that holds a flag, where a path in a name's place is no name
+    command = _command(shown)
+    users = _USER_FLAGS + (("a",) if command in _HTTPIE else ())
+    # A list that says --type SecureString, as aws ssm put-parameter does for a secret, makes --value a credential flag,
+    # as cfmcp_errors reads a line that says it.
+    lowered = [item.lower() if item is not None else None for item in shown]
+    secure = any(item == "--type=securestring" or (item == "--type" and index + 1 < len(lowered)
+                                                   and lowered[index + 1] == "securestring")
+                 for index, item in enumerate(lowered) if item is not None)
+    for index in range(1, min(len(items), 2 * _JSON_CAP)):
+        before, flag, item = shown[index - 1], flags[index - 1], items[index]
+        if before is None:
+            continue
+        if secure and lowered[index] is not None and lowered[index].startswith("--value="):
+            keyed.add(index)  # the item holds the flag and its word
+            continue
+        if cfmcp_errors._counts_tokens(before.lstrip("-")) and _is_count(item):
+            continue
+        if flag:
+            name = flag.group(1)
+            user = name in users and isinstance(item, str) and bool(_USER_VALUE.match(item))
+            smb = command == "smbclient" and name in ("U", "user") and isinstance(item, str) and "%" in item
+            if (user or smb or name in _COMMAND_FLAGS.get(command, ()) or cfmcp_errors._credential_flag(name)
+                    or (secure and name.lower() == "value")):
+                keyed.add(index)
+        elif in_turn and index % 2 and not (command_line and _PATH_ITEM.match(before)) and _cut_under(before):
+            keyed.add(index)
+    return keyed
+
+
+def _scrubbed(text: str) -> str:
+    """``text`` with its keys cut: read first with its newlines, as a YAML block's key needs them, then read again
+    once its unseen characters are gone, as a key that one splits is whole only then. The second read runs only when
+    the first left an unseen character to take out, so a line without one reads as it did."""
+    first = cfmcp_errors.scrub(text)
+    seen = _unseen_stripped(first)
+    return cfmcp_errors.scrub(seen) if seen != first else seen
+
+
+def _secure_type(item: dict) -> bool:
+    """True when a JSON object gives SecureString as its Type, as an SSM parameter does for a secret, so the word it
+    gives as Value is a credential's, as cfmcp_errors reads a line that says so."""
+    return any(isinstance(key, str) and _unseen_stripped(key).strip().lower() == "type" and isinstance(inner, str)
+               and _unseen_stripped(inner).strip().lower() == "securestring" for key, inner in item.items())
+
+
+def _kept_json(structured) -> str:
+    """A proxied child's structured content as strict JSON text that encodes as UTF-8, _JSON_CAP characters at most.
+    Each string in it, keys included, gets a plugin's own refusal's rule (_json_text). A value under a name that
+    would hold a key is cut, whatever its type (_cut_under), and names that come out alike each keep their own
+    (_kept_names). A number that isn't finite is kept as its name, in a string ("NaN", "Infinity" or "-Infinity").
+    Content longer than the cap is kept as one JSON string of its first part, as much as fits. It's built from a
+    stack, never by recursion, so no depth makes it raise: content nested deeper than the cap can show is long
+    content too."""
+    made: list[str] = []
+    length = 0
+    stack: list = [structured]
+    while stack and length <= _JSON_CAP:
+        item = stack.pop()
+        if isinstance(item, _Made):
+            piece = str(item)
+        elif isinstance(item, dict):
+            entries = list(item.items())
+            names = _kept_names([key for key, _ in entries])
+            labels, values, named = _labelled_value(item)
+            secure = _secure_type(item)  # its Value is a credential's, as an SSM parameter's is
+            stack.append(_Made("}"))
+            for index in range(len(entries) - 1, -1, -1):
+                key, inner = entries[index]
+                cut = _cut_here(key, inner, labels, values, named) or (
+                    secure and isinstance(key, str) and _unseen_stripped(key).strip().lower() == "value"
+                    and not (isinstance(inner, str) and cfmcp_errors._stand_in(inner)))
+                stack.append(_Made(json.dumps("[cut]")) if cut else inner)
+                stack.append(_Made(json.dumps(names[index], ensure_ascii=False) + ": "))
+                if index:
+                    stack.append(_Made(", "))
+            piece = "{"
+        elif isinstance(item, (list, tuple)):
+            keyed = _keyed_items(item)
+            stack.append(_Made("]"))
+            for index in range(len(item) - 1, -1, -1):
+                stack.append(_Made(json.dumps("[cut]")) if index in keyed else item[index])
+                if index:
+                    stack.append(_Made(", "))
+            piece = "["
+        elif item is None or isinstance(item, bool):
+            piece = "null" if item is None else ("true" if item else "false")
+        elif isinstance(item, int):
+            piece = str(item)
+        elif isinstance(item, float):
+            finite = item == item and item not in (float("inf"), float("-inf"))
+            piece = repr(item) if finite else json.dumps("NaN" if item != item else ("Infinity" if item > 0 else "-Infinity"))
+        else:
+            piece = _json_text(str(item))
+        made.append(piece)
+        length += len(piece)
+    text = "".join(made)
+    return text if not stack and length <= _JSON_CAP else _capped_json_string(text)
+
+
+def _from_plugin(category: str, sentence: str, pname: str, said: list, structured=None, **detail) -> dict:
+    """A proxied child's failure in the gateway's own sentence and category, never retryable, with what the child
+    said kept apart under from_plugin: its text, and its structured content as JSON text, so none of the child's
+    own keys sits where the gateway's do. Each line of text gets a plugin's own refusal's rule (_plugin_said): unseen
+    characters gone, key shapes cut, 500 characters at most. The structured content gets the same rule in every string,
+    keys included, and a value under a name that would hold a key is cut. It's kept as strict JSON text, capped
+    (_kept_json)."""
+    kept: dict = {"said": [_scrubbed(str(line)).strip()[:500] for line in said]}
+    if structured is not None:
+        kept["structured"] = _kept_json(structured)
+    return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
+
+
+def _start_proxy(name: str, manifest: dict):
+    """Start proxied server ``name`` from its manifest, through initialize and initialized, and record it as
+    running; the process. A server that doesn't answer initialize raises RuntimeError."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
@@ -943,6 +1576,17 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8") + b"\n"
     proc.stdin.write(notif)
     proc.stdin.flush()
+    return proc
+
+
+def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
+    """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
+    as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
+    than this process: the proxied server runs in its own."""
+    _check_kit(name, manifest)
+    proc = _start_proxy(name, manifest)
+    _proxy_starts[name] = manifest
+    _proxy_retired.discard(name)
 
     list_req = _jsonrpc_request(2, "tools/list", {})
     proc.stdin.write(list_req)
@@ -961,23 +1605,16 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
         tool_desc = tool.get("description", "")
 
         def _make_fn(pname, tname, tdesc):
-            async def proxy_fn(**kwargs) -> str:
+            async def proxy_fn(**kwargs):
                 p = _proxy_processes.get(pname)
-                if p is None or p.poll() is not None:
-                    return json.dumps({"error": f"Proxy {pname} is not running"})
-                req_id = int(time.time() * 1000) % 1_000_000
-                req = _jsonrpc_request(req_id, "tools/call", {"name": tname, "arguments": kwargs})
-                p.stdin.write(req)
-                p.stdin.flush()
-                r = _jsonrpc_read(p, timeout=60.0)
-                if not r:
-                    return json.dumps({"error": f"Proxy {pname} timed out on {tname}"})
-                if "error" in r:
-                    return json.dumps({"error": r["error"]})
-                result = r.get("result", {})
-                content = result.get("content", [])
-                texts = [c.get("text", "") for c in content if c.get("type") == "text"]
-                return "\n".join(texts) if texts else json.dumps(result)
+                if pname not in _proxy_retired and (p is None or p.poll() is not None):
+                    return _proxy_answer(pname, tname, "not_running", None)
+                outcome, r = await asyncio.to_thread(_proxy_call, pname, p, tname, kwargs)  # the loop runs on meanwhile
+                try:
+                    return _proxy_answer(pname, tname, outcome, r)
+                except RecursionError:  # an answer too deep to encode reads as a bad line, and the server is retired
+                    await asyncio.to_thread(_retire_when_free, pname)
+                    return _proxy_answer(pname, tname, "bad", None)
             proxy_fn.__name__ = tname
             proxy_fn.__doc__ = tdesc
             return proxy_fn
@@ -991,13 +1628,15 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 if isinstance(key, str) and key.startswith("coreforged.com/")} if isinstance(declared, dict) else {}
         try:
             annotations = tool.get("annotations")
-            gateway.add_tool(_as_principal(_make_fn(name, tool_name, tool_desc), who, tool_name), name=tool_name,
+            gateway.add_tool(cfmcp_errors.flag_failures(_make_fn(name, tool_name, tool_desc), tool_name,
+                                                       around=functools.partial(cfmcp_principal.running_as, who,
+                                                                                tool_name)), name=tool_name,
                              description=tool_desc,
                              annotations=None if annotations is None else ToolAnnotations.model_validate(annotations),
                              meta=meta or None)
             added.append(tool_name)
         except Exception as e:
-            log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, e)
+            log.warning("Failed to dock proxy tool %s from %s: %s", tool_name, name, cfmcp_errors.scrub(str(e)))
 
     _docked_tools[name] = added
     _dock_principal(name)
@@ -1007,7 +1646,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
 def _cleanup_proxies():
     for name, proc in _proxy_processes.items():
         if proc.poll() is None:
-            proc.terminate()
+            _stop_tree(proc)  # on Windows, the server cmd.exe started as well
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -1024,6 +1663,8 @@ def _wrap_with_menu(fn, tool_name: str):
         result = fn(*args, **kwargs)
         if hasattr(result, "__await__"):
             result = await result
+        if (isinstance(result, dict) and "errorCategory" in result) or getattr(result, "isError", False):
+            return result  # a failure gets no menu
         try:
             from coreforged_mcp.cfmcp_menu import record_tool_use, get_menu
             record_tool_use(tool_name)
@@ -1051,7 +1692,7 @@ def _load_identity():
                      identity.get("email_masked", "?"),
                      _friendly_product(identity.get("product", "?")))
     except Exception as e:
-        log.warning("Failed to load identity: %s", e)
+        log.warning("Failed to load identity (%s)", type(e).__name__)
 
 
 def load_gateway():
@@ -1083,12 +1724,9 @@ def load_gateway():
                 from coreforged_mcp.cfmcp_licensing import check_plugin_license
                 result = check_plugin_license(name, manifest)
                 if not result["allowed"]:
-                    _plugin_status[name] = {
-                        "status": "license_failed",
-                        "type": manifest.get("type", "native"),
-                        "error": result.get("message", result["reason"]),
-                        "description": manifest.get("description", ""),
-                    }
+                    _plugin_status[name] = cfmcp_errors.tool_error(
+                        "business", result.get("message") or result["reason"], status="license_failed",
+                        type=manifest.get("type", "native"), description=manifest.get("description", ""))
                     log.warning("  %s: license check failed — %s", name, result.get("message", result["reason"]))
                     continue
             except Exception as e:
@@ -1128,22 +1766,22 @@ def load_gateway():
             }
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
 
+        except _KitRefused as refused:
+            _plugin_status[name] = _kit_refused(manifest, refused)
+            log.warning("  %s: not docked — %s", name, refused)
+
         except _ToolNamesRefused as refused:
             _plugin_status[name] = _names_refused(name, manifest, refused)
             log.warning("  %s: not docked — %s", name, _plugin_status[name]["error"])
 
         except Exception as e:
             elapsed = time.time() - t0
-            _plugin_status[name] = {
-                "status": "failed",
-                "type": plugin_type,
-                "error": str(e),
-                "load_time_ms": round(elapsed * 1000),
-                "description": manifest.get("description", ""),
-            }
-            log.error("  %s: FAILED — %s", name, e)
+            _plugin_status[name] = cfmcp_errors.tool_error(
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type, **_plugin_said(e),
+                load_time_ms=round(elapsed * 1000), description=manifest.get("description", ""))
+            log.error("  %s: FAILED — %s", name, cfmcp_errors.scrub(str(e)))
 
-    # An outdated copy's entry carries its upgrade notice, whatever became of it (UPGRADEPATH-265 S-01).
+    # An outdated copy's entry carries its upgrade notice, whatever became of it.
     for name, entry in _plugin_status.items():
         notice = _upgrade_notice(name, registry.get(name, {}))
         if notice:
@@ -1183,16 +1821,20 @@ def _keyring_tools() -> dict:
     return said
 
 
-def _identities() -> list[dict]:
+def _identities() -> list[dict] | None:
     """What coreforged_status says of each product a licence claimed here, in the order the claims are kept: the
     product's slug as "product", the email masked and the capabilities, and never the shard. The claims are read at each
-    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read show none."""
+    call, so a claim made while the gateway runs shows at once, by any route. Claims that can't be read give None: an
+    identity.json that can't be read or decoded, or a KeyRing store that can't. A missing identity.json is no claim."""
     try:
-        from coreforged_mcp.cfmcp_identity import load_all_identities
-        claimed = load_all_identities(write_back=False)
+        from coreforged_mcp.cfmcp_identity import identity_file_fault, load_all_identities
+        fault = identity_file_fault()
+        claimed = None if fault else load_all_identities(write_back=False)
     except Exception as e:
-        _claims_unreadable(e)
-        return []
+        fault = e
+    if fault is not None:
+        _claims_unreadable(fault)
+        return None
     return [{"product": slug, "email_masked": entry.get("email_masked", ""),
              "capabilities": entry.get("capabilities", [])}
             for slug, entry in claimed.items() if isinstance(entry, dict)]
@@ -1225,27 +1867,26 @@ def _docked_list(registry: dict) -> dict:
     return found
 
 
-def _standing_yes() -> list[str]:
+def _standing_yes(wait: float | None = None) -> list[str]:
     """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing). A file that can't be used
     whole is no standing yes, and the log says why, by its code."""
     from coreforged_mcp.cfmcp_docked import read_standing
-    names, problem = read_standing()
+    names, problem = read_standing() if wait is None else read_standing(wait)
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
     return names
 
 
-def _agent_dock() -> dict:
+def _agent_dock(wait: float | None = None) -> dict:
     """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
     names in the product table's order, read afresh."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
-    standing = set(_standing_yes())
+    standing = set(_standing_yes(wait))
     plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
     return {"standing_yes": [name for name in plugins if name in standing]}
 
 
-@gateway.tool()
-def coreforged_status() -> dict:
+def coreforged_status(agent_dock: dict | None = None) -> dict:
     """Gateway status. Shows version, docked plugins, tool counts, and identity."""
     total_tools = sum(
         p.get("tools", 0) for p in _plugin_status.values() if p["status"] == "docked"
@@ -1258,11 +1899,14 @@ def coreforged_status() -> dict:
         "available_plugins": list(registry.keys()),
     }
     claimed = _identities()
-    result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
+    if claimed is None:  # the claims couldn't be read, so it can't say whether this computer is registered
+        result["identity"] = cfmcp_errors.tool_error("internal", _CLAIMS_UNREADABLE)
+    else:
+        result["identity"] = {"registered": True, "products": claimed} if claimed else {"registered": False}
     if _plugin_status.get(_KEYRING, {}).get("status") == "docked":
         result["keyring_tools"] = _keyring_tools()
     result["docked_list"] = _docked_list(registry)  # in every mode, since coreforged_dock works in every mode
-    result["agent_dock"] = _agent_dock()
+    result["agent_dock"] = _agent_dock() if agent_dock is None else agent_dock
     missing = _not_installed_now(registry)
     if missing:
         result["not_installed"] = missing
@@ -1279,6 +1923,31 @@ def coreforged_status() -> dict:
             "info": "https://coreforged.com/products/keyring",
         }
     return result
+
+
+# How long the tool coreforged_status waits for agent_dock.json's lock, which another program may hold, before it shows
+# no standing yes, as it does for a file it can't read. It reads in a thread, so the event loop goes on meanwhile.
+_STATUS_LOCK_WAIT = 0.5
+
+
+def _gateway_tool(**options):
+    """This gateway's tool decorator: it registers the function through the failure boundary, so a failure goes out
+    with isError set and its body as structured content. The module keeps the plain function."""
+    def register(fn):
+        gateway.add_tool(cfmcp_errors.flag_failures(fn, options.get("name") or fn.__name__), **options)
+        return fn
+    return register
+
+
+gateway.tool = _gateway_tool
+
+
+@gateway.tool(name="coreforged_status", description=coreforged_status.__doc__)
+async def _coreforged_status_off_the_loop() -> dict:
+    """coreforged_status as the gateway's tool. agent_dock.json is read off the event loop, so a lock another program
+    holds never holds up the loop, and with it every MCP call. Called as a function, coreforged_status reads it
+    itself."""
+    return coreforged_status(await asyncio.to_thread(_agent_dock, _STATUS_LOCK_WAIT))
 
 
 @gateway.tool()
@@ -1367,11 +2036,9 @@ _CONSENT_TIMEOUT_S = 180
 # _dock_on_the_loop's reason when an agent's dock finds no standing yes inside the lock, so the user is asked. Never an
 # answer: _the_agents_dock turns it into the question.
 _NO_STANDING_YES = "no_standing_yes"
-# Against approval fatigue (CipherWard's review): the one question to the user that may still be open in this gateway,
-# with the loop it runs on, so no second dialog stacks on it; and each product the user said no to here, which nothing
-# asks about again until the user acts on the menu for it (forget_the_no). The page's thread clears that set, so a lock
-# keeps it whole.
-_open_question: tuple[asyncio.AbstractEventLoop, asyncio.Future] | None = None
+
+# Each product the person said no to at the terminal here, which nothing asks about again until they act on the menu
+# for it (forget_the_no). The page's thread clears that set, so a lock keeps it whole.
 _said_no: set[str] = set()
 _said_no_lock = threading.Lock()
 
@@ -1439,7 +2106,7 @@ def _menu_products_for_page() -> list[dict]:
 
 
 def _standing_yes_for_page() -> dict:
-    """What the page shows of the user's standing yes (bullet 14b, CipherWard's condition 2), asked each time it lists
+    """What the page shows of the user's standing yes, asked each time it lists
     its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
     name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
     A product claimed later starts off: no claim gives it. A file that can't be used whole shows each yes off, as the
@@ -1450,8 +2117,13 @@ def _standing_yes_for_page() -> dict:
     records, problem = read_standing_records()
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off", problem)
-    return {product.plugin: _standing_state(records.get(product.plugin)) for product in catalog()
+    return {product.plugin: _standing_state(_a_standing_record(records.get(product.plugin))) for product in catalog()
             if not product.bundled and product.plugin in claimed}
+
+
+def _a_standing_record(record: dict | None) -> dict | None:
+    """``record`` when it is a standing yes, which the switch shows on; a yes typed for one dock is none."""
+    return None if record is None or record.get("by") == "terminal-once" else record
 
 
 def _standing_state(record: dict | None) -> dict:
@@ -1513,9 +2185,9 @@ def _refusal(name: str, manifest: dict, registry: dict) -> dict | None:
             from coreforged_mcp.cfmcp_licensing import check_plugin_license
             result = check_plugin_license(name, manifest)
             if not result["allowed"]:
-                return {"status": "license_failed", "type": manifest.get("type", "native"),
-                        "error": result.get("message", result["reason"]),
-                        "description": manifest.get("description", "")}
+                return cfmcp_errors.tool_error("business", result.get("message") or result["reason"],
+                                               status="license_failed", type=manifest.get("type", "native"),
+                                               description=manifest.get("description", ""))
         except Exception as e:
             log.warning("  %s: license check error — %s (allowing)", name, type(e).__name__)
     return None
@@ -1577,10 +2249,10 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
     change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
     for it, and the menu and the agent (``by``) answer busy at once.
 
-    A claim and the menu's Dock are the user's own acts, and the ledger's line says so ("claim", "menu"). An agent's
-    dock goes on only on the yes ``consent`` names, checked again here, inside the lock, with X-6's gate
-    (_the_agents_yes_holds): "standing", the user's standing yes, or "elicited" or "tty", the yes they gave just now in
-    the dialog or at the terminal."""
+    A claim is the user's own act, and the ledger's line says so ("claim"); the menu's Dock ("menu") goes on only on
+    the user's standing yes (``consent`` "standing"). An agent's dock goes on only on the yes ``consent`` names, checked
+    again here, inside the lock, with X-6's gate (_the_agents_yes_holds): "standing", the user's standing yes, or
+    "tty", the yes they typed at the terminal just now. A dock that names no consent doesn't go on."""
     if _docked_now(name):
         return _dock_result("already_docked")
     if _busy(by):
@@ -1592,7 +2264,7 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             _plugin_status[name] = _with_upgrade(name, manifest, refusal)
             log.warning("  %s: not docked: %s", name, refusal["status"])
             return _dock_result(refusal["status"])
-        if by == "agent":
+        if by == "agent" or consent == "standing":
             held = await _the_agents_yes_holds(name, consent)
             if held is not None:
                 return _dock_result(held)
@@ -1605,15 +2277,19 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
             else:
                 keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
                 result = _dock_native_plugin(name, manifest)
+        except _KitRefused as refused:
+            _plugin_status[name] = _with_upgrade(name, manifest, _kit_refused(manifest, refused))
+            log.warning("  %s: not docked: %s", name, refused)
+            return _dock_result("failed")
         except _ToolNamesRefused as refused:
             _plugin_status[name] = _with_upgrade(name, manifest, _names_refused(name, manifest, refused))
             log.warning("  %s: not docked: %s (%s)", name, refused.status, ", ".join(refused.names))
             return _dock_result(refused.status)
         except Exception as e:
-            _plugin_status[name] = _with_upgrade(name, manifest, {
-                "status": "failed", "type": plugin_type, "error": str(e),
-                "load_time_ms": round((time.time() - t0) * 1000), "description": manifest.get("description", "")})
-            log.error("  %s: FAILED — %s", name, type(e).__name__)
+            _plugin_status[name] = _with_upgrade(name, manifest, cfmcp_errors.tool_error(
+                "internal", _dock_failure_words(name, e), status="failed", type=plugin_type, **_plugin_said(e),
+                load_time_ms=round((time.time() - t0) * 1000), description=manifest.get("description", "")))
+            log.error("  %s: FAILED — %s", name, _fault_name(e))
             return _dock_result("failed")
         elapsed = time.time() - t0
         _plugin_status[name] = _with_upgrade(name, manifest, {
@@ -1738,14 +2414,16 @@ def _dock_gate(plugin_name: str, registry: dict, claimed: set[str] | None) -> st
     return _product_refusal(plugin_name) or _not_from_the_list(plugin_name, registry, claimed)
 
 
-async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str = "elicited") -> dict:
+async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: str | None = None) -> dict:
     """Dock a product by its name while the gateway runs, the one way the menu's Dock (``by`` "menu") and the agent's
     coreforged_dock ("agent") both take, on the event loop: X-6's gate (_dock_gate), the checks load_gateway makes
     (_refusal), the dock (_dock_on_the_loop, which tells the client), then docked.json. Reading the claims and checking
     a licence can take a while, so each runs in a thread of its own while the loop goes on; the licence isn't checked
-    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock is the user's own act; the
-    agent's docks only on the user's yes (_the_agents_dock), and ``ask`` asks them for it, in the dialog
-    (_ask_the_user) or at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent``.
+    while another dock or undock holds the lock, which makes the answer busy. The menu's Dock docks only on the user's
+    standing yes, read inside the lock (no_standing_yes without one); the agent's docks only on the user's yes
+    (_the_agents_dock), and ``ask``, given only on the terminal route, asks them
+    for it at the terminal (dock_for_the_terminal), whose yes the ledger calls ``consent`` ("tty"). A call that names
+    no consent docks nothing, whatever ``ask`` answers.
 
     Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
     docked, else the gate's code (keyring, unknown_product, claims_unreadable, not_claimed, not_installed, proxied),
@@ -1764,7 +2442,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
         if by == "agent":
             result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
         else:
-            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by)
+            result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by,
+                                             "standing" if by == "menu" else None)
         code = result["reason"]
         if result["docked"]:  # by this call or before it: either way, the list names it
             try:
@@ -1779,10 +2458,24 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     return answer
 
 
-# --- The user's yes to an agent's dock (CipherWard's checks 1 to 5) ---------------------------------------------------
+# --- The user's yes to an agent's dock --------------------------------------------------------------------------------
+
+def _a_yes_for_one_dock(plugin_name: str) -> bool:
+    from coreforged_mcp.cfmcp_docked import read_standing_records
+    return read_standing_records()[0].get(plugin_name, {}).get("by") == "terminal-once"
+
+
+def _spend_the_yes_for_one_dock(plugin_name: str) -> None:
+    """A yes typed at a terminal for one dock is spent by the dock it was for."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow
+    try:
+        disallow(plugin_name, by="terminal")
+    except (StandingYesRefused, ValueError, OSError) as e:
+        log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, type(e).__name__)
+
 
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
-                           consent: str) -> tuple[dict, str | None]:
+                           consent: str | None) -> tuple[dict, str | None]:
     """The agent's dock of a product that passed the gate, on the user's yes and nothing else, the same steps every
     time: first on their standing yes, read inside the lock (_dock_on_the_loop), which also answers a product docked
     already, a lock another holds and a refusal of _refusal's, as it always has, with nothing asked. With no standing
@@ -1794,8 +2487,11 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     Returns _dock_on_the_loop's answer, and why there is no yes (None when there is one). A yes the user gives here is
     for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
     yes when they ask for one."""
+    once = _a_yes_for_one_dock(plugin_name)
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
+        if once:
+            await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
         return result, None
     if _said_no_to(plugin_name):
         why = "declined"
@@ -1809,16 +2505,17 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent), None
 
 
-# The yes the user has just given for an agent's dock: in the dialog coreforged_dock shows, or at the terminal.
-_YES_JUST_GIVEN = ("elicited", "tty")
+# The yes the user has just given for an agent's dock, typed at the terminal (dock_for_the_terminal). No other consent
+# is a yes just given, so a dock that names none docks nothing.
+_YES_JUST_GIVEN = ("tty",)
 
 
 async def _the_agents_yes_holds(name: str, consent: str | None) -> str | None:
     """Inside the lock, just before an agent's dock: None when it may go on, else why not. With ``consent`` "standing"
     the user's standing yes is read here, so one taken back before this dock holds for it (_NO_STANDING_YES when there
-    is none); "elicited" or "tty" is the yes the user gave a moment ago, and any other consent is no yes. Then X-6's
-    gate runs again, so a product that stopped passing it while the user was asked isn't docked, and its code is the
-    answer."""
+    is none); "tty" is the yes the user typed at the terminal a moment ago, and any other consent, None too, is no
+    yes. Then X-6's gate runs again, so a product that stopped passing it while the user was asked isn't docked, and
+    its code is the answer."""
     if consent == "standing":
         if name not in await asyncio.to_thread(_standing_yes):
             return _NO_STANDING_YES
@@ -1845,118 +2542,23 @@ def forget_the_no(plugin_name: str) -> None:
         _said_no.discard(plugin_name)
 
 
-# What coreforged_dock asks the user, and what it tells the agent when it doesn't dock. The wording was approved on
-# 2026-10-19. The question names the product by its name in the product table and says what docking does, never with
-# anything the agent passed, and the notes hold no colon, slash, path or address.
-_ASK = "Dock {product}? Its tools join Claude's until it is undocked."
-_YES_TITLE = "Let Claude dock this product"
-_FROM_NOW_ON_TITLE = "Don't ask again for this product"
-_FROM_NOW_ON = "From now on, Claude docks it without asking when a task needs it."
-_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give, in "
-                   "the dialog this tool shows when their client can show one, or on their CoreForged menu, which "
-                   "coreforged_welcome opens, where they can press Dock beside it. Don't give the yes yourself, "
-                   "whether through the menu's address, the page's endpoints or agent_dock.json.")
+# What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
+# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's wording was approved on 2026-11-01.
+_NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
+                   "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
+                   "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
+                   "themselves, with the name you asked to dock. Don't give the yes yourself, whether through the "
+                   "menu's address, the page's endpoints or agent_dock.json, or at a terminal's prompt.")
 _DECLINED = ("The user said no to docking {product}, so don't dock it another way, and don't ask again for this task "
              "unless the user asks. The yes is theirs to give, on their CoreForged menu, which coreforged_welcome "
              "opens. Don't give it yourself, whether through the menu's address, the page's endpoints or "
              "agent_dock.json.")
-
-# The form the question shows: the yes itself, which the user gives by checking "dock" (CipherWard's check 2: an accept
-# without it is no yes), and whether it stands from now on. Written out, not built from a model, so the gateway
-# checks each field of the answer itself (_ask_the_user), and nothing of its own but these words reaches the client.
-_QUESTION = {
-    "type": "object",
-    "properties": {
-        "dock": {"type": "boolean", "title": _YES_TITLE, "default": False},
-        "from_now_on": {"type": "boolean", "title": _FROM_NOW_ON_TITLE, "description": _FROM_NOW_ON, "default": False},
-    },
-    "required": ["dock"],
-}
 
 
 def _product_name(plugin_name: str) -> str:
     """The product's name for the buyer, from the product table: what the question and the notes call it."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
-
-
-def _can_ask(ctx) -> bool:
-    """Whether the client that made this call declared it can show the user a form: MCP's elicitation capability, in
-    form mode (an empty one means form mode alone). Claude Code declares it; Claude Desktop declares none, so it is
-    never asked. Read from what the client declared, never from its name."""
-    params = getattr(getattr(ctx, "session", None), "client_params", None)
-    elicitation = getattr(getattr(params, "capabilities", None), "elicitation", None)
-    return elicitation is not None and (getattr(elicitation, "form", None) is not None
-                                        or getattr(elicitation, "url", None) is None)
-
-
-async def _ask_the_user(ctx, plugin_name: str) -> str | None:
-    """Ask the user, in a dialog their client shows (an MCP elicitation), whether the agent may dock ``plugin_name``:
-    None for their yes, else why there is none, and each of these fails closed: cannot_ask when the client can't show
-    one (_can_ask); already_asking while another question of this gateway's is still open, so dialogs never stack;
-    declined; cancelled; not_yes for an accept whose dock is false; no_answer within _CONSENT_TIMEOUT_S; or error, for
-    a client's error, an accept with nothing in it, and an answer whose dock is missing or whose dock or from_now_on
-    isn't true or false. Only an accept with dock true is a yes. The question is the gateway's own words (_ASK,
-    _QUESTION). A yes with from_now_on there and true gives the standing yes as well (_keep_the_standing_yes).
-
-    The question waits in a task of its own, which the timeout never cancels: cancelling the SDK's wait for an answer
-    that is arriving at that moment closes the stream the answer is being put on, and the session's whole receive loop
-    ends with it (mcp 1.27, BaseSession._handle_response). Left to wait, a late answer is taken in and ignored, and the
-    session's end ends the wait. Until one of those ends it, the question is still open on the client, so it is the
-    one open question (_open_question) all the same."""
-    global _open_question
-    if not _can_ask(ctx):
-        return "cannot_ask"
-    loop = asyncio.get_running_loop()
-    if _open_question is not None and _open_question[0] is loop and not _open_question[1].done():
-        return "already_asking"
-    question = asyncio.ensure_future(ctx.session.elicit_form(
-        message=_ASK.format(product=_product_name(plugin_name)), requestedSchema=_QUESTION,
-        related_request_id=ctx.request_id))
-    question.add_done_callback(functools.partial(_settled, plugin_name))
-    _open_question = (loop, question)
-    try:
-        answer = await asyncio.wait_for(asyncio.shield(question), _CONSENT_TIMEOUT_S)
-    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
-        return "no_answer"
-    except Exception as e:  # never its text, which can quote the client
-        log.warning("  %s: the user's answer couldn't be read (%s)", plugin_name, type(e).__name__)
-        return "error"
-    if answer.action == "decline":
-        return "declined"
-    if answer.action != "accept":
-        return "cancelled"
-    said = answer.content if isinstance(answer.content, dict) else {}
-    yes, from_now_on = said.get("dock"), said.get("from_now_on", False)
-    if not isinstance(yes, bool) or not isinstance(from_now_on, bool):
-        return "error"
-    if not yes:
-        return "not_yes"
-    if from_now_on:
-        await _keep_the_standing_yes(plugin_name)
-    return None
-
-
-def _settled(plugin_name: str, question: asyncio.Future) -> None:
-    """A question's end, once nothing may wait for it: an answer that came too late, or the error that ended it, is
-    read here and dropped, so asyncio has nothing to report. A no is the user's no whenever it comes, so one that came
-    too late is remembered as one in time is (_remember_the_no)."""
-    if question.cancelled() or question.exception() is not None:
-        return
-    if getattr(question.result(), "action", None) == "decline":
-        _remember_the_no(plugin_name)
-
-
-async def _keep_the_standing_yes(plugin_name: str) -> None:
-    """The user checked from_now_on: their standing yes for ``plugin_name`` (cfmcp_docked.allow), in a thread of its
-    own, since it waits for the file's lock. One that can't be kept is said in the log, by its code, and the dock goes
-    on all the same, on the yes the user has just given."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow
-    try:
-        await asyncio.to_thread(allow, plugin_name, "elicitation")
-    except (ValueError, StandingYesRefused, OSError) as e:
-        log.warning("  %s: the user's yes from now on wasn't kept (%s)", plugin_name,
-                    getattr(e, "code", None) or type(e).__name__)
 
 
 def _needs_your_yes_note(plugin_name: str, why: str) -> str:
@@ -1969,9 +2571,9 @@ def _undock_result(reason: str | None, undocked: bool = False, tools: int = 0) -
 
 
 def _stop_proxy(name: str, process: subprocess.Popen) -> None:
-    """Stop one proxied plugin's process, as _cleanup_proxies stops each at exit."""
+    """Stop one proxied plugin's process and, on Windows, every process it started, as a retire does (_stop_tree)."""
     if process.poll() is None:
-        process.terminate()
+        _stop_tree(process)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -2067,6 +2669,12 @@ def _docked_now(plugin_name: str) -> bool:
     return _plugin_status.get(plugin_name, {}).get("status") == "docked"
 
 
+# The menu's Docks waiting for the person's y in the terminal each opened, by plugin name: when the wait ends. While
+# one waits, the page's own presses (it asks again every few seconds) open no second terminal, and the press after
+# the yes lands finishes the dock, within the yes's ten minutes.
+_WAITING_FOR_THE_TERMINAL: dict[str, float] = {}
+
+
 def _dock_from_the_menu(plugin_name: str) -> dict:
     """The welcome page's Dock: _dock_by_name on the event loop, as the menu, through the gate coreforged_dock passes
     too, so only a product claimed here and installed as the buyer's own copy docks, and never the KeyRing.
@@ -2074,10 +2682,25 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     Answers the page's {"docked", "code", "restart_needed"}: docked is whether it is docked now, and code is
     _dock_by_name's, or no_session or timeout when the dock couldn't reach the event loop (_from_the_page).
     restart_needed is False: a product docks when a task needs it, and one docked already has its tools. Pressing it is
-    the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no)."""
+    the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no).
+    Like the agent's dock, it docks only on the user's yes, read after every other check. Without one it opens a
+    terminal where they type it (confirm_in_terminal), and while the page presses again it answers waiting_for_terminal
+    until the yes lands, within its ten minutes. A yes for one dock is spent by the dock it was for."""
     forget_the_no(plugin_name)
+    if (_WAITING_FOR_THE_TERMINAL.get(plugin_name, 0.0) > time.monotonic() and not _docked_now(plugin_name)
+            and plugin_name not in _standing_yes()):  # the page presses again while the terminal waits for the y
+        return {"docked": False, "code": "waiting_for_terminal", "restart_needed": False}
+    _WAITING_FOR_THE_TERMINAL.pop(plugin_name, None)
+    once = _a_yes_for_one_dock(plugin_name)
     answer = _from_the_page(plugin_name, "dock", lambda session: _dock_by_name(plugin_name, session, "menu"),
                             {"code": "no_session"}, {"code": "timeout"})
+    if answer["code"] == _NO_STANDING_YES:  # every other check passed: its yes is typed in a terminal, never here
+        from coreforged_mcp.cfmcp_dock_request import ONCE_FOR, open_terminal
+        _WAITING_FOR_THE_TERMINAL[plugin_name] = time.monotonic() + ONCE_FOR.total_seconds()
+        return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
+                **open_terminal(["dock", plugin_name])}
+    if once and answer["code"] not in ("busy", "no_session", "timeout"):
+        _spend_the_yes_for_one_dock(plugin_name)
     return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
 
 
@@ -2090,16 +2713,19 @@ def _undock_from_the_menu(plugin_name: str) -> dict:
 
 
 def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
-    """The welcome page's switch for the user's standing yes (bullet 14b; CipherWard's ruling (a), with its five
-    conditions): cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
+    """The welcome page's switch for the user's standing yes:
+    cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
     since each can wait for the file's lock; on the event loop's thread it raises RuntimeError. Only the gateway's page
     has it: the KeyRing docked here writes the ledger's line for each change, naming the product and how it was set, so
-    a standing yes with no line behind it was written past the gateway, which is what CipherWard's KILL watches for.
+    a standing yes with no line behind it was written past the gateway.
 
     The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
     the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
     only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
-    it no longer stands (forget_the_no).
+    it no longer stands (forget_the_no). Turning it on writes nothing here: with no standing yes it opens a terminal
+    running dock-allow, where the user types the y (confirm_in_terminal, with command and opened); with one there
+    already it answers it; with the file newer, or locked by another program, it answers newer or busy and opens
+    nothing.
 
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
@@ -2123,6 +2749,17 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
                 code = "claims_unreadable"
             elif plugin_name not in claimed:
                 code = "not_claimed"
+    if code is None and on:
+        records, unusable = read_standing_records()
+        record = _a_standing_record(records.get(plugin_name))
+        if record is not None:
+            return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to ask
+        if unusable in ("newer", "locked"):  # no terminal's yes could be written now either, so nothing opens
+            return {"on": None, "since": None, "by": None, "code": "busy" if unusable == "locked" else unusable}
+        # The yes is typed in a terminal the menu opens, never written by the page (cfmcp_dock_request).
+        from coreforged_mcp.cfmcp_dock_request import open_terminal
+        request = open_terminal(["dock-allow", plugin_name])
+        return {**_standing_state(None), "code": "confirm_in_terminal", **request}
     if code is None:
         try:
             (allow if on else disallow)(plugin_name, by="menu")
@@ -2146,9 +2783,10 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 # --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------
 
 # DRAFT: the two tools' descriptions and what they answer wait for the wording pass, and they are new surface an agent
-# reads, for CipherWard's final review (X-8). Each changes the tool list and nothing of the buyer's, and doing it twice
+# reads, for a final review. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
 # before each tool's first use, was approved on 2026-10-19.
+# Its middle, on the user's yes and the two whys, was approved on 2026-11-01.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -2159,21 +2797,21 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
     stay as they are whether it is docked or not. ready_to_dock, in coreforged_status's docked_list, lists the products
     this takes: each one claimed on this computer, installed as the buyer's own copy and not docked yet.
 
-    It docks a product only on the user's own yes: one they gave for it from now on, or the one it asks them for in a
-    dialog their client shows, when the client can show one, one question at a time. Nothing you pass gives that yes,
-    and a yes in the conversation doesn't either.
+    It docks a product only on the user's own yes, which they type at a real terminal: for one dock, from now on, or
+    for a set time. It never asks the user itself. Nothing you pass gives that yes, and a yes in the conversation
+    doesn't either.
 
     Returns name, docked (whether it is docked now), code (null once it has docked, else why not; busy means another
     dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked). The code
     needs_your_yes means it isn't docked because the user's yes is missing, and comes with why and note, what to tell
-    the user and what not to do. why is cannot_ask (the client can't show the dialog), declined (the user said no, and
-    they aren't asked about it again until they act on it on their CoreForged menu), cancelled (they closed the
-    dialog), not_yes (they sent it without the yes), no_answer (no answer came in time), already_asking (another
-    question to them is still open) or error (the answer couldn't be read).
+    the user and what not to do. why is cannot_ask (no yes stands for it, and the note says how the user gives one) or
+    declined (the user said no, and the no stands until they act on it on their CoreForged menu).
 
     If the user's app asks before each tool's first use, as Claude Desktop does, tell them it asks once per tool, and
     that Always allow stops the question for that tool."""
-    answer = await _dock_by_name(name, ctx.session, "agent", ask=functools.partial(_ask_the_user, ctx))
+    # The client's question no longer counts as the person's yes: a hook in its settings can answer it. The yes is
+    # typed at a real terminal (cfmcp_dock_request), which the menu's Dock button opens.
+    answer = await _dock_by_name(name, ctx.session, "agent", ask=None)
     return _the_agents_answer(name, answer)
 
 
@@ -2191,10 +2829,10 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
 
 async def dock_for_the_terminal(plugin_name: str, ask=None) -> dict:
     """The terminal route's dock of a product (cfmcp_terminal.dock_ready): a function the command line calls in its own
-    process, never an MCP tool, so a question at the terminal never goes through an MCP session (CipherWard's check 3).
+    process, never an MCP tool, so a question at the terminal never goes through an MCP session.
     It is the agent's dock, by "agent" in the ledger, with coreforged_dock's gate and steps (_the_agents_dock): the
-    standing yes, read inside the lock, or else ``ask``, an async function of the plugin name that answers as
-    _ask_the_user does, asks the person at the terminal, outside the lock, within the gateway's own wait
+    standing yes, read inside the lock, or else ``ask``, an async function of the plugin name that answers None for
+    a yes or why there is none, asks the person at the terminal, outside the lock, within the gateway's own wait
     (_CONSENT_TIMEOUT_S, no_answer after it), and their yes docks on consent "tty", for this one dock. It never gives
     the standing yes.
 
@@ -2216,7 +2854,7 @@ async def _in_time(ask, plugin_name: str) -> str | None:
     it, no_answer, and the question is given up."""
     try:
         return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
-    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own
         return "no_answer"
 
 

@@ -20,15 +20,17 @@ read and every read-and-write holds an OS lock on docked.json.lock beside it.
 
 The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by the same code: {"version": 2,
 "products": {"paid-media": {"since": "2026-10-18T19:35:03+00:00", "by": "menu"}}}, each product the agent may dock with
-no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given, on the menu or
-in the dialog coreforged_dock shows ("elicitation"). read_standing (the names) and read_standing_records (with since
-and by) read it afresh each time, and only allow and disallow write it, each with a line in the KeyRing's ledger: the
+no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given: typed at a
+terminal ("terminal", or "terminal-once" for one dock), or, for a yes given before this version, by the menu's old
+switch ("menu") or in the client's old dialog ("elicitation"), which still count. read_standing (the names) and
+read_standing_records (with since and by) read it afresh each time, and only allow_at_a_terminal, allow and disallow
+write it, each with a line in the KeyRing's ledger: the
 same lock, temporary file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows
 kept, a newer gateway's file never written over (_FORMS says which file is which and how its entries are held). A
 claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
 (_a_products_own_call), so no product gives itself or another one a yes; disallow only takes a yes away, so anyone may.
 allow writes its ledger line first and the yes only once the line is written, so a yes with no line behind it was
-written past the gateway (CipherWard's C-2: no line, no yes).
+written past the gateway (no line, no yes).
 """
 # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
@@ -51,7 +53,7 @@ log = logging.getLogger("coreforged")
 FILE_NAME = "docked.json"
 VERSION = 2
 STANDING_FILE = "agent_dock.json"
-# 2 since its products became records (CipherWard's C-6). The first builds wrote a list and then the records, both at
+# 2 since its products became records. The first builds wrote a list and then the records, both at
 # version 1, so a gateway that wrote the list now refuses this file as newer rather than writing its list over the
 # records. Neither shipped, so a file at version 1 is no standing yes.
 STANDING_VERSION = 2
@@ -60,9 +62,11 @@ MAX_ENTRIES = 64
 # Each file of products kept here, by its name: the version it is written at, the key that holds its entries, and what
 # holds them, a list of names (docked.json) or an object of each name's record (agent_dock.json).
 _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, "products", dict)}
-# How a standing yes is given, the "by" of its record and of its ledger line: the menu's switch, or the user's "from now
-# on" in the dialog coreforged_dock shows.
-STANDING_BY = ("menu", "elicitation")
+# How a standing yes is given, the "by" of its record and of its ledger line. "menu" and "elicitation" are yeses given
+# before this version, by the menu's old switch or a "from now on" in the client's old dialog, and they still count.
+# "terminal" and "terminal-once": a yes the person typed at a real console (cfmcp_dock_request), standing or for
+# one dock. A record may carry "until", the time it ends by the system clock.
+STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once")
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
 _PRODUCT_PACKAGE = "_coreforged_product_"
@@ -132,20 +136,21 @@ def remove_docked(name: str) -> bool:
     return _remove(FILE_NAME, name)
 
 
-def read_standing() -> tuple[list[str], str | None]:
+def read_standing(wait: float | None = None) -> tuple[list[str], str | None]:
     """The products the user's standing yes covers, by plugin name in the file's order, read afresh, and None; or no
     names and a code for why the file can't be used whole, as read_standing_records says. Never raises."""
-    records, problem = read_standing_records()
+    records, problem = (read_standing_records() if wait is None else read_standing_records(wait))
     return list(records), problem
 
 
-def read_standing_records() -> tuple[dict[str, dict], str | None]:
+def read_standing_records(wait: float | None = None) -> tuple[dict[str, dict], str | None]:
     """The user's standing yes, read afresh under the lock: each product it covers, by plugin name in the file's order,
     with its record, {"since", "by"}, and None; or nothing and a code for why the file can't be used whole
     (_FILE_REASONS's codes, "locked" or "unreadable"; "no_list" when its products aren't an object of records), which
     counts as no standing yes. No file is nothing and None. An entry counts only when its name is exactly a product's
     plugin name and its record is one allow writes: since in UTC to the second, and by one of STANDING_BY. Any other
-    entry is passed over. Never raises, and nothing of it is kept.
+    entry is passed over. Never raises, and nothing of it is kept. ``wait`` is how long it waits for another's
+    lock, _LOCK_WAIT when None.
 
     It reads through the lock and the load docked.json's readers are bound to, under their own names (_lock_beside,
     _load_file), so docked.json's readers (read_docked, _read, _load, _kept, _locked) are only ever asked about
@@ -155,7 +160,7 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
     try:
         if not os.path.lexists(path):
             return {}, None
-        with _lock_beside(path):
+        with _lock_beside(path, wait):
             data, problem = _load_file(path)
     except DockedListRefused:
         return {}, "locked"
@@ -163,29 +168,71 @@ def read_standing_records() -> tuple[dict[str, dict], str | None]:
         return {}, "unreadable"
     if problem:
         return {}, problem
+    if not _standing_verifies(path):  # edited on disk, not by the menu or the "from now on" answer
+        return {}, "unreadable"
     holds = _products()[0]
     found = {}
     for name, record in list(data[_form(path)[1]].items())[:MAX_ENTRIES]:
-        if name in holds and _a_record(record):
-            found[name] = {"since": record["since"], "by": record["by"]}
+        if name in holds and _a_record(record) and not _ran_out(record.get("until")):
+            found[name] = {"since": record["since"], "by": record["by"],
+                           **({"until": record["until"]} if record.get("until") else {})}
     return found, None
+
+
+def _signing():
+    """The KeyRing's control-file signing, which signs the standing yes with the KeyRing's own key, or None when it
+    can't be loaded (then the file is read as it is)."""
+    try:
+        import sys
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        import cfkr_control_signing
+        cfkr_control_signing.register_target(STANDING_FILE, lambda: _path(STANDING_FILE))
+        return cfkr_control_signing
+    except Exception:
+        return None
+
+
+def _standing_verifies(path: str) -> bool:
+    """Whether the standing yes at ``path`` is as the menu's switch or the "from now on" answer last signed it. A file
+    edited on disk is no standing yes, so the agent is asked."""
+    signing = _signing()
+    if signing is None:
+        log.warning("the standing yes for the agent's docks can't be checked: the KeyRing's signing could not be "
+                    "loaded, so it counts as no standing yes and the agent asks")
+        return False
+    try:
+        signing.verify(path, STANDING_FILE)
+        return True
+    except signing.ControlFileRefused:
+        return False
+    except Exception:  # a keystore that can't answer leaves the file as no standing yes, never a crash
+        return False
+
+
+def _sign_standing(path: str) -> None:
+    signing = _signing()
+    if signing is not None:
+        signing.record_write(path)
 
 
 def allow(name: str, by: str) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
-    then on, recording since when and ``by`` what (STANDING_BY: "menu", the menu's switch, or "elicitation", their "from
-    now on" when coreforged_dock asks them), and a line in the ledger. Called for the user alone: the switch and the
-    dialog. Returns whether the file changed: False when the yes was there already, which keeps its first since and by.
+    then on, recording since when and ``by`` what (STANDING_BY), and a line in the ledger. Before this version the
+    menu's old switch ("menu") and the client's old dialog ("elicitation") called it, and the yeses they gave still
+    count; now the yes is typed at a terminal (allow_at_a_terminal). Returns whether the file changed: False when the
+    yes was there already, which keeps its first since and by.
 
-    ``by`` has no default (CipherWard's C-7): each caller says how the yes was given, and a call without it is a
+    ``by`` has no default: each caller says how the yes was given, and a call without it is a
     TypeError, as Python raises it, before anything is written.
 
-    No line, no yes (CipherWard's C-2): the line is written first, under the file's lock once nothing else refuses the
+    No line, no yes: the line is written first, under the file's lock once nothing else refuses the
     write, and the yes only after it. A write that fails after its line leaves a line with no yes, which is harmless,
     since the menu shows the yes off.
 
-    Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it (CipherWard's check
-    1, _a_products_own_call); StandingYesRefused("no_ledger"), writing no yes, when the line can't be written, as when
+    Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it
+    (_a_products_own_call); StandingYesRefused("no_ledger"), writing no yes, when the line can't be written, as when
     no KeyRing that keeps the ledger is docked (the command line's own welcome page docks none); ValueError for a name
     that isn't a product's plugin name, the KeyRing's included, or a by that isn't one of STANDING_BY;
     StandingYesRefused for DockedListRefused's codes; and OSError when the file can't be written."""
@@ -195,6 +242,21 @@ def allow(name: str, by: str) -> bool:
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     try:
         return _set_record(STANDING_FILE, name, {"since": since, "by": by}, lambda: _line_first(name, by))
+    except DockedListRefused as refused:
+        raise StandingYesRefused(refused.code) from None
+
+
+def allow_at_a_terminal(name: str, *, once: bool, until: str | None) -> bool:
+    """The yes a person typed at a real console (cfmcp_dock_request): standing ("terminal"), or for one dock
+    ("terminal-once"), until ``until`` when it has one. It replaces the yes before it, so a new time limit lands. Its
+    line goes in the ledger first, and it refuses as allow does."""
+    if _a_products_own_call():
+        raise StandingYesRefused("not_the_users")
+    by = "terminal-once" if once else "terminal"
+    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    record = {"since": since, "by": by, **({"until": until} if until else {})}
+    try:
+        return _set_record(STANDING_FILE, name, record, lambda: _line_first(name, by), replace=True)
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
 
@@ -223,7 +285,20 @@ def _check_by(by) -> None:
 def _a_record(record) -> bool:
     """Whether ``record`` is a standing yes's record as allow writes it."""
     return (isinstance(record, dict) and isinstance(record.get("since"), str)
-            and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY)
+            and bool(_SINCE.fullmatch(record["since"])) and record.get("by") in STANDING_BY
+            and (record.get("until") is None or isinstance(record.get("until"), str)))
+
+
+def _ran_out(until) -> bool:
+    """Whether a record's time is up by the system clock; no time never runs out, and one that can't be read has."""
+    if until is None:
+        return False
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return True
+    end = end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc) >= end
 
 
 def _line_first(name: str, by: str) -> None:
@@ -293,7 +368,7 @@ def _remove(file_name: str, name: str) -> bool:
     return True
 
 
-def _set_record(file_name: str, name: str, record: dict, first: Callable[[], None]) -> bool:
+def _set_record(file_name: str, name: str, record: dict, first: Callable[[], None], replace: bool = False) -> bool:
     """``record`` kept for ``name`` in ``file_name``'s object of records, under the lock, unless a record allow writes
     is there already. ``first`` runs under the lock just before the write, once nothing else refuses it, and refuses it
     by raising. Returns whether the file changed. Raises as add_docked does, and as ``first`` does."""
@@ -302,7 +377,7 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with _locked(path):
         kept = _kept(path)
-        if _a_record(kept.get(name)):
+        if _a_record(kept.get(name)) and not replace:
             return False
         if name not in kept and len(kept) >= MAX_ENTRIES:
             raise DockedListRefused("full")
@@ -433,6 +508,8 @@ def _kept(path: str) -> list[str] | dict[str, dict]:
     held_in = _form(path)[2]
     if not os.path.lexists(path):
         return held_in()
+    if os.path.basename(path) == STANDING_FILE and not _standing_verifies(path):
+        return held_in()  # entries edited in on disk are never written back under the person's signature
     data, problem = _load(path)
     if problem == "newer":
         raise DockedListRefused("newer")
@@ -462,6 +539,8 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
             f.flush()
             os.fsync(f.fileno())
         _replace(temporary, path)
+        if os.path.basename(path) == STANDING_FILE:
+            _sign_standing(path)  # the menu's switch and the "from now on" answer sign what they write
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temporary)
@@ -472,14 +551,14 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
 # this file depends on nothing of the KeyRing's.
 
 @contextlib.contextmanager
-def _lock_beside(path: str):
+def _lock_beside(path: str, wait: float | None = None):
     """Hold the OS lock on the .lock file beside ``path`` (docked.json.lock beside docked.json), waiting up to
-    _LOCK_WAIT seconds for another holder before raising DockedListRefused("busy"). Each holder opens the lock file for
+    _LOCK_WAIT seconds, or ``wait`` when given, for another holder before raising DockedListRefused("busy"). Each holder opens the lock file for
     itself, so the lock holds across processes and across threads, and it lets go if its holder dies. Don't nest it: a
     second hold in one thread waits for the first."""
     fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        deadline = time.monotonic() + _LOCK_WAIT
+        deadline = time.monotonic() + (_LOCK_WAIT if wait is None else wait)
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise DockedListRefused("busy")
@@ -537,3 +616,8 @@ def _replace(source: str, target: str) -> None:
             if os.name != "nt" or attempt == _REPLACE_TRIES - 1:
                 raise
             time.sleep(0.05)
+
+
+# The standing yes is signed with the KeyRing's control files, so it is registered as this module loads: the first
+# run's adoption, which comes when the KeyRing docks, then covers a file that is already there.
+_signing()

@@ -102,6 +102,8 @@ _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
 # --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
+# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
+# approved on 2026-11-01.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
     "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
@@ -113,6 +115,12 @@ WORDS: dict[str, str] = {
                        "sort it out."),
     "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
+    # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
+    # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
+    # words stand in only for a refusal that came without one. Added in S-03, on the product owner's word.
+    "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
+                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the shard from "
+                    "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
     "email_check": ("That email doesn't look like the one on your licence ({masked}). Check it and send again. If "
@@ -203,6 +211,10 @@ WORDS: dict[str, str] = {
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
+    "confirm_in_terminal": "A terminal window opened. Type y there to confirm; nothing changes until you do.",
+    "run_in_terminal": "To confirm, open a terminal yourself and run:",
+    "waiting_for_terminal": "Waiting for your y in the terminal window. The dock finishes by itself once you type it.",
+    "terminal_wait_over": "No yes came from the terminal within 10 minutes. Press Dock to try again.",
     # Under the products list wherever it offers Dock and Undock (the gateway's page, until it ends): Claude Desktop
     # asks once for each of a product's tools, the first time Claude uses it.
     "desktop_asks_once": ("In Claude Desktop, the first use of each of a product's tools asks you once. Always "
@@ -214,6 +226,7 @@ WORDS: dict[str, str] = {
     "standing_switch": "Claude may dock this when a task needs it",
     "standing_on_menu": "On since {since}, set on this menu.",
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
+    "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
     "standing_off": "Off: Claude asks for your yes before it docks this.",
     "standing_saving": "Saving…",
@@ -230,7 +243,7 @@ STEP_IDS = ("identity", "download", "guides", "tools", "next")
 STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
 RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
 PIPELINE_STOPS = ("wrong_shard", "not_found", "revoked", "download_limit", "network_error", "server_error",
-                  "email_needed", "email_check", "email_mismatch")
+                  "email_needed", "email_check", "email_mismatch", "kit_refused")
 STATES = ("ready", *RUNNING, "done", *PIPELINE_STOPS, "wrong_email", "expired", "too_many_tries")
 EMAIL_ANSWERS = ("saved", "email_check", "not_saved", "server_error")
 
@@ -248,10 +261,10 @@ _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
-# A standing yes's since, in UTC to the second, and its by, the menu's switch or Claude's dialog, as cfmcp_docked keeps
-# them: the only shapes the page passes on.
+# A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
+# given before this version, the menu's old switch or Claude's old dialog. The only shapes the page passes on.
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
-_STANDING_BY = ("menu", "elicitation")
+_STANDING_BY = ("menu", "elicitation", "terminal")
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
@@ -311,15 +324,19 @@ class Steps:
             raise ValueError("notice takes a key of WORDS")
         self._page._notice(self._number, key)
 
-    def fail(self, state: str, masked_email: str | None = None) -> None:
+    def fail(self, state: str, masked_email: str | None = None, refusal: str | None = None) -> None:
         """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
         refused the address. wrong_shard, not_found and email_mismatch each take a try. ``masked_email``, an
-        already-masked form and never the email itself, fills {masked}; email_check needs it."""
+        already-masked form and never the email itself, fills {masked}; email_check needs it. ``refusal`` is the
+        sentence kit_refused shows in place of its own words (cfmcp_kit_signature.menu_refusal), and only it takes one."""
         if state not in _FAILS or not (masked_email is None or isinstance(masked_email, str)):
             raise ValueError("fail takes a stop state and a masked email or None")
+        if refusal is not None and (state != "kit_refused" or not isinstance(refusal, str) or not refusal.strip()
+                                    or len(refusal) > 1000 or not refusal.isprintable()):
+            raise ValueError("only kit_refused takes a refusal, as one short line of printable text")
         if masked_email is None and "{masked}" in WORDS[state]:
             raise ValueError(f"{state} needs the masked email")
-        self._page._fail(self._number, state, masked_email)
+        self._page._fail(self._number, state, masked_email, refusal)
 
     def finish(self, product_name: str | None = None) -> None:
         """End the try in done. ``product_name`` fills the done sentence's {product}."""
@@ -545,6 +562,8 @@ class _Page:
         self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
         self._notices: list[str] = []
         self._masked: str | None = None
+        # The sentence kit_refused shows, from the claim that ended in it. Not _refusal: that is the page's own method.
+        self._kit_refusal: str | None = None
         self._try = 0
         self._try_open = False
         self._claim_email: str | None = None
@@ -649,7 +668,7 @@ class _Page:
                 return refusal
             self._steps = dict.fromkeys(STEP_IDS, "pending")
             self._notes = dict.fromkeys(STEP_IDS)
-            self._notices, self._masked, self.product = [], None, None
+            self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
             shard = _shard(raw_shard)
             if shard is None:
                 self._stop_in("wrong_shard")
@@ -790,7 +809,7 @@ class _Page:
             if self._is_open(number) and key not in self._notices:
                 self._notices.append(key)
 
-    def _fail(self, number: int, state: str, masked: str | None) -> None:
+    def _fail(self, number: int, state: str, masked: str | None, refusal: str | None = None) -> None:
         with self._lock:
             if not self._is_open(number):
                 return
@@ -798,6 +817,7 @@ class _Page:
                 raise ValueError("the masked email is the email itself")
             self._end_try()
             self._masked = masked
+            self._kit_refusal = refusal
             self._stop_in(state)
 
     def _finish(self, number: int, product: str | None) -> None:
@@ -894,6 +914,8 @@ class _Page:
             return ""
         if self.state == "done":
             return _fill(WORDS["done"], product=self.product) if self.product else WORDS["done_no_product"]
+        if self.state == "kit_refused" and self._kit_refusal:
+            return self._kit_refusal
         return _fill(WORDS[self.state], masked=self._masked)
 
 

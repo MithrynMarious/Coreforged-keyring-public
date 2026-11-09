@@ -120,8 +120,7 @@ def _store_refusal(path: str, e: Exception) -> IntakeError:
     if isinstance(e, StoreVersionError):
         return IntakeError(f"the store at '{path}' cannot be used: {e}.")
     return IntakeError(f"the store at '{path}' could not be decrypted ({type(e).__name__}); "
-                       "nothing was written. Check that ~/.coreforged/keyring/.master_key is "
-                       "the key that encrypted it.")
+                       "nothing was written. Its master key could not be loaded.")
 
 
 def _load_store(path: str) -> dict:
@@ -178,12 +177,18 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
+    import cfkr_control_signing as control_signing
+    try:
+        control_signing.check_before_write(path)  # S-02: a control file edited on disk is refused, never blessed
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
+    control_signing.record_write(path)  # S-02: the change a person just made reads back
 
 
 def _cli_services_for(name: str) -> list[str]:
@@ -328,10 +333,23 @@ def _require_terminal(what: str) -> None:
             "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
 
 
+def _show_typing() -> bool:
+    """Whether a key's value should be echoed as it is typed -- the opt-in via COREFORGED_SHOW_TYPING."""
+    return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _prompt_hidden(name: str, declared) -> str:
-    """One value from a hidden prompt. If the terminal cannot hide input, getpass warns and
-    would read with echo on; that warning is an error here, so nothing is read."""
+    """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
+    but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
+    hide input, getpass warns and would read with echo on; that warning is an error here."""
     what = declared.label if declared is not None else "the value"
+    if _show_typing():
+        _require_terminal(f"showing {what} as you type")
+        print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
+        try:
+            return input("  value (shown): ")
+        except (EOFError, KeyboardInterrupt):
+            raise IntakeError("cancelled; nothing was stored.") from None
     print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -624,6 +642,180 @@ def cmd_remove(args) -> int:
     return 0
 
 
+def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
+    """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: each
+    proxy, CA-bundle, host or endpoint value it pins in env_mapping, shown as it is signed, and each such name it
+    declares in inherit_env, which validate refuses."""
+    import cfkr_cli_bridge as cli_bridge
+    traffic = "It decides where that CLI's traffic goes, or which certificates it trusts."
+    host = "It decides which host or endpoint that CLI talks to."
+    found = []
+    for identity in signed:
+        if not identity.startswith("cli_adapters/"):
+            continue
+        try:
+            with open(os.path.join(cli_adapters.user_adapter_dir(), identity.split("/", 1)[1]),
+                      encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+            declared = cfg.get("inherit_env") or []
+            mapped = list(cfg.get("env_mapping") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        for n in declared if isinstance(declared, list) else []:
+            if cli_bridge.network_name(n) or cli_bridge.points_elsewhere(n):
+                found.append((identity, f"declares {n} in inherit_env, which the KeyRing refuses: a value from "
+                                        "its environment can be changed through the launch config. Pin the value "
+                                        "in env_mapping."))
+        values = cfg.get("env_mapping") if isinstance(cfg.get("env_mapping"), dict) else {}
+        for n in mapped:
+            why = traffic if cli_bridge.network_name(n) else host if cli_bridge.points_elsewhere(n) else None
+            if why:
+                found.append((identity, f"sets {n} to {_shown(values.get(n))} for its CLI. {why}"))
+    return found
+
+
+def _shown(value) -> str:
+    """A pinned value as sign-control shows it: whole, but a password in a URL's userinfo is starred."""
+    return re.sub(r"(//[^/:@\s]+):[^@/\s]*@", r"\1:***@", value) if isinstance(value, str) else repr(value)
+
+
+def _callers_doc() -> tuple[str, dict]:
+    """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default"."""
+    path = os.path.join(user_keyring_dir(), "callers.json")
+    doc = {"default": "default", "standing": [], "until": {}}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            doc.update({k: v for k, v in data.items() if k in doc})
+    except (OSError, ValueError):
+        pass
+    if not isinstance(doc["standing"], list):
+        doc["standing"] = []
+    if not isinstance(doc["until"], dict):
+        doc["until"] = {}
+    return path, doc
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+_DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+_MAX_FOR = datetime.timedelta(days=366)
+
+
+def _parse_duration(text) -> datetime.timedelta:
+    """A time like 8h, 30m, 2d or 1h30m, more than none and at most a year."""
+    match = _DURATION.fullmatch((text or "").strip().lower())
+    if not match or not any(match.groups()):
+        raise IntakeError(f"--for takes a time like 8h, 30m, 2d or 1h30m, not '{text}'; nothing was changed.")
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    span = datetime.timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+    if not datetime.timedelta(0) < span <= _MAX_FOR:
+        raise IntakeError(f"--for takes a time more than none and at most {_MAX_FOR.days} days; nothing was changed.")
+    return span
+
+
+def _left(until, now: datetime.datetime) -> str:
+    """How sign-control shows a standing caller's time: no limit, the time left, or when it ran out."""
+    if until is None:
+        return "no limit"
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return "a time limit that can't be read, so it counts as run out"
+    end = end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)
+    shown = end.strftime("%Y-%m-%d %H:%M UTC")
+    if now >= end:
+        return f"time ran out at {shown}"
+    minutes = int((end - now).total_seconds() // 60)
+    return f"{minutes // 60}h {minutes % 60}m left, until {shown}"
+
+
+def _caller_principal(name) -> str:
+    name = (name or "").strip()
+    if not name or any(c.isspace() for c in name):
+        raise IntakeError("name the caller exactly, as the launch configuration names it; nothing was changed.")
+    return principal_for(name, resolve_path("caller_aliases.json", _KEYRING_DIR))
+
+
+def cmd_set_caller(args) -> int:
+    """Make a caller the KeyRing's default, at a real terminal only: the caller a launch may name without asking."""
+    _require_terminal("changing the KeyRing's default caller")
+    path, doc = _callers_doc()
+    doc["default"] = _caller_principal(args.name)
+    _write_json(path, doc)
+    print(f"The KeyRing's default caller is now '{doc['default']}'.")
+    return 0
+
+
+def cmd_allow_caller(args) -> int:
+    """Make a caller standing, at a real terminal only: a launch that names it gets its keys, for good or, with
+    --for, until a set time by the system clock."""
+    _require_terminal("letting a launch use another caller's keys")
+    duration = getattr(args, "duration", None)
+    span = _parse_duration(duration) if duration is not None else None
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        doc["standing"].append(caller)
+    if span is None:
+        doc["until"].pop(caller, None)
+    else:
+        doc["until"][caller] = (_now() + span).isoformat(timespec="seconds")
+    _write_json(path, doc)
+    limit = _left(doc["until"][caller], _now()) if span is not None else "with no time limit"
+    print(f"'{caller}' is a standing caller ({limit}): a launch that names it gets its keys. "
+          f"End that sooner with: coreforged-mcp keyring revoke-caller {caller}")
+    return 0
+
+
+def cmd_revoke_caller(args) -> int:
+    """End a caller's standing yes, at a real terminal only."""
+    _require_terminal("ending a standing caller")
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        print(f"'{caller}' is not a standing caller; nothing was changed.")
+        return 0
+    doc["standing"] = [c for c in doc["standing"] if c != caller]
+    doc["until"].pop(caller, None)
+    _write_json(path, doc)
+    print(f"'{caller}' is no longer a standing caller.")
+    return 0
+
+
+def cmd_sign_control(args) -> int:
+    """Sign (or re-sign) the KeyRing's own control files, at a real terminal only.
+
+    The grants, host bindings, caller map and CLI adapters are plain JSON the server re-reads on
+    every call; signing them lets the KeyRing refuse an edit made on disk. This is the one way to
+    bless an edit and the way back from a refusal, so it is gated to a person at a terminal: an
+    agent's shell cannot run it.
+    """
+    import cfkr_control_signing as control_signing
+    _require_terminal("re-signing the KeyRing control files")
+    try:
+        signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
+    if signed:
+        print("Signed the KeyRing control files:")
+        for identity in signed:
+            print(f"  {identity}")
+        for identity, what in _network_declarations(signed):
+            print(f"  Warning: {identity} {what}")
+        callers, now = _callers_doc()[1], _now()
+        print(f"Default caller: {callers['default']}. Standing callers: {', '.join(callers['standing']) or 'none'}.")
+        for caller in callers["standing"]:
+            print(f"  {caller}: {_left(callers['until'].get(caller), now)}")
+        print("Any later edit to one of these is refused until you re-sign it here.")
+    else:
+        print("No KeyRing control files are present to sign yet.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
@@ -655,6 +847,17 @@ def main(argv: list[str] | None = None) -> int:
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
+    signc = sub.add_parser("sign-control",
+                           help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
+    signc.set_defaults(func=cmd_sign_control)
+    for command, func in (("set-caller", cmd_set_caller), ("allow-caller", cmd_allow_caller),
+                          ("revoke-caller", cmd_revoke_caller)):
+        caller_cmd = sub.add_parser(command, help=func.__doc__.splitlines()[0])
+        caller_cmd.add_argument("name")
+        if command == "allow-caller":
+            caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
+                                    help="keep the yes only this long, such as 8h, 30m or 2d")
+        caller_cmd.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

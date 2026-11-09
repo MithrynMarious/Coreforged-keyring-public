@@ -178,11 +178,11 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     print()
     print("  Paste the secret value below. It will be stored in your KeyRing")
     print("  and never displayed again.")
+    from coreforged_mcp.cfmcp_cli import read_secret, SecretInputError, show_typing_enabled
     try:
-        import getpass
-        value = getpass.getpass("  Secret value: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\n  Skipped.")
+        value = read_secret("  Secret value: ", show=show_typing_enabled()).strip()
+    except SecretInputError as e:
+        print(f"\n  {e}")
         return False
 
     if not value:

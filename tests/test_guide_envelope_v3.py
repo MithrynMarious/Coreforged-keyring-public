@@ -386,7 +386,7 @@ def test_a_tag_that_verifies_over_bytes_that_are_not_utf8_opens_as_bytes_and_fai
     envelope = gmod.encode_whole_file_v3(NOT_IN_UTF8, S1, KEYRING, "journey/03-bytes.md")
     assert gmod.decrypt_whole_file_v3(envelope, S1, KEYRING) == NOT_IN_UTF8
     shown = gmod.decode_guide(envelope, S1, KEYRING)
-    assert shown.startswith("[DECRYPTION FAILED — whole-file: ") and "utf-8" in shown
+    assert shown.startswith("[DECRYPTION FAILED — whole-file: ") and "UnicodeDecodeError" in shown
     assert gmod._decode_whole(envelope, S1, KEYRING) == (None, "wrong_shard")
     assert "WARNING: whole-file decryption failed" in capsys.readouterr().err
 

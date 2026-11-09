@@ -99,8 +99,8 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
 # yes, and of the sentence they end with, was approved on 2026-10-19; DOCK_PROMPT is a DRAFT for the wording pass. An
-# agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's
-# condition 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
+# agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
+# the agent mustn't give the yes itself, nor answer the prompt for the person.
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
 NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't answer the terminal's prompt for you, "
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
@@ -287,8 +287,8 @@ def _run_in_session(server, work):
     """Run ``work(session)``, a coroutine function, against ``server`` over an in-memory connection, and return what it
     returns. The session is the SDK's client session, and the server end is the gateway's own request handling, so a
     request goes through the same initialize, validation and result-building steps as it does over a pipe. Its client
-    declares no way to answer the gateway's questions to the user, so the gateway never asks through it (CipherWard's
-    check 3): a question at the terminal is this process's own (dock_ready)."""
+    declares no way to answer the gateway's questions to the user, so the gateway never asks through it:
+    a question at the terminal is this process's own (dock_ready)."""
     import anyio
     from mcp.shared.memory import create_connected_server_and_client_session
 
@@ -299,7 +299,7 @@ def _run_in_session(server, work):
     return anyio.run(go)
 
 
-# --- Whether a person is here to say yes (CipherWard's check 3) ---------------------------------------------------
+# --- Whether a person is here to say yes -----------------------------------------------------------------------------
 
 _IS_WINDOWS = os.name == "nt"
 _isatty = os.isatty  # a seam, as the KeyRing's intake has one, so each case can be tested without a terminal
@@ -347,7 +347,7 @@ _TERMINAL_MARGIN_S = 2
 
 def _drop_typeahead() -> None:
     """Drop what was typed at the terminal before its question shows, so a key pressed early, for something else, can't
-    answer it (CipherWard's C-5): on POSIX the terminal's input queue (termios.tcflush), on Windows the console's input
+    answer it: on POSIX the terminal's input queue (termios.tcflush), on Windows the console's input
     buffer (FlushConsoleInputBuffer). Only at a real terminal, the only place the question shows: stdin that is no
     terminal, such as a pipe or NUL, is left as it is. Raises when a terminal's input can't be dropped."""
     try:
@@ -400,7 +400,7 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
     threading.Thread(target=read, name="coreforged-terminal-yes", daemon=True).start()
     try:
         return await asyncio.wait_for(line, wait)
-    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own
         return None
 
 

@@ -64,3 +64,20 @@ def _a_test_never_leaves_the_route_label_it_set():
     package = sys.modules.get("coreforged_mcp")
     if package is not None:
         package._route = before
+
+
+# These modules were written against the older file-based master key and assert on
+# ~/.coreforged/keyring/.master_key (they read it, unlink it, or expect it minted). The master key now
+# lives in the OS keystore; the Magistrate's ruling (S-01 round 2) is to run exactly these modules on
+# the file fallback, with their assertions unchanged. The env var makes cfkr_crypto keep the key in the
+# file for these modules only; every other module, including the new keystore tests, is untouched.
+_FILE_KEY_BACKEND_MODULES = {
+    "test_s31_h2_store_refusal", "test_s31_h2_writer_refusals", "test_up265_s06b_fixes",
+    "test_up265_s06_store_version", "test_up265_s06_remove", "test_up265_store_not_utf8",
+}
+
+
+@pytest.fixture(autouse=True)
+def _legacy_modules_use_the_file_master_key_backend(request, monkeypatch):
+    if request.module.__name__ in _FILE_KEY_BACKEND_MODULES:
+        monkeypatch.setenv("COREFORGED_MASTER_KEY_BACKEND", "file")

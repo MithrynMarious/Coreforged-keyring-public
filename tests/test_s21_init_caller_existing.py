@@ -108,7 +108,12 @@ def entry_of(client, path: Path) -> dict:
 
 
 def backups(path: Path) -> list[Path]:
-    return sorted(path.parent.glob(path.name + ".coreforged-*.bak"))
+    """The copies init kept of ``path``: beside it, and for a project's own file, in a client folder under a home's
+    .coreforged/backups. The home is this process's, or for init run as a process, the one terminal_fixtures puts
+    beside the project folder."""
+    homes = {Path(os.path.expanduser("~")), *(folder / "home" for folder in list(path.parents)[1:3])}
+    kept = [c for h in homes for c in (h / ".coreforged" / "backups").glob(f"*/{path.name}.coreforged-*.bak")]
+    return sorted([*path.parent.glob(path.name + ".coreforged-*.bak"), *kept])
 
 
 def _snapshot(tmp_path) -> dict:

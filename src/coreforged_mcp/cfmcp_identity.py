@@ -115,6 +115,21 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
     return migrated
 
 
+def identity_file_fault() -> BaseException | None:
+    """Why identity.json can't be read or decoded, or None when it reads or there is none. Status asks it, so an
+    unreadable file shows as a failure, never as no claim, while display and decode go on reading it as empty."""
+    try:
+        with open(IDENTITY_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError as e:  # only nothing at the path is no file: a folder or a link to nothing is a fault
+        return e if os.path.lexists(IDENTITY_FILE) else None
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return e
+    if not isinstance(data, dict) or not isinstance(data.get("products", {}), dict):  # [], null, or products: 5
+        return ValueError("identity.json holds JSON that isn't a claims file")
+    return None
+
+
 def _write_identity_file(data: dict):
     """Write identity.json in one swap, so a failed write leaves the old file whole.
 
@@ -465,6 +480,10 @@ _PRODUCT_DISPLAY = {
     "coreforgedmcp": "CoreforgedMCP",
     "digital-analytics-manager": "Digital Analytics Manager",
     "coreforgedmcp-digital-analytics": "Digital Analytics Manager",
+    "paid-media-manager": "Paid Media Manager",
+    "coreforgedmcp-paid-media": "Paid Media Manager",
+    "engine-optimization-manager": "Engine Optimization Manager",
+    "coreforgedmcp-eom": "Engine Optimization Manager",
 }
 
 

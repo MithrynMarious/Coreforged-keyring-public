@@ -480,7 +480,7 @@ def test_a_bad_ring_id_is_refused_before_anything_is_sent(srv, google, ring, bad
     r = _ads(srv, "POST" if "googleAds" in endpoint else "GET", endpoint)
     assert r == {"error": f"'{name}' on the ring is not a 10-digit customer ID, so nothing was sent. "
                           f"Replace it in your own terminal: coreforged-mcp keyring add {name} --prompt "
-                          f"--grant pmm --replace."}
+                          f"--grant pmm --replace.", "errorCategory": "validation", "isRetryable": False}
     assert google.calls == []
     line = {k: v for k, v in _denials(ring)[-1].items() if k != "ts"}  # a timestamp may hold digits
     assert line["reason"] == "bad_customer_id" and line["secret"] == name
@@ -491,7 +491,7 @@ def test_a_bad_ring_id_is_refused_before_anything_is_sent(srv, google, ring, bad
 def test_a_placeholder_needs_its_own_grant(srv, google, ring, name, endpoint):
     ring.write(grants=[n for n in NAMES if n != name])
     r = _ads(srv, "POST", endpoint)
-    assert r == {"error": f"Agent 'pmm' does not have permission to access '{name}'."}
+    assert r == {"error": f"Agent 'pmm' does not have permission to access '{name}'.", "errorCategory": "permission", "isRetryable": False}
     assert google.calls == []
     assert _denials(ring)[-1]["secret"] == name and _denials(ring)[-1]["reason"] == "permission_denied"
 
@@ -500,7 +500,7 @@ def test_a_placeholder_needs_its_own_grant(srv, google, ring, name, endpoint):
 def test_the_refresh_token_and_the_client_always_need_their_grants(srv, google, ring, name):
     ring.write(grants=[n for n in NAMES if n != name])
     r = _ads(srv, "GET", LIST)
-    assert r == {"error": f"Agent 'pmm' does not have permission to access '{name}'."}
+    assert r == {"error": f"Agent 'pmm' does not have permission to access '{name}'.", "errorCategory": "permission", "isRetryable": False}
     assert google.calls == []
 
 
@@ -509,7 +509,7 @@ def test_the_refresh_token_and_the_client_always_need_their_grants(srv, google, 
 def test_a_missing_secret_is_named_exactly(srv, google, ring, name, endpoint):
     ring.write(store={k: v for k, v in STORE.items() if k != name})
     r = _ads(srv, "POST" if "googleAds" in endpoint else "GET", endpoint)
-    assert r == {"error": f"Secret '{name}' not found in store."}
+    assert r == {"error": f"Secret '{name}' not found in store.", "errorCategory": "validation", "isRetryable": False}
     assert google.calls == []
 
 
@@ -666,7 +666,7 @@ def test_invalid_grant_says_to_sign_in_again(srv, google, ring):
     google.token_answers = [("error", 400, json.dumps(
         {"error": "invalid_grant", "error_description": "Token has been expired or revoked. " + _echo_all()}))]
     r = _ads(srv)
-    assert set(r) == {"error", "oauth_error"} and r["oauth_error"] == "invalid_grant"
+    assert set(r) == {"error", "oauth_error", "errorCategory", "isRetryable"} and r["oauth_error"] == "invalid_grant"
     assert "refresh token was revoked or has expired" in r["error"]
     assert "coreforged-mcp keyring oauth google-ads" in r["error"] and "--testing" in r["error"]
     assert "Token has been expired" not in r["error"]
@@ -691,7 +691,7 @@ def test_invalid_grant_says_to_sign_in_again(srv, google, ring):
 def test_another_mint_failure_gives_its_name_only(srv, google, ring, answer, name):
     google.token_answers = [answer]
     r = _ads(srv)
-    assert set(r) == {"error", "oauth_error"} and r["oauth_error"] == name
+    assert set(r) == {"error", "oauth_error", "errorCategory", "isRetryable"} and r["oauth_error"] == name
     assert "could not be minted" in r["error"] and "Re-authorize" not in r["error"]
     _assert_no_value(json.dumps(r) + ring.ledger_text(), STORE.values())
     assert google.of("ads") == []
@@ -815,7 +815,7 @@ def test_the_ledger_names_the_login_id_only_when_it_was_sent(srv, google, ring):
 def test_no_ledger_no_request(srv, google, ring, monkeypatch):
     monkeypatch.setattr(srv, "LEDGER_PATH", str(ring.dir))  # a directory cannot be opened to append
     r = _ads(srv)
-    assert r == {"error": "The checkout ledger could not be written, so nothing was sent."}
+    assert r == {"error": "The checkout ledger could not be written, so nothing was sent.", "errorCategory": "transient", "isRetryable": True}
     assert google.calls == []
 
 

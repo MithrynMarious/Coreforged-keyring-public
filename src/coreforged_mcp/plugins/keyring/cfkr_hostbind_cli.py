@@ -30,6 +30,7 @@ if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
 from cfkr_keyring_paths import resolve_path  # noqa: E402  (the server's own resolver)
+import cfkr_control_signing as control_signing  # noqa: E402  (S-02: sign what bind writes)
 
 # The manifest the server reads: ~/.coreforged/keyring first (where consolidate.py
 # writes), else the plugin dir — resolved exactly as server.MANIFEST_PATH (S-65 r4).
@@ -44,6 +45,7 @@ def _load(path: str) -> dict:
 
 
 def _save(path: str, doc: dict) -> None:
+    control_signing.check_before_write(path)  # S-02: a manifest edited on disk is refused, never blessed
     # A temp file of its own, beside the manifest: two writes at once can't share one half-written file.
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + ".",
                                suffix=".tmp")
@@ -52,6 +54,7 @@ def _save(path: str, doc: dict) -> None:
             json.dump(doc, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp, path)
+        control_signing.record_write(path)  # S-02: the binding a person just made reads back
     except BaseException:
         # A write that didn't land leaves nothing beside the manifest, which is as it was.
         try:
@@ -175,7 +178,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     doc = _load(args.manifest)
-    return args.func(doc, args)
+    try:
+        return args.func(doc, args)
+    except control_signing.ControlFileRefused as e:
+        print(refused_message(args.manifest, e), file=sys.stderr)
+        return 1
+
+
+def refused_message(manifest: str, e: Exception) -> str:
+    """One plain line for a write S-02 refused: the file, and why (which names the re-sign command)."""
+    return f"error: nothing was written to '{manifest}': {e}"
 
 
 if __name__ == "__main__":

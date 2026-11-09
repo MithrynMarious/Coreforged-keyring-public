@@ -29,6 +29,8 @@ SERVICES = (SERVICE_GA4, SERVICE_GSC, SERVICE_PAGESPEED)
 TOKEN_HOST = "oauth2.googleapis.com"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 GA4_HOST = "analyticsdata.googleapis.com"
+# GA4's Admin API, where one GA4 request goes (SHAPE_BASES), under GA4's own read-only scope.
+GA4_ADMIN_HOST = "analyticsadmin.googleapis.com"
 # Search Console (webmasters/v3) and PageSpeed Insights (pagespeedonline/v5) share this host.
 GOOGLEAPIS_HOST = "www.googleapis.com"
 BASES = {
@@ -68,6 +70,8 @@ READ_ONLY = (
      "v1beta/properties/{property}:runReport"),
     (SERVICE_GA4, "POST", re.compile(rf"v1beta/properties/{_PROPERTY}:runRealtimeReport"),
      "v1beta/properties/{property}:runRealtimeReport"),
+    (SERVICE_GA4, "GET", re.compile(rf"v1beta/properties/{_PROPERTY}/dataStreams"),
+     "v1beta/properties/{property}/dataStreams"),
     (SERVICE_GSC, "POST", re.compile(rf"webmasters/v3/sites/{_SITE}/searchAnalytics/query"),
      "webmasters/v3/sites/{site}/searchAnalytics/query"),
     (SERVICE_GSC, "GET", re.compile(rf"webmasters/v3/sites/{_SITE}/sitemaps"),
@@ -75,6 +79,9 @@ READ_ONLY = (
     (SERVICE_PAGESPEED, "GET", re.compile(r"pagespeedonline/v5/runPagespeed"),
      "pagespeedonline/v5/runPagespeed"),
 )
+# The one request that goes to another host than its service's BASES: a GA4 property's data streams, on the Admin
+# API, which DAM reads to learn the websites a property measures. The same bearer, with GA4's scope, goes with it.
+SHAPE_BASES = {"v1beta/properties/{property}/dataStreams": f"https://{GA4_ADMIN_HOST}/"}
 
 # A decoded site: a Domain property, or a URL-prefix property with no query, fragment or user.
 SITE_URL = re.compile(r"sc-domain:[A-Za-z0-9.-]{1,253}|https?://[^\s/?#@]{1,253}(?:/[^\s?#]*)?")

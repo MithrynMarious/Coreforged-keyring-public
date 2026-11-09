@@ -3,6 +3,74 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.5.1] — 2026-10-26
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Engine
+Optimization Manager 0.1.1 needs gateway 1.5.1 or later. Digital Analytics
+Manager 0.2.1 and Paid Media Manager 0.3.0 work with this version, and each
+still needs gateway 1.4.0 or later. Your keys, your claimed products and the
+products you have installed keep working, and the files in `~/.coreforged/`
+keep their names. Two folders can appear there, `backups/` and `logs/`.
+
+### Added
+
+- **Engine Optimization Manager is on your menu.** The CoreForged menu and
+  `claim` know Engine Optimization Manager from the shard in its purchase
+  email, so you can claim, download and install it as you do your other
+  products. It docks through a loadout of its own, `eom`, which starts the
+  KeyRing and Engine Optimization Manager together, and `claim` now names
+  Engine Optimization Manager and Paid Media Manager by their full names.
+- **`init --loadout` works on a setup you made first.** If you set CoreForged
+  up with the KeyRing alone, `init --client <tool> --loadout eom` now adds the
+  loadout and its caller to your `coreforged` entry, keeps a copy of the file
+  as it was, and changes nothing else. An entry that already names a loadout
+  is left as it is, and an entry `init` can't safely edit gets the lines to
+  add yourself, with exit status 1.
+- **A claim that stops leaves a log you can read.** When a claim on the welcome
+  page stops, `~/.coreforged/logs/claim.log` keeps the time and a code for why,
+  and never your shard, your email or a link. On macOS and Linux only you can
+  read it. It starts again past 256 KiB and keeps one older copy as
+  `claim.log.1`.
+- **A warning under an ARM64 Python on Windows.** `claim`, `status` and `run`
+  tell you, once and on the error stream, when they run under the ARM64 build
+  of Python on Windows, because the encryption library the gateway needs has
+  no current release for it. The warning gives the command to install the
+  standard 64-bit (x64) Python, which Windows runs through its own emulation,
+  and the command goes on. Under any other Python nothing shows.
+
+### Changed
+
+- **The gateway needs `cryptography` 50.0.2 or later.** It asks for that on
+  every system, because 46.0.7 and earlier miss a security fix that came in
+  50.0.0.
+- **`init` keeps its copy of your project's config in your home folder.** When
+  `init` edits your project's `.mcp.json`, `.cursor/mcp.json`,
+  `.vscode/mcp.json` or `.zed/settings.json`, the copy of the file as it was
+  now goes under `~/.coreforged/backups/<tool>/`, not beside it, so a
+  `git add .` can't pick up a copy that holds every server's keys. The copy's
+  name carries your project's folder name and a short code for its path.
+  Claude Desktop's and Codex's copies stay beside their files.
+- **`init` stays inside your project.** If `.mcp.json`, `.cursor`, `.vscode`
+  or `.zed` in your project is a link that leads outside it, `init` writes
+  nothing there, says why and gives you the entry to add yourself, with exit
+  status 1. A link that stays inside the project is written through, so it
+  stays a link.
+- **The package's links and the welcome pages go to public pages.** The
+  gateway's PyPI page links `https://coreforged.com/products/` and the
+  KeyRing guide at `https://coreforged.com/products/keyring/guide/`, in place
+  of the repository, which is private. The welcome pages drop their GitHub
+  button to the repository.
+- **`claim` says what to do with a `.zip` download.** When `claim` finds no
+  guidebook to decrypt, it now adds the two ways to decrypt a product that
+  downloads as a `.zip`: run `claim` from the folder you unzipped it into, or
+  name the `.zip` after `--path`.
+
+### Fixed
+
+- **The key sweep leaves the KeyRing's own files alone.** A sweep of your
+  folders for API keys no longer walks into `~/.coreforged`, and never offers
+  a file named `.master_key`, which locks the KeyRing and doesn't belong in it.
+
 ## [1.5.0] — 2026-10-20
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Digital
