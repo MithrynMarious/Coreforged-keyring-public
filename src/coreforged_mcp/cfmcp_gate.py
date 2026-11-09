@@ -197,10 +197,10 @@ def read_id(text: str) -> tuple[Verdict, str]:
     return "unclear", f"I didn't find a G- or GTM- ID in what you typed. Could you paste it again?"
 
 
-_ZERO_READ = "DRAFT: That's 0 — not yet."  # with the marker every line the buyer reads carries
+_ZERO_READ = "That's 0 — not yet."  # with the marker every line the buyer reads carries
 _THOUSANDS = re.compile(r"(?<=\d)(?:,\s?|\s)(?=\d{3}\b)")  # "1,000" is 1000
 _NEGATIVE_OR_FRACTION = re.compile(r"(?<![\w.])[-\u2010-\u2014\u2212\uFE63\uFF0D]\s*\d|\d[.,]\s?\d")  # "-2" and "3.5" are no count of anything
-NOT_A_COUNT_DRAFT = "DRAFT: That isn't a count. How many do you see? Type a whole number."
+NOT_A_COUNT_DRAFT = "That isn't a count. How many do you see? Type a whole number (We're just verifying that everything is working even \"0\" works but it has to be a number)."
 
 
 def read_number(text: str) -> tuple[Verdict, str]:
@@ -213,7 +213,7 @@ def read_number(text: str) -> tuple[Verdict, str]:
     if "none" in words or "zero" in words:
         return "not_yet", _ZERO_READ
     if re.search(r"\d", lower) and holds_a_negation(text):  # "No, I waited 5 minutes" is never 5 users
-        return "not_yet", "DRAFT: Not yet — that isn't a count of users."
+        return "not_yet", "That isn't a count of users, we're verifying everything is working and there should be a number (even 0 is okay, but we need a number). If you're putting in commas or other characters, just type in the number without any other special characters."
     if _NEGATIVE_OR_FRACTION.search(text):  # asked again, as a word with no number is
         return "unclear", NOT_A_COUNT_DRAFT
     matches = _NUMBER.findall(_DURATION_OR_STEP.sub(" ", text))  # "5 minutes" and "step 2" are never counts (5d)
@@ -240,9 +240,9 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
     own reader speaks."""
     raw = (text or "").translate(_APOSTROPHES).strip().lower().rstrip(".!")
     if raw in _CLEAR_REFUSALS:
-        return "refuse", f"DRAFT: You said \"{text.strip()}\", so I'm taking that as a no."
+        return "refuse", f"You said \"{text.strip()}\", so I'm taking that as a no."
     if raw in _BARE_NOS:
-        return "not_yet", "DRAFT: That's 0 \u2014 not yet."
+        return "not_yet", "That's 0 \u2014 not yet."
     return "unclear", ""
 
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
@@ -567,12 +567,12 @@ REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on 
 
 # His words: he approved these four sentences first-hand on 2026-11-03, and a change to their words
 # goes back to him. The names keep _DRAFT because tests read them by name.
-WAITING_LINE_DRAFT = "DRAFT: This step is marked done. It counts once you answer its question."  # marked (6b)
-REOPEN_MESSAGE_DRAFT = ("DRAFT: Steps you finished before this update now need your own yes. "
+WAITING_LINE_DRAFT = "This step is marked done. It counts once you answer its question."  # marked (6b)
+REOPEN_MESSAGE_DRAFT = ("Steps you finished before this update now need your own yes. "
                         "Confirm once, and each one counts.")
-CONFIRM_QUESTION_DRAFT = ("DRAFT: Before this update, you finished: {steps}. Did you do each one yourself? Type yes "
+CONFIRM_QUESTION_DRAFT = ("Before this update, you finished: {steps}. Did you do each one yourself? Type yes "
                           "or no.")
-NOTHING_TO_CONFIRM_DRAFT = "DRAFT: Nothing is waiting on your confirm."
+NOTHING_TO_CONFIRM_DRAFT = "Nothing is waiting on your confirmation."
 
 # His words, approved first-hand on 2026-11-03 (his ruling on a review finding): an answer given through elicit is
 # answered in the AI app, so the reply says only how the answer was read and never quotes the buyer. The page and the
@@ -592,7 +592,7 @@ _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number d
 
 # A yes to a discovery question isn't a step done, so the gates' "as Done" line doesn't fit it. Its no, not yet
 # and unclear lines are the approved ones above.
-_QUESTION_YES_DRAFT = "DRAFT: I'm taking your answer as a yes."
+_QUESTION_YES_DRAFT = "I'm taking your answer as a yes."
 
 
 def unclear_line(check: "Check", verdict: str, assumption: str) -> str:
@@ -821,8 +821,8 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
 
 
 # A choice question's replies name the choice, in the product's words, never the buyer's.
-_CHOICE_READ_DRAFT = "DRAFT: I'm taking your answer as: {label}."
-_CHOICE_UNCLEAR_DRAFT = "DRAFT: I couldn't match your answer to one of the choices. Which number fits best?"
+_CHOICE_READ_DRAFT = "I'm taking your answer as: {label}."
+_CHOICE_UNCLEAR_DRAFT = "I couldn't match your answer to one of the choices. Which number fits best?"
 
 
 def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
@@ -1110,34 +1110,34 @@ def pause_check(check: Check) -> Check:
 # A product read decides unpublished_container and preview_only, and the site scan or a typed UA- ID decides ua_id. The
 # buyer's own words decide nothing else. Each failure stops the gate with its line.
 FAILS_ON_DRAFT = {
-    "ua_id": ("DRAFT: Your site still uses an old Universal Analytics ID (UA-), which stopped collecting data in 2023. "
+    "ua_id": ("Your site still uses an old Universal Analytics ID (UA-), and Universal Analytics no longer collects data. "
               "Your GA4 tag, with its G- ID, needs to replace it. Then we'll check again."),
-    "unpublished_container": ("DRAFT: Your site loads a Tag Manager container that was never published, so its tags "
+    "unpublished_container": ("Your site loads a Tag Manager container that was never published, so its tags "
                               "don't run for visitors. In Tag Manager, click Submit, then Publish, and we'll check "
                               "again."),
-    "preview_only": ("DRAFT: Your Tag Manager container is live, but the GA4 tag isn't in its published version, so it "
+    "preview_only": ("Your Tag Manager container is live, but the GA4 tag isn't in its published version, so it "
                      "only fires in Preview. Publish the container with the tag in it, and we'll check again."),
     # An environment's snippet (gtm_auth and gtm_preview) with no GA4 hit: publishing can't change it.
-    "preview_only:environment": ("DRAFT: Your site loads a Tag Manager environment's snippet, not your live container, "
-                                 "and no GA4 tag fires from it. In Tag Manager, open Admin, then Install Google Tag "
-                                 "Manager, put that live snippet on your site in place of this one, and we'll check "
+    "preview_only:environment": ("Your site loads a Tag Manager environment's snippet, but not your live container "
+                                 "and I can't see any GA4 tag firing from it. In Tag Manager, open Admin, then \"Install Google Tag "
+                                 "Manager\" which will show you both a \"script\" and \"no script\" versions of code to put on your site. If you have access, put that live snippet on your site in place of this one, or have the web developer with access do it and we'll check "
                                  "again."),
 }
 
 # The buyer's own word resolving a failure a read saw, worded as theirs and recorded from their channel.
 RESOLVED_DRAFT = {
-    "published": "DRAFT: You told us you published it, so we're taking your word and going on.",
-    "swapped": "DRAFT: You told us you put the live snippet on, so we're taking your word and going on.",
-    "access": "DRAFT: You told us you can see your property in Google Analytics, so we're going on.",
-    "measurement_id": "DRAFT: Your Measurement ID is on record, so we're going on.",
-    "consent": "DRAFT: You told us your consent choice works as it should, so we're going on.",
-    "key_events": "DRAFT: Your count of key events is on record, so we're going on.",
-    "report_users": "DRAFT: Your number from the reports is on record, so we're going on.",
-    "dashboard_users": "DRAFT: Your number from the dashboard is on record, so we're going on.",
-    "dashboard_pages": "DRAFT: You told us your dashboard shows those pages, so we're going on.",
-    "bigquery_active": "DRAFT: You told us your BigQuery link shows Active, so we're going on.",
-    "no_consent_tool": "DRAFT: You confirmed your site uses no consent tool, so we're going on.",  # his words, 5b
-    "cart_adds": "DRAFT: Your count of cart adds is on record, so we're going on.",
+    "published": "You told me you published it, so I'm taking your word and moving on.",
+    "swapped": "You told me you put the live snippet on, so I'm taking your word and moving on.",
+    "access": "You told me you can see your property in Google Analytics, so I'm moving on.",
+    "measurement_id": "Your Measurement ID is on record, so I'm moving on.",
+    "consent": "You told me your consent choice works as it should, so I'm moving on.",
+    "key_events": "Your count of key events is on record, so I'm moving on.",
+    "report_users": "Your number from the reports is on record, so I'm moving on.",
+    "dashboard_users": "Your number from the dashboard is on record, so I'm moving on.",
+    "dashboard_pages": "You told me your dashboard shows those pages, so I'm moving on.",
+    "bigquery_active": "You told me your BigQuery link shows Active, so I'm moving on.",
+    "no_consent_tool": "You confirmed your site uses no consent tool, so I'm moving on.",  # his words, 5b
+    "cart_adds": "Your count of cart adds is on record, so I'm moving on.",
 }
 
 
@@ -1156,8 +1156,8 @@ def _typed_failure(path_name: str, journey_path: str, gate: "Gate", check: Check
 
 
 # --- The site's address, typed by the buyer: the only URL the site scan reads ---
-_URL_READ_DRAFT = "DRAFT: Thanks. I'll check your site from that address."
-_URL_UNCLEAR_DRAFT = "DRAFT: That doesn't look like a web address. Type it starting with https://."
+_URL_READ_DRAFT = "Thanks. I'll check your site from that address."
+_URL_UNCLEAR_DRAFT = "That doesn't look like a web address. Type it starting with https://."
 
 
 def read_url(text: str | None) -> str | None:
@@ -1504,14 +1504,14 @@ def failure_line(check: Check, condition: str, detail: str = "") -> str:
 # His decision (the default): IDs read strictly. A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
 # the buyer hears the plan's sentence 4; anything else, a GTM- container ID included, is asked again.
 _MEASUREMENT_ID = re.compile(r"\bG-([A-Z0-9]{4,14})\b", re.I)
-UA_ID_TYPED_DRAFT = ("DRAFT: That's a Universal Analytics ID. Universal Analytics stopped collecting data in 2023, so we "
+UA_ID_TYPED_DRAFT = ("That's a Universal Analytics ID. Universal Analytics no longer collects data, so we "
                      "need your GA4 Measurement ID, which starts with G-.")
-_ID_READ_DRAFT = "DRAFT: Thanks, I've noted your Measurement ID."
-_ID_UNCLEAR_DRAFT = ("DRAFT: I couldn't find a Measurement ID in your answer. It starts with G-, and it's in Google "
-                     "Analytics under Admin, then Data streams.")
+_ID_READ_DRAFT = "Thanks, I've noted your Measurement ID."
+_ID_UNCLEAR_DRAFT = ("I couldn't find a Measurement ID in your answer. It starts with G-, and it's in Google "
+                     "Analytics under Admin (bottom left corner, might look like a picture of a gear), then Data streams (right hand side, usually the top of the list). You might need to click the blue \"Add stream\" button in the upper right if there is no stream. If there is one, click it and the Measurement ID is in the upper right corner.")
 
 
-_COUNT_READ_DRAFT = "DRAFT: Thanks, I've noted the count."
+_COUNT_READ_DRAFT = "Thanks, I've noted the count."
 
 
 def _asks_number(gate: "Gate") -> bool:

@@ -46,7 +46,7 @@ def _said(template: str, plugin_name) -> str:
     """``template`` with the product's shown name (_shown_name), and the fixed word given a capital where it opens
     the line."""
     line = template.format(name=_shown_name(plugin_name))
-    return line.replace("DRAFT: " + _UNNAMED_PRODUCT, "DRAFT: " + _UNNAMED_PRODUCT.capitalize(), 1)
+    return line[:1].upper() + line[1:] if line.startswith(_UNNAMED_PRODUCT) else line
 
 
 def _said_quoted(template: str, plugin_name, **values) -> str:
@@ -235,33 +235,33 @@ def _polar_post(url: str, body: dict) -> dict:
 
 
 # DRAFT wording, waiting for approval.
-_KEY_REFUSED = "DRAFT: The licensing server didn't accept the key."
-_UNREACHABLE = "DRAFT: The licensing server could not be reached ({fault})."
-_SERVER_FAILED = "DRAFT: The licensing server couldn't check the key (HTTP {code})."
-_NOT_ACTIVATED = "DRAFT: The licensing server didn't activate the key (HTTP {code})."
-_ACTIVATION_ASK = ("DRAFT: {name} isn't activated on this computer yet. Activating uses one of this key's "
+_KEY_REFUSED = "The licensing server didn't accept the key."
+_UNREACHABLE = "The licensing server could not be reached ({fault})."
+_SERVER_FAILED = "The licensing server couldn't check the key (HTTP {code})."
+_NOT_ACTIVATED = "The licensing server didn't activate the key (HTTP {code})."
+_ACTIVATION_ASK = ("{name} isn't activated on this computer yet. Activating uses one of this key's allotted "
                    "activations, so it waits for your own yes. To activate it, run coreforged-mcp install-plugin "
                    "<the product's zip> in your own terminal (on Windows, PowerShell or Command Prompt). It asks for "
                    "your key, and then for your yes.")
-_ACTIVATION_UNKNOWN = ("DRAFT: {name}'s last activation was asked for, but this computer has no record that it went "
-                       "through, so nothing more was activated, to keep from using a second one. Activating again "
+_ACTIVATION_UNKNOWN = ("{name}'s last activation was asked for, but this computer has no record that it went "
+                       "through, so nothing more was activated, to keep from using a second activation slot. Activating again "
                        "may use another: to do it, run coreforged-mcp install-plugin <the product's zip> in your own "
                        "terminal (on Windows, PowerShell or Command Prompt). It asks for your key, and then for your "
                        "yes.")
-_ACTIVATION_NOT_RECORDED = ("DRAFT: {name} was activated, but this computer couldn't save the record that says so, "
+_ACTIVATION_NOT_RECORDED = ("{name} was activated, but this computer couldn't save the record that says so, "
                             "or couldn't make it private to your account, so nothing more will be activated on its "
                             "own. Check that your home folder can be written to and that your account can change who "
                             "may open its files.")
-_ACTIVATION_NOT_SAVED = ("DRAFT: {name} couldn't save a record of its activation on this computer, or couldn't make "
+_ACTIVATION_NOT_SAVED = ("{name} couldn't save a record of its activation on this computer, or couldn't make "
                          "it private to your account, so nothing was activated. Check that your home folder can be "
                          "written to and that your account can change who may open its files, then try again.")
-_ACTIVATION_PROMPT = "DRAFT: Activating {name} uses one of this key's activations. Type yes to activate it here: "
-_KEY_PROMPT = "DRAFT: {name} needs its license key. Type or paste it here; it won't show as you type: "
-_KEY_PROMPT_SHOWN = "DRAFT: {name} needs its license key. Type or paste it here: "  # the buyer chose to see it
+_ACTIVATION_PROMPT = "Activating {name} uses one of this key's activations. Type yes to activate it here: "
+_KEY_PROMPT = "{name} needs its license key. Type or paste it here; it won't show as you type: "
+_KEY_PROMPT_SHOWN = "{name} needs its license key. Type or paste it here: "  # the buyer chose to see it
 _NEEDS_KEY = "Plugin '{name}' requires a license key. "
 _CANT_CHECK = "Cannot validate license for '{name}' — Polar API unreachable and no cached validation available."
 _NOT_VALID = "License key for '{name}' is not valid: {status}"
-_ADD_KEY = ("DRAFT: To add it, run coreforged-mcp install-plugin <the product's zip> in your own terminal (on "
+_ADD_KEY = ("To add it, run coreforged-mcp install-plugin <the product's zip> in your own terminal (on "
             "Windows, PowerShell or Command Prompt), and type your key when it asks.")
 
 

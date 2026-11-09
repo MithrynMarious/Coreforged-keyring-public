@@ -532,9 +532,9 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
 # The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
 _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
 # DRAFT wording, waiting for approval.
-_DOCK_FAULT = "DRAFT: {name} stopped while it was docking ({fault})."
-_PLUGIN_REFUSED = "DRAFT: {name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
-_CLAIMS_UNREADABLE = ("DRAFT: The licenses claimed on this computer couldn't be read, so status can't say which "
+_DOCK_FAULT = "{name} stopped while it was docking ({fault})."
+_PLUGIN_REFUSED = "{name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
+_CLAIMS_UNREADABLE = ("The licenses claimed on this computer couldn't be read, so status can't say which "
                       "products are claimed here.")
 
 
@@ -644,7 +644,7 @@ def _check_tool_names(name: str, tool_names: list) -> None:
         raise _ToolNamesRefused("tool_name_collision", taken)
 
 
-_UNPLAIN_TOOL_NAME = "DRAFT: {name} has a tool whose name isn't a plain tool name, so {name} was not docked."
+_UNPLAIN_TOOL_NAME = "{name} has a tool whose name isn't a plain tool name, so {name} was not docked."
 _NAMES_FIX = "Install a version of {name} whose tools have {names}, then restart Claude."
 
 
@@ -1159,14 +1159,14 @@ def _retire_when_free(pname: str) -> None:
 
 
 # DRAFT wording, waiting for approval.
-_PROXY_BAD = "DRAFT: Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
-_PROXY_CROSSED = ("DRAFT: Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
+_PROXY_BAD = "Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
+_PROXY_CROSSED = ("Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
                   "can't be trusted. The gateway stopped it, and the next call starts it afresh.")
-_PROXY_FAILED = ("DRAFT: {pname} reported that {tname} failed. Its own words are under from_plugin; they aren't the "
+_PROXY_FAILED = ("{pname} reported that {tname} failed. Its own words are under from_plugin; they aren't the "
                  "gateway's.")
-_PROXY_REFUSED = ("DRAFT: {pname} answered the call to {tname} with an error of its own. Its own words are under "
+_PROXY_REFUSED = ("{pname} answered the call to {tname} with an error of its own. Its own words are under "
                   "from_plugin; they aren't the gateway's.")
-_PROXY_BUSY = ("DRAFT: Proxy {pname} was still busy with another call when {tname} stopped waiting for its turn, "
+_PROXY_BUSY = ("Proxy {pname} was still busy with another call when {tname} stopped waiting for its turn, "
                "so nothing was sent. It's safe to try again.")
 
 

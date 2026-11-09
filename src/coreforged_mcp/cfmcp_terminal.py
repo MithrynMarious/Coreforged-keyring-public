@@ -658,7 +658,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         # Its way follows an answer not given yet, so it asks for that, whatever way is named: no way passes the gate
         # before the answer is recorded.
         print(f"\n  {waiting['assumption']}\n")
-        print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
+        print(f"This step waits on your answer to that question. To answer it here, run: "
               f"coreforged-mcp gate {product} {waiting['asking'][0]}")
         return 1
     if not path_name or (path_name == "default" and "default" not in gate.paths):
@@ -675,7 +675,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     if "tty" not in check.sources:
         print(f'Step "{gate_name}" doesn\'t take a typed answer on this path. '
-              f"DRAFT: It resolves from a product check, not the terminal.",
+              f"It resolves from a product check directly from the product working, not your words in the terminal.",
               file=sys.stderr)
         return 1
 

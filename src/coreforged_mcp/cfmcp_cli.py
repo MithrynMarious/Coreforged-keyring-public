@@ -1396,7 +1396,7 @@ def cmd_dock_held(args):
         print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
 
 
-_INSTALLED = "DRAFT: Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
+_INSTALLED = "Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
 _NEEDS_KEY_HERE = "Error: plugin '{name}' requires a license key."
 _VALIDATING = "Validating license key for '{name}'..."
 
@@ -1696,7 +1696,7 @@ try:
 except ImportError:  # a Python without lzma can't read an LZMA entry at all, and zipfile says so with a RuntimeError
     _LZMA_ERROR = RuntimeError
 
-_SKILLS_INSTALLED = "DRAFT: Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
+_SKILLS_INSTALLED = "Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
 
 
 _SKILLS_NAMED_AT_MOST = 3  # the skills line quotes at most this many names, so several can't spell a sentence
@@ -1742,8 +1742,8 @@ def _install_skill(skill_name: str, skill_text: str, not_installed: list | None 
 
 
 # DRAFT, for the product owner's read: the line for each skill that wasn't installed, and why, in plain words
-_SKILL_NOT_INSTALLED = "DRAFT: Skill '{name}' wasn't installed: {why}."
-_SKILL_NOT_INSTALLED_UNNAMED = "DRAFT: A skill not named here wasn't installed: {why}."
+_SKILL_NOT_INSTALLED = "Skill '{name}' wasn't installed: {why}."
+_SKILL_NOT_INSTALLED_UNNAMED = "A skill without a clear name or missing a name wasn't installed: {why}."
 _SKILL_REFUSED = "the disk refused it"
 _SKILL_REFUSED_PERMISSION = "the disk refused it (permission denied)"
 _SKILL_REFUSED_FULL = "the disk refused it (the disk is full)"

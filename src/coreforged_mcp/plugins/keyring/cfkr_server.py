@@ -84,9 +84,9 @@ _REASON_CATEGORY = {
 }
 
 # DRAFT wording, waiting for approval.
-_NO_BODY = "DRAFT: The service answered HTTP {status}, with no readable body."
-_TRIED_FRESH_TOKEN = "DRAFT: Google refused the token, so a fresh one was minted and the request sent once more."
-_TRIED_AGAIN = "DRAFT: The first try failed for a moment, so the request was sent once more."
+_NO_BODY = "The service answered HTTP {status}, with no readable body."
+_TRIED_FRESH_TOKEN = "Google refused the token, so a fresh one was minted and the request sent once more."
+_TRIED_AGAIN = "The first try failed for a moment, so the request was sent once more."
 
 
 def _refusal(reason: str, message: str, **detail) -> dict:
@@ -448,7 +448,7 @@ class _LookupLater(Exception):
 
 
 # DRAFT: what a send says when its host's lookup failed for now, waiting for the wording pass.
-_LOOKUP_LATER = "DRAFT: '{host}' couldn't be looked up just now, so nothing was sent. Try again in a moment."
+_LOOKUP_LATER = "'{host}' couldn't be looked up just now, so nothing was sent. Try again in a moment."
 
 
 def _resolve_ips(host: str) -> list[str]:

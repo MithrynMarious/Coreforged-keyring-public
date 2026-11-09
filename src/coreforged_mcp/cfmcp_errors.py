@@ -39,7 +39,7 @@ from mcp.types import CallToolResult, TextContent
 CATEGORIES = ("transient", "validation", "business", "permission", "internal")
 
 # The internal shape's sentence. DRAFT wording, waiting for approval.
-INTERNAL_SENTENCE = ("DRAFT: {tool} stopped on an unexpected fault inside CoreForged ({fault}). It may not "
+INTERNAL_SENTENCE = ("{tool} stopped on an unexpected fault inside CoreForged ({fault}). It may not "
                      "have finished its work. The details went to the server's log, not into this answer.")
 
 _OWN_KEYS = frozenset({"error", "errorCategory", "isRetryable", "tried", "partial"})

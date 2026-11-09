@@ -477,8 +477,8 @@ def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str,
 
 
 # DRAFT wording, waiting for approval.
-_NOT_DECODED = "DRAFT: The guide could not be decoded ({fault})."
-_NOT_READ = "DRAFT: The guide could not be read ({fault})."
+_NOT_DECODED = "The guide could not be decoded ({fault})."
+_NOT_READ = "The guide could not be read ({fault})."
 
 
 def _failure_words(e: BaseException) -> str:
