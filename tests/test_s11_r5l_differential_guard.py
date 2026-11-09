@@ -81,7 +81,10 @@ def test_today_cuts_every_key_r5j_cut():
     lines = corpus()
     cut_by_r5j = [line for line in lines if FAKE not in frozen.scrub(line)]
     kept_now = [line for line in cut_by_r5j if FAKE in current.scrub(line)]
+    cut_only_now = [line for line in lines if FAKE in frozen.scrub(line) and FAKE not in current.scrub(line)]
     print(f"GUARD corpus={len(lines)} r5j_cuts={len(cut_by_r5j)} kept_now={len(kept_now)}")
     assert len(cut_by_r5j) >= MIN_R5J_CUTS, f"the guard compared only {len(cut_by_r5j)} lines R5j cut"
+    # R5k cut ValueError: api_key: <key> and its kind, which R5j kept, so R5j's own scrub always leaves some here.
+    assert cut_only_now, "the frozen scrub cuts every key today's scrub cuts, so it isn't R5j's"
     shown = "; ".join(line.replace(FAKE, "<FAKE>") for line in kept_now[:15])
     assert not kept_now, f"{len(kept_now)} lines R5j cut keep the key now: {shown}"
