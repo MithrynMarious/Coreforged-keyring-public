@@ -70,12 +70,17 @@ CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.jso
 _REGISTERED: dict = {}
 
 
-def register_target(identity: str, path_of) -> None:
+def register_target(identity: str, path_of, *, adopt: bool = True) -> None:
     """Sign the file at ``path_of()`` as ``identity``, with the control files: adopted on the first run, re-signed by
     sign-control, and checked by verify. Registered after this process's first run had already adopted the rest, a
-    file that is there and not yet signed is adopted now, as part of that same first run."""
+    file that is there and not yet signed is adopted now, as part of that same first run. With ``adopt`` False, only
+    the file's own writer signs it (record_write): the first run never adopts it as it is, so a file planted before
+    then is never signed by it."""
     _REGISTERED[identity] = path_of
-    if not _ADOPTED_IN_THIS_PROCESS:
+    (_WRITER_ONLY.discard if adopt else _WRITER_ONLY.add)(identity)
+    if not adopt:  # and a re-sign keeps its signature only while it verifies, never signing it as it stands
+        _KEPT[identity] = path_of
+    if not adopt or not _ADOPTED_IN_THIS_PROCESS:
         return
     with contextlib.suppress(Exception):
         path, registry, key = path_of(), _load_registry(), signing_key(create=False)
@@ -85,11 +90,24 @@ def register_target(identity: str, path_of) -> None:
 
 
 _ADOPTED_IN_THIS_PROCESS = False
+_WRITER_ONLY: set = set()  # registered identities that only their own writer signs (register_target's adopt)
 
 
 def adopted() -> bool:
     """Whether the control files have been signed here (a signing key or a registry exists)."""
     return signing_key(create=False) is not None or _load_registry() is not None
+
+
+# Files kept outside the KeyRing's folder that only their own writer signs, by identity (keep_on_resign): a re-sign
+# never signs one as it stands, and keeps its signature only while the file's bytes still verify against it.
+_KEPT: dict = {}
+
+
+def keep_on_resign(identity: str, path_of) -> None:
+    """Keep ``identity``'s signature through a re-sign while the file at ``path_of()`` still verifies against it, and
+    drop it once the file is edited or gone, or the signing key is new. A re-sign never signs that file as it stands,
+    so only its own writer signs it."""
+    _KEPT[identity] = path_of
 
 # The package's own templates (cfkr_keyring_paths.PACKAGED) by identity, with the SHA-256 of the bytes this
 # package ships, line endings read as LF so a CRLF checkout builds the same. An upgrade replaces a template;
@@ -374,12 +392,27 @@ def _sign(targets: list[tuple[str, str]]) -> list[str]:
     sigs: dict[str, str] = {}
     defaults = set()
     for identity, path in targets:
-        if os.path.exists(path):
+        if identity not in _KEPT and os.path.exists(path):
             sigs[identity] = _hmac(key, _read_bytes(path))
             if _is_template(path, identity):
                 defaults.add(identity)
+    signed = sorted(sigs)
+    sigs.update(_still_verified(key))
     _write_registry(sigs, defaults)
-    return sorted(sigs)
+    return signed
+
+
+def _still_verified(key: bytes) -> dict[str, str]:
+    """The kept files' signatures (keep_on_resign) that the registry holds now and that each file's bytes still verify
+    against with ``key``. An edited or missing file's signature is dropped, and so is every one when the key is new,
+    so an entry is never carried forward unchecked."""
+    registry, kept = _load_registry(), {}
+    for identity, path_of in _KEPT.items():
+        want = registry["sigs"].get(identity) if registry is not None else None
+        with contextlib.suppress(Exception):
+            if want is not None and hmac.compare_digest(str(want), _hmac(key, _read_bytes(path_of()))):
+                kept[identity] = want
+    return kept
 
 
 def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | None:
@@ -390,7 +423,8 @@ def adopt_if_fresh(targets: list[tuple[str, str]] | None = None) -> list[str] | 
     if signing_key(create=False) is not None or _load_registry() is not None:
         return None
     global _ADOPTED_IN_THIS_PROCESS
-    signed = _sign(default_targets() if targets is None else targets)
+    signed = _sign([target for target in default_targets() if target[0] not in _WRITER_ONLY]
+                   if targets is None else targets)
     _ADOPTED_IN_THIS_PROCESS = targets is None
     log.info("first run: signed %d KeyRing control file(s)", len(signed))
     return signed
@@ -451,14 +485,45 @@ def check_before_write(path: str) -> None:
             verify(source, identity)
 
 
-def record_write(path: str) -> None:
+def retire(identity: str) -> bool:
+    """Take ``identity``'s signature out of the registry, so no copy of its file signed before verifies again: what a
+    writer does when it meets its file there but not verifying, or takes the file away. Returns whether there was one.
+    With no registry nothing verifies, so there is nothing to retire; with no key it is taken out all the same, so a key
+    put back can't make an old copy verify. Raises OSError when the registry can't be written."""
+    registry = _load_registry()
+    if registry is None or identity not in registry["sigs"]:
+        return False
+    _write_registry({name: sig for name, sig in registry["sigs"].items() if name != identity},
+                    set(registry["defaults"]) - {identity})
+    return True
+
+
+class ChangedWhileWritten(ControlFileRefused):
+    """A writer's file changed on disk between its replace and its signing: what the writer wrote is signed, so nothing
+    signed before verifies, and the file on disk, which isn't it, is refused."""
+
+
+def record_write(path: str, data: bytes | None = None) -> None:
     """Sign the bytes a KeyRing writer just wrote. Nothing before adoption (the first run signs it), nor when
-    the key or the registry is lost: that state is refused until sign-control mends it."""
+    the key or the registry is lost: that state is refused until sign-control mends it. A writer that gives ``data``,
+    the bytes it wrote, gets those signed first, whatever is on disk, so nothing signed before verifies from now on;
+    then a file on disk that isn't exactly them (another program swapped it in, put an old copy back, or took it away
+    after the writer's replace) raises ControlFileRefused."""
     identity = identity_for(path)
-    if identity is None or not os.path.exists(path):
+    if identity is None or (data is None and not os.path.exists(path)):
         return
     registry = _load_registry()
     key = signing_key(create=False)
     if registry is None or key is None:
         return
-    _record(registry, identity, _hmac(key, _read_bytes(path)), template=_is_template(path, identity))
+    _record(registry, identity, _hmac(key, _read_bytes(path) if data is None else data),
+            template=_is_template(path, identity))
+    if data is not None:
+        try:
+            on_disk = _read_bytes(path)
+        except OSError:
+            on_disk = None
+        if on_disk != data:
+            raise ChangedWhileWritten(f"'{identity}' changed on disk while it was being written, so it wasn't signed "
+                                      "and nothing in it counts. Look at it, put it right, and re-sign it at a "
+                                      f"terminal: {RESIGN_COMMAND}")

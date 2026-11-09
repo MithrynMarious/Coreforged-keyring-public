@@ -25,6 +25,7 @@ How the bridge keeps a command contained:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import re
 import signal
 import subprocess
 import sys
+import urllib.parse
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
@@ -555,18 +557,124 @@ def _secret_needles(secret: str) -> list[str]:
         data = json.loads(value)
     except ValueError:
         data = None
+    fields: set[str] = set()  # a sensitive field is cut at any length: a short one is usually a password
     if isinstance(data, dict):
         for key, field in data.items():
             if isinstance(key, str) and isinstance(field, str) and _SENSITIVE_FIELD.search(key):
-                if len(field) > 8:
-                    needles.update({field, json.dumps(field)[1:-1]})
+                if field:
+                    fields.update({field, json.dumps(field)[1:-1]})
                 needles.update(_lines_worth_scrubbing(field))
-    return sorted((n for n in needles if len(n) > 8), key=len, reverse=True)
+    return sorted({n for n in needles if len(n) > 8} | {n for n in fields if n}, key=len, reverse=True)
+
+
+def _whole_forms(value: str) -> set[str]:
+    """The secret ``value`` whole, as a program might print it: raw, JSON-escaped, URL-encoded and base64 (standard and
+    URL-safe, padded or not). Cut at any length."""
+    value = value.strip()
+    if not value:
+        return set()
+    forms = {value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        form = encode(value.encode("utf-8")).decode("ascii")
+        forms.update((form, form.rstrip("=")))
+    return {form for form in forms if form}
+
+
+# A run of base64 long enough to hold a short secret with its prefix ("Basic " + user:password, "Bearer " + token).
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+_DECODED_FLOOR = 4  # a decoded run is checked for needles of at least this many characters
+
+
+def _cut_encoded(text: str, needles) -> str:
+    """``text`` with every base64 run cut whose decoded bytes hold one of ``needles``. That catches a short secret
+    encoded after a prefix, whose own base64 fragments are too short to scrub as text."""
+    wanted = [n.encode("utf-8") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    # UTF-16LE too: PowerShell's -EncodedCommand is base64 of UTF-16LE text, which can carry the secret.
+    wanted += [n.encode("utf-16-le") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    if not wanted:
+        return text
+
+    def cut(match):
+        run = match.group(0)
+        standard = run.replace("-", "+").replace("_", "/").rstrip("=")
+        for start in range(4):
+            body = standard[start:]
+            try:
+                decoded = base64.b64decode(body + "=" * (-len(body) % 4))
+            except ValueError:
+                continue
+            if any(n in decoded for n in wanted):
+                return _REDACTED
+        return run
+
+    return _BASE64_RUN.sub(cut, text)
+
+
+def _b64_embedded_forms(raw: bytes) -> set[str]:
+    """Every base64 run that would reveal ``raw``: the whole value (standard and URL-safe, padded
+    or not), and the interior fragment for each of the three byte alignments. A value encoded
+    mid-stream — "Bearer " + token, encoded together — starts at a byte offset that shifts its
+    encoding, so the whole-value form never appears; the fragment for that alignment still does.
+    The leading chars the prefix bytes touch and the trailing chars the following bytes touch are
+    dropped, leaving a run that is the value's alone."""
+    forms: set[str] = set()
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        whole = encode(raw).decode("ascii")
+        forms.update((whole, whole.rstrip("=")))
+        for pre in range(3):
+            blob = encode(b"\x00" * pre + raw).decode("ascii").rstrip("=")
+            lead = -(-pre * 8 // 6)                 # ceil(pre*8/6): chars the prefix bytes touch
+            last = (pre * 8 + len(raw) * 8) // 6     # last char no following byte contaminates
+            forms.add(blob[lead:last])
+    return {form for form in forms if len(form) > 8}
+
+
+def _route_needles(*values) -> list[str]:
+    """What the HTTP routes scrub a result of: each value as _secret_needles finds it in output,
+    URL-encoded, and base64-encoded — whole, and at each byte alignment so a value encoded after a
+    prefix is caught too (_b64_embedded_forms) — and as a service's JSON may echo it, longest first."""
+    needles: set[str] = set()
+    for value in values:
+        if isinstance(value, str) and value:
+            needles.update(_whole_forms(value))
+            needles.update(_secret_needles(value))
+            needles.update(form for form in (urllib.parse.quote(value, safe=""),
+                                             urllib.parse.quote_plus(value)) if len(form) > 8)
+            needles.update(_b64_embedded_forms(value.encode("utf-8")))
+            # As a service's JSON may echo it: as JavaScript writes it ('"' and '\' escaped, the rest as it is), as
+            # Go does ("<", ">", "&" and the line separators escaped too), as ASCII JSON, and each with PHP's "/" as
+            # "\/", on every slash or on the first alone.
+            plain_json = json.dumps(value, ensure_ascii=False)[1:-1]
+            go = (plain_json.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+                  .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+            ascii_json = json.dumps(value)[1:-1]
+            forms = {form for base in (value, plain_json, go, ascii_json)
+                     for form in (base, base.replace("/", "\\/"), base.replace("/", "\\/", 1))}
+            needles.update(form for form in forms if form != value and len(form) > 8)
+    return sorted(needles, key=len, reverse=True)
+
+
+def _run_cli_needles(secret: str) -> list[str]:
+    """What run_cli scrubs a program's output of, longest first: every form the HTTP routes scrub
+    (_route_needles), and the secret's whole forms at any length (raw, JSON-escaped, URL-encoded and
+    base64), so a short secret is scrubbed too. Only base64's interior fragments keep the floor of 9
+    characters, below which they would match ordinary text."""
+    needles = set(_route_needles(secret))
+    value = secret.strip() if isinstance(secret, str) else ""
+    if value:
+        whole = {value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            form = encode(value.encode("utf-8")).decode("ascii")
+            whole.update((form, form.rstrip("=")))
+        needles.update(form for form in whole if form)
+    return sorted(needles, key=len, reverse=True)
 
 
 def _scrub(text: str, needles: list[str]) -> str:
+    """``text`` with every needle cut, then every base64 run whose decoded bytes hold one (_cut_encoded)."""
     for needle in needles:
         text = text.replace(needle, _REDACTED)
+    text = _cut_encoded(text, needles)
     return text
 
 
@@ -670,7 +778,7 @@ def run_cli(
         return tool_error("internal", f"Failed to run command ({type(e).__name__})", exit_code=-1, program=_program_name(command), **shown)
 
     # Scrub before truncating, so a cut can't leave part of the secret unmatched.
-    needles = _secret_needles(secret)
+    needles = _run_cli_needles(secret)
     stdout = _scrub(out.decode("utf-8", errors="replace"), needles)
     stderr = _scrub(errb.decode("utf-8", errors="replace"), needles)
     stdout = stdout[-4000:] if len(stdout) > 4000 else stdout

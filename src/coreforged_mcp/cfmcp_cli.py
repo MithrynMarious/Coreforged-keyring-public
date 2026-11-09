@@ -59,6 +59,9 @@ def _add_dock_commands(sub) -> None:
             dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
                                      help="keep the yes only this long, such as 8h, 30m or 2d")
         dock_parser.add_argument("--wait-for-enter", action="store_true", help=argparse.SUPPRESS)
+    # The help for dock-keep and dock-clear waits for approval.
+    sub.add_parser("dock-keep", help="Keep the held standing yeses, so they count (a real terminal only)")
+    sub.add_parser("dock-clear", help="Clear the held standing yeses, so an agent needs a new yes (a real terminal only)")
 
 
 def _show_x64_note() -> None:
@@ -1141,6 +1144,126 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
     return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
 
 
+# DRAFT, for the product owner's read: the question `passthrough approve` asks, before the gateway starts. Its yes is
+# kept for this plugin and exactly these names until it is taken back.
+PASSTHROUGH_PROMPT = ("Let {product} have these values from your computer each time it starts: {names}? {product} can "
+                      "read them and send them anywhere.{keys} [y/N] ")
+PASSTHROUGH_KEYS = " These look like keys or passwords: {keys}."
+PASSTHROUGH_UNSET = " (not set here)"
+
+
+def cmd_passthrough(args):
+    """Approve, or take back, the variables a proxied plugin's manifest names to pass through, in the buyer's own
+    terminal (cfmcp_passthrough). Nothing is written without a real terminal's yes."""
+    from coreforged_mcp import cfmcp_passthrough as passthrough
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+
+    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    if args.action == "revoke":
+        try:
+            had_one = passthrough.revoke(args.plugin)
+        except passthrough.NotSigned as e:  # changed under the write: no approval counts, this one included
+            print(f"Error: {e}." if isinstance(e, passthrough.RecordChangedWhileWritten)
+                  else f"Error: {e}; nothing was taken back.", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            print(f"Error: the approval couldn't be taken back ({type(e).__name__}).", file=sys.stderr)
+            sys.exit(1)
+        print("Taken back." if had_one else f"There was no approval for {args.plugin}.")
+        return
+    from coreforged_mcp import cfmcp_gateway as gateway_module  # importing it docks the loadout: after the checks
+    manifest = gateway_module._discover_plugins().get(args.plugin)
+    names = gateway_module._passthrough_names(manifest) if isinstance(manifest, dict) and manifest.get("type") == "proxy" else ()
+    if not names:
+        print(f"Error: {args.plugin} isn't a proxied plugin whose manifest names values to pass through; nothing "
+              "was changed.", file=sys.stderr)
+        sys.exit(1)
+    shown = [name + ("" if name in os.environ else PASSTHROUGH_UNSET) for name in names]
+    keys = [name for name in names if cfmcp_terminal._looks_like_a_key(name)
+            or passthrough.value_looks_like_a_key(os.environ.get(name))]
+    product = gateway_module._product_name(args.plugin)
+    said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
+                                           keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
+    if said.strip().lower() not in ("y", "yes"):
+        print("Nothing was approved.")
+        return
+    try:
+        passthrough.approve(args.plugin, names, keys)
+    except passthrough.NotSigned as e:
+        print(f"Error: {e}; nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        print(f"Error: the approval couldn't be written ({type(e).__name__}); nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Approved for {product}: {', '.join(names)}. It takes effect when the gateway next starts.")
+
+
+# What dock-keep and dock-clear say.
+HELD_LINE = "  {product} ({plugin}): the record says since {since}, given by {by}"
+HELD_NONE = "No standing yeses are held. Nothing was changed."
+HELD_RETIRED = ("The file changed while it was being cleared, so the standing yes's signature was retired: each product "
+                "needs a new yes.")
+HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signature, so they're held and don't count:\n"
+             "{lines}\nThat can happen to a yes from an earlier version, one given before the KeyRing first ran, or one "
+             "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
+             "these products with no question, or anything else to leave them held: ")
+HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
+HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
+HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
+HELD_REFUSED = {
+    "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
+    "changed": "the held standing yeses changed while you were asked: run this again to see them",
+    "swapped": "another program changed the standing yes while your keep was being written, so it wasn't signed and "
+               "nothing in it counts: run this again to see what's held",
+    "not_retired": "the KeyRing's signature for the standing yes couldn't be retired, so an old copy of it could "
+                   "still count: run this again",
+    "busy": "another program is changing the standing yes: try again in a moment",
+    "newer": "a newer gateway wrote the standing yes: update this one",
+}
+
+
+def cmd_dock_held(args):
+    """dock-keep and dock-clear: keep the standing yeses that are held (cfmcp_docked.held_standing), so they count, or
+    clear them, in the buyer's own terminal. Nothing is written without a real terminal's yes, and dock-keep keeps
+    exactly the yeses it showed."""
+    from coreforged_mcp import cfmcp_docked as docked
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_dock_request import product_name
+
+    if docked._a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    held = docked.held_standing()
+    if not held:
+        print(HELD_NONE)
+        return
+    lines = "\n".join(HELD_LINE.format(product=product_name(plugin) or plugin, plugin=plugin, since=record["since"],
+                                       by=record["by"]) for plugin, record in held.items())
+    keep = args.command == "dock-keep"
+    if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
+        print("Nothing was changed.")
+        return
+    try:
+        done = docked.keep_held(held) if keep else docked.clear_held()
+    except docked.StandingYesRefused as refused:
+        why = HELD_REFUSED.get(refused.code, "run this yourself, in your own terminal")
+        print(f"Error: {why}." if refused.code == "swapped" else f"Error: {why}; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        retired = docked.retired_words(e)  # the signature was retired before the error, so no yes counts now
+        print(f"Error: {retired}." if retired else
+              f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    products = ", ".join(product_name(plugin) or plugin for plugin in done)
+    if done:
+        print((HELD_KEPT if keep else HELD_CLEARED).format(products=products))
+    else:  # nothing held to clear, but a file that changed under the lock has its signature retired all the same
+        print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
@@ -1720,9 +1843,21 @@ def _cmd_keyring_sign_control(args):
     """Sign (or re-sign) the KeyRing's own control files, via cfkr_intake.py's cmd_sign_control.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_sign_control, as `keyring add` delegates to
-    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same.
+    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same, except that only
+    this command names the gateway's own signed records (_keep_the_gateways_records), so only here does a re-sign keep
+    their signatures while they still verify. The intake's own entry point drops them, which fails closed.
     """
+    _keep_the_gateways_records()
     _run_intake("cmd_sign_control", argparse.Namespace())
+
+
+def _keep_the_gateways_records() -> None:
+    """Name the gateway's own signed records to the KeyRing's signing, the pass-through approvals and the standing
+    yes, so a re-sign keeps each one's signature while the file's bytes still verify against it and never signs
+    either as it stands (cfkr_control_signing.keep_on_resign)."""
+    from coreforged_mcp import cfmcp_docked, cfmcp_passthrough
+    cfmcp_passthrough.keep_on_resign()
+    cfmcp_docked.keep_on_resign()
 
 
 def _run_hostbind(func_name: str, **fields):
@@ -2373,6 +2508,11 @@ def main():
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
     setup_parser.add_argument("--plugin", type=str, default=None, help="Run setup for a specific plugin (e.g. digital-analytics)")
 
+    passthrough = sub.add_parser("passthrough", help="Approve, or take back, the values a proxied plugin is given "
+                                                     "from your computer each time it starts (run it yourself)")
+    passthrough.add_argument("action", choices=["approve", "revoke"])
+    passthrough.add_argument("plugin", help="The proxied plugin's name")
+
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
     install.add_argument("--key", help="License key for paid plugins")
@@ -2525,8 +2665,10 @@ def main():
         "tools": cmd_tools,
         "call": cmd_call,
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
+        **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
         "init": cmd_init,
         "setup": cmd_setup,
+        "passthrough": cmd_passthrough,
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,

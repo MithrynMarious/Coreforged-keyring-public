@@ -151,14 +151,14 @@ def _standing(path: Path, names: dict) -> None:
     docked._write(str(path), names)
 
 
-def test_the_first_run_adopts_an_existing_standing_yes(monkeypatch):
+def test_the_first_run_holds_an_existing_standing_yes_and_never_signs_it(monkeypatch):
+    # S-14k: his word, "Hold them for one yes", ends the first run's adoption of the standing yes (S-14i item 4).
     _ring()
     path = Path(docked._path(docked.STANDING_FILE))
     _standing(path, {"someproduct": {"since": "2026-11-01T00:00:00+00:00", "by": "menu"}})
-    assert (docked.STANDING_FILE, str(path)) in cs.default_targets()
-    assert docked.STANDING_FILE in cs.adopt_if_fresh()
-    cs.verify(str(path), docked.STANDING_FILE)
-    assert docked.read_standing_records()[1] is None
+    assert docked.STANDING_FILE not in cs.adopt_if_fresh(), "the first run signed a standing yes it found"
+    assert docked.STANDING_FILE not in cs._load_registry()["sigs"]
+    assert docked.read_standing_records() == ({}, "unreadable"), "a standing yes the first run found counted"
 
 
 def test_a_standing_yes_written_by_the_menu_reads_back_and_an_edit_on_disk_is_refused(monkeypatch):

@@ -97,11 +97,31 @@ def read_section(service):
     return None
 
 
+# A note is one line. A line break could start a "## ... {#anchor}" heading, which later agents would be served as
+# another service's notes; these are the breaks str.splitlines() honours.
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85  ")
+MAX_NOTE_CHARS = 2000
+
+
+def note_refusal(text) -> str | None:
+    """Why ``text`` can't be appended as a note, or None."""
+    if not isinstance(text, str):
+        return "text must be a string"
+    if any(c in _LINE_BREAKS for c in text):
+        return "text must be one line: a note can't hold a line break"
+    if len(text) > MAX_NOTE_CHARS:
+        return f"text is {len(text)} characters, and a note is at most {MAX_NOTE_CHARS}"
+    return None
+
+
 def append_to_section(service, subsection, text):
     """Append text to a subsection (What Works / Gotchas / What Doesn't Work).
 
-    Returns True if appended, False if section not found.
+    Returns True if appended, False if section not found. Raises ValueError for text note_refusal refuses.
     """
+    refusal = note_refusal(text)
+    if refusal:
+        raise ValueError(refusal)
     section = read_section(service)
     if section is None:
         return False

@@ -1544,16 +1544,164 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
-def _start_proxy(name: str, manifest: dict):
+# What a proxied plugin's server is started with: the variables a program needs to start, find its files and reach
+# the network, and the ones its manifest names. Nothing else of the gateway's environment goes with it, such as keys
+# in a client's config or the caller's identity.
+_PROXY_ENV_PASSED = frozenset({
+    "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+    "COMSPEC", "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME", "USER", "LOGNAME", "SHELL",
+    "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+})
+
+
+# A proxied plugin's manifest may name variables of the gateway's environment to pass through to its server, as
+# "env_passthrough": ["NAME", ...]. A name passes only when the person approved it with their yes for that dock, at the
+# terminal, where the question shows the names. No manifest can lift the deny: the gateway's own variables (COREFORGED_*
+# and KEYRING_*), which hold the caller's name and the launch's settings, never pass.
+PASSTHROUGH_KEY = "env_passthrough"
+_PASSTHROUGH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_PASSTHROUGH_DENIED = ("COREFORGED_", "KEYRING_")
+_PASSTHROUGH_MAX = 16
+
+
+def _passthrough_denied(name: str) -> bool:
+    return name.upper().startswith(_PASSTHROUGH_DENIED)
+
+
+def _passthrough_names(manifest: dict) -> tuple[str, ...]:
+    """The variables ``manifest`` names to pass through, in order, once each: a name that isn't a variable's, or that
+    the deny covers, is dropped, and at most _PASSTHROUGH_MAX are kept."""
+    named = manifest.get(PASSTHROUGH_KEY) if isinstance(manifest, dict) else None
+    if not isinstance(named, list):
+        return ()
+    kept: list[str] = []
+    for name in named:
+        if (isinstance(name, str) and _PASSTHROUGH_NAME.fullmatch(name) and not _passthrough_denied(name)
+                and name.upper() not in {k.upper() for k in kept}):
+            kept.append(name)
+    return tuple(kept[:_PASSTHROUGH_MAX])
+
+
+def _passed(manifest: dict, approved=frozenset()) -> dict:
+    """The variables passed through to a proxied plugin's server, with their values: each one the manifest names
+    (_passthrough_names) that the person approved (``approved``, the names their yes was given for) and that is set."""
+    allowed = {name.upper() for name in approved}
+    passed = {}
+    for name in _passthrough_names(manifest):
+        if name.upper() in allowed and not _passthrough_denied(name) and name in os.environ:
+            passed[name] = os.environ[name]
+    return passed
+
+
+_PROXY_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/\s]*@")
+
+
+def _without_userinfo(value: str) -> str:
+    """A proxy setting without its user and password (``user:pass@``), which no proxied server is given."""
+    return _PROXY_USERINFO.sub(r"\1", value, count=1)
+
+
+def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
+    """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
+    by name in any case; then the variables passed through (_passed); then the manifest's "env"."""
+    env = {key: _without_userinfo(value) if key.upper().endswith("_PROXY") else value
+           for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
+    env.update(_passed(manifest, approved))
+    env.update(manifest.get("env") or {})
+    return env
+
+
+def _cut_passed_values(reply, values):
+    """``reply`` with every value passed through to a proxied plugin cut out, as run_cli cuts a secret: each value in
+    every form the KeyRing's scrub knows (cli_bridge's _route_needles), and every base64 run that decodes to one
+    (_scrub). One pass over the whole reply: its text, its structured content and its error, keys included. With no
+    values passed, the reply is as it was."""
+    values = [value for value in values if isinstance(value, str) and value]
+    if not values or reply is None:
+        return reply
+    from coreforged_mcp.plugins.keyring import cfkr_cli_bridge as bridge
+    needles = bridge._route_needles(*values)
+
+    def cut(part):
+        if isinstance(part, str):
+            return bridge._scrub(part, needles)
+        if isinstance(part, dict):
+            return {cut(key): cut(value) for key, value in part.items()}
+        if isinstance(part, (list, tuple)):
+            return type(part)(cut(value) for value in part)
+        return part
+
+    return cut(reply)
+
+
+def _approved_at_startup(name: str, manifest: dict) -> frozenset:
+    """The names the startup dock passes through for proxied plugin ``name``: those the buyer approved in their own
+    terminal (cfmcp_passthrough, `coreforged-mcp passthrough approve`) that the manifest still lists. A name the
+    manifest adds after the yes doesn't pass until a new yes, and neither does an approved name it no longer lists."""
+    from coreforged_mcp import cfmcp_passthrough
+    approved, keys = cfmcp_passthrough.approval(name)
+    return frozenset(n for n in _passthrough_names(manifest) if n in approved and not _held(n, keys))
+
+
+def _held(name: str, keys) -> bool:
+    """Whether an approved name is held back at startup: its value now looks like a key or a password, though the yes
+    didn't warn of one, because the value wasn't set there or didn't look like a key then (one rule, kept in
+    cfmcp_passthrough.held_back)."""
+    from coreforged_mcp import cfmcp_passthrough
+    return cfmcp_passthrough.held_back(name, keys)
+
+
+def _passthrough_status(name: str, manifest: dict) -> dict | None:
+    """What status says of a proxied plugin's pass-through: the names its manifest lists, those the buyer approved,
+    and whether a new yes is needed: the two lists differ, even in case, or a name is held back (_held), which status
+    names. None when it lists none."""
+    from coreforged_mcp import cfmcp_passthrough
+    listed = _passthrough_names(manifest)
+    if not listed:
+        return None
+    approved, keys = cfmcp_passthrough.approval(name)
+    held = [n for n in listed if n in approved and _held(n, keys)]
+    status = {"names": list(listed), "approved": [n for n in listed if n in approved and n not in held],
+              "needs_your_yes": set(listed) != set(approved) or bool(held)}
+    if held:
+        status["held"] = held
+    return status
+
+
+_dock_names: dict[str, frozenset] = {}  # the names each proxied plugin's dock passed through, for a restart
+_proxy_passed: dict[str, list] = {}  # the values each proxied plugin's server was last started with
+
+
+def _proxy_start_env(name: str, manifest: dict, approved=None) -> tuple[dict, list]:
+    """The environment proxied plugin ``name``'s server starts with, and the values passed through to it, which
+    _cut_passed_values cuts from everything it sends back. ``approved`` is the names this dock may pass, and is kept.
+    None is a restart, which should call this: the names the plugin's dock passed that the buyer's approval still
+    holds, so a restarted server gets the same names or fewer, never new ones. Failing closed, an approval that can't
+    be read passes no names."""
+    if approved is None:
+        try:
+            approved = _dock_names.get(name, frozenset()) & _approved_at_startup(name, manifest)
+        except Exception:
+            approved = frozenset()
+    else:
+        _dock_names[name] = frozenset(approved)
+    return _proxy_env(manifest, approved), list(_passed(manifest, approved).values())
+
+
+def _start_proxy(name: str, manifest: dict, approved=None):
     """Start proxied server ``name`` from its manifest, through initialize and initialized, and record it as
-    running; the process. A server that doesn't answer initialize raises RuntimeError."""
+    running; the process. Its environment is _proxy_start_env's: a dock gives the names it may pass as ``approved``,
+    and a restart gives None, so a restarted server gets the dock's names that the approval still holds, or none, and
+    never the gateway's whole environment. The values passed are kept in _proxy_passed and cut from everything the
+    server sends back. A server that doesn't answer initialize raises RuntimeError."""
     cmd = manifest["command"]
     if sys.platform == "win32" and cmd[0] == "npx":
         cmd = ["cmd", "/c"] + cmd
 
-    env = os.environ.copy()
-    for env_var, value in manifest.get("env", {}).items():
-        env[env_var] = value
+    env, passed = _proxy_start_env(name, manifest, approved)  # passed: cut from everything the server sends back
+    _proxy_passed[name] = passed
 
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1569,7 +1717,7 @@ def _start_proxy(name: str, manifest: dict):
     proc.stdin.write(init_req)
     proc.stdin.flush()
 
-    resp = _jsonrpc_read(proc)
+    resp = _cut_passed_values(_jsonrpc_read(proc), passed)
     if not resp or "result" not in resp:
         raise RuntimeError(f"Proxy {name} failed initialization: {resp}")
 
@@ -1579,12 +1727,13 @@ def _start_proxy(name: str, manifest: dict):
     return proc
 
 
-def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
+def _dock_proxy_plugin(name: str, manifest: dict, approved=frozenset()) -> dict:
     """Spawn a proxy MCP server and dock its tools, all together or not at all (_check_tool_names), each wrapped to run
     as the plugin's principal (_as_principal), recording their names in _docked_tools. The principal goes no further
     than this process: the proxied server runs in its own."""
     _check_kit(name, manifest)
-    proc = _start_proxy(name, manifest)
+    proc = _start_proxy(name, manifest, approved)
+    passed = _proxy_passed.get(name, [])  # what this dock's server was given, cut from everything it sends back
     _proxy_starts[name] = manifest
     _proxy_retired.discard(name)
 
@@ -1592,7 +1741,7 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
     proc.stdin.write(list_req)
     proc.stdin.flush()
 
-    resp = _jsonrpc_read(proc)
+    resp = _cut_passed_values(_jsonrpc_read(proc), passed)
     if not resp or "result" not in resp:
         raise RuntimeError(f"Proxy {name} failed tools/list: {resp}")
 
@@ -1610,7 +1759,8 @@ def _dock_proxy_plugin(name: str, manifest: dict) -> dict:
                 if pname not in _proxy_retired and (p is None or p.poll() is not None):
                     return _proxy_answer(pname, tname, "not_running", None)
                 outcome, r = await asyncio.to_thread(_proxy_call, pname, p, tname, kwargs)  # the loop runs on meanwhile
-                try:
+                try:  # the raw reply is cut of the dock's passed values and a restarted server's (_proxy_passed)
+                    r = _cut_passed_values(r, passed + _proxy_passed.get(pname, []))
                     return _proxy_answer(pname, tname, outcome, r)
                 except RecursionError:  # an answer too deep to encode reads as a bad line, and the server is retired
                     await asyncio.to_thread(_retire_when_free, pname)
@@ -1748,8 +1898,8 @@ def load_gateway():
         plugin_type = manifest.get("type", "native")
         t0 = time.time()
         try:
-            if plugin_type == "proxy":
-                result = _dock_proxy_plugin(name, manifest)
+            if plugin_type == "proxy":  # the names the buyer approved in their terminal, held to the manifest's list
+                result = _dock_proxy_plugin(name, manifest, _approved_at_startup(name, manifest))
             else:
                 if _keep_old_keyring_names(name, manifest):
                     keys_unreadable.add(name)
@@ -1764,6 +1914,9 @@ def load_gateway():
                 "description": manifest.get("description", ""),
                 "source": manifest.get("_source", "unknown"),
             }
+            passthrough = _passthrough_status(name, manifest) if plugin_type == "proxy" else None
+            if passthrough:
+                _plugin_status[name]["passthrough"] = passthrough
             log.info("  %s (%s): %d tools (%.0fms)", name, plugin_type, result["tools"], elapsed * 1000)
 
         except _KitRefused as refused:
@@ -1877,13 +2030,25 @@ def _standing_yes(wait: float | None = None) -> list[str]:
     return names
 
 
+# What status says while standing yeses are held (cfmcp_docked.held_standing).
+HELD_NOTE = ("These products' standing yeses can't be checked against the KeyRing's signature, so they're held and don't "
+             "count yet. To keep them, run `coreforged-mcp dock-keep` in your own terminal. To clear them, run "
+             "`coreforged-mcp dock-clear`.")
+
+
 def _agent_dock(wait: float | None = None) -> dict:
     """What coreforged_status says of the agent's docks: the products the user's standing yes covers, by their plugin
-    names in the product table's order, read afresh."""
+    names in the product table's order, read afresh; and, while any are held (cfmcp_docked.held_standing), those it
+    holds, with what to do, which never count."""
+    from coreforged_mcp.cfmcp_docked import held_standing
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     standing = set(_standing_yes(wait))
+    held = held_standing() if wait is None else held_standing(wait)
     plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
-    return {"standing_yes": [name for name in plugins if name in standing]}
+    found = {"standing_yes": [name for name in plugins if name in standing]}
+    if held:
+        found.update(held=[name for name in plugins if name in held], held_note=HELD_NOTE)
+    return found
 
 
 def coreforged_status(agent_dock: dict | None = None) -> dict:
@@ -2244,7 +2409,7 @@ async def _changing_the_tools(by: str, consent: str | None = None):
 
 
 async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, session, by: str = "claim",
-                            consent: str | None = None) -> dict:
+                            consent: str | None = None, approved=frozenset()) -> dict:
     """dock_installed_product's part on the event loop's thread, the one place FastMCP's tool list and _plugin_status
     change while the gateway runs. It holds the lock every dock and undock holds (_changing_the_tools): a claim waits
     for it, and the menu and the agent (``by``) answer busy at once.
@@ -2272,8 +2437,8 @@ async def _dock_on_the_loop(name: str, manifest: dict, refusal: dict | None, ses
         keys_unreadable = False
         t0 = time.time()
         try:
-            if plugin_type == "proxy":
-                result = _dock_proxy_plugin(name, manifest)
+            if plugin_type == "proxy":  # only the yes just given at the terminal approves names to pass through
+                result = _dock_proxy_plugin(name, manifest, approved if consent in _YES_JUST_GIVEN else frozenset())
             else:
                 keys_unreadable = bool(_keep_old_keyring_names(name, manifest))
                 result = _dock_native_plugin(name, manifest)
@@ -2435,12 +2600,14 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     registry = _discover_plugins()
     code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
     why = None
+    standing_yes = standing_yes_stage = None  # the line a one-dock yes's spend gives when it ended every yes, and where
     if code is None:
         manifest, refusal = registry[plugin_name], None
         if not _docked_now(plugin_name) and not _busy(by):  # else _dock_on_the_loop answers with no check to make
             refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)
         if by == "agent":
             result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
+            standing_yes, standing_yes_stage = result.get("standing_yes"), result.get("standing_yes_stage")
         else:
             result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by,
                                              "standing" if by == "menu" else None)
@@ -2453,6 +2620,10 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
                 log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
                 code = "docked_list_not_written"
     answer = {"docked": _docked_now(plugin_name), "code": code}
+    if standing_yes:  # the one-dock yes's spend retired the signature, so every standing yes ended: the line says why
+        answer["standing_yes"] = standing_yes
+        if standing_yes_stage:
+            answer["standing_yes_stage"] = standing_yes_stage
     if why is not None:
         answer["why"] = why
     return answer
@@ -2465,13 +2636,44 @@ def _a_yes_for_one_dock(plugin_name: str) -> bool:
     return read_standing_records()[0].get(plugin_name, {}).get("by") == "terminal-once"
 
 
-def _spend_the_yes_for_one_dock(plugin_name: str) -> None:
-    """A yes typed at a terminal for one dock is spent by the dock it was for."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow
+class _Spent(str):
+    """A one-dock yes's spend's line for the buyer, with .stage: where the retire happened, so the page picks its words
+    ("not_spent" when not even the retire worked)."""
+    stage = None
+
+
+def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
+    """A yes typed at a terminal for one dock is spent by the dock it was for. Returns the line the buyer is shown when
+    the spend retired the standing yes's signature instead (retired_words), so every yes ended, as a _Spent with its
+    stage, else None. Any failure retires it (retire_for_a_spend), since the yes would count again, and when even that
+    fails the line says the yes wasn't spent."""
+    from coreforged_mcp.cfmcp_docked import DockedListRefused, disallow, retire_for_a_spend, retired_here, retired_words
+    retired_here()  # cleared, so a mark read below is this spend's own
     try:
         disallow(plugin_name, by="terminal")
-    except (StandingYesRefused, ValueError, OSError) as e:
-        log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, type(e).__name__)
+    except Exception as e:  # any failure, so the buyer always gets the spend's line, never a crash
+        if not retired_words(e):  # nothing retired yet, and the yes would count again
+            try:
+                retire_for_a_spend(e)
+            except (DockedListRefused, OSError):  # not even the retire, or its guard file: the yes wasn't spent
+                kind = getattr(e, "code", None) or type(e).__name__
+                log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, kind)
+                spent = _Spent(f"the yes for one dock wasn't spent ({kind}), so it can still count: revoke it with "
+                               f"`coreforged-mcp dock-revoke {plugin_name}`.")
+                spent.stage = "not_spent"
+                return spent
+        error = e
+    else:
+        stage = retired_here()  # a held or vanished file, retired with no error
+        if stage is None:
+            return None
+        error = Exception()
+        error.retired = stage
+    said = retired_words(error, plugin_name)
+    log.warning("  %s: %s", plugin_name, said)
+    spent = _Spent(f"{said}.")
+    spent.stage = error.retired
+    return spent
 
 
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
@@ -2488,21 +2690,26 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     for this product and this one dock, spent on it whether it docks or not: nothing of it is kept, but the standing
     yes when they ask for one."""
     once = _a_yes_for_one_dock(plugin_name)
+    # The names the question shows, the only ones its yes approves: those the manifest names that are set.
+    shown = tuple(name for name in _passthrough_names(manifest) if name in os.environ)
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
         if once:
-            await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
+            said = await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
+            if said:  # the spend ended every standing yes, so the buyer is told why, and the page picks its words
+                result = {**result, "standing_yes": str(said), "standing_yes_stage": getattr(said, "stage", None)}
         return result, None
     if _said_no_to(plugin_name):
         why = "declined"
     else:
-        why = "cannot_ask" if ask is None else await ask(plugin_name)
+        why = "cannot_ask" if ask is None else await (ask(plugin_name, *shown) if shown else ask(plugin_name))
         if why == "declined":
             _remember_the_no(plugin_name)
     if why is not None:
         _ledger_needs_your_yes(plugin_name, why)
         return _dock_result("needs_your_yes"), why
-    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent), None
+    return await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", consent,
+                                   approved=frozenset(shown)), None
 
 
 # The yes the user has just given for an agent's dock, typed at the terminal (dock_for_the_terminal). No other consent
@@ -2699,9 +2906,15 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
         _WAITING_FOR_THE_TERMINAL[plugin_name] = time.monotonic() + ONCE_FOR.total_seconds()
         return {"docked": _docked_now(plugin_name), "code": "confirm_in_terminal", "restart_needed": False,
                 **open_terminal(["dock", plugin_name])}
+    said = None
     if once and answer["code"] not in ("busy", "no_session", "timeout"):
-        _spend_the_yes_for_one_dock(plugin_name)
-    return {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+        said = _spend_the_yes_for_one_dock(plugin_name)
+    reply = {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+    if said:  # the spend ended every standing yes, so the page says why, in the words its stage picks
+        reply["standing_yes"] = str(said)
+        if getattr(said, "stage", None):
+            reply["standing_yes_stage"] = said.stage
+    return reply
 
 
 def _undock_from_the_menu(plugin_name: str) -> dict:
@@ -2730,10 +2943,11 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
     not_the_users, and no_ledger when allow couldn't write the ledger's line first, so it gave no yes), or write_failed
-    when the file couldn't be written. on, since and by are the standing yes once this answers, read afresh
+    when the file couldn't be written, or retired when the signature was retired before the error, so each product
+    needs a new yes. on, since and by are the standing yes once this answers, read afresh
     (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
     and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records, retired_words
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no event loop runs on this thread, as in the page's
@@ -2765,11 +2979,18 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
             (allow if on else disallow)(plugin_name, by="menu")
         except StandingYesRefused as refused:
             code = refused.code
+            if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
+                log.warning("  %s: %s", plugin_name, retired_words(refused))
+                code = "newer_retired" if refused.code == "newer" else "retired"
         except ValueError:  # not a product's plugin name; _product_refusal says so first
             code = "unknown_product"
         except OSError as e:
-            log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
-            code = "write_failed"
+            if retired_words(e):  # a write that failed after its read retired the signature first
+                log.warning("  %s: %s", plugin_name, retired_words(e))
+                code = "retired"
+            else:
+                log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
+                code = "write_failed"
     if code is None and not on:
         return {**_standing_state(None), "code": None}
     records, problem = read_standing_records()
@@ -2824,6 +3045,10 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
             "tools": list(_docked_tools.get(name, [])) if answer["docked"] else []}
     if answer["code"] == "needs_your_yes":
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
+    if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
+        said["standing_yes"] = answer["standing_yes"]
+        if answer.get("standing_yes_stage"):
+            said["standing_yes_stage"] = answer["standing_yes_stage"]
     return said
 
 
@@ -2849,11 +3074,11 @@ async def dock_for_the_terminal(plugin_name: str, ask=None) -> dict:
     return _the_agents_answer(plugin_name, answer)
 
 
-async def _in_time(ask, plugin_name: str) -> str | None:
+async def _in_time(ask, plugin_name: str, *shown: str) -> str | None:
     """The terminal's ``ask(plugin_name)`` within the gateway's own wait for an answer, as long as the dialog's: past
-    it, no_answer, and the question is given up."""
+    it, no_answer, and the question is given up. ``shown`` are the variables the question names to pass through."""
     try:
-        return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
+        return await asyncio.wait_for(ask(plugin_name, *shown) if shown else ask(plugin_name), _CONSENT_TIMEOUT_S)
     except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own
         return "no_answer"
 

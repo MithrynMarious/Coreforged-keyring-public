@@ -184,11 +184,14 @@ def _write_json(path: str, doc: dict) -> None:
         raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+    with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+        f.write(data)
     os.replace(tmp, path)
-    control_signing.record_write(path)  # S-02: the change a person just made reads back
+    try:
+        control_signing.record_write(path, data)  # S-02: the change a person just made reads back
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
 
 
 def _cli_services_for(name: str) -> list[str]:
@@ -474,10 +477,16 @@ def cmd_add(args) -> int:
         except ValueError as e:
             raise IntakeError(f"{e} Nothing was stored.") from None
 
-    _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
-            {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
-             "service": service, "via": "prompt" if prompt else "file", "grant": principal},
-            seed=store_source)
+    # The records are read again under their lock, after the prompt: writing back the copies read before it could
+    # restore a grant or an entry that a removal took away while the person typed.
+    import cfkr_crypto as crypto
+    with crypto.records_lock():
+        manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
+        perms = _permissions_with(_read_json(perms_source), principal, name)
+        _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
+                {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
+                 "service": service, "via": "prompt" if prompt else "file", "grant": principal},
+                seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{name}' in the KeyRing store (encrypted): {store_target}")
     alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
@@ -576,18 +585,20 @@ def cmd_oauth(args) -> int:
     # The consent took minutes; read the ring again right before writing it. The refresh token
     # is always replaced, never kept beside an older one: Google keeps 100 per account and
     # client, and the 101st silently invalidates the oldest.
-    secrets = _load_store(store_source)
-    replaced = gads.REFRESH_TOKEN in secrets
-    manifest = _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service,
-                              None, token_decl, via="oauth-loopback", expires=expires)
-    perms = _permissions_with(_read_json(perms_source), principal, gads.REFRESH_TOKEN)
-    entry = {"status": "replaced" if replaced else "added", "agent": "intake",
-             "secret": gads.REFRESH_TOKEN, "service": token_decl.service, "via": "oauth-loopback",
-             "grant": principal}
-    if expires:
-        entry["expires"] = expires
-    _commit(store_target, {gads.REFRESH_TOKEN: token},
-            [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
+    import cfkr_crypto as crypto
+    with crypto.records_lock():  # the records are read and written under their lock, as `keyring add` does
+        secrets = _load_store(store_source)
+        replaced = gads.REFRESH_TOKEN in secrets
+        manifest = _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service,
+                                  None, token_decl, via="oauth-loopback", expires=expires)
+        perms = _permissions_with(_read_json(perms_source), principal, gads.REFRESH_TOKEN)
+        entry = {"status": "replaced" if replaced else "added", "agent": "intake",
+                 "secret": gads.REFRESH_TOKEN, "service": token_decl.service, "via": "oauth-loopback",
+                 "grant": principal}
+        if expires:
+            entry["expires"] = expires
+        _commit(store_target, {gads.REFRESH_TOKEN: token},
+                [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{gads.REFRESH_TOKEN}' in the KeyRing store "
           f"(encrypted): {store_target}")
@@ -816,6 +827,19 @@ def cmd_sign_control(args) -> int:
     return 0
 
 
+def _under_records_lock(func):
+    """``func``, run while it holds the records' lock, so the caller file is read, changed and written by one writer
+    at a time."""
+    def run(args):
+        import cfkr_crypto as crypto
+        if not os.path.isdir(user_keyring_dir()):  # no caller file yet, and the lock would make the folder
+            return func(args)
+        with crypto.records_lock():
+            return func(args)
+    run.__doc__ = func.__doc__
+    return run
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
@@ -857,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "allow-caller":
             caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
                                     help="keep the yes only this long, such as 8h, 30m or 2d")
-        caller_cmd.set_defaults(func=func)
+        caller_cmd.set_defaults(func=_under_records_lock(func))
     args = parser.parse_args(argv)
     try:
         return args.func(args)
