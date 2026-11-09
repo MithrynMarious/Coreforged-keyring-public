@@ -134,7 +134,7 @@ def network_name(name: str) -> bool:
     return isinstance(name, str) and name.upper() in NETWORK_ENV_NAMES
 
 
-# Names that point a CLI somewhere else come in two kinds (CipherWard's verdict at 7c7fe75, PRODUCTHARDEN-285 S-02):
+# Names that point a CLI somewhere else come in two kinds:
 # - Refused, like a code-loading name, in inherit_env and env_mapping alike: a config file that can name a command
 #   or a library to run (KUBECONFIG's exec plugins, AWS_CONFIG_FILE's credential_process, DOCKER_CONFIG's credential
 #   helpers, OPENSSL_CONF's engines, GH_CONFIG_DIR's shell aliases), and a package index, registry or mirror

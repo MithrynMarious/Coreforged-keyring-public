@@ -1,4 +1,4 @@
-"""Sign the KeyRing's own control files, so an edit on disk can't redirect a key (PRODUCTHARDEN-285 S-02).
+"""Sign the KeyRing's own control files, so an edit on disk can't redirect a key.
 
 The grants (``permissions.json``), host bindings (``secret_manifest.json``), the caller map
 (``caller_aliases.json``) and the CLI adapters (``cli_adapters/*.json``) are plain JSON the KeyRing

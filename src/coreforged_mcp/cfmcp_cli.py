@@ -1538,7 +1538,7 @@ def _standing_yes_for_page() -> dict:
     """What the page shows of the user's standing yes, read-only, each time it lists its products: for each product in
     the catalog but the KeyRing that a licence claimed here is for, {"on", "since", "by"}, read afresh. This page has
     no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
-    line behind it is what CipherWard's KILL watches for, so the page says the switch is on the menu Claude opens
+    line behind it is a yes written past the gateway, so the page says the switch is on the menu Claude opens
     (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
     from coreforged_mcp.cfmcp_docked import read_standing_records
     from coreforged_mcp.cfmcp_identity import claimed_plugins
@@ -1707,7 +1707,7 @@ def _cmd_keyring_oauth(args):
 
 
 def _cmd_keyring_remove(args):
-    """Remove one secret from the KeyRing, naming it exactly (UPGRADEPATH-265 S-06).
+    """Remove one secret from the KeyRing, naming it exactly.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_remove, as `keyring add` delegates to cmd_add.
     Its value, manifest entry and grants all go. It is the one way a key leaves the ring on

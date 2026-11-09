@@ -30,7 +30,7 @@ kept, a newer gateway's file never written over (_FORMS says which file is which
 claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
 (_a_products_own_call), so no product gives itself or another one a yes; disallow only takes a yes away, so anyone may.
 allow writes its ledger line first and the yes only once the line is written, so a yes with no line behind it was
-written past the gateway (CipherWard's C-2: no line, no yes).
+written past the gateway (no line, no yes).
 """
 # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
@@ -53,7 +53,7 @@ log = logging.getLogger("coreforged")
 FILE_NAME = "docked.json"
 VERSION = 2
 STANDING_FILE = "agent_dock.json"
-# 2 since its products became records (CipherWard's C-6). The first builds wrote a list and then the records, both at
+# 2 since its products became records. The first builds wrote a list and then the records, both at
 # version 1, so a gateway that wrote the list now refuses this file as newer rather than writing its list over the
 # records. Neither shipped, so a file at version 1 is no standing yes.
 STANDING_VERSION = 2
@@ -224,15 +224,15 @@ def allow(name: str, by: str) -> bool:
     count; now the yes is typed at a terminal (allow_at_a_terminal). Returns whether the file changed: False when the
     yes was there already, which keeps its first since and by.
 
-    ``by`` has no default (CipherWard's C-7): each caller says how the yes was given, and a call without it is a
+    ``by`` has no default: each caller says how the yes was given, and a call without it is a
     TypeError, as Python raises it, before anything is written.
 
-    No line, no yes (CipherWard's C-2): the line is written first, under the file's lock once nothing else refuses the
+    No line, no yes: the line is written first, under the file's lock once nothing else refuses the
     write, and the yes only after it. A write that fails after its line leaves a line with no yes, which is harmless,
     since the menu shows the yes off.
 
-    Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it (CipherWard's check
-    1, _a_products_own_call); StandingYesRefused("no_ledger"), writing no yes, when the line can't be written, as when
+    Raises StandingYesRefused("not_the_users"), writing nothing, when a product's own code calls it
+    (_a_products_own_call); StandingYesRefused("no_ledger"), writing no yes, when the line can't be written, as when
     no KeyRing that keeps the ledger is docked (the command line's own welcome page docks none); ValueError for a name
     that isn't a product's plugin name, the KeyRing's included, or a by that isn't one of STANDING_BY;
     StandingYesRefused for DockedListRefused's codes; and OSError when the file can't be written."""

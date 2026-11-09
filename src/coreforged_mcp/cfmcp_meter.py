@@ -1,4 +1,4 @@
-"""The license meter: one mechanism every paid product counts its cases through (UPGRADEPATH-265 S-16).
+"""The license meter: one mechanism every paid product counts its cases through.
 
 A product's plugin.json says what a case is and how many come with a license, in a "meter" block such as
 ``"meter": {"case": "website", "included": 5}``. The kinds are "website", a site's host name (DAM and EOM), and

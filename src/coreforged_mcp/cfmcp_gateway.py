@@ -1347,6 +1347,9 @@ _DURATION = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
 # docker compose and docker-compose run a service's command after exec or run, and ssh runs one on its host.
 _COMPOSE = ("docker-compose", "podman-compose")
 _COMPOSE_VERBS = ("exec", "run")
+# Before the verb, docker compose and docker-compose also take -f or --file (a compose file, given as often as the list
+# likes), a profile, a project name and a project directory, each with its value; --env-file is a runner flag already.
+_COMPOSE_VALUE_FLAGS = _RUNNER_VALUE_FLAGS | {"f", "file", "profile", "project-name", "project-directory"}
 _SSH_VALUE_FLAGS = {"p", "i", "l", "o", "F", "J", "L", "R", "D", "b", "c", "e", "m", "O", "Q", "S", "W", "w", "E", "B", "I"}
 
 
@@ -1393,9 +1396,10 @@ def _command(shown: list) -> str:
             if name == "timeout" and index < len(shown) and shown[index] is not None and _DURATION.fullmatch(shown[index]):
                 index += 1
         elif name in _RUNNERS or name in _COMPOSE:
-            verb = _past_flags(shown, index + 1, _RUNNER_VALUE_FLAGS)  # flags before the verb, as kubectl -n ns exec
+            flags = _COMPOSE_VALUE_FLAGS if name in _COMPOSE else _RUNNER_VALUE_FLAGS
+            verb = _past_flags(shown, index + 1, flags)  # flags before the verb, as kubectl -n ns exec
             if name in ("docker", "podman") and verb < len(shown) and shown[verb] == "compose":
-                verb = _past_flags(shown, verb + 1, _RUNNER_VALUE_FLAGS)
+                verb = _past_flags(shown, verb + 1, _COMPOSE_VALUE_FLAGS)
                 verbs = _COMPOSE_VERBS
             else:
                 verbs = _RUNNERS.get(name, _COMPOSE_VERBS)
@@ -1777,7 +1781,7 @@ def load_gateway():
                 load_time_ms=round(elapsed * 1000), description=manifest.get("description", ""))
             log.error("  %s: FAILED — %s", name, cfmcp_errors.scrub(str(e)))
 
-    # An outdated copy's entry carries its upgrade notice, whatever became of it (UPGRADEPATH-265 S-01).
+    # An outdated copy's entry carries its upgrade notice, whatever became of it.
     for name, entry in _plugin_status.items():
         notice = _upgrade_notice(name, registry.get(name, {}))
         if notice:
@@ -2102,7 +2106,7 @@ def _menu_products_for_page() -> list[dict]:
 
 
 def _standing_yes_for_page() -> dict:
-    """What the page shows of the user's standing yes (bullet 14b, CipherWard's condition 2), asked each time it lists
+    """What the page shows of the user's standing yes, asked each time it lists
     its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
     name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
     A product claimed later starts off: no claim gives it. A file that can't be used whole shows each yes off, as the
@@ -2454,7 +2458,7 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     return answer
 
 
-# --- The user's yes to an agent's dock (CipherWard's checks 1 to 5) ---------------------------------------------------
+# --- The user's yes to an agent's dock --------------------------------------------------------------------------------
 
 def _a_yes_for_one_dock(plugin_name: str) -> bool:
     from coreforged_mcp.cfmcp_docked import read_standing_records
@@ -2709,11 +2713,11 @@ def _undock_from_the_menu(plugin_name: str) -> dict:
 
 
 def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
-    """The welcome page's switch for the user's standing yes (bullet 14b; CipherWard's ruling (a), with its five
-    conditions): cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
+    """The welcome page's switch for the user's standing yes:
+    cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
     since each can wait for the file's lock; on the event loop's thread it raises RuntimeError. Only the gateway's page
     has it: the KeyRing docked here writes the ledger's line for each change, naming the product and how it was set, so
-    a standing yes with no line behind it was written past the gateway, which is what CipherWard's KILL watches for.
+    a standing yes with no line behind it was written past the gateway.
 
     The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
     the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
@@ -2779,7 +2783,7 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 # --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------
 
 # DRAFT: the two tools' descriptions and what they answer wait for the wording pass, and they are new surface an agent
-# reads, for CipherWard's final review (X-8). Each changes the tool list and nothing of the buyer's, and doing it twice
+# reads, for a final review. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
 # before each tool's first use, was approved on 2026-10-19.
 # Its middle, on the user's yes and the two whys, was approved on 2026-11-01.
@@ -2825,7 +2829,7 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
 
 async def dock_for_the_terminal(plugin_name: str, ask=None) -> dict:
     """The terminal route's dock of a product (cfmcp_terminal.dock_ready): a function the command line calls in its own
-    process, never an MCP tool, so a question at the terminal never goes through an MCP session (CipherWard's check 3).
+    process, never an MCP tool, so a question at the terminal never goes through an MCP session.
     It is the agent's dock, by "agent" in the ledger, with coreforged_dock's gate and steps (_the_agents_dock): the
     standing yes, read inside the lock, or else ``ask``, an async function of the plugin name that answers None for
     a yes or why there is none, asks the person at the terminal, outside the lock, within the gateway's own wait
@@ -2850,7 +2854,7 @@ async def _in_time(ask, plugin_name: str) -> str | None:
     it, no_answer, and the question is given up."""
     try:
         return await asyncio.wait_for(ask(plugin_name), _CONSENT_TIMEOUT_S)
-    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own
         return "no_answer"
 
 
