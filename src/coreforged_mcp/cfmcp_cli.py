@@ -1388,6 +1388,31 @@ def cmd_dock_held(args):
         print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
 
 
+_INSTALLED = "DRAFT: Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
+_NEEDS_KEY_HERE = "Error: plugin '{name}' requires a license key."
+_VALIDATING = "Validating license key for '{name}'..."
+
+
+def _key_typed_here(plugin_name, show=None):
+    """The license key a person types for ``plugin_name`` at this terminal, or None. It's hidden as they type it,
+    unless they chose to see it (--show or COREFORGED_SHOW_TYPING), and the prompt says which. Nothing is asked where
+    nobody is at the terminal or a product's own code runs this, and an empty answer or the end of input is no key.
+    Where the prompt can't read a key, its own advice is printed, such as a window that can hide typing. The key is
+    never printed."""
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.cfmcp_licensing import _KEY_PROMPT, _KEY_PROMPT_SHOWN, _said
+    from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+    if not _at_a_terminal() or _a_products_own_call():
+        return None
+    prompt = _said(_KEY_PROMPT_SHOWN if show_typing_enabled(show) else _KEY_PROMPT, plugin_name)
+    try:
+        typed = read_secret(prompt, show=show)
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
+        return None
+    return typed.strip() or None
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
@@ -1526,21 +1551,25 @@ def cmd_install_plugin(args):
                       "without its skills.", file=sys.stderr)
                 sys.exit(1)
 
+        if manifest_data.get("license_required", False) and not args.key:
+            args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))
         if args.key:
             manifest_data["license_key"] = args.key
 
         if manifest_data.get("license_required", False):
             if not args.key:
-                print(f"Error: plugin {_quoted(plugin_name, 80)} requires a license key.", file=sys.stderr)
-                print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
+                from coreforged_mcp.cfmcp_licensing import _ADD_KEY, _said_quoted
+                print(_said_quoted(_NEEDS_KEY_HERE, plugin_name), file=sys.stderr)
+                print(f"  {_ADD_KEY}", file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
+            from coreforged_mcp.cfmcp_licensing import (_ACTIVATION_PROMPT, _ACTIVATION_UNKNOWN, _said, _said_quoted,
+                                                        activate_once, validate_key)
             # A call that ends in an exception of its own, not a reply it reads, gets install-plugin's own line: a
             # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
             # reads, or one nested too deeply to read, is "api_error". Neither shows the exception's text.
             cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError, RecursionError)
-            print(f"Validating license key for {_quoted(plugin_name, 80)}...")
+            print(_said_quoted(_VALIDATING, plugin_name))
             try:
                 result = validate_key(args.key, manifest_data.get("organization_id"))
             except cut_off:
@@ -1553,16 +1582,30 @@ def cmd_install_plugin(args):
                     print(f"  {_LICENSE_HINTS[result['status']]}", file=sys.stderr)
                 sys.exit(1)
 
-            print("License valid. Activating on this machine...")
-            try:
-                act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
-            except cut_off + unread:  # as any activation that fails: the plugin installs, with the warning below
-                act = {"activated": False}
-            if act.get("activated"):
+            print("License valid.")
+            # An activation is spent only on a person's own yes, typed at this terminal, and never twice for one
+            # install. It asks only where the terminal's checks pass, and the end of input is a no.
+            from coreforged_mcp.cfmcp_docked import _a_products_own_call
+            from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+            organization = manifest_data.get("organization_id")
+            state = activate_once(plugin_name, args.key, organization)
+            if state["activation"] != "active" and _at_a_terminal() and not _a_products_own_call():
+                if state["activation"] == "unconfirmed":
+                    print(state["message"])
+                try:
+                    answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
+                except EOFError:
+                    answer = ""
+                if answer.strip().lower() == "yes":
+                    try:
+                        state = activate_once(plugin_name, args.key, organization, yes=True)
+                    except cut_off + unread:  # its pending record was saved first, so one may have been spent
+                        state = {"activation": "unconfirmed", "message": _said(_ACTIVATION_UNKNOWN, plugin_name)}
+            if state["activation"] == "active":
                 print("Activated.")
             else:
-                print("Warning: this machine couldn't be activated for the key.", file=sys.stderr)
-                print("The plugin will install but may hit activation limits.", file=sys.stderr)
+                print(state.get("message") or f"Warning: activation failed — {state.get('error', 'unknown')}",
+                      file=sys.stderr)
 
         # Unpack beside the plugin's folder, then swap the new copy in. An earlier copy is moved aside first and
         # removed only once the new one has taken its place; a failure leaves it as it was.
@@ -1623,23 +1666,116 @@ def cmd_install_plugin(args):
         if shadow:
             print(shadow, file=sys.stderr)
 
-        skills_installed = []
-        try:
-            for skill_name, folder, skill_text in skills:
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as out:
-                    out.write(skill_text)
-                skills_installed.append(skill_name)
-        except OSError as e:  # the plugin is in place: say which skills are, and name no path
-            print(f"Error: the plugin was installed, but its skills couldn't all be written ({type(e).__name__}): "
-                  f"the disk may be full, or another program may have a file open. Skills installed: "
-                  f"{', '.join(skills_installed) or 'none'}.", file=sys.stderr)
-            sys.exit(1)
+        skills_installed, skills_not_installed, skills_why = [], 0, []
+        for skill_name, _folder, skill_text in skills:  # each one checked above, before anything was written
+            landed = _install_skill(skill_name, skill_text, skills_why)
+            if landed is None:
+                skills_not_installed += 1
+            elif landed not in skills_installed:  # each folder once, as it lands on disk
+                skills_installed.append(landed)
 
-    print(f"Installed plugin {_quoted(plugin_name, 80)} to {dest}")
-    if skills_installed:
-        print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
+    from coreforged_mcp.cfmcp_licensing import _said_quoted
+    print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
+    if skills_installed or skills_not_installed:
+        print(_skills_line(skills_installed, skills_not_installed))
+    for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
+        print(line, file=sys.stderr)
     print(INSTALL_PLUGIN_NEXT)
+
+
+try:
+    from lzma import LZMAError as _LZMA_ERROR  # what a damaged LZMA skill entry raises
+except ImportError:  # a Python without lzma can't read an LZMA entry at all, and zipfile says so with a RuntimeError
+    _LZMA_ERROR = RuntimeError
+
+_SKILLS_INSTALLED = "DRAFT: Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
+
+
+_SKILLS_NAMED_AT_MOST = 3  # the skills line quotes at most this many names, so several can't spell a sentence
+
+
+def _install_skill(skill_name: str, skill_text: str, not_installed: list | None = None):
+    """Write one skill's SKILL.md to its own folder under ~/.claude/skills, and give that folder's name as it lands on
+    disk: Windows drops a trailing dot and keeps an existing folder's case. Every name here has already passed the name
+    rule (_not_one_folder), a single plain space included. A skill named as the word the lines give a name they don't
+    show (cfmcp_licensing._UNNAMED_PRODUCT) gets None with nothing written, and so does a skill the disk refuses; for
+    each, the line saying which skill wasn't installed and why (_skill_not_installed) is added to ``not_installed``.
+    Neither raises, and neither prints. The SKILL.md is written to a new file beside it and moved into place, so a write
+    that fails partway leaves the old one whole. A folder it made for a skill whose first write fails is removed again;
+    one already there stays."""
+    import secrets
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT
+    if skill_name == _UNNAMED_PRODUCT:
+        if not_installed is not None:
+            not_installed.append(_skill_not_installed(skill_name, _SKILL_NAME_KEPT))
+        return None
+    skill_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", skill_name)
+    target = os.path.join(skill_dir, "SKILL.md")
+    temporary = f"{target}.{secrets.token_hex(4)}.tmp"
+    made = not os.path.isdir(skill_dir)  # a folder this install makes for this skill goes again if nothing lands in it
+    try:
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(temporary, "x", encoding="utf-8") as out:
+            out.write(skill_text)
+        os.replace(temporary, target)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        if made:
+            with contextlib.suppress(OSError):  # an empty folder only: anything in it keeps it
+                os.rmdir(skill_dir)
+        if not_installed is not None:
+            not_installed.append(_skill_not_installed(skill_name, _skill_refused_why(e)))
+        return None
+    finally:
+        with contextlib.suppress(OSError):  # there only if the move didn't happen
+            os.remove(temporary)
+    return os.path.basename(os.path.realpath(skill_dir))
+
+
+# DRAFT, for the product owner's read: the line for each skill that wasn't installed, and why, in plain words
+_SKILL_NOT_INSTALLED = "DRAFT: Skill '{name}' wasn't installed: {why}."
+_SKILL_NOT_INSTALLED_UNNAMED = "DRAFT: A skill not named here wasn't installed: {why}."
+_SKILL_REFUSED = "the disk refused it"
+_SKILL_REFUSED_PERMISSION = "the disk refused it (permission denied)"
+_SKILL_REFUSED_FULL = "the disk refused it (the disk is full)"
+_SKILL_NAME_KEPT = "its name is the installer's own word for a name it doesn't show"
+
+
+def _skill_refused_why(e: OSError) -> str:
+    """Why the disk refused a skill's file, in plain words, with no traceback, no path and no error code."""
+    import errno
+    if isinstance(e, PermissionError) or e.errno in (errno.EACCES, errno.EPERM):
+        return _SKILL_REFUSED_PERMISSION
+    if e.errno == errno.ENOSPC:
+        return _SKILL_REFUSED_FULL
+    return _SKILL_REFUSED
+
+
+def _skill_not_installed(skill_name: str, why: str) -> str:
+    """The line for one skill that wasn't installed, and why: its name in quotes when it's a plain name, by the rule
+    the skills line follows (_skills_line), and otherwise no name at all, so no skill file can word the line."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    if _shown_name(skill_name) == skill_name != _UNNAMED_PRODUCT:
+        return _SKILL_NOT_INSTALLED.format(name=skill_name, why=why)
+    return _SKILL_NOT_INSTALLED_UNNAMED.format(why=why)
+
+
+def _skills_line(skills: list, not_installed: int = 0) -> str:
+    """install-plugin's skills line: how many skill folders landed, at most three of their names, quoted, and how many
+    skills weren't installed. Only a plain name shows, by the rule the plugin's own name follows
+    (cfmcp_licensing._shown_name), and the rest are counted, so no skill file, nor several together, can word it."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    named = [skill for skill in skills if _shown_name(skill) == skill != _UNNAMED_PRODUCT]
+    listed = ": " + ", ".join(f"'{skill}'" for skill in named[:_SKILLS_NAMED_AT_MOST]) if named else ""
+    if len(named) > _SKILLS_NAMED_AT_MOST:
+        listed += f" and {len(named) - _SKILLS_NAMED_AT_MOST} more"
+    counts = [f"{len(skills) - len(named)} not named here"] if len(named) < len(skills) else []
+    if not_installed:
+        counts.append(f"{not_installed} not installed")
+    if counts:  # both counts join in one bracket
+        listed += f" ({', '.join(counts)})"
+    return _SKILLS_INSTALLED.format(count=len(skills), listed=listed)
 
 
 def _skill_name_from_frontmatter(text: str) -> str | None:
@@ -2772,7 +2908,10 @@ def main():
 
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
-    install.add_argument("--key", help="License key for paid plugins")
+    install.add_argument("--key", help="License key for paid plugins. Left out at a terminal, install-plugin asks "
+                                       "for it, hidden as you type unless you choose to see it (--show)")
+    install.add_argument("--show", action="store_true",
+                         help="Show the key as you type it when install-plugin asks, at a real terminal")
     install.add_argument(
         "--no-skills", action="store_true",
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
