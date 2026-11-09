@@ -78,9 +78,9 @@ class Gate:
     yes_reply: str = ""
     guide_section: str = ""
 
-# His own sentence, his word first-hand on 2026-11-03, so it carries no "DRAFT: " mark; added
+# His own sentence, approved on 2026-11-03, so it carries no "DRAFT: " mark; added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
-# or the stop-Cloud question (a Check marked remembered; on stop-Cloud, his word first-hand on 2026-11-03, "Yes, there
+# or the stop-Cloud question (a Check marked remembered; on stop-Cloud, approved on 2026-11-03, "Yes, there
 # too (Recommended)"). A later scan for "DRAFT: " must let it through.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will invalidate the product and may result in a substandard experience.")

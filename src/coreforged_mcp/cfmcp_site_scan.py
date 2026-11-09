@@ -403,7 +403,7 @@ def _script_code(html: str) -> str:
 
 
 def _live_containers(fetch, ids, mine: str, seen_elsewhere: bool, loaded=None) -> tuple[str, str] | None:
-    """What the live containers say, each read from Google's own address (his word on preview-only, part a). A
+    """What the live containers say, each read from Google's own address (approved for preview-only, part a). A
     container's own 404 is ("unpublished_container", its ID). With the buyer's ID on record and missing from the page,
     the lab run's requests and every container, it's ("preview_only", their IDs). Anything else is None, and
     the ID being there is no pass on its own."""
