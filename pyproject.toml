@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coreforged-mcp"
-version = "1.5.1"
+version = "1.5.2"
 description = "MCP gateway that docks multiple servers behind one endpoint with named loadout profiles"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+test = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.93.0", "python-dotenv>=1.2.1"]
 # The DuckDB/HTML dashboard is the default dashboard, so duckdb moved into the
 # core dependencies above. This extra is kept empty, not removed, so an
 # existing `pip install 'coreforged-mcp[dashboard]'` still resolves.

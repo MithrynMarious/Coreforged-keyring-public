@@ -78,6 +78,8 @@ def cmd_run(args):
     if rc:
         return rc
     from coreforged_mcp.cfmcp_gateway import gateway
+    from coreforged_mcp import cfmcp_buyer
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked (S-06)
     gateway.run()
 
 
@@ -133,6 +135,12 @@ def cmd_call(args):
     from coreforged_mcp.cfmcp_terminal import run_call
     with _replace_unencodable_output():
         return run_call(args.tool, args.arguments)
+
+
+def cmd_gate(args):
+    """Ask a gate question at the terminal, behind _at_a_terminal()."""
+    from coreforged_mcp.cfmcp_terminal import run_gate
+    return run_gate(args.product, args.gate, args.path or "default")
 
 
 def cmd_init(args):
@@ -2175,7 +2183,7 @@ KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name n
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `bind` and `unbind`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `bind`, `unbind` and `proxy`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
@@ -2191,6 +2199,8 @@ def cmd_keyring(args):
     elif args.keyring_command in ("set-caller", "allow-caller", "revoke-caller"):
         _run_intake("cmd_" + args.keyring_command.replace("-", "_"),
                     argparse.Namespace(name=args.name, duration=getattr(args, "duration", None)))
+    elif args.keyring_command == "proxy":
+        _cmd_keyring_proxy(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -2251,6 +2261,45 @@ def _keep_the_gateways_records() -> None:
     from coreforged_mcp import cfmcp_docked, cfmcp_passthrough
     cfmcp_passthrough.keep_on_resign()
     cfmcp_docked.keep_on_resign()
+def _cmd_keyring_proxy(args):
+    """Put the Anthropic API key on the KeyRing for the KeyRing's Anthropic proxy, from the .env file a lab keeps it in
+    or a hidden prompt, and offer to take it out of the file.
+
+    The intake is plugins/keyring/cfkr_anthropic_intake.py's, reached as _run_intake reaches cfkr_intake.py, and its
+    refusals exit non-zero the same way. --setup-only stops after the intake. Serving isn't in this build yet, so
+    without it the command exits 2 once the intake is done.
+    """
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    import cfkr_anthropic_intake as anthropic_intake
+
+    try:
+        rc = anthropic_intake.cmd_intake(argparse.Namespace(
+            env_file=args.env_file,
+            env_var=args.env_var,
+            prompt=args.prompt,
+            remove_from_file=args.remove_from_file,
+            replace=args.replace,
+        ))
+    except anthropic_intake.IntakeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    if rc:
+        sys.exit(rc)
+    if not args.setup_only:
+        print("error: serving isn't in this build yet. The key is on the KeyRing; --setup-only ends the command "
+              "there.", file=sys.stderr)
+        sys.exit(2)
+
+
+def _positive_int(text: str) -> int:
+    """argparse's type for a whole number above zero."""
+    try:
+        number = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"{number} is not above zero")
+    return number
 
 
 def _run_hostbind(func_name: str, **fields):
@@ -2888,6 +2937,11 @@ def main():
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
     _add_dock_commands(sub)
+    gate_parser = sub.add_parser("gate", help="Answer a step that's yours, in your own terminal")
+    gate_parser.add_argument("product", help="Which product: dam (Digital Analytics) or pmm (Paid Media)")
+    gate_parser.add_argument("gate", help='Which step: the name on your "Your turn" card')
+    gate_parser.add_argument("path", nargs="?", default=None,
+                             help="Which way, if the step has more than one. Leave it out if you're not sure.")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
@@ -3027,6 +3081,36 @@ def main():
         if command == "allow-caller":
             caller_parser.add_argument("--for", dest="duration", metavar="DURATION",
                                        help="keep the yes only this long, such as 8h, 30m or 2d")
+    keyring_proxy = keyring_sub.add_parser(
+        "proxy", help="Serve a service's API on this computer with a key the KeyRing holds, which no script sees"
+    )
+    proxy_sub = keyring_proxy.add_subparsers(dest="proxy_service", required=True)
+    proxy_anthropic = proxy_sub.add_parser(
+        "anthropic", help="Take your Anthropic API key from your .env file, or a hidden prompt, onto the KeyRing"
+    )
+    proxy_anthropic.add_argument("--env-file", help="the .env file that holds the key (default: the one "
+                                                    "python-dotenv's load_dotenv() finds from this folder)")
+    proxy_anthropic.add_argument("--env-var", default="ANTHROPIC_API_KEY",
+                                 help="the variable in it that holds the key (default: ANTHROPIC_API_KEY)")
+    proxy_anthropic.add_argument(
+        "--prompt", action="store_true",
+        help="type or paste the key at a hidden prompt instead; run it yourself in PowerShell, cmd or macOS "
+             "Terminal, never through an agent's shell",
+    )
+    proxy_anthropic.add_argument("--remove-from-file", action="store_true",
+                                 help="once the ring holds the key, take its line out of the .env file without asking")
+    proxy_anthropic.add_argument("--replace", action="store_true",
+                                 help="put this key on the ring in place of a different one already there")
+    proxy_anthropic.add_argument("--setup-only", action="store_true",
+                                 help="put the key on the ring, then stop instead of serving")
+    proxy_anthropic.add_argument("--port", type=_positive_int, default=None,
+                                 help="the port to serve on, on 127.0.0.1 (default: a free one)")
+    proxy_anthropic.add_argument("--cap-tokens", type=_positive_int, default=None,
+                                 help="the session's cap on tokens (default: the proxy's own)")
+    proxy_anthropic.add_argument("--cap-messages", type=_positive_int, default=None,
+                                 help="the session's cap on requests (default: the proxy's own)")
+    proxy_anthropic.add_argument("--max-tokens-ceiling", type=_positive_int, default=None,
+                                 help="the most max_tokens one request may ask for (default: the proxy's own)")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
@@ -3066,6 +3150,7 @@ def main():
         "call": cmd_call,
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
         **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
+        "gate": cmd_gate,
         "init": cmd_init,
         "setup": cmd_setup,
         "passthrough": cmd_passthrough,

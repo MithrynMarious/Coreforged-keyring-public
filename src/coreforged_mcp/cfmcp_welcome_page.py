@@ -265,6 +265,7 @@ _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
 _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
 _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
+_GATE_ROUTE = "/gate"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
@@ -478,6 +479,87 @@ def _dock_outcome(name: str, answer: object) -> dict:
                 and (code is None or isinstance(code, str) and _CODE.fullmatch(code))):
             return _dock_answer(name, docked, code, restart_needed)
     return _dock_answer(name, None, "server_error", False)
+
+
+_GATE_PLUGINS = ("digital-analytics", "paid-media")  # the plugins whose journey.py declares GATES
+
+
+def _gate_owner(gate_name: str) -> tuple[object, str] | None:
+    """The gate this name stands for and the journey file its step is recorded in, or None for a name no plugin
+    declares. The page's payload names the gate and nothing else: which file the verdict lands in is the gateway's to
+    say, and it is the file the product's own advance() reads. The product is found where the buyer has it: docked in this
+    gateway, else installed in their home, else in the source tree (cfmcp_gate.product_journey)."""
+    from coreforged_mcp.cfmcp_gate import product_journey
+    for plugin in _GATE_PLUGINS:
+        journey = product_journey(plugin)
+        gate = journey.GATES.get(gate_name) if journey is not None else None
+        if gate is None and journey is not None:  # discovery's questions answer here as gates do (S-06)
+            questions = getattr(journey, "QUESTIONS", None)
+            gate = questions.get(gate_name) if isinstance(questions, dict) else None
+        if gate is not None:
+            return gate, journey.JOURNEY_PATH
+    return None
+
+
+def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
+    """The page's answer to one confirm for all (HUMANGATE-279 S-02, his D4): {"gate": "reopened", "product": <plugin>,
+    "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
+    journey file where the buyer has it, as for a gate. The answer goes to confirm_reopened with the page as its
+    source."""
+    if not isinstance(plugin, str) or plugin not in _GATE_PLUGINS:
+        return 400, {"error": "bad_request"}
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import confirm_reopened, product_journey
+    journey = product_journey(plugin)
+    if journey is None:
+        return 400, {"error": "bad_request"}
+    try:
+        result = asyncio.run(confirm_reopened(None, journey.JOURNEY_PATH, journey.GATES,
+                                              getattr(journey, "STEP_LABELS", None), page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
+def _gate_answer(payload: dict | None) -> tuple[int, dict]:
+    """POST /<token>/gate: the buyer's answer to a gate question from the page.
+
+    The payload is {"gate": str, "answer": str}. A "path" is accepted and ignored: the gateway picks the gate from its
+    name, the journey file from the gate, and the path from the journey (resolve_page_path). The answer goes to
+    answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its source;
+    only this route hands it a typed answer, and no tool can. The page cards themselves are S-08.
+    """
+    if payload is None:
+        return 400, {"error": "bad_request"}
+    gate_name = payload.get("gate")
+    path_name = payload.get("path", "default")  # accepted for the old payload; never used
+    answer = payload.get("answer")
+    if not isinstance(gate_name, str) or not isinstance(path_name, str):
+        return 400, {"error": "bad_request"}
+    if not isinstance(answer, str) or not answer.strip():
+        return 400, {"error": "bad_request"}
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_answer(payload.get("product"), answer)
+    owner = _gate_owner(gate_name)
+    if owner is None:
+        return 400, {"error": "bad_request"}
+    gate, journey_path = owner
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, read_journey, resolve_page_path,
+                                           waiting_on_question)
+    try:
+        state = read_journey(journey_path)
+        waiting = waiting_on_question(gate, state)
+        if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that (S-06)
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
+            return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
+                         "asking": waiting["asking"]}
+        path = resolve_page_path(gate, state)
+        result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
 def _standing_fields(payload: dict | None) -> tuple[str, bool] | None:
@@ -995,7 +1077,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status(self.headers.get_all(TAB_HEADER) == ["1"]))
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -1020,6 +1102,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if route == _STANDING_ROUTE:
             switch = _standing_fields(payload)
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
+        if route == _GATE_ROUTE:
+            return self._json(*_gate_answer(payload))
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 

@@ -610,3 +610,228 @@ def run_call(tool: str, arguments_text: str | None) -> int:
         return 1
     print(text, file=sys.stderr if is_error else sys.stdout)
     return 1 if is_error else 0
+
+
+_PRODUCT_DISPLAY = {
+    "dam": "Digital Analytics", "digital-analytics": "Digital Analytics",
+    "pmm": "Paid Media", "paid-media": "Paid Media",
+}
+
+
+def run_gate(product: str, gate_name: str, path_name: str) -> int:
+    """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
+
+    Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
+    and prints the verdict. Returns 0 on pass, 1 otherwise."""
+    if not _at_a_terminal():
+        print("This step is yours to answer. Open your own terminal or PowerShell "
+              "and run the same command there.", file=sys.stderr)
+        return 1
+
+    from coreforged_mcp.cfmcp_gate import gate_wait, read_answer, resolve_gate_path
+
+    display = _PRODUCT_DISPLAY.get(product, product)
+
+    try:
+        gates = _load_product_gates(product)
+    except (ImportError, AttributeError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_at_terminal(product, gates)
+
+    questions = _load_product_questions(product)  # discovery's questions answer here as gates do (S-06)
+    if gate_name not in gates and gate_name not in questions:
+        print(f'{display} has no step called "{gate_name}". '
+              f"Its steps are: {", ".join(gates)}.",
+              file=sys.stderr)
+        return 1
+
+    gate = gates[gate_name] if gate_name in gates else questions[gate_name]
+
+    journey_state = _read_product_journey(product)
+    from coreforged_mcp.cfmcp_gate import waiting_on_question
+    waiting = waiting_on_question(gate, journey_state)
+    if waiting is not None:
+        # Its way follows an answer not given yet, so it asks for that, whatever way is named: no way passes the gate
+        # before the answer is recorded (S-06, Gauge's HIGH on round 1).
+        print(f"\n  {waiting['assumption']}\n")
+        print(f"DRAFT: This step waits on your answer to that question. To answer it here, run: "
+              f"coreforged-mcp gate {product} {waiting['asking'][0]}")
+        return 1
+    if not path_name or (path_name == "default" and "default" not in gate.paths):
+        # cmd_gate names the way "default" when the buyer names none; the journey picks it then
+        path_name = resolve_gate_path(gate, journey_state)
+
+    if path_name not in gate.paths:
+        print(f'Step "{gate_name}" has no way called "{path_name}". '
+              f"Its ways are: {", ".join(gate.paths)}.",
+              file=sys.stderr)
+        return 1
+
+    check = gate.paths[path_name]
+
+    if "tty" not in check.sources:
+        print(f'Step "{gate_name}" doesn\'t take a typed answer on this path. '
+              f"DRAFT: It resolves from a product check, not the terminal.",
+              file=sys.stderr)
+        return 1
+
+    journey_state = _read_product_journey(product)
+    result = gate_wait(gate, path_name, journey_state)
+    words = None  # what the buyer typed at the prompt, kept beside the verdict in their journey file only
+
+    if result["waiting"]:
+        import asyncio
+        _GATE_TERMINAL_WAIT_S = 300.0
+        from coreforged_mcp.cfmcp_gate import (FAILS_ON_DRAFT, asked_as, pause_passed, pause_pending, read_pause, typed_ua,
+                                               unclear_line)
+        paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
+        first = check.pause if paused else asked_as(check)
+        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
+        answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
+        if answer is not None:
+            answer = answer.strip()
+        if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide (S-07)
+            result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
+            words, answer = answer, None
+        if answer and paused:  # yes asks the way's own prompt next, a number is the count, and no is not yet
+            reading = read_pause(answer)
+            if reading == "yes" and _get_product_journey_path(product):  # a yes ends the pause; a number is the count
+                pause_passed(_get_product_journey_path(product), gate, "tty")
+            if reading == "yes":
+                answer = asyncio.run(_ask_the_terminal(f"\n  {asked_as(check)}\n\n  Your answer: ",
+                                                       _GATE_TERMINAL_WAIT_S))
+                answer = answer.strip() if answer is not None else None
+            elif reading in ("no", "unclear"):
+                if reading == "no":
+                    print(f"\n{check.pause_help}")  # the help line, then the not-yet line below
+                result = {"verdict": "not_yet" if reading == "no" else "unclear", "source": "tty", "waiting": False,
+                          "assumption": check.pause_help if reading == "no" else (check.pause_again or check.pause)}
+                answer = None
+        if answer and gate.question:  # a discovery question: its choice or its yes or no (S-06 round 3)
+            from coreforged_mcp.cfmcp_gate import question_reply, read_question
+            verdict, value = read_question(gate, answer)
+            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
+                      "waiting": False, "value": value}
+        elif answer:
+            verdict, assumption = read_answer(answer, check.expects)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line (S-07 round 2b)
+            result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
+            words = answer
+
+    if result["verdict"] in ("pass", "refuse", "error"):
+        from coreforged_mcp.cfmcp_gate import _record
+        journey_path = _get_product_journey_path(product)
+        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store (S-06)
+            _record(journey_path, gate, result["verdict"], result.get("source"), words=words,
+                    value=result.get("value"), path=path_name)
+
+    verdict = result["verdict"]
+    assumption = result.get("assumption", "")
+
+    if verdict == "pass":
+        if assumption:
+            print(f"\n{assumption}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
+    elif verdict == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    elif verdict == "refuse":
+        print("\nGot it. We'll take another way.")
+    elif verdict == "error":
+        reason = assumption or "unknown error"
+        print(f"\nThat didn't work: {reason}")
+    elif verdict == "unclear":
+        print(f"\n{assumption}")
+    else:
+        print(f"\n{assumption}")
+
+    return 0 if verdict == "pass" else 1
+
+
+def _confirm_at_terminal(product: str, gates: dict) -> int:
+    """`coreforged-mcp gate <product> reopened`: one confirm for all (HUMANGATE-279 S-02, his D4), typed at the buyer's
+    own terminal. It asks the confirm's question, and a yes counts every human step the journey finished before S-02.
+    Its other lines are run_gate's. Returns 0 on pass, 1 otherwise."""
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import (
+        NOTHING_TO_CONFIRM_DRAFT, confirm_check, confirm_reopened, product_journey, reopen_on_read, reopened_waiting,
+    )
+    journey_path = _get_product_journey_path(product)
+    covered = reopened_waiting(reopen_on_read(journey_path, gates)) if journey_path else []
+    if not covered:
+        print(NOTHING_TO_CONFIRM_DRAFT)
+        return 1
+    plugin = "digital-analytics" if product in ("dam", "digital-analytics") else "paid-media"
+    labels = getattr(product_journey(plugin), "STEP_LABELS", None)
+    answer = asyncio.run(_ask_the_terminal(f"\n  {confirm_check(covered, labels).buyer_does}\n\n  Your answer: ", 300.0))
+    answer = answer.strip() if answer else ""
+    if not answer:
+        print("\nNot yet. Run this again when it's ready.")
+        return 1
+    try:
+        result = asyncio.run(confirm_reopened(None, journey_path, gates, labels, tty_answer=answer))
+    except OSError as e:  # the passes didn't reach the disk, so nothing counts and this never says it does
+        print(f"\nThat didn't work: {e.strerror or e}")
+        return 1
+    if result["verdict"] == "pass":
+        print(f"\n{result['assumption']}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
+        return 0
+    if result["verdict"] == "refuse":
+        print("\nGot it. Those steps stay waiting until you confirm them.")  # his words, 2026-11-03
+    elif result["verdict"] == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    else:
+        print(f"\n{result['assumption']}")
+    return 1
+
+
+def _load_product_gates(product: str) -> dict:
+    """Load a product's GATES dict by its slug."""
+    import importlib
+    from coreforged_mcp.cfmcp_gate import product_journey
+    if product in ("dam", "digital-analytics"):
+        plugin = "digital-analytics"
+    elif product in ("pmm", "paid-media"):
+        plugin = "paid-media"
+    else:
+        raise KeyError(f"Unknown product {product!r}. Use 'dam' or 'pmm'.")
+    # Where the buyer has the product: docked, or installed in their home (this terminal is a process of its own, with
+    # nothing docked), or in the source tree. A product found nowhere raises the import's own error, as it always did.
+    mod = product_journey(plugin) or importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
+    gates = getattr(mod, "GATES", None)
+    if gates is None:
+        raise AttributeError(f"Product {product!r} has no GATES declared.")
+    return gates
+
+
+def _load_product_questions(product: str) -> dict:
+    """A product's discovery questions (HUMANGATE-279 S-06), found where its gates are; {} for a product, or an
+    installed copy from before S-06, that declares none."""
+    from coreforged_mcp.cfmcp_gate import product_journey
+    plugin = {"dam": "digital-analytics", "digital-analytics": "digital-analytics",
+              "pmm": "paid-media", "paid-media": "paid-media"}.get(product)
+    questions = getattr(product_journey(plugin), "QUESTIONS", None) if plugin else None
+    return questions if isinstance(questions, dict) else {}
+
+
+def _get_product_journey_path(product: str) -> str | None:
+    """Return the path to a product's journey file, or None for unknown products."""
+    import os
+    if product in ("dam", "digital-analytics"):
+        return os.path.join(os.path.expanduser("~"), ".coreforged", "dam", "journey.json")
+    if product in ("pmm", "paid-media"):
+        return os.path.join(os.path.expanduser("~"), ".coreforged", "paid-media", "journey.json")
+    return None
+
+
+def _read_product_journey(product: str) -> dict:
+    """Read a product's journey state from disk."""
+    from coreforged_mcp.cfmcp_gate import read_journey
+    path = _get_product_journey_path(product)
+    if path is None:
+        return {}
+    return read_journey(path)

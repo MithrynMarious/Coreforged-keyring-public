@@ -495,6 +495,12 @@ def cmd_add(args) -> int:
         print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
+    if declarations.is_anthropic_name(name):
+        # Only the KeyRing's Anthropic proxy sends this key, so the proxy, not the gateway, is what to start.
+        if not prompt:
+            print(f"Delete the source file, which still holds the key: {os.path.abspath(from_file)}")
+        print("Then start the proxy, the one route that sends this key: coreforged-mcp keyring proxy anthropic")
+        return 0
     print(f"Restart the gateway so it reads the new key, launched with COREFORGED_CALLER={caller}.")
     if not prompt:
         print(f"Then delete the source file: {os.path.abspath(from_file)}")
