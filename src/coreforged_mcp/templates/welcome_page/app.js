@@ -498,6 +498,8 @@
   function outcome(answer, undocking) {
     if (typeof answer.standing_yes === "string") {  // the one-dock yes's spend ended every standing yes
       const [said] = outcome({ ...answer, standing_yes: undefined }, undocking);
+      if (answer.standing_yes_stage === "newer") return [`${said} ${WORDS.standing_newer_retired}`, "failed"];
+      if (answer.standing_yes_stage === "not_spent") return [`${said} ${WORDS.standing_not_spent}`, "failed"];
       return [`${said} ${WORDS.standing_retired}`, "failed"];
     }
     if (answer.restart_needed === true) return [WORDS.restart, "restart"];

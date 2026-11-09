@@ -358,6 +358,10 @@ def _sign_standing(path: str) -> None:
             signing.record_write(path, getattr(_WROTE, "data", None))
         except signing.ControlFileRefused:  # swapped in after the replace: nothing signed, so nothing in it counts
             raise DockedListRefused("changed") from None
+        seen = getattr(_WROTE, "generation", None)
+        if seen is not None and _retire_generation() != seen:  # a retire came after this writer's read, so its
+            _retire_standing()  # signing mustn't make a yes that retire ended count again: it is retired too
+            raise DockedListRefused("changed")
 
 
 def _retire_standing() -> bool:
@@ -369,9 +373,39 @@ def _retire_standing() -> bool:
     if signing is None:
         raise DockedListRefused("not_retired")
     try:
+        _bump_retire_generation()  # first, so a writer that read before this retire never signs (_sign_standing)
         return signing.retire(STANDING_FILE)
     except Exception:
         raise DockedListRefused("not_retired") from None
+
+
+# Beside the standing yes: its retire generation, which each retire changes (_bump_retire_generation).
+_RETIRES = "agent_dock.retires"
+
+
+def _retire_generation() -> str:
+    """The standing yes's retire generation, "" with none yet. A writer reads it before the file (_kept) and checks it
+    once it has signed (_sign_standing), so a writer whose read came before a retire never makes a yes count again."""
+    try:
+        with open(_path(_RETIRES), encoding="utf-8") as f:
+            return f.read(64)
+    except OSError:
+        return ""
+
+
+def _bump_retire_generation() -> None:
+    """A new retire generation, through a temporary file and one replace. Raises OSError when it can't be written."""
+    target = _path(_RETIRES)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=_RETIRES + ".", suffix=".tmp", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(os.urandom(8).hex())
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        raise
 
 
 def allow(name: str, by: str) -> bool:
@@ -543,7 +577,7 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
         if name not in kept and len(kept) >= MAX_ENTRIES:
             raise DockedListRefused("full")
         first()
-        _write(path, {**kept, name: record})
+        _write(path, {**kept, name: record}, _READ.generation if file_name == STANDING_FILE else None)
     return True
 
 
@@ -575,14 +609,15 @@ def _drop_record(file_name: str, name: str) -> bool:
             raw = getattr(_READ, "raw", None)  # the very bytes _kept read and checked
             if file_name == STANDING_FILE and not (raw is not None and _standing_verifies(path, raw)):
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
+                _READ.retired = "held" if os.path.lexists(path) else "vanished"  # for a spend's line (retired_here)
                 return not os.path.lexists(path)  # taken away while this waited: a change, which disallow logs
             return False
         records = {entry: record for entry, record in kept.items() if entry != name}
         try:
             try:
-                _write(path, records)
+                _write(path, records, _READ.generation)
             except OSError:  # tried once more under the same lock, so a passing hold, as a scanner's, ends no yes
-                _write(path, records)
+                _write(path, records, _READ.generation)
         except OSError as error:  # a write that fails twice after the read, as when a folder is put in its place
             _retired(file_name, error, "write")
             raise
@@ -609,14 +644,23 @@ def _retired(file_name: str, error: BaseException, stage: str) -> None:
 _RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer gateway wrote the file",
                "write": "the file couldn't be written ({kind})",
                "changed": "another program changed the file while it was being written",
-               "remove": "the file couldn't be removed ({kind})", "busy": "another program held the file"}
+               "remove": "the file couldn't be removed ({kind})", "busy": "another program held the file",
+               "spend": "the yes for one dock couldn't be spent ({kind})",
+               "held": "the file had been changed outside CoreForged", "vanished": "the file was taken away"}
 
 
 def retire_for_a_spend(error: BaseException) -> None:
-    """For a one-dock yes's spend that found the standing yes's lock busy (``error``): the yes can't be taken away now
-    and would count at the next dock, so its signature is retired, and ``error`` is marked "busy" (retired_words).
-    Raises DockedListRefused("not_retired") when it can't retire it."""
-    _retired(STANDING_FILE, error, "busy")
+    """For a one-dock yes's spend that failed (``error``) before anything retired: the yes can't be taken away now and
+    would count at the next dock, so its signature is retired, and ``error`` is marked "busy" when the lock was busy,
+    else "spend" (retired_words). Raises DockedListRefused("not_retired") when it can't retire it."""
+    _retired(STANDING_FILE, error, "busy" if getattr(error, "code", None) == "busy" else "spend")
+
+
+def retired_here() -> str | None:
+    """Where this thread's last revoke retired the signature without raising: "held" for a file there that didn't
+    verify, or "vanished" for one taken away while it waited, else None. It clears the mark."""
+    stage, _READ.retired = getattr(_READ, "retired", None), None
+    return stage
 
 
 def retired_words(error: BaseException) -> str | None:
@@ -741,6 +785,7 @@ def _kept(path: str) -> list[str] | dict[str, dict]:
     as it is, whatever it holds. Nothing when there is no file or it isn't one this gateway reads, which the write then
     replaces. Raises DockedListRefused("newer") for a file a newer gateway wrote."""
     _READ.raw = None  # first, so a judgment of the file uses this read's bytes or none, never an earlier read's
+    _READ.generation = _retire_generation()  # before the file, so a retire after this read stops this writer's signing
     held_in = _form(path)[2]
     if not os.path.lexists(path):
         return held_in()
@@ -765,7 +810,7 @@ def _kept(path: str) -> list[str] | dict[str, dict]:
     return kept
 
 
-def _write(path: str, names: list[str] | dict[str, dict]) -> None:
+def _write(path: str, names: list[str] | dict[str, dict], generation: str | None = None) -> None:
     """The file at its version holding ``names`` (docked.json as version 2 listing them), through a temporary file of
     its own in the same folder and one replace, so a failure leaves the earlier file as it was and no temporary file
     behind."""
@@ -779,11 +824,11 @@ def _write(path: str, names: list[str] | dict[str, dict]) -> None:
             os.fsync(f.fileno())
         _replace(temporary, path)
         if os.path.basename(path) == STANDING_FILE:
-            _WROTE.data = data
+            _WROTE.data, _WROTE.generation = data, generation  # the retire generation its writer read (_kept)
             try:
                 _sign_standing(path)  # the menu's switch and the "from now on" answer sign what they write
             finally:
-                _WROTE.data = None
+                _WROTE.data = _WROTE.generation = None
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temporary)

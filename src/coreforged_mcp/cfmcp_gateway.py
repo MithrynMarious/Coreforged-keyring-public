@@ -2006,14 +2006,14 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     registry = _discover_plugins()
     code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
     why = None
-    standing_yes = None  # the line a one-dock yes's spend gives when it ended every standing yes
+    standing_yes = standing_yes_stage = None  # the line a one-dock yes's spend gives when it ended every yes, and where
     if code is None:
         manifest, refusal = registry[plugin_name], None
         if not _docked_now(plugin_name) and not _busy(by):  # else _dock_on_the_loop answers with no check to make
             refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)
         if by == "agent":
             result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
-            standing_yes = result.get("standing_yes")
+            standing_yes, standing_yes_stage = result.get("standing_yes"), result.get("standing_yes_stage")
         else:
             result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by,
                                              "standing" if by == "menu" else None)
@@ -2028,6 +2028,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     answer = {"docked": _docked_now(plugin_name), "code": code}
     if standing_yes:  # the one-dock yes's spend retired the signature, so every standing yes ended: the line says why
         answer["standing_yes"] = standing_yes
+        if standing_yes_stage:
+            answer["standing_yes_stage"] = standing_yes_stage
     if why is not None:
         answer["why"] = why
     return answer
@@ -2040,26 +2042,45 @@ def _a_yes_for_one_dock(plugin_name: str) -> bool:
     return read_standing_records()[0].get(plugin_name, {}).get("by") == "terminal-once"
 
 
+class _Spent(str):
+    """A one-dock yes's spend's line for the buyer, with .stage: where the retire happened, so the page picks its words
+    ("not_spent" when not even the retire worked)."""
+    stage = None
+
+
 def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
     """A yes typed at a terminal for one dock is spent by the dock it was for. Returns the line the buyer is shown when
-    the spend retired the standing yes's signature instead (retired_words), so every yes ended, else None. One that
-    finds the lock busy retires it too (retire_for_a_spend): the yes can't be taken away, and would count again."""
+    the spend retired the standing yes's signature instead (retired_words), so every yes ended, as a _Spent with its
+    stage, else None. Any failure retires it (retire_for_a_spend), since the yes would count again, and when even that
+    fails the line says the yes wasn't spent."""
     from coreforged_mcp.cfmcp_docked import (DockedListRefused, StandingYesRefused, disallow, retire_for_a_spend,
-                                             retired_words)
+                                             retired_here, retired_words)
+    retired_here()  # cleared, so a mark read below is this spend's own
     try:
         disallow(plugin_name, by="terminal")
     except (StandingYesRefused, ValueError, OSError) as e:
-        if getattr(e, "code", None) == "busy":  # the yes can't be taken away now, so its signature is retired
+        if not retired_words(e):  # nothing retired yet, and the yes would count again
             try:
                 retire_for_a_spend(e)
-            except DockedListRefused:  # not retired either: the log below says the yes wasn't spent
-                pass
-        said = retired_words(e)
-        if said:
-            log.warning("  %s: %s", plugin_name, said)
-            return f"{said}."
-        log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, type(e).__name__)
-    return None
+            except DockedListRefused:  # not even the retire: the buyer is told the yes wasn't spent
+                kind = getattr(e, "code", None) or type(e).__name__
+                log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, kind)
+                spent = _Spent(f"the yes for one dock wasn't spent ({kind}), so it can still count: revoke it with "
+                               f"`coreforged-mcp dock-revoke {plugin_name}`.")
+                spent.stage = "not_spent"
+                return spent
+        error = e
+    else:
+        stage = retired_here()  # a held or vanished file, retired with no error
+        if stage is None:
+            return None
+        error = Exception()
+        error.retired = stage
+    said = retired_words(error)
+    log.warning("  %s: %s", plugin_name, said)
+    spent = _Spent(f"{said}.")
+    spent.stage = error.retired
+    return spent
 
 
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
@@ -2082,8 +2103,8 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     if result["reason"] != _NO_STANDING_YES:
         if once:
             said = await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
-            if said:  # the spend ended every standing yes, so the buyer is told why
-                result = {**result, "standing_yes": said}
+            if said:  # the spend ended every standing yes, so the buyer is told why, and the page picks its words
+                result = {**result, "standing_yes": str(said), "standing_yes_stage": getattr(said, "stage", None)}
         return result, None
     if _said_no_to(plugin_name):
         why = "declined"
@@ -2296,8 +2317,10 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     if once and answer["code"] not in ("busy", "no_session", "timeout"):
         said = _spend_the_yes_for_one_dock(plugin_name)
     reply = {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
-    if said:  # the spend ended every standing yes, so the page says why (standing_retired)
-        reply["standing_yes"] = said
+    if said:  # the spend ended every standing yes, so the page says why, in the words its stage picks
+        reply["standing_yes"] = str(said)
+        if getattr(said, "stage", None):
+            reply["standing_yes_stage"] = said.stage
     return reply
 
 
@@ -2431,6 +2454,8 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
     if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
         said["standing_yes"] = answer["standing_yes"]
+        if answer.get("standing_yes_stage"):
+            said["standing_yes_stage"] = answer["standing_yes_stage"]
     return said
 
 
