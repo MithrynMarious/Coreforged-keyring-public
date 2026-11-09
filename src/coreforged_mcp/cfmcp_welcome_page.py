@@ -123,7 +123,7 @@ WORDS: dict[str, str] = {
                     "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
-    "email_check": ("That email doesn't look like the one on your licence ({masked}). Check it and send again. If "
+    "email_check": ("That email doesn't look like the one on your license ({masked}). Check it and send again. If "
                     "it's right, send it as it is."),
     "email_mismatch": "Your shard and that email don't match. Enter the email you bought with, then send again.",
     "expired": ("This page has expired, to keep your shard safe. Go back to Claude and say: Open my CoreForged "
@@ -157,7 +157,7 @@ WORDS: dict[str, str] = {
     "product_installed": "Installed",
     "product_available": "Not in use",
     "product_failed": "Couldn't start",
-    "product_license_failed": "Licence not confirmed",
+    "product_license_failed": "License not confirmed",
     "product_blocked": "Not ready yet",
     "product_not_installed": "Not installed",
     # The email section's heading and its form's button.
@@ -206,7 +206,7 @@ WORDS: dict[str, str] = {
     "product_undocked_for_now": ("Undocked, but CoreForged couldn't note that on this computer. It docks again only "
                                  "when a task needs it."),
     "product_not_docked": "It isn't docked.",
-    "product_not_claimed": ("Its licence isn't claimed on this computer yet. Add it above with the shard from your "
+    "product_not_claimed": ("Its license isn't claimed on this computer yet. Add it above with the shard from your "
                             "email."),
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
