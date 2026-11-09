@@ -1128,6 +1128,15 @@ INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your 
                        "Claude.")
 
 
+def _under_home(path: str) -> str:
+    """``path`` as a line shows it: a place under the home as ~/..., so no line names the buyer's home folder."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    full = os.path.abspath(path)
+    if os.path.normcase(full).startswith(os.path.normcase(home) + os.sep):
+        return "~/" + full[len(home) + 1:].replace(os.sep, "/")
+    return full
+
+
 def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | None:
     """The warning install-plugin prints when the copy it just installed will dock in place of the one the gateway
     ships (cfmcp_plugin_copy.shadow_note), or None."""
@@ -1141,7 +1150,122 @@ def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | Non
             bundled = json.load(f)
     except (OSError, ValueError):
         bundled = {}
-    return shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+    note = shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+    return note and note.replace(dest, _under_home(dest))  # the folder under the home, with ~
+
+
+# What no folder name may hold, since it renders as nothing or as blank space: Unicode's Default_Ignorable_Code_Point,
+# as the gateway strips it from plugin output, and the braille blank. _invisible adds the categories.
+_INVISIBLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+              (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800),
+              (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
+              (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def _invisible(c: str) -> bool:
+    """Does ``c`` render as nothing, or as blank space other than the plain space? A control, format or surrogate code
+    point, any space or separator but U+0020, a default-ignorable code point (the Hangul fillers among them) or the
+    braille blank."""
+    import unicodedata
+    return c != " " and (unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zs", "Zl", "Zp")
+                         or any(low <= ord(c) <= high for low, high in _INVISIBLE))
+
+
+def _not_one_folder(name) -> bool:
+    """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
+    each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
+    characters, with no character that renders as nothing or as blank space but the plain one (_invisible), and with no
+    space at its start or two in a row (_hidden_spaces), before either goes into a path."""
+    from coreforged_mcp.cfmcp_product_install import unsafe_name
+    return (not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
+            or any(_invisible(c) for c in name) or bool(_hidden_spaces(name)))
+
+
+def _hidden_spaces(name) -> str:
+    """Why ``name``'s spaces could let it pass for another name in a listing, or "" when they can't: a space at its
+    start, or two in a row. The package's name rule refuses one at its end, and a single space inside a name stays
+    allowed, since it shows as a gap."""
+    if not isinstance(name, str):
+        return ""
+    if name.startswith(" "):
+        return "it starts with a space, which is easy to miss in a listing"
+    return "it holds two spaces in a row, which can look like one in a listing" if "  " in name else ""
+
+
+def _repr_shown(text: str) -> str:
+    """``text`` repr'd, always in single quotes with any of its own escaped, and with each character that renders as
+    nothing escaped too, where repr would print it as it is."""
+    shown = repr(text)
+    if shown.startswith('"'):  # repr's double quotes, for a name holding ': its own ' would read as the name's end
+        shown = "'" + shown[1:-1].replace("'", "\\'") + "'"
+    return "".join((f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}") if _invisible(c) else c
+                   for c in shown)
+
+
+def _quoted(name, at: int = 120) -> str:
+    """``name`` as a line shows it (_repr_shown), so its quotes show where it starts and ends. A name shown longer than
+    ``at`` characters is cut before it's quoted, never after, and the line says it was cut. A name that isn't text, as a
+    manifest's can be, is shown by its repr's text, cut and quoted the same way."""
+    if not isinstance(name, str):
+        return _quoted(repr(name), at)
+    if len(_repr_shown(name)) <= at:
+        return _repr_shown(name)
+    cut = name[:at]
+    while cut and len(_repr_shown(cut)) > at - len(" (cut short)"):
+        cut = cut[:-1]
+    return f"{_repr_shown(cut)} (cut short)"
+
+
+def _same_skill(folder: str, text: str) -> bool:
+    """Does ``folder`` already hold this skill as written, so that writing it again replaces nothing?"""
+    try:
+        with open(os.path.join(folder, "SKILL.md"), encoding="utf-8") as f:
+            return f.read() == text.replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _owner_only(path, flags):
+    """An opener that creates the file readable and writable by its owner only (0600 on POSIX)."""
+    return os.open(path, flags, 0o600)
+
+
+def _install_refused(why: str) -> None:
+    print(f"Error: {why}, so nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+# The ways of packing an entry that install-plugin unpacks: stored and deflated (zipfile.ZIP_STORED, ZIP_DEFLATED). Any
+# other, and any encrypted entry, is refused from the zip's own directory before anything is read out of it.
+_UNPACKED_METHODS = (0, 8)
+# Why an entry whose size or checksum the zip states falsely is refused.
+_FALSE_ENTRY = "isn't what the zip says it holds: its size or checksum doesn't match"
+# Flag bits 5 and 6 (patched data, strong encryption), which zipfile can't unpack.
+_UNPACKED_FLAGS_REFUSED = 0x20 | 0x40
+# What install-plugin says when the system refuses one of its reads or writes. It names no path.
+_OS_ERROR = ("install-plugin couldn't read or write the plugin's files ({kind}): the disk may be full, or another "
+             "program may have one of them open")
+
+
+def _install_os_error(e: OSError) -> None:
+    """install-plugin's own line for an OS error while it stages, unpacks or swaps in a plugin, as from an antivirus
+    lock or a full disk. It names no path, and exits 1; the caller's clean-up removes the staging copy."""
+    print(f"Error: {_OS_ERROR.format(kind=type(e).__name__)}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+def _zip_refused(name, why: str) -> None:
+    """install-plugin's own line for a zip it can't use. It names only the entry, or the zip's own file name, repr'd
+    with both its quotes (_quoted), and exits 1 before anything is installed."""
+    print(f"  Rejected: {_quoted(name)} {why}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+# What install-plugin says when the license server couldn't check the key. The server's own reply isn't shown.
+_LICENSE_HINTS = {
+    "unreachable": "The license server couldn't be reached. Check the connection and try again.",
+    "api_error": "The license server couldn't check the key just now. Try again later.",
+}
 
 
 # DRAFT, for the product owner's read: the question `passthrough approve` asks, before the gateway starts. Its yes is
@@ -1266,19 +1390,55 @@ def cmd_dock_held(args):
 
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
-    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock."""
-    import zipfile
+    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
+
+    Every check runs before anything is changed: the plugin's name and each skill's name must be one folder name, and
+    every file's path must stay inside the plugin's folder. The copy is unpacked in a staging folder and swapped in, so
+    an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
+    with --replace-skills."""
+    import http.client
+    import io
+    import secrets
     import shutil
+    import zipfile
+    import zlib
+
+    from coreforged_mcp import cfmcp_product_install as package
+    from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
+    zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
+    zip_shown = _quoted(zip_name)  # quoted as _zip_refused does, so both quotes show where it ends
     if not os.path.isfile(zip_path):
-        print(f"Error: {zip_path} not found", file=sys.stderr)
+        print(f"Error: {zip_shown} not found", file=sys.stderr)
         sys.exit(1)
+    if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
+        _install_refused(f"{zip_shown} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
-    os.makedirs(user_dir, exist_ok=True)
+    skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
+    try:
+        archive = zipfile.ZipFile(zip_path, "r")
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # not a zip, cut short, or names unread
+        _zip_refused(os.path.basename(zip_path), "isn't a zip that can be read: it's damaged or cut short")
+    with archive as zf:
+        # The package installer's caps, from the zip's own directory, before anything is read out of it.
+        entries = zf.infolist()
+        if len(entries) > package.MAX_ENTRIES:
+            _install_refused(f"the zip has more than {package.MAX_ENTRIES} entries")
+        if (any(info.file_size > package.MAX_ENTRY_BYTES for info in entries)
+                or sum(info.file_size for info in entries) > package.MAX_UNPACKED_BYTES):
+            _install_refused(f"the zip unpacks to more than the installer allows ({package.MAX_ENTRY_BYTES // 2**20} MB "
+                             f"a file, {package.MAX_UNPACKED_BYTES // 2**20} MB in all)")
+        for info in entries:  # packed only in ways install-plugin unpacks, and not encrypted (check_package's rule)
+            if package.is_encrypted(info):
+                _zip_refused(info.filename, "is encrypted")
+            if info.compress_type not in _UNPACKED_METHODS or info.flag_bits & _UNPACKED_FLAGS_REFUSED:
+                why = ("it uses strong encryption" if info.flag_bits & 0x40 else
+                       "it holds patched data" if info.flag_bits & 0x20 else
+                       "only stored and deflated entries are")
+                _zip_refused(info.filename, f"is packed in a way install-plugin doesn't unpack: {why}")
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
@@ -1286,18 +1446,84 @@ def cmd_install_plugin(args):
             sys.exit(1)
 
         manifest_path = manifest_candidates[0]
-        manifest_data = json.loads(zf.read(manifest_path))
+        if zf.getinfo(manifest_path).file_size > package.MAX_MANIFEST_BYTES:
+            _install_refused(f"{_quoted(manifest_path)} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
+        try:
+            manifest_data = json.loads(zf.read(manifest_path))
+        except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+            _zip_refused(manifest_path, _FALSE_ENTRY)
+        except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
+            manifest_data = None
+        if not isinstance(manifest_data, dict):
+            _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
+        if args.key:  # a licensed install writes the manifest back with its key, so find one too deep to write first
+            try:
+                json.dump(manifest_data, io.StringIO(), indent=2)  # as the write below does, through the same encoder
+            except RecursionError:
+                _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
+        if _not_one_folder(plugin_name):
+            rule = _hidden_spaces(plugin_name) or "1 to 64 characters, with no \"/\", \"\\\", \":\" or \"..\""
+            _install_refused(f"the plugin's name {_quoted(plugin_name, 80)} isn't one folder name in the plugins "
+                             f"folder ({rule})")
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
         if kit and not kit_signature.enforcing():
-            print(kit_signature.unchecked_note(plugin_name, zip_path, "installed"), file=sys.stderr)
+            print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
             try:
                 kit_signature.check_archive(zf, plugin_name)
             except kit_signature.KitRefused as refused:
-                print(kit_signature.install_refusal(zip_path, plugin_name, refused.code), file=sys.stderr)
+                print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
+                sys.exit(1)
+
+        # The files: every path is checked before anything is written or moved.
+        prefix = os.path.dirname(manifest_path)
+        members = []
+        for member in names:
+            if prefix and not member.startswith(prefix + "/"):
+                continue
+            rel = member[len(prefix):].lstrip("/") if prefix else member
+            if not rel or rel.endswith("/"):
+                continue
+            if ".." in rel.split("/") or ".." in rel.split("\\"):
+                print(f"  Rejected: path traversal in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
+                sys.exit(1)
+            if unsafe_name(rel):
+                print(f"  Rejected: unsafe name {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
+                sys.exit(1)
+            members.append((member, rel))
+
+        # The skills: each name is checked, and none already there is replaced unless the person asked.
+        skills = []
+        if not getattr(args, "no_skills", False):
+            for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
+                try:
+                    skill_text = zf.read(member).decode("utf-8")
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                    _zip_refused(member, _FALSE_ENTRY)
+                except UnicodeDecodeError:  # a skill is UTF-8 text
+                    _zip_refused(member, "isn't UTF-8 text")
+                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
+                if _not_one_folder(skill_name):
+                    spaces = _hidden_spaces(skill_name)
+                    _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
+                                     "which isn't one folder name in the skills folder"
+                                     + (f" ({spaces})" if spaces else ""))
+                folder = os.path.join(skills_dir, skill_name)
+                if os.path.lexists(folder) and not os.path.isdir(folder):
+                    _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
+                skills.append((skill_name, folder, skill_text))
+            if len({name.casefold() for name, _, _ in skills}) < len(skills):
+                _install_refused("two of the plugin's skills have the same name")
+            taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
+            if taken and not getattr(args, "replace_skills", False):
+                named = ", ".join(_quoted(name, 80) for name in taken)
+                print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
+                      file=sys.stderr)
+                print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
+                      "without its skills.", file=sys.stderr)
                 sys.exit(1)
 
         if args.key:
@@ -1305,81 +1531,112 @@ def cmd_install_plugin(args):
 
         if manifest_data.get("license_required", False):
             if not args.key:
-                print(f"Error: plugin '{plugin_name}' requires a license key.", file=sys.stderr)
+                print(f"Error: plugin {_quoted(plugin_name, 80)} requires a license key.", file=sys.stderr)
                 print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
                 sys.exit(1)
 
             from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
-            print(f"Validating license key for '{plugin_name}'...")
-            result = validate_key(args.key, manifest_data.get("organization_id"))
+            # A call that ends in an exception of its own, not a reply it reads, gets install-plugin's own line: a
+            # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
+            # reads, or one nested too deeply to read, is "api_error". Neither shows the exception's text.
+            cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError, RecursionError)
+            print(f"Validating license key for {_quoted(plugin_name, 80)}...")
+            try:
+                result = validate_key(args.key, manifest_data.get("organization_id"))
+            except cut_off:
+                result = {"valid": False, "status": "unreachable"}
+            except unread:
+                result = {"valid": False, "status": "api_error"}
             if not result["valid"]:
                 print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
-                if result.get("error"):
-                    print(f"  Detail: {result['error']}", file=sys.stderr)
+                if result.get("status") in _LICENSE_HINTS:
+                    print(f"  {_LICENSE_HINTS[result['status']]}", file=sys.stderr)
                 sys.exit(1)
 
             print("License valid. Activating on this machine...")
-            act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
+            try:
+                act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
+            except cut_off + unread:  # as any activation that fails: the plugin installs, with the warning below
+                act = {"activated": False}
             if act.get("activated"):
                 print("Activated.")
             else:
-                print(f"Warning: activation failed — {act.get('error', 'unknown')}", file=sys.stderr)
+                print("Warning: this machine couldn't be activated for the key.", file=sys.stderr)
                 print("The plugin will install but may hit activation limits.", file=sys.stderr)
 
+        # Unpack beside the plugin's folder, then swap the new copy in. An earlier copy is moved aside first and
+        # removed only once the new one has taken its place; a failure leaves it as it was.
         dest = os.path.join(user_dir, plugin_name)
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
+        staging = os.path.join(user_dir, f"_staging-{plugin_name}-{secrets.token_hex(4)}")
+        try:
+            os.makedirs(user_dir, exist_ok=True)
+            os.mkdir(staging)
+        except OSError as e:  # an antivirus lock or a full disk
+            _install_os_error(e)
+        try:
+            root = os.path.normcase(os.path.realpath(staging)) + os.sep
+            unpacked = 0
+            for member, rel in members:
+                if args.key and rel == "plugin.json":
+                    continue  # written below, owner-only, with the key
+                target = os.path.join(staging, rel)
+                if not os.path.normcase(os.path.realpath(target)).startswith(root):
+                    print(f"  Rejected: path escape in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                size = 0
+                try:
+                    with zf.open(member) as source, open(target, "wb") as out:  # streamed, counting what is written
+                        while chunk := source.read(64 * 1024):
+                            size += len(chunk)
+                            unpacked += len(chunk)
+                            if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
+                                print(f"  Rejected: {_quoted(rel)} unpacks to more than the installer allows. Nothing "
+                                      "was installed.", file=sys.stderr)
+                                sys.exit(1)
+                            out.write(chunk)
+                except UnicodeDecodeError:  # the name in the entry's own header, which the zip says is UTF-8
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its name inside the zip "
+                          "can't be read. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum, or a name that differs
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its size or checksum doesn't "
+                          "match. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
 
-        prefix = os.path.dirname(manifest_path)
-        for member in names:
-            if prefix and not member.startswith(prefix):
-                continue
-            rel = member[len(prefix):].lstrip("/") if prefix else member
-            if not rel or rel.endswith("/"):
-                continue
-            if ".." in rel.split("/") or ".." in rel.split("\\"):
-                print(f"  Rejected: path traversal in '{rel}'", file=sys.stderr)
-                sys.exit(1)
-            target = os.path.join(dest, rel)
-            real_target = os.path.realpath(target)
-            real_dest = os.path.realpath(dest)
-            if not real_target.startswith(real_dest + os.sep) and real_target != real_dest:
-                print(f"  Rejected: path escape in '{rel}'", file=sys.stderr)
-                sys.exit(1)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as out:
-                out.write(zf.read(member))
+            if args.key:  # the gateway reads the key here at each dock, so it is kept here, readable by its owner only
+                with open(os.path.join(staging, "plugin.json"), "x", encoding="utf-8", opener=_owner_only) as f:
+                    json.dump(manifest_data, f, indent=2)
 
-        if args.key:
-            manifest_out = os.path.join(dest, "plugin.json")
-            with open(manifest_out, "w", encoding="utf-8") as f:
-                json.dump(manifest_data, f, indent=2)
+            if kit:
+                kit_signature.keep_record(zf, staging)
+            _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
+        except kit_signature.KitRefused as refused:  # the zip changed after its check
+            print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:  # an antivirus lock or a full disk while unpacking or swapping in
+            _install_os_error(e)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
-        if kit:
-            kit_signature.keep_record(zf, dest)
         shadow = _shadow_on_install(plugin_name, manifest_data, dest)
         if shadow:
             print(shadow, file=sys.stderr)
 
         skills_installed = []
-        if not getattr(args, "no_skills", False):
-            skill_members = sorted(
-                n for n in names if re.match(r"^skills/[^/]+\.md$", n)
-            )
-            for member in skill_members:
-                skill_text = zf.read(member).decode("utf-8")
-                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
-                    os.path.basename(member)
-                )[0]
-                skill_dir = os.path.join(
-                    os.path.expanduser("~"), ".claude", "skills", skill_name
-                )
-                os.makedirs(skill_dir, exist_ok=True)
-                with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
+        try:
+            for skill_name, folder, skill_text in skills:
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as out:
                     out.write(skill_text)
                 skills_installed.append(skill_name)
+        except OSError as e:  # the plugin is in place: say which skills are, and name no path
+            print(f"Error: the plugin was installed, but its skills couldn't all be written ({type(e).__name__}): "
+                  f"the disk may be full, or another program may have a file open. Skills installed: "
+                  f"{', '.join(skills_installed) or 'none'}.", file=sys.stderr)
+            sys.exit(1)
 
-    print(f"Installed plugin '{plugin_name}' to {dest}")
+    print(f"Installed plugin {_quoted(plugin_name, 80)} to {dest}")
     if skills_installed:
         print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
     print(INSTALL_PLUGIN_NEXT)
@@ -2519,6 +2776,10 @@ def main():
     install.add_argument(
         "--no-skills", action="store_true",
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
+    )
+    install.add_argument(
+        "--replace-skills", action="store_true",
+        help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
     )
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "

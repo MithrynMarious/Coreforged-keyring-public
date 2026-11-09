@@ -273,6 +273,12 @@ def _open_package(package) -> zipfile.ZipFile:
         raise PackageRefused("bad_zip") from e
 
 
+def is_encrypted(info: zipfile.ZipInfo) -> bool:
+    """Whether the zip marks the entry ``info`` as encrypted. check_package refuses such an entry ("encrypted_entry"),
+    and so does install-plugin."""
+    return bool(info.flag_bits & 0x1)
+
+
 def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
     entries = archive.infolist()
     if len(entries) > MAX_ENTRIES:
@@ -284,7 +290,7 @@ def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
             raise PackageRefused("unsafe_path")
         if stat.S_ISLNK(info.external_attr >> 16):
             raise PackageRefused("symlink")
-        if info.flag_bits & 0x1:
+        if is_encrypted(info):
             raise PackageRefused("encrypted_entry")
         if info.file_size > MAX_ENTRY_BYTES:
             raise PackageRefused("too_big")
@@ -307,13 +313,21 @@ def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
     return Plan(manifest["name"], version, tuple(info.orig_filename for info in entries))
 
 
-def _unsafe(name: str) -> bool:
-    """Is ``name`` an entry's name that can't be unpacked as written on every system the gateway runs on?"""
-    if not name or name.startswith(("/", "\\")) or "\\" in name or ":" in name:
+def unsafe_name(name) -> bool:
+    """Is ``name`` a relative, "/"-separated path that can't be written as given on every system the gateway runs on?
+    The rule check_package holds each entry's name to (unsafe_path), without its rule for plugin/guide. install-plugin
+    holds to it every file it unpacks, its plugin's name and each skill's name."""
+    if not isinstance(name, str) or not name or name.startswith(("/", "\\")) or "\\" in name or ":" in name:
         return True
     parts = (name[:-1] if name.endswith("/") else name).split("/")
-    if any(_unsafe_part(part) for part in parts):
+    return any(_unsafe_part(part) for part in parts)
+
+
+def _unsafe(name: str) -> bool:
+    """Is ``name`` an entry's name that can't be unpacked as written on every system the gateway runs on?"""
+    if unsafe_name(name):
         return True
+    parts = (name[:-1] if name.endswith("/") else name).split("/")
     return parts[0] == "plugin" and len(parts) > 1 and parts[1].casefold() == GUIDE_FOLDER
 
 
