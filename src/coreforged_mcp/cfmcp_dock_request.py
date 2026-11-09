@@ -148,6 +148,10 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)
     except (docked.StandingYesRefused, ValueError, OSError) as e:
+        retired = docked.retired_words(e)  # the signature was retired before the error, so the yes no longer counts
+        if retired:
+            print(f"error: {retired}.", file=sys.stderr)
+            return 1
         if getattr(e, "code", None) == "held":
             print(HELD_FIRST, file=sys.stderr)
             return 1

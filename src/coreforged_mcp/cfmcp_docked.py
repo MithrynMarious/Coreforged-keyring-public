@@ -275,8 +275,8 @@ def clear_held() -> list[str]:
         with _lock_beside(path):
             try:
                 held = _held_in(path)
-            except OSError:  # retired first, so no copy signed before counts while the file can't be read
-                _retire_standing()
+            except OSError as error:  # retired first, so no copy signed before counts while the file can't be read
+                _retired(STANDING_FILE, error, "read")
                 raise
             if held or not _standing_verifies(path):
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
@@ -415,7 +415,9 @@ def disallow(name: str, by: str) -> bool:
     try:
         changed = _drop_record(STANDING_FILE, name)
     except DockedListRefused as refused:
-        raise StandingYesRefused(refused.code) from None
+        error = StandingYesRefused(refused.code)
+        error.retired = getattr(refused, "retired", None)  # as _retired marked it, so the line can say so
+        raise error from None
     if changed:
         _record_standing(name, False, by)
     return changed
@@ -537,8 +539,9 @@ def _drop_record(file_name: str, name: str) -> bool:
     changed. Raises as add_docked does. A standing yes that isn't there is written as an empty record and signed, so a
     yes signed before can't be put back and count. One there that doesn't verify has its signature retired
     (_retire_standing), so no copy of it signed before counts again, and so has one the system won't open under the
-    lock, as a folder put in its place, before the error is raised. One taken away while this waited for the lock
-    counts as changed, so its revoke writes its line."""
+    lock, as a folder put in its place, one a newer gateway wrote, and one whose write fails after the read, each before
+    its error is raised (_retired). One taken away while this waited for the lock counts as changed, so its revoke
+    writes its line."""
     _check(name)
     path = _path(file_name)
     if not os.path.lexists(path):
@@ -551,9 +554,9 @@ def _drop_record(file_name: str, name: str) -> bool:
     with _locked(path):
         try:
             kept = _kept(path)
-        except OSError:  # a file the system won't open, as a folder put in its place: retired before the error
-            if file_name == STANDING_FILE:
-                _retire_standing()
+        except (OSError, DockedListRefused) as error:  # a file the system won't open, as a folder put in its place, or
+            # a newer gateway's file ("newer"): retired before the error, so no copy signed before counts again
+            _retired(file_name, error, "newer" if isinstance(error, DockedListRefused) else "read")
             raise
         if name not in kept:
             raw = getattr(_READ, "raw", None)  # the very bytes _kept read and checked
@@ -561,8 +564,39 @@ def _drop_record(file_name: str, name: str) -> bool:
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
                 return not os.path.lexists(path)  # taken away while this waited: a change, which disallow logs
             return False
-        _write(path, {entry: record for entry, record in kept.items() if entry != name})
+        try:
+            _write(path, {entry: record for entry, record in kept.items() if entry != name})
+        except OSError as error:  # a write that fails after the read, as when a folder is put in the file's place
+            _retired(file_name, error, "write")
+            raise
     return True
+
+
+def _retired(file_name: str, error: BaseException, stage: str) -> None:
+    """Before ``error`` is raised from the standing yes's file, retire its signature, so no copy signed before counts
+    again, and mark ``error`` with the ``stage`` the change stopped at (its .retired: "read", "newer" or "write"), so
+    the buyer's line says the signature was retired (retired_words). Raises DockedListRefused("not_retired") instead
+    when it can't retire it."""
+    if file_name == STANDING_FILE:
+        _retire_standing()
+        error.retired = stage
+
+
+# What stopped a revoke or a clear that retired the signature first, by the stage its error is marked with (_retired).
+_RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer gateway wrote the file",
+               "write": "the file couldn't be written ({kind})"}
+
+
+def retired_words(error: BaseException) -> str | None:
+    """The words a line says for ``error`` when its revoke or clear retired the standing yes's signature first, with no
+    closing full stop, or None when it retired nothing (_retired). One retire ends every standing yes, so each product
+    needs a new one."""
+    stage = getattr(error, "retired", None)
+    if stage not in _RETIRED_AT:
+        return None
+    kind = getattr(error, "code", None) or type(error).__name__
+    return (_RETIRED_AT[stage].format(kind=kind)
+            + ", so the standing yes's signature was retired: each product needs a new yes")
 
 
 def _path(file_name: str = FILE_NAME) -> str:

@@ -1251,7 +1251,9 @@ def cmd_dock_held(args):
         print(f"Error: {why}." if refused.code == "swapped" else f"Error: {why}; nothing was changed.", file=sys.stderr)
         sys.exit(1)
     except OSError as e:
-        print(f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
+        retired = docked.retired_words(e)  # the signature was retired before the error, so no yes counts now
+        print(f"Error: {retired}." if retired else
+              f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
         sys.exit(1)
     products = ", ".join(product_name(plugin) or plugin for plugin in done)
     print((HELD_KEPT if keep else HELD_CLEARED).format(products=products) if done else HELD_NONE)
