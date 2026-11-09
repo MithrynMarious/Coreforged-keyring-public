@@ -233,6 +233,8 @@ WORDS: dict[str, str] = {
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
     "standing_retired": ("CoreForged couldn't change the file, so the standing yes's signature was retired: each product "
                          "needs a new yes."),
+    "standing_newer_retired": ("A newer CoreForged wrote the file, so the standing yes's signature was retired: each "
+                               "product needs a new yes. Update CoreForged."),
     # When the ledger couldn't record a change (no_ledger), so it wasn't made: trying again alone won't help.
     "standing_no_ledger": ("CoreForged couldn't record this change, so it didn't make it. Restart Claude, then "
                            "try again."),

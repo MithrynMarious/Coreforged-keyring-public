@@ -282,7 +282,11 @@ def clear_held() -> list[str]:
             if retire:
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
-                os.remove(path)
+                try:
+                    os.remove(path)
+                except OSError as error:  # after the retire above, so the line says the signature was retired
+                    error.retired = "remove"
+                    raise
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
     cleared = Cleared(held)
@@ -573,10 +577,17 @@ def _drop_record(file_name: str, name: str) -> bool:
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
                 return not os.path.lexists(path)  # taken away while this waited: a change, which disallow logs
             return False
+        records = {entry: record for entry, record in kept.items() if entry != name}
         try:
-            _write(path, {entry: record for entry, record in kept.items() if entry != name})
-        except OSError as error:  # a write that fails after the read, as when a folder is put in the file's place
+            try:
+                _write(path, records)
+            except OSError:  # tried once more under the same lock, so a passing hold, as a scanner's, ends no yes
+                _write(path, records)
+        except OSError as error:  # a write that fails twice after the read, as when a folder is put in its place
             _retired(file_name, error, "write")
+            raise
+        except DockedListRefused as error:  # the signing refused ("changed"): a file swapped in after the replace
+            _retired(file_name, error, "changed")
             raise
     return True
 
@@ -593,7 +604,9 @@ def _retired(file_name: str, error: BaseException, stage: str) -> None:
 
 # What stopped a revoke or a clear that retired the signature first, by the stage its error is marked with (_retired).
 _RETIRED_AT = {"read": "the file couldn't be read ({kind})", "newer": "a newer gateway wrote the file",
-               "write": "the file couldn't be written ({kind})"}
+               "write": "the file couldn't be written ({kind})",
+               "changed": "another program changed the file while it was being written",
+               "remove": "the file couldn't be removed ({kind})"}
 
 
 def retired_words(error: BaseException) -> str | None:

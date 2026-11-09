@@ -412,6 +412,7 @@
     if (answer.code === "newer") return [WORDS.standing_newer, true];
     if (answer.code === "no_ledger") return [WORDS.standing_no_ledger, true];
     if (answer.code === "retired") return [WORDS.standing_retired, true];
+    if (answer.code === "newer_retired") return [WORDS.standing_newer_retired, true];
     return [WORDS.standing_not_changed, true];
   }
 

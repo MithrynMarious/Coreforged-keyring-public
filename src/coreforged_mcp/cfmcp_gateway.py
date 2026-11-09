@@ -2006,12 +2006,14 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     registry = _discover_plugins()
     code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
     why = None
+    standing_yes = None  # the line a one-dock yes's spend gives when it ended every standing yes
     if code is None:
         manifest, refusal = registry[plugin_name], None
         if not _docked_now(plugin_name) and not _busy(by):  # else _dock_on_the_loop answers with no check to make
             refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)
         if by == "agent":
             result, why = await _the_agents_dock(plugin_name, manifest, refusal, session, ask, consent)
+            standing_yes = result.get("standing_yes")
         else:
             result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, by,
                                              "standing" if by == "menu" else None)
@@ -2024,6 +2026,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
                 log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
                 code = "docked_list_not_written"
     answer = {"docked": _docked_now(plugin_name), "code": code}
+    if standing_yes:  # the one-dock yes's spend retired the signature, so every standing yes ended: the line says why
+        answer["standing_yes"] = standing_yes
     if why is not None:
         answer["why"] = why
     return answer
@@ -2036,13 +2040,19 @@ def _a_yes_for_one_dock(plugin_name: str) -> bool:
     return read_standing_records()[0].get(plugin_name, {}).get("by") == "terminal-once"
 
 
-def _spend_the_yes_for_one_dock(plugin_name: str) -> None:
-    """A yes typed at a terminal for one dock is spent by the dock it was for."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow
+def _spend_the_yes_for_one_dock(plugin_name: str) -> str | None:
+    """A yes typed at a terminal for one dock is spent by the dock it was for. Returns the line the buyer is shown when
+    the spend retired the standing yes's signature instead (retired_words), so every yes ended, else None."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, disallow, retired_words
     try:
         disallow(plugin_name, by="terminal")
     except (StandingYesRefused, ValueError, OSError) as e:
+        said = retired_words(e)
+        if said:
+            log.warning("  %s: %s", plugin_name, said)
+            return f"{said}."
         log.warning("  %s: the yes for one dock wasn't spent (%s)", plugin_name, type(e).__name__)
+    return None
 
 
 async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | None, session, ask,
@@ -2064,7 +2074,9 @@ async def _the_agents_dock(plugin_name: str, manifest: dict, refusal: dict | Non
     result = await _dock_on_the_loop(plugin_name, manifest, refusal, session, "agent", "standing")
     if result["reason"] != _NO_STANDING_YES:
         if once:
-            await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
+            said = await asyncio.to_thread(_spend_the_yes_for_one_dock, plugin_name)
+            if said:  # the spend ended every standing yes, so the buyer is told why
+                result = {**result, "standing_yes": said}
         return result, None
     if _said_no_to(plugin_name):
         why = "declined"
@@ -2342,7 +2354,7 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
             code = refused.code
             if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
                 log.warning("  %s: %s", plugin_name, retired_words(refused))
-                code = "retired"
+                code = "newer_retired" if refused.code == "newer" else "retired"
         except ValueError:  # not a product's plugin name; _product_refusal says so first
             code = "unknown_product"
         except OSError as e:
