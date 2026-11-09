@@ -1221,7 +1221,7 @@ _JSON_CAP = 2000  # the most of a proxied child's structured content kept, as JS
 def _json_text(text: str) -> str:
     """``text`` as a JSON string, after a plugin's own refusal's rule: unseen characters gone, key shapes cut, 500
     characters at most."""
-    return json.dumps(cfmcp_errors.scrub(_unseen_stripped(text))[:500], ensure_ascii=False)
+    return json.dumps(_scrubbed(text)[:500], ensure_ascii=False)
 
 
 class _Made(str):
@@ -1344,6 +1344,10 @@ _RUNNER_VALUE_FLAGS = {"e", "env", "u", "user", "w", "workdir", "env-file", "nam
                        "network", "entrypoint", "h", "hostname", "l", "label", "mount", "platform", "n", "namespace",
                        "c", "container", "context", "kubeconfig"}
 _DURATION = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
+# docker compose and docker-compose run a service's command after exec or run, and ssh runs one on its host.
+_COMPOSE = ("docker-compose", "podman-compose")
+_COMPOSE_VERBS = ("exec", "run")
+_SSH_VALUE_FLAGS = {"p", "i", "l", "o", "F", "J", "L", "R", "D", "b", "c", "e", "m", "O", "Q", "S", "W", "w", "E", "B", "I"}
 
 
 def _name_of(item: str) -> str:
@@ -1362,8 +1366,9 @@ def _past_flags(shown: list, index: int, value_flags: set) -> int:
         if item.startswith("-"):
             index += 1
             flag = _FLAG.fullmatch(item)
-            if flag and flag.group(1) in value_flags:
-                index += 1
+            short = flag and not item.startswith("--") and len(flag.group(1)) > 1 and flag.group(1).isalpha()
+            if flag and (flag.group(1) in value_flags or (short and flag.group(1)[-1] in value_flags)):
+                index += 1  # its value, as admin after -u, or after -iu, whose last letter takes one
             continue
         if _SETTING.fullmatch(item):
             index += 1
@@ -1387,9 +1392,19 @@ def _command(shown: list) -> str:
             index = _past_flags(shown, index + 1, _WRAPPER_VALUE_FLAGS[name])
             if name == "timeout" and index < len(shown) and shown[index] is not None and _DURATION.fullmatch(shown[index]):
                 index += 1
-        elif name in _RUNNERS and index + 1 < len(shown) and shown[index + 1] in _RUNNERS[name]:
-            index = _past_flags(shown, index + 2, _RUNNER_VALUE_FLAGS)  # the runner's own flags
+        elif name in _RUNNERS or name in _COMPOSE:
+            verb = _past_flags(shown, index + 1, _RUNNER_VALUE_FLAGS)  # flags before the verb, as kubectl -n ns exec
+            if name in ("docker", "podman") and verb < len(shown) and shown[verb] == "compose":
+                verb = _past_flags(shown, verb + 1, _RUNNER_VALUE_FLAGS)
+                verbs = _COMPOSE_VERBS
+            else:
+                verbs = _RUNNERS.get(name, _COMPOSE_VERBS)
+            if verb >= len(shown) or shown[verb] not in verbs:
+                return name
+            index = _past_flags(shown, verb + 1, _RUNNER_VALUE_FLAGS)  # the verb's own flags
             index = _past_flags(shown, index + 1, _RUNNER_VALUE_FLAGS)  # then where it runs, and flags after that
+        elif name == "ssh":
+            index = _past_flags(shown, index + 1, _SSH_VALUE_FLAGS) + 1  # ssh's flags, then the host
         elif item.startswith("-") or _SETTING.fullmatch(item):
             index += 1
         else:
@@ -1442,6 +1457,22 @@ def _keyed_items(items) -> set:
     return keyed
 
 
+def _scrubbed(text: str) -> str:
+    """``text`` with its keys cut: read first with its newlines, as a YAML block's key needs them, then read again
+    once its unseen characters are gone, as a key that one splits is whole only then. The second read runs only when
+    the first left an unseen character to take out, so a line without one reads as it did."""
+    first = cfmcp_errors.scrub(text)
+    seen = _unseen_stripped(first)
+    return cfmcp_errors.scrub(seen) if seen != first else seen
+
+
+def _secure_type(item: dict) -> bool:
+    """True when a JSON object gives SecureString as its Type, as an SSM parameter does for a secret, so the word it
+    gives as Value is a credential's, as cfmcp_errors reads a line that says so."""
+    return any(isinstance(key, str) and _unseen_stripped(key).strip().lower() == "type" and isinstance(inner, str)
+               and _unseen_stripped(inner).strip().lower() == "securestring" for key, inner in item.items())
+
+
 def _kept_json(structured) -> str:
     """A proxied child's structured content as strict JSON text that encodes as UTF-8, _JSON_CAP characters at most.
     Each string in it, keys included, gets a plugin's own refusal's rule (_json_text). A value under a name that
@@ -1461,10 +1492,14 @@ def _kept_json(structured) -> str:
             entries = list(item.items())
             names = _kept_names([key for key, _ in entries])
             labels, values, named = _labelled_value(item)
+            secure = _secure_type(item)  # its Value is a credential's, as an SSM parameter's is
             stack.append(_Made("}"))
             for index in range(len(entries) - 1, -1, -1):
                 key, inner = entries[index]
-                stack.append(_Made(json.dumps("[cut]")) if _cut_here(key, inner, labels, values, named) else inner)
+                cut = _cut_here(key, inner, labels, values, named) or (
+                    secure and isinstance(key, str) and _unseen_stripped(key).strip().lower() == "value"
+                    and not (isinstance(inner, str) and cfmcp_errors._stand_in(inner)))
+                stack.append(_Made(json.dumps("[cut]")) if cut else inner)
                 stack.append(_Made(json.dumps(names[index], ensure_ascii=False) + ": "))
                 if index:
                     stack.append(_Made(", "))
@@ -1499,7 +1534,7 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     characters gone, key shapes cut, 500 characters at most. The structured content gets the same rule in every string,
     keys included, and a value under a name that would hold a key is cut. It's kept as strict JSON text, capped
     (_kept_json)."""
-    kept: dict = {"said": [cfmcp_errors.scrub(_unseen_stripped(str(line)).strip())[:500] for line in said]}
+    kept: dict = {"said": [_scrubbed(str(line)).strip()[:500] for line in said]}
     if structured is not None:
         kept["structured"] = _kept_json(structured)
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)

@@ -83,8 +83,11 @@ _CREDENTIAL_WORDS = frozenset({
 _CREDENTIAL_FLAG_WORDS = _CREDENTIAL_WORDS | frozenset({"pass", "pw", "passin", "passout"})  # as -passin pass:<key>
 _PATH_ENDINGS = ("file", "path", "dir")  # a flag whose name ends so takes a path, not a key, as --key-file does
 # On a line that also says --type SecureString, as aws ssm put-parameter does for a secret, --value is a credential
-# flag too, so its word is cut. On any other line --value keeps its word.
-_SECURE_STRING = re.compile(r'(?i)(?<![\w-])--type(?:=|\s+|["\']\s*,\s*["\'])["\']?securestring(?![\w-])')
+# flag too, so its word is cut. So is the word given as Value on a line that gives SecureString as its Type, as
+# boto3's put_parameter(Value=..., Type='SecureString') and its JSON do, in either order. On any other line --value
+# and Value keep their word.
+_SECURE_STRING = re.compile(r'(?i)(?<![\w-])(?:--type(?:=|\s+|["\']\s*,\s*["\'])["\']?'
+                            r'|\\{0,8}["\']?type\\{0,8}["\']?[ \t]*[:=][ \t]*\\{0,8}["\']?)securestring(?![\w-])')
 # A count of tokens, as max_tokens is: only these words before "tokens", and only for a number.
 _COUNT_WORDS = frozenset({"max", "input", "output", "total", "prompt", "completion"})
 # These count only before the plural "tokens", as in cache_read_input_tokens, so read_token is no count.
@@ -143,11 +146,18 @@ _SCHEMES = r"(?i:basic|bearer|token|digest|negotiate|ntlm|apikey|api-key|key|jwt
 _ANY_SCHEME = r"[A-Za-z][A-Za-z-]{0,30}"
 _HEADER_NAME = (r'(?<![A-Za-z0-9_.-])(?P<hq>["\']?)(?P<name>(?P<auth>(?i:[A-Za-z0-9_-]{0,50}authorization))|'
                 r'(?!(?i:[A-Za-z0-9_-]{0,50}authorization)(?P=hq)[ \t]*:)[A-Za-z_][A-Za-z0-9_.-]{0,60})(?P=hq)[ \t]*:[ \t]*')
-_HEADER_BEFORE = (r'(?:(?P<sch>' + _SCHEMES + r')[ \t]+)?(?(auth)(?:(?P<any>' + _ANY_SCHEME + r')[ \t]+)?)'
+# Under any other credential name, a word is a scheme only when a key-like run of 16 or more follows it, as Splunk does
+# in X-Api-Key: Splunk <value>, and a block scalar's indicator may carry a comment.
+# What follows a scheme's word under any other name: a key-like run, sixteen being enough to say so, or a key cut.
+_KEYLIKE_NEXT = r'(?:["\']?[A-Za-z0-9+/=_.~-]{16}|\[cut\])'
+_NOT_STATUS_NEXT = r'[ \t]+(?!(?i:' + _STATUS_WORDS + r')\b)\S'
+_HEADER_BEFORE = (r'(?:(?P<sch>' + _SCHEMES + r')[ \t]+)?'
+                  r'(?:(?P<any>' + _ANY_SCHEME + r')[ \t]+(?(auth)|(?=' + _KEYLIKE_NEXT + r')))?'
                   r'(?:(?P<tag>(?:(?:&[A-Za-z0-9_-]+|![A-Za-z0-9_!:-]*)[ \t]+)+))?'
-                  r'(?:(?P<block>[|>][-+0-9]{0,2}[ \t]*\n[ \t]*))?'
-                  r'(?!(?(auth)' + _ANY_SCHEME + r'|' + _SCHEMES + r')[ \t]+(?!(?i:' + _STATUS_WORDS + r')\b)\S)')
-_QUOTED_VALUE = r'"[^"\n]{1,400}"'  # only after a scheme, an anchor or a tag
+                  r'(?:(?P<block>[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]{0,200})?\n[ \t]*))?'
+                  r'(?!(?(auth)' + _ANY_SCHEME + _NOT_STATUS_NEXT + r'|(?:' + _SCHEMES + _NOT_STATUS_NEXT + r'|'
+                  + _ANY_SCHEME + r'[ \t]+' + _KEYLIKE_NEXT + r')))')
+_QUOTED_VALUE = r'(?:"[^"\n]{1,400}"|\'[^\'\n]{1,400}\')'  # only after a scheme, an anchor or a tag
 _HEADER_VALUE = (r'<[^<>\n]{0,200}>|(?(block)[^\n]+|(?!))|(?(sch)' + _QUOTED_VALUE + r'|(?(any)' + _QUOTED_VALUE
                  + r'|(?(tag)' + _QUOTED_VALUE + r'|(?!))))|')
 # Key shapes that name the key beside them (_spared_by_name), never cut for a stand-in, a word of status or a count of
@@ -163,7 +173,11 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     r'\[\s*"(?P<name>(?:[^"\\]|\\.){1,200})"\s*,\s*"(?P<value>(?:[^"\\]|\\.)*)"\s*\]',
     r'"(?P<name>(?:[^"\\]|\\.){1,200})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"',
     r"'(?P<name>(?:[^'\\]|\\.){1,200})'\s*:\s*'(?P<value>(?:[^'\\]|\\.)*)'",
-    r'(?i)\b(?:key|name)[ \t]*=[ \t]*"(?P<name>[^"\n]{1,200})"[^<>\n]{0,200}?\bvalue[ \t]*=[ \t]*"(?P<value>[^"\n]*)"',
+    (r'(?i)\b(?:key|name)[ \t]*=[ \t]*(?P<aq>["\'])(?P<name>(?:(?!(?P=aq))[^\n]){1,200})(?P=aq)[^<>\n]{0,200}?'
+     r'\bvalue[ \t]*=[ \t]*(?P<vq>["\'])(?P<value>(?:(?!(?P=vq))[^\n])*)(?P=vq)'),
+    # The same <add> with value= before key=, read before NAME=VALUE would cut the key's name.
+    (r'(?i)\bvalue[ \t]*=[ \t]*(?P<vq>["\'])(?P<value>(?:(?!(?P=vq))[^\n])*)(?P=vq)[^<>\n]{0,200}?'
+     r'\b(?:key|name)[ \t]*=[ \t]*(?P<aq>["\'])(?P<name>(?:(?!(?P=aq))[^\n]){1,200})(?P=aq)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*[=:][ \t]*\\?(?P<q>["\'])'
      r'(?P<value>(?:(?!\\?(?P=q))[^\n])+)\\?(?P=q)'),
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=(?!=)[ \t]*(?!\\?["\'])'
@@ -180,9 +194,13 @@ _NAMED_SHAPES = [re.compile(shape) for shape in (
     (r'(?<![A-Za-z0-9_./-])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[ \t]*=[ \t]*(?P<q>"""|\'\'\')'
      r'(?P<value>(?:(?!(?P=q))[\s\S]){1,400}?)(?P=q)'),
     r'<(?P<name>[A-Za-z_][A-Za-z0-9_.:-]{0,60})(?:\s[^<>\n]{0,200})?>(?P<value>[^<>\n]{1,400})</(?P=name)\s*>',
+    # An element whose text is CDATA, as <password><![CDATA[...]]></password> is.
+    (r'<(?P<name>[A-Za-z_][A-Za-z0-9_.:-]{0,60})(?:\s[^<>\n]{0,200})?><!\[CDATA\['
+     r'(?P<value>(?:(?!\]\]>)[^\n]){1,400})\]\]></(?P=name)\s*>'),
 )]
-(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ATTR_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE,
- _HEADER_SHAPE, _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE, _TOML_SHAPE, _XML_SHAPE) = _NAMED_SHAPES
+(_LABEL_SHAPE, _PAIR_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _ATTR_SHAPE, _ATTR_REVERSED_SHAPE, _QUOTED_ASSIGN_SHAPE,
+ _ASSIGN_SHAPE, _HEADER_SHAPE, _FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _ESCAPED_MEMBER_SHAPE, _TOML_SHAPE, _XML_SHAPE,
+ _CDATA_SHAPE) = _NAMED_SHAPES
 # A user's password after a colon, as curl's --user admin:<password>, --proxy-user, -U and -u, also attached as in
 # -uadmin:<password>, hold it, quoted or bare, and so does httpie's -a after http, https or httpie: the password alone
 # is cut, whatever it starts with. rsync's -a takes no user, so rsync -a host:data keeps its source.
@@ -207,7 +225,13 @@ _GO_DSN_SHAPE = re.compile(r'(?<![\w.:/@-])[A-Za-z0-9_.-]{1,64}:(?P<value>[^\s/]
                            r'(?:[a-z][a-z0-9-]{0,15}\(|/|[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/)')
 # Oracle's user/<password>@//host/service, or @service: the password alone is cut.
 _ORACLE_SHAPE = re.compile(r'(?<![\w/@.:-])[A-Za-z][A-Za-z0-9_$#.-]{0,30}/(?P<value>[^\s/@]{1,128})@(?://|(?=[A-Za-z]))')
-_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE, _ORACLE_SHAPE]
+# Oracle's JDBC form, jdbc:oracle:thin:user/<password>@host: the password alone is cut.
+_JDBC_ORACLE_SHAPE = re.compile(r'(?i)jdbc:oracle:[a-z0-9]{1,10}:[A-Za-z][A-Za-z0-9_$#.-]{0,30}/(?P<value>[^\s/@]{1,128})@')
+_KEY_SHAPES = _SCANNER_SHAPES + _NAMED_SHAPES + [_USER_SHAPE, _OPENSSL_K_SHAPE, _SMB_SHAPE, _GO_DSN_SHAPE, _ORACLE_SHAPE,
+                                                 _JDBC_ORACLE_SHAPE]
+# The shapes whose name a line that gives SecureString as a type can make a credential's: --value's, and Value's.
+_SECURE_SHAPES = (_FLAG_SHAPE, _QUOTED_FLAG_SHAPE, _MEMBER_SHAPE, _SQ_MEMBER_SHAPE, _QUOTED_ASSIGN_SHAPE, _ASSIGN_SHAPE,
+                  _ESCAPED_MEMBER_SHAPE)
 # The header shape read again after every other shape (_cut_after_names): at every name, without the first pass's
 # lookahead, and with its value looked at, not taken in, so a key that a colon follows, as api_key: <key>: invalid
 # format, is cut under a credential's name, and no name is swallowed. Its value holds no colon.
@@ -323,8 +347,8 @@ def _credential_flag(name: str) -> bool:
 
 
 def _secure_lines(text: str) -> tuple[list[int], list[int]]:
-    """Where each line of ``text`` that says --type SecureString (_SECURE_STRING) starts and ends, in order. Each such
-    line is found once, so this is one pass over ``text``."""
+    """Where each line of ``text`` that gives SecureString as a type (_SECURE_STRING) starts and ends, in order. Each
+    such line is found once, so this is one pass over ``text``."""
     starts: list[int] = []
     ends: list[int] = []
     for found in _SECURE_STRING.finditer(text):
@@ -385,9 +409,10 @@ def _decoded(name: str) -> str:
 
 def _spared_by_name(match: re.Match, secure_value: bool = False) -> bool:
     """True when a named shape's match keeps its value: its name names no key (a value field's or a pair's), or no
-    credential (a member's, a header's, NAME=VALUE's or a flag's, where ``secure_value`` makes --value one, on a line
-    that says --type SecureString); all of the value is a stand-in, a word of status or a count of tokens; or, in a
-    member or a header, the name is "key" and the value has no digit and nothing key-like, so it names a thing."""
+    credential (a member's, a header's, NAME=VALUE's or a flag's, where ``secure_value`` makes --value or Value one,
+    on a line that gives SecureString as a type); all of the value is a stand-in, a word of status or a count of
+    tokens; or, in a member or a header, the name is "key" and the value has no digit and nothing key-like, so it
+    names a thing."""
     groups = match.re.groupindex
     if "flag" not in groups and "name" not in groups:
         return False
@@ -396,7 +421,8 @@ def _spared_by_name(match: re.Match, secure_value: bool = False) -> bool:
     if "flag" in groups:
         names = _credential_flag(name) or (secure_value and name.lower() == "value")
     else:
-        names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else _credential_name(name)
+        names = _holds_key_name(name) if match.re in (_LABEL_SHAPE, _PAIR_SHAPE) else (
+            _credential_name(name) or (secure_value and name.lower() == "value"))
     if not names:
         return True
     if match.re in (_HEADER_SHAPE, _HEADER_AGAIN_SHAPE) and match.start() >= 2 and (
@@ -405,11 +431,10 @@ def _spared_by_name(match: re.Match, secure_value: bool = False) -> bool:
     if match.re is _HEADER_AGAIN_SHAPE and _PLAIN_WORDS.fullmatch(value) and not _KEY_RUN.search(value) and (
             all(word in _CONTAINER_WORDS for word in _words(name) or ["?"])):
         link = _CHAIN_LINK.match(match.string, match.end("value"))
-        if link and (all(word in _CONTAINER_WORDS for word in _words(value) or ["?"])
-                     or _credential_name(link.group("name"))):
-            # A link in a chain under a container holds no key when it's a container word itself, as config in
-            # auth: config: secret_key:, or comes before a credential's name, as aws in auth: aws: secret_key:. Any
-            # other plain link there, as aws in credentials: aws: region:, is cut, as the key it may be.
+        if link and all(word in _CONTAINER_WORDS for word in _words(value) or ["?"]):
+            # A link in a chain under a container holds no key only when it's a container word itself, as config in
+            # auth: config: secret_key:. Any other plain link there, as aws in auth: aws: secret_key:, is cut, as the
+            # key it may be, even when a credential's name follows it.
             return True
     if _stand_in(value) or _STATUS.fullmatch(value.strip().rstrip(".!")) or (
             _counts_tokens(name) and _NUMBER.fullmatch(value)):
@@ -451,7 +476,7 @@ def _refused_keys(value: Any, path: str = "") -> list[str]:
 
 def _scrub(text: str, shapes: list | None = None) -> str:
     """``text`` with every key shape cut out (for a shape with a value part, the value alone), or each of ``shapes``."""
-    secure: tuple[list[int], list[int]] = ([], [])  # the lines that say --type SecureString, read for the flag shapes
+    secure: tuple[list[int], list[int]] = ([], [])  # the lines that give SecureString as a type, for _SECURE_SHAPES
 
     def cut(match: re.Match, depth: int = 2) -> str:
         if "value" not in match.re.groupindex:
@@ -478,8 +503,8 @@ def _scrub(text: str, shapes: list | None = None) -> str:
         start, end = match.start("value") - match.start(), match.end("value") - match.start()
         return match.group(0)[:start] + "[cut]" + match.group(0)[end:]
     for shape in _KEY_SHAPES if shapes is None else shapes:
-        # The lines are read again for each flag shape, since the shapes before it moved the text's offsets.
-        secure = _secure_lines(text) if shape in (_FLAG_SHAPE, _QUOTED_FLAG_SHAPE) and "ecure" in text else ([], [])
+        # The lines are read again for each such shape, since the shapes before it moved the text's offsets.
+        secure = _secure_lines(text) if shape in _SECURE_SHAPES and "ecure" in text else ([], [])
         text = shape.sub(cut, text)
     return _cut_after_names(text) if shapes is None else text
 
