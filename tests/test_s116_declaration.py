@@ -276,7 +276,8 @@ def test_the_generic_route_refuses_the_key_for_every_caller_and_grant(srv, ring,
     monkeypatch.setattr(srv, "_get_secret", lambda name: pytest.fail("a value was read"))
     for request in REQUESTS.values():
         r = srv.keyring_authenticated_request(secret_name=KEY_NAME, purpose="s116 test", **copy.deepcopy(request))
-        assert r == {"error": declarations.off_route(KEY_NAME)}, request["service"]
+        assert r == {"error": declarations.off_route(KEY_NAME), "errorCategory": "validation",
+                     "isRetryable": False}, request["service"]
     assert srv._host.requests == []
     assert [(e["status"], e["agent"], e["secret"], e["service"], e["reason"]) for e in ring.ledger()] == [
         ("denied", caller, KEY_NAME, request["service"], "anthropic_route") for request in REQUESTS.values()]
@@ -289,7 +290,8 @@ def test_identity_rules_still_come_first(srv, ring, monkeypatch):
     assert "caller identity is set by the launch configuration" in r["error"]
     monkeypatch.setenv("COREFORGED_CALLER", "_admin")
     r = srv.keyring_authenticated_request(service="anthropic", secret_name=KEY_NAME, endpoint="models")
-    assert r == {"error": "Admin access requires a verified did or agentmail_inbox."}
+    assert r == {"error": "Admin access requires a verified did or agentmail_inbox.", "errorCategory": "permission",
+                 "isRetryable": False}
     assert srv._host.requests == []
 
 
@@ -300,7 +302,8 @@ def test_the_same_request_with_a_name_nobody_declared_still_goes(srv, ring):
     ring.write(store={KEY_NAME: KEY, other: KEY}, grants={"claude": [KEY_NAME, other]},
                manifest={KEY_NAME: {"service": "anthropic", "hosts": [HOST]}, other: {"service": "anthropic"}})
     refused = srv.keyring_authenticated_request(secret_name=KEY_NAME, **copy.deepcopy(REQUESTS["anthropic"]))
-    assert refused == {"error": declarations.off_route(KEY_NAME)} and srv._host.requests == []
+    assert refused == {"error": declarations.off_route(KEY_NAME), "errorCategory": "validation",
+                       "isRetryable": False} and srv._host.requests == []
     sent = srv.keyring_authenticated_request(secret_name=other, **copy.deepcopy(REQUESTS["anthropic"]))
     assert sent == {"status": 200, "data": {"ok": True}}
     [request] = srv._host.requests
@@ -329,7 +332,8 @@ def test_a_ring_consolidate_wrote_is_taken_over_as_it_stands(srv, ring, monkeypa
     for caller in ("claude", "_admin"):
         monkeypatch.setenv("COREFORGED_CALLER", caller)
         r = srv.keyring_authenticated_request(secret_name=KEY_NAME, **copy.deepcopy(REQUESTS["anthropic"]))
-        assert r == {"error": declarations.off_route(KEY_NAME)}, caller
+        assert r == {"error": declarations.off_route(KEY_NAME), "errorCategory": "validation",
+                     "isRetryable": False}, caller
     assert srv._host.requests == [] and reads == []
     after = fx.snapshot(ring.dir)
     assert {f: h for f, h in after.items() if f != fx.LEDGER} == {f: h for f, h in before.items() if f != fx.LEDGER}

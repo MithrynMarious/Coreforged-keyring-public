@@ -47,34 +47,43 @@ def install(monkeypatch, tmp_path):
 
 
 def test_a_skill_name_that_cant_be_a_folder_never_crashes_the_install(install, capsys):
-    cli = install(["s28h-good", CRASH])
+    with pytest.raises(SystemExit) as exited:  # the name check refuses the "<" before anything is installed
+        install(["s28h-good", CRASH])
+    assert exited.value.code == 1
     out, err = capsys.readouterr()
-    assert "grant" not in out + err and str(install.home) not in out + err
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28h-good' (1 not installed)") in out.splitlines()
-    assert os.listdir(install.skills) == ["s28h-good"]
+    assert "isn't one folder name in the skills folder, so nothing was installed." in err
+    assert "grant" not in out and str(install.home) not in out + err
+    assert os.listdir(install.skills) == []
 
 
 def test_a_skill_the_disk_refuses_never_crashes_the_install(install, capsys):
     (install.skills / "s28h-blocked").write_text("a file where the skill's folder would go\n", encoding="utf-8")
-    cli = install(["s28h-blocked", "s28h-good"])
+    with pytest.raises(SystemExit) as exited:  # a file where the folder goes is refused before anything is installed
+        install(["s28h-blocked", "s28h-good"])
+    assert exited.value.code == 1
     out, err = capsys.readouterr()
     assert "Traceback" not in err and str(install.home) not in out + err
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28h-good' (1 not installed)") in out.splitlines()
+    assert "in the skills folder is a file, not a skill's folder, so nothing was installed." in err
+    assert os.listdir(install.skills) == ["s28h-blocked"]
     assert (install.skills / "s28h-blocked").read_text(encoding="utf-8").startswith("a file where")
 
 
 @pytest.mark.parametrize("name", ["s28h-nest/inner", "../s28h-up"], ids=["nested", "parent"])
 def test_a_skill_name_with_path_parts_is_never_written(install, capsys, name):
-    cli = install([name])
-    out = capsys.readouterr().out
+    with pytest.raises(SystemExit) as exited:  # the name check refuses a name with path parts
+        install([name])
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
     assert not (install.skills / "s28h-nest").exists() and not (install.home / ".claude" / "s28h-up").exists()
-    assert cli._SKILLS_INSTALLED.format(count=0, listed=" (1 not installed)") in out.splitlines()
+    assert "isn't one folder name in the skills folder, so nothing was installed." in err
 
 
 def test_a_skill_file_that_isnt_utf8_never_crashes_the_install(install, capsys):
-    cli = install([b"---\nname: s28h-latin\n---\n\xff\n", "s28h-good"])
-    out = capsys.readouterr().out
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28h-good' (1 not installed)") in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # a skill is UTF-8 text, and one that isn't is refused with the rest
+        install([b"---\nname: s28h-latin\n---\n\xff\n", "s28h-good"])
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
+    assert "Rejected: 'skills/s00.md' isn't UTF-8 text. Nothing was installed." in err
     assert not (install.skills / "s28h-latin").exists()
 
 
@@ -103,24 +112,27 @@ def test_the_line_counts_a_name_that_isnt_plain_and_never_shows_it(install):
 
 
 def test_two_skills_with_one_name_are_listed_once(install, capsys):
-    cli = install(["s28h-twice", "s28h-twice"])
-    out = capsys.readouterr().out
-    assert "Installed 1 skill(s)" in out and out.count("s28h-twice") == 1
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28h-twice'") in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # two skills of one name are refused, since one would replace the other
+        install(["s28h-twice", "s28h-twice"])
+    assert exited.value.code == 1
+    out, err = capsys.readouterr()
+    assert "Error: two of the plugin's skills have the same name, so nothing was installed." in err.splitlines()
+    assert "Installed" not in out and os.listdir(install.skills) == []
 
 
 def test_a_trailing_dot_is_listed_as_its_folder_lands(install, capsys):
-    cli = install(["s28h-dot."])
-    out = capsys.readouterr().out
-    (folder,) = os.listdir(install.skills)
-    assert f"{folder}.." not in out
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=f": '{folder}'") in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # Windows drops a trailing dot, so the name is refused
+        install(["s28h-dot."])
+    assert exited.value.code == 1
+    out, err = capsys.readouterr()
+    assert "isn't one folder name in the skills folder, so nothing was installed." in err
+    assert "Installed" not in out and os.listdir(install.skills) == []
 
 
 def test_names_that_differ_only_in_case_are_listed_once_per_folder(install, capsys):
-    cli = install(["S28h-Case", "s28h-case"])
-    out = capsys.readouterr().out
-    folders = sorted(os.listdir(install.skills), key=["S28h-Case", "s28h-case"].index)
-    assert f"Installed {len(folders)} skill(s)" in out
-    listed = ": " + ", ".join(f"'{folder}'" for folder in folders)
-    assert cli._SKILLS_INSTALLED.format(count=len(folders), listed=listed) in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # names that differ only in case are one name, and are refused
+        install(["S28h-Case", "s28h-case"])
+    assert exited.value.code == 1
+    out, err = capsys.readouterr()
+    assert "Error: two of the plugin's skills have the same name, so nothing was installed." in err.splitlines()
+    assert "Installed" not in out and os.listdir(install.skills) == []

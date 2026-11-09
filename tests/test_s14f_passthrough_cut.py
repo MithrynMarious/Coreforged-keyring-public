@@ -55,8 +55,11 @@ def _manifest(*names):
 class _Server:
     """A proxied server's stand-in: it answers each request with the next reply, and is always running."""
 
-    def __init__(self):
+    def __init__(self, replies=None):
         self.stdin = types.SimpleNamespace(write=lambda data: None, flush=lambda: None)
+        self.replies = [] if replies is None else replies
+        self.stdout = types.SimpleNamespace(
+            readline=lambda: (json.dumps(self.replies.pop(0)) + "\n").encode("utf-8") if self.replies else b"")
 
     def poll(self):
         return None
@@ -72,7 +75,8 @@ def _dock(monkeypatch, replies):
     monkeypatch.setattr(gw, "_as_principal", lambda fn, who, tname: fn)
     monkeypatch.setattr(gw, "_proxy_processes", {})
     monkeypatch.setattr(gw, "_docked_tools", {})
-    monkeypatch.setattr(gw.subprocess, "Popen", lambda *a, **k: _Server())
+    monkeypatch.setattr(gw, "_proxy_ids", {})  # so the call is request 3, as its reply's id says
+    monkeypatch.setattr(gw.subprocess, "Popen", lambda *a, **k: _Server(queue))
     monkeypatch.setattr(gw, "_jsonrpc_read", lambda proc, timeout=30.0: queue.pop(0) if queue else None)
     monkeypatch.setattr(gw.gateway, "add_tool", lambda fn, name=None, **k: tools.__setitem__(name, fn))
     gw._dock_proxy_plugin("s14f-proxy", _manifest(NAMED), approved=frozenset({NAMED}))
@@ -93,6 +97,8 @@ def test_a_proxied_reply_never_carries_a_passed_value(reply, home, monkeypatch):
 
     said = asyncio.run(tools["s14f_echo"]())
 
+    assert not gw._proxy_processes["s14f-proxy"].replies, "the call never read the reply"
+    said = said if isinstance(said, str) else said.model_dump_json()
     assert VALUE not in said and not any(VALUE in part for part in said.split()), "a passed value came back"
 
 

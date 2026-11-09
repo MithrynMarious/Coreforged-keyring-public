@@ -78,11 +78,13 @@ def test_a_skill_entry_the_zip_cant_read_is_counted_not_installed_and_never_name
     zip_path = _zip(tmp_path, [(member, _skill("s28i-sentence")), ("skills/s01.md", _skill("s28i-good"))], kind)
     _damage(zip_path, member, deflated)
     cli = _cli()
-    _run(monkeypatch, cli, zip_path)
+    with pytest.raises(SystemExit) as exited:  # the zip says what it holds, and the install is refused whole
+        _run(monkeypatch, cli, zip_path)
+    assert exited.value.code == 1
     out, err = capsys.readouterr()
-    assert "Traceback" not in err and "grant" not in out + err and str(home) not in out + err, (out, err)
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28i-good' (1 not installed)") in out.splitlines()
-    assert os.listdir(home / ".claude" / "skills") == ["s28i-good"]
+    assert "Traceback" not in err and "grant" not in out and str(home) not in out + err, (out, err)
+    assert f"Rejected: {cli._quoted(member)} {cli._FALSE_ENTRY}. Nothing was installed." in err
+    assert os.listdir(home / ".claude" / "skills") == []
 
 
 @pytest.mark.parametrize("skills, not_installed, listed", [
@@ -129,7 +131,9 @@ def test_a_skill_write_that_fails_partway_leaves_the_old_skill_whole(home, tmp_p
         return _HalfWritten(f) if name.startswith("SKILL.md") and ("w" in mode or "x" in mode) else f
 
     monkeypatch.setattr(builtins, "open", failing)
-    _run(monkeypatch, cli, zip_path)
+    # the skill is already there, so it is replaced only when the buyer asks
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "install-plugin", str(zip_path), "--replace-skills"])
+    cli.main()
     monkeypatch.setattr(builtins, "open", real_open)
     out = capsys.readouterr().out
     assert (folder / "SKILL.md").read_text(encoding="utf-8") == "the skill as it was\n", "a failed write cut it short"

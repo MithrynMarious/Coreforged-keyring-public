@@ -139,7 +139,7 @@ def test_a_spend_on_a_held_file_says_the_signature_was_retired(signed_yes):
     path, old = signed_yes
     path.write_bytes(_held(old))  # edited unsigned before the spend, so its yeses are held already
     said = gateway._spend_the_yes_for_one_dock(PRODUCT)
-    assert said == f"the file had been changed outside CoreForged, {RETIRED}."
+    assert said == f"the file didn't match its signature, {RETIRED}."
     assert said.stage == "held"
 
 

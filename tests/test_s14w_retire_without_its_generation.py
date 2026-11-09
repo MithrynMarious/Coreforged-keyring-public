@@ -12,7 +12,9 @@ from test_s14n_only_what_was_last_written_verifies import PRODUCT, fresh, signed
 from test_s14q_unreadable_file_retires import _counts
 
 RETIRED = "so the standing yes's signature was retired: each product needs a new yes"
-GUARD = f"the retire's guard file couldn't be written (PermissionError), {RETIRED}"
+GUARD = ("the retire's guard file couldn't be written (PermissionError), so the standing yes's signature was retired, "
+         "but a program that was writing could sign a yes again: if one still counts, revoke it with "
+         "`coreforged-mcp dock-revoke {plugin}`")
 
 
 def _guard_fails(monkeypatch):
@@ -29,7 +31,7 @@ def test_a_revoke_whose_retire_cant_write_its_generation_still_retires(signed_ye
     with pytest.raises(OSError) as raised:
         docked.disallow(PRODUCT, by="terminal")
     assert getattr(raised.value, "retired", None) == "guard"
-    assert docked.retired_words(raised.value) == GUARD
+    assert docked.retired_words(raised.value) == GUARD.format(plugin="<plugin>")
     path.write_bytes(old)
     assert not _counts(), "the old signed copy counts after a retire whose generation couldn't be written"
 
@@ -38,6 +40,6 @@ def test_a_spend_whose_retire_cant_write_its_generation_still_retires_and_says_s
     path, old = signed_yes
     path.write_bytes(b"not a standing yes")
     _guard_fails(monkeypatch)
-    assert gateway._spend_the_yes_for_one_dock(PRODUCT) == f"{GUARD}."
+    assert gateway._spend_the_yes_for_one_dock(PRODUCT) == GUARD.format(plugin=PRODUCT) + "."
     path.write_bytes(old)
     assert not _counts()

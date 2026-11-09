@@ -92,11 +92,13 @@ def test_a_skill_entry_zipfile_cant_read_is_counted_not_installed_and_never_name
     damage(zip_path, member)
     cli = _cli()
     monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "install-plugin", str(zip_path)])
-    cli.main()
+    with pytest.raises(SystemExit) as exited:  # the zip's directory shows the entry unreadable: refused whole
+        cli.main()
+    assert exited.value.code == 1
     out, err = capsys.readouterr()
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28j-good' (1 not installed)") in out.splitlines()
-    assert "grant" not in out + err and "s28j-sentence" not in out + err
-    assert os.listdir(home / ".claude" / "skills") == ["s28j-good"]
+    assert f"Rejected: {cli._quoted(member)} " in err and "Nothing was installed." in err
+    assert "grant" not in out and "s28j-sentence" not in out + err
+    assert os.listdir(home / ".claude" / "skills") == []
 
 
 def _refused_move(monkeypatch):
@@ -125,7 +127,8 @@ def test_a_skill_folder_already_there_stays_when_a_write_fails(home, tmp_path, m
     zip_path = _zip(tmp_path, [("skills/s01.md", _skill("s28j-kept"), zipfile.ZIP_STORED)])
     cli = _cli()
     _refused_move(monkeypatch)
-    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "install-plugin", str(zip_path)])
+    # the skill is already there, so it is replaced only when the buyer asks
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "--quiet", "install-plugin", str(zip_path), "--replace-skills"])
     cli.main()
     assert cli._SKILLS_INSTALLED.format(count=0, listed=" (1 not installed)") in capsys.readouterr().out.splitlines()
     assert folder.is_dir() and os.listdir(folder) == []

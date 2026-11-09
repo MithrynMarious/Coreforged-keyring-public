@@ -43,9 +43,11 @@ def install(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("name", [SENTENCE, "acme‮gnp", "a" * 80], ids=["sentence", "bidi", "long"])
 def test_a_skill_whose_name_isnt_plain_is_not_installed(install, capsys, name):
-    cli = install(["s28g-skill", name])
-    out = capsys.readouterr().out
-    assert cli._SKILLS_INSTALLED.format(count=1, listed=": 's28g-skill' (1 not installed)") in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # the name check refuses all three, so nothing is installed
+        install(["s28g-skill", name])
+    assert exited.value.code == 1
+    out, err = capsys.readouterr()
+    assert "isn't one folder name in the skills folder, so nothing was installed." in err and "Installed" not in out
     assert "grant" not in out and "‮" not in out and "a" * 80 not in out
 
 

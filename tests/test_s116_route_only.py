@@ -136,7 +136,8 @@ def test_keyring_authenticated_request_refuses_the_key_for_every_principal(srv, 
         monkeypatch.setenv("COREFORGED_CALLER", caller)
         for request in REQUESTS.values():
             r = srv.keyring_authenticated_request(secret_name=KEY_NAME, purpose="s116 test", **copy.deepcopy(request))
-            assert r == {"error": declarations.off_route(KEY_NAME)}, (caller, request["service"])
+            assert r == {"error": declarations.off_route(KEY_NAME), "errorCategory": "validation",
+                         "isRetryable": False}, (caller, request["service"])
             fx.assert_no_value(json.dumps(r), [KEY])
             asked.append((caller, request["service"]))
     assert srv._host.requests == []

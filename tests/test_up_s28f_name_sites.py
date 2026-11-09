@@ -22,6 +22,7 @@ FAKE_KEY = "FAKE-LICENSE-KEY-S28F-0000"  # pragma: allowlist secret
 ORG = "s28f-org"
 LONG = "s28f-" + "x" * 60  # 65 characters: plain, but over the cap
 DOTS = "s28f..plugin"  # plain characters, but two dots
+SPACED = "s28f spaced"  # plain characters but one space: the name check lets it through, the line rule doesn't
 
 
 class _Server:
@@ -92,7 +93,7 @@ def test_two_dots_fail_the_rule(lic):
 
 
 def test_the_yes_question_holds_the_rule(install, lic):
-    install.run(LONG, key=FAKE_KEY, terminal=True)
+    install.run(SPACED, key=FAKE_KEY, terminal=True)
     assert install.asked == [lic.module._ACTIVATION_PROMPT.format(name="this product")]
     assert lic.server.activations == 0
 
@@ -121,13 +122,13 @@ def test_status_says_a_key_isnt_valid_as_a_sentence(lic):
 
 
 def test_install_plugin_says_a_failing_names_key_is_missing_as_a_sentence(install, capsys):
-    install.run(LONG)
+    install.run(SPACED)
     err = capsys.readouterr().err
-    assert "Error: this product requires a license key." in err.splitlines() and LONG not in err
+    assert "Error: this product requires a license key." in err.splitlines() and SPACED not in err
 
 
 def test_install_plugin_says_its_validating_as_a_sentence(install, capsys):
-    install.run(LONG, key=FAKE_KEY)
+    install.run(SPACED, key=FAKE_KEY)
     out = capsys.readouterr().out
-    assert "Validating license key for this product..." in out.splitlines() and LONG not in out
+    assert "Validating license key for this product..." in out.splitlines() and SPACED not in out
     assert "DRAFT: Installed this product to the plugins folder." in out.splitlines()

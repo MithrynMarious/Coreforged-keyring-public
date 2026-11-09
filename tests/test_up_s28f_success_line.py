@@ -41,9 +41,11 @@ def install(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("name", [SENTENCE, "acme‮gnp", "a" * 80], ids=["sentence", "bidi", "long"])
 def test_a_zips_own_name_never_words_the_success_line(install, capsys, name):
-    cli, _ = install(name)
-    out = capsys.readouterr().out
-    assert "DRAFT: Installed this product to the plugins folder." in out.splitlines()
+    with pytest.raises(SystemExit) as exited:  # the name check refuses all three before a line is worded
+        install(name)
+    assert exited.value.code == 1
+    out, err = capsys.readouterr()
+    assert "isn't one folder name in the plugins folder" in err and "Installed" not in out
     assert "grant" not in out and "‮" not in out and "a" * 80 not in out
 
 
