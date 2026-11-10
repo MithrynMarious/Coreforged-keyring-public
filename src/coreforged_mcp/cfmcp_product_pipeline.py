@@ -316,7 +316,7 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     Claude docks it when a task needs it."""
     steps.step("tools", "running")
     _go_on(steps, "docked.json")
-    # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
+    # debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
     docked.add_docked(product.plugin)
     _go_on(steps, "dock")
     answer = _NO_DOCK if dock is None else dock(product.plugin)

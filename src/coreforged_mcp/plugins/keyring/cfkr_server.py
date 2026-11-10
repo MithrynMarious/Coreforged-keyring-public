@@ -822,7 +822,7 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
 
     Args:
         agent_id: Accepted for compatibility but ignored for the access decision;
-                  identity comes from the launch configuration (S-65).
+                  identity comes from the launch configuration.
     """
     manifest = _load_json(MANIFEST_PATH)
     secrets = manifest.get("secrets", {})

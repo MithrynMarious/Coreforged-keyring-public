@@ -31,7 +31,7 @@ product claimed later starts with no yes. allow refuses a product's own code (_a
 itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
 yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
-# debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
+# debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
 import contextlib
 import datetime
 import hmac
