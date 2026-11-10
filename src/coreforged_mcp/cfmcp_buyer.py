@@ -92,10 +92,11 @@ def buyer_dir() -> str:
 
 
 def _document_path(name: str) -> str:
-    if (not isinstance(name, str) or not _NAME.fullmatch(name) or name == "manifest"
+    # Exactly str: a subclass can answer == as it likes, while the path below is built from its text.
+    if (type(name) is not str or not _NAME.fullmatch(name) or name == "manifest"
             or name.split(".")[0].casefold() in _DEVICES):
-        raise ValueError("a document's name is lowercase letters, digits and hyphens, and not the manifest's or a "
-                         "device's")
+        raise ValueError("a document's name is plain text in lowercase letters, digits and hyphens, and not the "
+                         "manifest's or a device's")
     return os.path.join(buyer_dir(), f"{name}.json")
 
 
@@ -173,15 +174,25 @@ def owned(product: str) -> bool:
     return (_docked(product) and is_kit(product)) if GATEWAY_SERVES else True
 
 
+def _a_plan_choice(key, fact) -> bool:
+    """Whether a stored fact is one the business plan's document serves: a key of PLAN_CHOICES whose value is one of
+    that key's choices. Anything else in the file, free text written before this check or by hand included, is not."""
+    return key in PLAN_CHOICES and isinstance(fact, dict) and fact.get("value") in PLAN_CHOICES[key]
+
+
 def facts_for(product: str, document: str, *, with_source: bool = False, with_time: bool = False) -> dict | None:
     """The one way a product reads the buyer's facts: {key: value} from ``document`` for a product the buyer owns, or,
     with ``with_source``, {key: {"value", "source"}}, so a reader can honour only the buyer's own answer. None for any
-    other caller. A document not written yet, or one that won't parse, is {}."""
-    if not owned(product):
+    other caller, and for a document that isn't exactly ``str``. A document not written yet, or one that won't parse,
+    is {}. In the business plan's document it serves only the plan's own keys, each with one of its choices; whatever
+    else the file holds is left out of the answer and left in the file."""
+    if type(document) is not str or not owned(product):
         return None
     facts = _load(document).get("facts")
     if not isinstance(facts, dict):
         return {}
+    if document == PLAN:
+        facts = {key: fact for key, fact in facts.items() if _a_plan_choice(key, fact)}
     if with_source or with_time:  # with_time adds when each fact was recorded
         return {key: {"value": fact.get("value"), **({"source": fact.get("source")} if with_source else {}),
                       **({"at": fact.get("at")} if with_time else {})}
@@ -194,8 +205,9 @@ def buyer_answer(product: str, document: str, key: str) -> str | None:
     a product the buyer owns is served. A fact counts only when its source is one of the buyer's own channels
     (BUYER_SOURCES), never a product's own record such as one the AI typed, and, in the business plan's document, only
     when its value is one of the key's choices (PLAN_CHOICES). A fact not recorded yet, a document that won't parse and
-    a value no question offers all come back None. A reader decides with the answer; it never quotes it."""
-    if not isinstance(key, str):
+    a value no question offers all come back None, and so does a document or key that isn't exactly ``str``. A reader
+    decides with the answer; it never quotes it."""
+    if type(document) is not str or type(key) is not str:  # a subclass can answer == as it likes
         return None
     fact = (facts_for(product, document, with_source=True) or {}).get(key)
     if not isinstance(fact, dict) or fact.get("source") not in BUYER_SOURCES:
@@ -212,13 +224,15 @@ def record(document: str, key: str, value, *, source: str | None, product: str) 
     must be on the list. The document is locked, read from itself alone and written atomically (a corrupt one starts
     fresh rather than from its backup); the manifest heals from its own backup, as journeys do. In the business plan's
     document (PLAN) it refuses a key that isn't one of PLAN_CHOICES and a value that isn't one of that key's choices, a
-    blank included, and its reply quotes neither: no free text enters the document, and no blank replaces an answer."""
-    path = _document_path(document)
+    blank included, and its reply quotes neither: no free text enters the document, and no blank replaces an answer.
+    The document and the key, and in the plan the value too, must be exactly ``str``: a subclass can answer ``==`` as
+    it likes while its text, which is what the path and the file take, says another thing."""
+    path = _document_path(document)  # refuses a document that isn't exactly str, before a path is built from it
     if product not in PRODUCTS:
         raise ValueError("only a product on the list records a buyer's fact")
-    if not isinstance(key, str) or not key:
+    if type(key) is not str or not key:
         raise ValueError("a fact needs a key")
-    if document == PLAN and (key not in PLAN_CHOICES or value not in PLAN_CHOICES[key]):
+    if document == PLAN and (type(value) is not str or key not in PLAN_CHOICES or value not in PLAN_CHOICES[key]):
         raise ValueError("the business plan's document holds only its own questions' choices")
     folder = buyer_dir()
     os.makedirs(folder, mode=0o700, exist_ok=True)
