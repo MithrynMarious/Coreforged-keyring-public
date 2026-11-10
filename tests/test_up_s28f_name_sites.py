@@ -131,4 +131,4 @@ def test_install_plugin_says_its_validating_as_a_sentence(install, capsys):
     install.run(SPACED, key=FAKE_KEY)
     out = capsys.readouterr().out
     assert "Validating license key for this product..." in out.splitlines() and SPACED not in out
-    assert "DRAFT: Installed this product to the plugins folder." in out.splitlines()
+    assert "Installed this product to the plugins folder." in out.splitlines()
