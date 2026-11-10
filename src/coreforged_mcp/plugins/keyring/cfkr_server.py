@@ -391,7 +391,7 @@ def record_docking(plugin: str, principal: str, docked: bool, by: str | None = N
 
 def record_standing_yes(plugin: str, principal: str, on: bool, by: str) -> bool:
     """One line for a product's standing yes, the user's leave for the agent to dock it with no question, as it is
-    turned on or off, and how (cfmcp_docked.STANDING_BY: "terminal" or "terminal-once" for a yes typed at a terminal,
+    turned on or off, and how (STANDING_BY: "terminal" or "terminal-once" for a yes typed at a terminal,
     "menu" for the switch, "elicitation" for an earlier version's dialog). Not a tool: the gateway that docked this
     KeyRing calls it, with names from its product table. A standing yes with no line behind it was set past the gateway.
     True if it was written."""
