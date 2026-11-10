@@ -65,8 +65,8 @@ class Gate:
     # The question whose answer pick_path reads. Until the buyer answers it, the gate takes no way: every channel waits
     # with that question, and none falls back to the gate's first way (waiting_on_question).
     asks: "Gate | None" = None
-    # For a question: the product that asks it. Its answer is a fact in the buyer's own store (cfmcp_buyer), under
-    # "discovery", and this names the fact's product.
+    # For a question: the product that asks it. Its answer is a fact in the buyer's own store (cfmcp_buyer), in the
+    # gate's document ("discovery" unless it names another, below), and this names the fact's product.
     owner: str = ""
     # For a choice question: its choices, (key, label) in order. Empty for a yes-or-no question.
     choices: tuple = ()
@@ -77,6 +77,10 @@ class Gate:
     on_answer: Callable[[str, str | None], None] | None = None
     yes_reply: str = ""
     guide_section: str = ""
+    # For a question: the document in the buyer's store that its answer is recorded in. Discovery's questions keep
+    # "discovery". The business plan's choice questions name "business-plan" (cfmcp_buyer.PLAN), which takes only its own
+    # keys and choices, so an answer to one is recorded where every product the buyer owns can read it.
+    document: str = "discovery"
 
 # His own sentence, approved on 2026-11-03; added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
@@ -848,17 +852,17 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
 
 
 def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
-    """Record the buyer's answer to a discovery question as a fact in the buyer's own store (cfmcp_buyer,
-    document "discovery") under the question's name, with the channel it came through and the product that asked.
-    No value records nothing, so the question stays asked. No words are kept: the choice is the whole answer, and the
-    journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer."""
+    """Record the buyer's answer to a discovery question as a fact in the buyer's own store (cfmcp_buyer, the gate's
+    document: "discovery" unless it names another) under the question's name, with the channel it came through and the
+    product that asked. No value records nothing, so the question stays asked. No words are kept: the choice is the
+    whole answer, and the journey keeps no copy. Only the buyer's channels call this; no tool hands it an answer."""
     if value is None:
         return
     if gate.on_answer is not None:  # a question that acts on its answer, such as stopping Cloud
         gate.on_answer(value, source)
         return
     from coreforged_mcp.cfmcp_buyer import record
-    record("discovery", gate.step, value, source=source, product=gate.owner)
+    record(gate.document, gate.step, value, source=source, product=gate.owner)
 
 
 def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None,

@@ -1,8 +1,15 @@
 """The buyer's own facts: one store on the buyer's computer that every product they own reads.
 
 His decision (2026-11-03): "One shared buyer file", structured to grow. It holds what a product learned from the buyer, so
-a later product, or a bundle, reads it instead of asking again: discovery's answers first, and later a business plan,
-patents or a logo brief, each a document of its own.
+a later product, or a bundle, reads it instead of asking again: discovery's answers first, then a business plan's, and
+later patents or a logo brief, each a document of its own.
+
+The business plan's document is ``business-plan`` (PLAN). His decisions (2026-11-10): "Choices in the file, words by
+card", and "Any product the buyer owns" may write it. So it holds the plan's five choice answers and nothing else
+(PLAN_CHOICES): ``record`` takes there only those keys, each with one of its own choices, and no free text, brand term
+or competitor's name can enter it. The plan's words reach the other products by its Brand Card. The business plan,
+Paid Media, Financial Foundation, Digital Analytics and EOM read the document, and ``buyer_answer`` is the one shared
+way to read a single answer from it.
 
 Where it lives, on the buyer's computer only, in ~/.coreforged/buyer/ (the folder 0o700, its files 0o600
 where the platform allows):
@@ -49,9 +56,22 @@ from coreforged_mcp.cfmcp_gate import journey_lock, update_journey
 # never does, so a test that builds a gateway is still the buyer's own process here.
 GATEWAY_SERVES = False
 
-# The products that read the buyer's facts today. A product joins the list when it reads them; a name not on it is
-# never served, and never names a document's owner.
-PRODUCTS = ("digital-analytics", "paid-media")
+# The products that read or write the buyer's facts. A product joins the list when it reads them; a name not on it is
+# never served, and never names a document's owner. EOM, Business Plan and Financial Foundation join to read the
+# business plan's document (PLAN, below), which any product on the list may write.
+PRODUCTS = ("digital-analytics", "paid-media", "eom", "business-plan", "financial-foundation")
+
+# The business plan's document: its name, and the whole of what may be in it. Every product imports these two, so the
+# writer and every reader share one definition. Choices only, never words: brand terms can carry a person's name, and
+# this module never hands a fact back to the AI.
+PLAN = "business-plan"
+PLAN_CHOICES: dict[str, tuple[str, ...]] = {
+    "business_goal": ("sale", "lead", "install"),
+    "business_type": ("lead_gen", "ecommerce", "app"),
+    "entity_formed": ("yes", "no"),
+    "financial_statements": ("yes", "no"),
+    "seeking_funding": ("yes", "no"),
+}
 
 BUYER_SOURCES = ("elicit", "page", "tty")  # the buyer's own channels
 
@@ -160,16 +180,37 @@ def facts_for(product: str, document: str, *, with_source: bool = False, with_ti
     return {key: fact.get("value") for key, fact in facts.items() if isinstance(fact, dict)}
 
 
+def buyer_answer(product: str, document: str, key: str) -> str | None:
+    """The buyer's own answer to one question, or None, and then a reader asks. It reads through ``facts_for``, so only
+    a product the buyer owns is served. A fact counts only when its source is one of the buyer's own channels
+    (BUYER_SOURCES), never a product's own record such as one the AI typed, and, in the business plan's document, only
+    when its value is one of the key's choices (PLAN_CHOICES). A fact not recorded yet, a document that won't parse and
+    a value no question offers all come back None. A reader decides with the answer; it never quotes it."""
+    if not isinstance(key, str):
+        return None
+    fact = (facts_for(product, document, with_source=True) or {}).get(key)
+    if not isinstance(fact, dict) or fact.get("source") not in BUYER_SOURCES:
+        return None
+    value = fact.get("value")
+    if document == PLAN and value not in PLAN_CHOICES.get(key, ()):
+        return None
+    return value
+
+
 def record(document: str, key: str, value, *, source: str | None, product: str) -> None:
     """Record one fact in ``document``: the buyer's own answer through their channel, or a product's own record. The
     manifest lists the document from its first fact on. ``product`` names the product whose question it answered, and
     must be on the list. The document is locked, read from itself alone and written atomically (a corrupt one starts
-    fresh rather than from its backup); the manifest heals from its own backup, as journeys do."""
+    fresh rather than from its backup); the manifest heals from its own backup, as journeys do. In the business plan's
+    document (PLAN) it refuses a key that isn't one of PLAN_CHOICES and a value that isn't one of that key's choices, a
+    blank included, and its reply quotes neither: no free text enters the document, and no blank replaces an answer."""
     path = _document_path(document)
     if product not in PRODUCTS:
         raise ValueError("only a product on the list records a buyer's fact")
     if not isinstance(key, str) or not key:
         raise ValueError("a fact needs a key")
+    if document == PLAN and (key not in PLAN_CHOICES or value not in PLAN_CHOICES[key]):
+        raise ValueError("the business plan's document holds only its own questions' choices")
     folder = buyer_dir()
     os.makedirs(folder, mode=0o700, exist_ok=True)
     _private(folder, 0o700)
