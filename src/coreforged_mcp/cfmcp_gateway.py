@@ -1853,13 +1853,20 @@ def _held_for_the_yes(plugins: list[str], registry: dict) -> list[str]:
     docks nothing without it. Each product left out gets the coreforged_status entry needs_your_yes, with the note
     coreforged_dock gives the agent without a yes, and stays ready to dock on the yes. The KeyRing and plugins that
     aren't products are kept, and so is a proxied product, held to the names approved for it (_approved_at_startup).
-    The standing yes is read once, and only when a product is named."""
+    The standing yes is read only when a product is named. A yes for one dock is spent by the start that docks on it,
+    as the agent's dock and the menu's Dock spend it (_spend_the_yes_for_one_dock), so the next start holds the product
+    again; the standing yes is then read again, since a spend can end every yes."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     products = {product.plugin for product in _PRODUCTS.values() if not product.bundled}
     named = [name for name in plugins if name in products and registry[name].get("type", "native") != "proxy"]
     if not named:
         return plugins
     standing = set(_standing_yes())
+    once = [name for name in named if name in standing and _a_yes_for_one_dock(name)]
+    for name in once:  # this start is the one dock it was for
+        _spend_the_yes_for_one_dock(name)
+    if once:
+        standing = set(_standing_yes()) | set(once)
     held = [name for name in named if name not in standing]
     for name in held:
         manifest = registry[name]
