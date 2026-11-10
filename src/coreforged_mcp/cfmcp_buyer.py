@@ -19,7 +19,8 @@ where the platform allows):
 
 A product or bundle adds a document by recording into a new name: the manifest lists it, and nothing else changes, so
 the shape never needs a migration. Each fact keeps where it came from (elicit, page or tty for the buyer's own answer,
-discover for a product's own record), as gate verdicts do, and a reader may ask for it (``with_source``).
+scan for a product's own record: the sources ``record`` takes, RECORD_SOURCES), as gate verdicts do, and a reader may
+ask for it (``with_source``).
 
 It fails safe, not stale: a document is read and rewritten from itself alone, never from a
 backup, so one that won't parse counts as unknown and the buyer is asked again. Writes are atomic, so a backup buys
@@ -32,8 +33,10 @@ What it never holds or does:
 
 Who reads it: ``facts_for`` is the one function a product reads through. It answers a product the buyer owns and
 refuses any other caller (None). While a gateway serves in this process, a product the buyer owns is a CoreForged kit
-the gateway docked (cfmcp_kit_signature's is_kit): a kit's dock checks its signature and passes its licence check
-(load_gateway's check_plugin_license) or its claim (_dock_gate). A name on this module's list that isn't a kit yet is
+the gateway docked (cfmcp_kit_signature's is_kit). Once a release key is pinned (cfmcp_kit_signature's enforcing, as in
+every shipped wheel), a kit's dock checks its signature, and it passes its licence check (load_gateway's
+check_plugin_license) or its claim (_dock_gate). A development build has no key pinned and docks a kit unchecked, with a
+warning, so there a plugin that took a kit's name is still served. A name on this module's list that isn't a kit yet is
 never served while a gateway serves, docked or not, because nothing checks a plugin that only takes the name. Today
 those names are Business Plan and Financial Foundation, until each joins the gateway's product table as a kit.
 Outside a serving gateway, in the buyer's own terminal command or a product's code run for one call, a product
@@ -80,6 +83,9 @@ PLAN_CHOICES: dict[str, tuple[str, ...]] = {
 }
 
 BUYER_SOURCES = ("elicit", "page", "tty")  # the buyer's own channels
+# Every source ``record`` takes: the buyer's own channels, and "scan", a product's own record that is not the buyer's
+# (DAM's site scan clears what it found, so each asks again). A caller that records with another source adds it here.
+RECORD_SOURCES = (*BUYER_SOURCES, "scan")
 
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")  # a document's name: never a path, never a separator
 _DEVICES = frozenset({"con", "nul", "aux", "prn"} | {f"com{i}" for i in range(10)} | {f"lpt{i}" for i in range(10)})
@@ -221,15 +227,19 @@ def buyer_answer(product: str, document: str, key: str) -> str | None:
 def record(document: str, key: str, value, *, source: str | None, product: str) -> None:
     """Record one fact in ``document``: the buyer's own answer through their channel, or a product's own record. The
     manifest lists the document from its first fact on. ``product`` names the product whose question it answered, and
-    must be on the list. The document is locked, read from itself alone and written atomically (a corrupt one starts
-    fresh rather than from its backup); the manifest heals from its own backup, as journeys do. In the business plan's
-    document (PLAN) it refuses a key that isn't one of PLAN_CHOICES and a value that isn't one of that key's choices, a
-    blank included, and its reply quotes neither: no free text enters the document, and no blank replaces an answer.
-    The document and the key, and in the plan the value too, must be exactly ``str``: a subclass can answer ``==`` as
-    it likes while its text, which is what the path and the file take, says another thing."""
+    must be on the list. ``source`` is where the fact came from: None, or one of RECORD_SOURCES. The document is locked,
+    read from itself alone and written atomically (a corrupt one starts fresh rather than from its backup); the manifest
+    heals from its own backup, as journeys do. In the business plan's document (PLAN) it refuses a key that isn't one of
+    PLAN_CHOICES and a value that isn't one of that key's choices, a blank included, and its reply quotes neither: no
+    free text enters the document, and no blank replaces an answer. The document, the key, the product and the source
+    (when it is not None), and in the plan the value too, must be exactly ``str``: a subclass can answer ``==`` as it
+    likes while its text, which is what the path and the file take, says another thing. A refusal quotes nothing it was
+    given."""
     path = _document_path(document)  # refuses a document that isn't exactly str, before a path is built from it
-    if product not in PRODUCTS:
+    if type(product) is not str or product not in PRODUCTS:
         raise ValueError("only a product on the list records a buyer's fact")
+    if source is not None and (type(source) is not str or source not in RECORD_SOURCES):
+        raise ValueError("a fact's source is one of the channels this module records")
     if type(key) is not str or not key:
         raise ValueError("a fact needs a key")
     if document == PLAN and (type(value) is not str or key not in PLAN_CHOICES or value not in PLAN_CHOICES[key]):
