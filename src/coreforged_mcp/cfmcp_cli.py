@@ -1972,23 +1972,23 @@ def cmd_unclaim(args):
 _WELCOME_NAMES = ("welcome",)
 _EMAIL_NAMES = ("email",)
 _PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
-PAGE_OPENED = ("Your CoreForged welcome page is open in your browser. If you don't see it, open the address above. "
-               "This command waits until the page closes; press Ctrl+C to close it now.")
-PAGE_READY = ("Your CoreForged welcome page is ready. Open the address above in your browser. This command waits until "
-              "the page closes; press Ctrl+C to close it now.")
-PAGE_REFRESHED = ("Your CoreForged welcome page was already open in your browser, so CoreForged refreshed it there "
+PAGE_OPENED = ("Your CoreForged menu is open in your browser. If you don't see it, open the address above. "
+               "This command waits until the menu closes; press Ctrl+C to close it now.")
+PAGE_READY = ("Your CoreForged menu is ready. Open the address above in your browser. This command waits until "
+              "the menu closes; press Ctrl+C to close it now.")
+PAGE_REFRESHED = ("Your CoreForged menu was already open in your browser, so CoreForged refreshed it there "
                   "instead of opening another window. If you don't see it, open the address above. This command waits "
-                  "until the page closes; press Ctrl+C to close it now.")
-PAGE_NOT_STARTED = "CoreForged couldn't start its welcome page on this computer."
-WELCOME_HELP = "Open the CoreForged welcome page in your browser, where you add a product with the shard from your email"
-EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open the welcome page at its email form "
-              "to replace it")
+                  "until the menu closes; press Ctrl+C to close it now.")
+PAGE_NOT_STARTED = "Your CoreForged menu couldn't start on this computer."
+WELCOME_HELP = "Open your CoreForged menu in your browser, where you add a product with the shard from your email"
+EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open your CoreForged menu "
+              "at its email form to replace it")
 NO_BROWSER_HELP = "don't open a browser; open the address this command prints yourself"
 # How the page's last state reads once it has closed; a state not named here reads PAGE_CLOSED_OTHER.
-PAGE_CLOSED = {"done": "The welcome page has closed. You're all set.",
-               "too_many_tries": "The welcome page has closed after too many tries.",
-               "expired": "The welcome page has closed because its time was up."}
-PAGE_CLOSED_OTHER = "The welcome page has closed. Its last state was: {state}."
+PAGE_CLOSED = {"done": "Your CoreForged menu has closed. You're all set.",
+               "too_many_tries": "Your CoreForged menu has closed after too many tries.",
+               "expired": "Your CoreForged menu has closed because its time was up."}
+PAGE_CLOSED_OTHER = "Your CoreForged menu has closed. Its last state was: {state}."
 # The names the page gives the products the gateway knows (cfmcp_gateway._DISPLAY_NAMES); any other plugin goes by its
 # plugin.json description, and then by its name.
 # debt: the gateway holds this table too, and a test keeps the two equal | revisit: when a module both can import holds the products' names
