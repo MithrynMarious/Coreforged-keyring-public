@@ -484,6 +484,10 @@ _PRODUCT_DISPLAY = {
     "coreforgedmcp-paid-media": "Paid Media Manager",
     "engine-optimization-manager": "Engine Optimization Manager",
     "coreforgedmcp-eom": "Engine Optimization Manager",
+    "business-plan-builder": "Business Plan Builder",
+    "coreforgedmcp-business-plan": "Business Plan Builder",
+    "financial-foundation": "Financial Foundation",
+    "coreforgedmcp-financial-foundation": "Financial Foundation",
 }
 
 

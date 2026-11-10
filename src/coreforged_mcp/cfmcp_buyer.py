@@ -38,7 +38,7 @@ every shipped wheel), a kit's dock checks its signature, and it passes its licen
 check_plugin_license) or its claim (_dock_gate). A development build has no key pinned and docks a kit unchecked, with a
 warning, so there a plugin that took a kit's name is still served. A name on this module's list that isn't a kit yet is
 never served while a gateway serves, docked or not, because nothing checks a plugin that only takes the name. Today
-those names are Business Plan and Financial Foundation, until each joins the gateway's product table as a kit.
+every name on the list is a kit: each is in the gateway's product table.
 Outside a serving gateway, in the buyer's own terminal command or a product's code run for one call, a product
 named in this module's list is served, since nothing else runs there. How far that holds: every plugin a gateway
 docks runs in the gateway's own Python process, so a plugin that means to can open these files itself, or name
@@ -67,7 +67,7 @@ GATEWAY_SERVES = False
 # The products that read or write the buyer's facts. A product joins the list when it reads them; a name not on it is
 # never served, and never names a document's owner. EOM, Business Plan and Financial Foundation join to read the
 # business plan's document (PLAN, below), which any product on the list may write. While a gateway serves, a name is
-# also served only if it is a CoreForged kit (``owned``), which Business Plan and Financial Foundation are not yet.
+# also served only if it is a CoreForged kit (``owned``), which every name on the list is today.
 PRODUCTS = ("digital-analytics", "paid-media", "eom", "business-plan", "financial-foundation")
 
 # The business plan's document: its name, and the whole of what may be in it. Every product imports these two, so the

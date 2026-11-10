@@ -18,6 +18,16 @@
       "description": "KeyRing + Engine Optimization Manager — SEO and AI Search checks",
       "plugins": ["keyring", "eom"],
       "caller": "eom"
+    },
+    "business-plan": {
+      "description": "KeyRing + Business Plan Builder — an interview-led business plan for a small business",
+      "plugins": ["keyring", "business-plan"],
+      "caller": "bpb"
+    },
+    "financial-foundation": {
+      "description": "KeyRing + Financial Foundation — financial planning for a small business",
+      "plugins": ["keyring", "financial-foundation"],
+      "caller": "ff"
     }
   }
 }
