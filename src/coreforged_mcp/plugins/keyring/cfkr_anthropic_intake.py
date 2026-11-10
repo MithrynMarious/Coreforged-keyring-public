@@ -290,7 +290,14 @@ def _reads_back(name: str, value: str) -> bool:
 # --- Taking the key out of the file ------------------------------------------------------------
 
 def _yes(question: str) -> bool:
-    """A y/N question at the terminal. Anything but y or yes, an empty answer included, is no."""
+    """A y/N question at the terminal. Anything but y or yes, an empty answer included, is no. What was typed before it
+    shows is dropped first, as for the gateway's own yes prompts (cfmcp_terminal._dropped_before_asking), so a key
+    pressed early can't answer it; when that can't be done, nothing is asked and the answer is no."""
+    from coreforged_mcp import cfmcp_terminal
+    not_dropped = cfmcp_terminal._dropped_before_asking()
+    if not_dropped:
+        print(f"error: {not_dropped}.", file=sys.stderr)
+        return False
     try:
         return input(question).strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
