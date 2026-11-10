@@ -3,6 +3,277 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.5.2] — <release date>
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Digital
+Analytics Manager, Paid Media Manager, Engine Optimization Manager and the
+KeyRing are each at 1.5.2 now, and each needs gateway 1.5.2 or later. Your keys,
+your claimed products and the products you have installed carry over. The first
+time the gateway runs after you upgrade, it moves the KeyRing's master key into
+your operating system's keystore and signs the KeyRing's own files, and it says
+so. Two things then wait for your yes: a standing yes from an earlier version
+is held until you keep it or clear it, and a product your project's `.mcp.json`
+names waits for your standing yes at start. Read Changed first, and Known
+limits before you rely on this release.
+
+### Added
+
+- **Your yes to dock a product is given at your own terminal.** Your assistant
+  can ask to dock a product, but only you can say yes, by running a command in
+  your own terminal. `coreforged-mcp dock <product>` lets it dock that product
+  once. `coreforged-mcp dock-allow <product>` lets it dock whenever a task needs
+  it, and `--for` with a length of time keeps the yes only that long.
+  `coreforged-mcp dock-revoke <product>` ends a standing yes. On the CoreForged
+  menu, turning on a product's "Claude may dock this when a task needs it"
+  switch opens a terminal for your yes when one is missing. Until you give it, `coreforged_status` tells your
+  assistant that the product is waiting for your yes.
+- **A standing yes is signed, and one that can't be checked is held.** A
+  standing yes that doesn't match its signature doesn't count until you decide
+  about it. That can happen to a yes from an earlier version, to one given
+  before the KeyRing first ran, and to one changed outside CoreForged. Run
+  `coreforged-mcp dock-keep` to list what is held and keep it if you type `y`,
+  so an agent may dock those products with no question. Run
+  `coreforged-mcp dock-clear` to clear it, so your assistant needs a new yes.
+  Keep a held yes only if you gave it.
+- **Products that run as their own servers get only the values you approve.**
+  Some products run as a separate server that the gateway passes calls to.
+  `coreforged-mcp passthrough approve <plugin>`, which you run yourself, shows
+  the variables that server would be given from your computer and passes them at
+  each start only after your yes at your terminal. `coreforged-mcp passthrough
+  revoke <plugin>` takes the approval back. The approval is signed and checked
+  at startup, and it is held if a value turns into something that looks like a
+  key. A restarted server gets only what your approval still holds, and its
+  replies never carry the values you passed to it.
+- **The KeyRing's master key lives in your operating system's keystore.** On
+  Windows it is protected by DPAPI, on macOS it is in your login Keychain, and
+  on Linux it is in the Secret Service, in place of a readable file beside the
+  store. Where no keystore is usable, such as a Linux computer with no Secret
+  Service running or a Mac with no default keychain, the KeyRing keeps the key
+  in `~/.coreforged/keyring/.master_key` and logs a warning. The first run after
+  you upgrade moves the key and sweeps the key backups that 1.5.1 made into the
+  keystore too, and rotating the key keeps the old one off disk. To move your
+  KeyRing to another computer, run `coreforged-mcp export-key <path>` to write
+  the key to a passphrase-protected file, and `coreforged-mcp import-key <path>`
+  on the other computer. The passphrase prompt is hidden; add `--show` to see it
+  as you type (a real terminal only).
+- **The KeyRing's own files are signed.** Your grants, host bindings, caller map
+  and CLI adapters are signed, and an edit made to any of them outside
+  CoreForged is refused until you sign them again with
+  `coreforged-mcp keyring sign-control`, which you run yourself in PowerShell,
+  cmd or macOS Terminal, never through an agent's shell.
+  `coreforged-mcp keyring set-caller <name>` makes a name the default caller, the
+  one a launch may name without asking. `allow-caller <name>` lets a launch that
+  names it use its keys, for good or, with `--for` (`8h`, `30m`, `2d`), for a set
+  time, and `revoke-caller <name>` ends that yes. All three run only in a real
+  terminal.
+- **Kits are signed.** `install-plugin` checks a kit's signature against
+  CoreForged's release key, and each dock checks it again. The gateway loads a
+  kit's modules from their signed source only, never from a bytecode cache, and
+  warns you when a copy you installed would replace one that came with the
+  gateway.
+- **Each license counts websites and ad accounts.** A license includes a set
+  number of websites for Digital Analytics Manager and Engine Optimization
+  Manager, and a set number of Google Ads accounts for Paid Media Manager.
+  CoreForged sets the limit, and it is subject to change. When they are all in
+  use, the ones you have keep working and a new one can't start. A product counts
+  a website by its host name the first time it works on it, once on every
+  computer your license runs on: `www.example.com` and `example.com` are one
+  website, a typed `localhost` isn't counted, and an IP address is. Paid Media
+  Manager counts a Google Ads account the first time it works in it, and only
+  accounts that run ads count. When a product starts something it hasn't
+  counted, it checks in with CoreForged, and it checks in again when you use it
+  30 days after its last check-in. A check-in waits at most five seconds. It
+  sends your license's shard, the email you bought with, the product's name and
+  a coded id for each new website or account, with when it was first used.
+  Digital Analytics Manager never sends your Google sign-in, your keys or your
+  reports, and Paid Media Manager never sends your Google sign-in, your account
+  numbers or your campaign data. If your computer goes 44
+  days without checking in, a new website or account waits until it connects
+  once. Each product's install guide says how it counts.
+- **Digital Analytics Manager stops at the steps that are yours.** A step that
+  needs your own answer, such as who holds your Google keys, whether Google
+  Cloud is part of your setup, whether your tag fired and whether your key
+  events are counting, passes only on your answer or on a check DAM makes
+  itself. Your assistant's say-so is not enough. DAM scans your site and reads
+  GA4 Realtime before it asks you whether your tag fired. When a step is
+  waiting, answer it in your AI app, on your CoreForged page or in your own
+  terminal with `coreforged-mcp gate dam <step>`; the step's name is on its
+  "Your turn" card. If you were partway through a journey before you upgraded,
+  the steps you had finished that are yours wait again, and one question asks
+  whether you did each one yourself; say yes and they count. The dashboard has a
+  new Cart & Commerce tab. Paid Media Manager has the same gate tool, and its
+  journey counts a step that is yours only on your recorded answer.
+- **Every tool failure says what kind it is.** A failure from the gateway or the
+  KeyRing now carries a category and a flag that says whether trying again can
+  help, so your assistant knows what to do next. A failure from a docked
+  product passes through under its own name, marked as the product's words and
+  not the gateway's. When a tool stops on a fault nobody expected, the answer
+  says it may not have finished its work, and the details go to the server's
+  log, not into the answer.
+
+### Changed
+
+- **One version for every product.** Digital Analytics Manager moves from 0.2.1
+  to 1.5.2, Paid Media Manager from 0.3.0 to 1.5.2, Engine Optimization Manager
+  from 0.1.1 to 1.5.2 and the KeyRing from 1.5.1 to 1.5.2, so the gateway and
+  every product you own are on the same number. Digital Analytics Manager and
+  Paid Media Manager used to need gateway 1.4.0 or later; all four now need
+  1.5.2.
+- **A product your project's `.mcp.json` names docks at start only with your
+  standing yes.** When `COREFORGED_PLUGINS` or a loadout in `.mcp.json` names a
+  product you have claimed, the gateway docks it at start only if you have given
+  a standing yes for it. Without one, the product isn't docked, and
+  `coreforged_status` says it is waiting for your yes. `coreforged-mcp call`
+  follows the same rule. The KeyRing still docks at start, and plugins that
+  aren't your claimed products, and proxied plugins with their own approval,
+  work as before. If your `.mcp.json` already names a product, give its yes once
+  after you upgrade: on the CoreForged menu, turn on the product's "Claude may
+  dock this when a task needs it" switch, which opens a terminal for your yes, or
+  run `coreforged-mcp dock-allow <product>` in your own terminal. You change
+  nothing in `.mcp.json`.
+- **Every prompt that asks for your yes clears typed-ahead input first.**
+  `dock`, `dock-allow`, `dock-revoke`, `dock-keep`, `dock-clear`, `passthrough
+  approve` and the activation question each throw away anything typed before
+  they ask, so a "y" queued ahead can't answer for you. If the gateway can't
+  clear it, it doesn't ask and takes no yes.
+- **An activation is spent only on your own yes, and at most once per install.**
+  For a product that asks for a license key, `install-plugin` checks the key and
+  then asks before it uses one of the key's activations. If you don't type yes,
+  nothing is activated and the install says how to activate later, and
+  `coreforged_status` says so too. The record of an activation is written whole,
+  kept private to your account, kept per key, and spent under one lock. None of
+  the kits in this release asks for a license key; this applies to a product
+  that does.
+- **`install-plugin` checks the whole download before it changes anything.** It
+  refuses, with a line of its own and exit status 1, a zip whose plugin or skill
+  name would leave its folder, a name with a hidden character, a Windows device
+  name such as `CON` or `NUL`, a zip it can't read, and an entry that is
+  encrypted or uses an unsupported method. Nothing is written until every check
+  passes. No line prints a raw name, your key or a path in your home folder, and
+  a missing license key is asked for at a hidden prompt.
+- **If your disk refuses one of a product's skills, `install-plugin` finishes
+  and says which and why.** After the product itself installs, a skill that
+  can't be written no longer stops the install. `install-plugin` exits with
+  status 0 and names each skill that wasn't installed with a plain reason, such
+  as that the disk refused it (permission denied) or is full.
+- **Keys are cut from what a product says and from the gateway's own errors.**
+  The gateway cuts anything that looks like a key, and leaves `[cut]` in its
+  place, out of what a proxied product says, in its words and in its structured
+  results, and out of the gateway's own error messages. It reads the layouts
+  keys turn up in: `NAME=value` lines, headers, URLs and connection strings,
+  JSON, YAML, TOML and INI lines, XML settings, command-line flags and wrapped
+  commands. The layouts it doesn't catch are under Known limits.
+- **A product's words are marked as its own.** A product's error or reply can no
+  longer speak as the gateway. Unseen characters are stripped from what a
+  product says, a reply to a request the gateway never sent is stopped, and the
+  product starts afresh on the next call.
+- **Digital Analytics Manager's dashboard writes only where it should.** The
+  dashboard keeps your data inert in its page, a named output path must end in
+  `.html`, and a file that no dashboard made is replaced only when the call says
+  so with `overwrite_external`, keeping the old file as a `.bak` copy. The
+  dashboard never writes into `~/.coreforged`.
+- **The words you read were reworded, and the release uses US spelling.**
+  Prompts, status lines and error messages were reworded in plain words, and the
+  release says "license".
+
+### Fixed
+
+- **A refused request no longer reads like an empty result.** When a service
+  refuses access, the answer says so, in place of an empty result. A read that
+  fails for a moment is sent once more, and the answer says it was; a write that
+  was delivered is never sent twice. A host name that can't be looked up just
+  now is refused as a passing problem, with a line telling you to try again in a
+  moment, in place of a host that isn't public.
+- **Digital Analytics Manager caches only a 403 or a 404 from the Google
+  Analytics Admin API, and says it ran no report.** Other answers are no longer
+  kept as if they were final.
+
+### Known limits
+
+These are the limits we know about in 1.5.2. Each says what happens, when it
+matters and what you can do now.
+
+- **Importing the gateway, or running `coreforged-mcp status`, starts a gateway
+  of its own.** Loading the gateway's code starts it. So `coreforged-mcp status`,
+  which is meant to report without starting the server, starts one beside the
+  gateway that is already running, and so do `coreforged-mcp passthrough`, the
+  commands that give a dock yes, and any program that imports the gateway under
+  your account. The second gateway checks your product licenses, docks the
+  KeyRing and starts your proxied products' servers a second time, in a process
+  nobody is watching. It does what the first one does on its first run,
+  including moving the KeyRing's master key into the keystore if that hasn't
+  happened yet. It spends no activation. It matters when your assistant or a
+  script runs one of these while your gateway is running. To see what is
+  docked, ask your assistant to call the `coreforged_status` tool, which reads
+  the gateway that is already running, in place of running `coreforged-mcp
+  status`. Run the dock and passthrough commands yourself, only when you mean to,
+  and don't ask a script or an assistant to import the gateway's code under your
+  account.
+- **A license check that raises still docks the product.** If the license check
+  fails in an unexpected way, for example because the license service answers
+  with something the gateway can't read or the connection drops partway through
+  the answer, the gateway logs the error and docks the product anyway. This was
+  true in 1.5.1 too. It matters only when the license service misbehaves, and
+  the cost falls on CoreForged, not on you: your product keeps working. There is
+  nothing for you to do.
+- **The code that writes a standing yes, and the code that spends an activation,
+  don't check for a terminal.** The prompts that ask for your yes ask only at a
+  real terminal, but the code underneath that records a standing yes or spends
+  an activation doesn't check for a terminal itself. A program running under
+  your own account could write a signed standing yes, or spend an activation,
+  without you typing anything. A program that sets up a terminal of its own can
+  also imitate the yes you type. It matters only when something you don't trust
+  is already running as you; such a program can get past any check CoreForged
+  makes inside its own process, so this is a second line of defense, not the
+  first. Run only commands and scripts you trust under your account, look at the
+  "Claude may dock this when a task needs it" switches on the CoreForged menu
+  from time to time, and end
+  any standing yes you didn't give with `coreforged-mcp dock-revoke <product>`.
+- **A damaged plugin file is caught late.** `install-plugin` checks a download's
+  structure before it changes anything, but a stored plugin file whose checksum
+  is wrong shows up only when the file is unpacked. For a product that asks for
+  a license key, that comes after the question that offers to use one of the
+  key's activations. If you type yes and the file then proves damaged, the
+  install stops and that activation is used. It matters only for a product that
+  asks for a license key and an activation when you install it, and only with a
+  damaged download. None of the kits in this release asks for a license key, so
+  you won't meet this with them. If a download was interrupted or looks wrong,
+  download it again from your purchase page before you install it, and if an
+  install stops on a damaged file after you typed yes, download a fresh copy and
+  install that.
+- **One narrow instant in ending a standing yes.** When CoreForged can't write
+  its standing-yes file safely while it revokes or clears a yes, or while it
+  spends a one-time yes, it retires the file's signature so that no old copy can
+  count again. Between the retire finishing and the next marker being written
+  there is one instant in which a program that is in the middle of writing a yes
+  could still sign one that counts. It is the gap between two adjacent steps
+  with no file work between them, and closing it fully needs a lock that every
+  writer shares, which the KeyRing doesn't have yet. It matters only if another
+  program is writing a standing yes at the very moment you revoke or clear one.
+  To be sure afterward, look at the product's switch on the CoreForged menu, and
+  revoke again with `coreforged-mcp dock-revoke <product>` if it is still on.
+- **A placeholder in one line.** In the rare case where CoreForged can't write
+  its guard file while it ends a standing yes, the line that tells you to revoke
+  it prints `<plugin>` where the product's name belongs. That happens in two of
+  the commands that give or take back a yes, and it changes nothing but the
+  look of the line. Read `<plugin>` as the product you were working on, and run
+  `coreforged-mcp dock-revoke` with its name.
+- **A few layouts of text still show a key.** The cut described under Changed
+  doesn't catch these: a zero-width character inside the word `value` in an XML
+  `<add key="..." value="...">` setting; a gap of more than 200 characters
+  between a key's name and its value; YAML where a `name:` line is followed by a
+  `value:` line; a Python dictionary printed as text, such as
+  `{'name':'API_KEY','value':'...'}`; XML written as
+  `<setting name="ApiKey"><value>...</value></setting>`; one particular `<add>`
+  arrangement that has two key attributes; a value escaped five or more times; a
+  key shorter than 16 characters after a word such as `Bearer`, in a field that
+  isn't named for authorization; the colon form `Type: SecureString, Value:
+  <secret>`; and a secret passed as the value of a Docker Compose `-f` or
+  profile flag. It matters only if a product's output or an error message
+  contains a secret in one of these layouts. Keep your secrets in the KeyRing,
+  don't paste them into tool input or configuration text, and if a key does show
+  up in output, treat it as exposed and replace it.
+
 ## [1.5.1] — 2026-10-26
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Engine
