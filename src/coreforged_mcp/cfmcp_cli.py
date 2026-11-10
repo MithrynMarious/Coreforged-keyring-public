@@ -1966,9 +1966,8 @@ def cmd_unclaim(args):
 # Neither a shard nor an email reaches this file: the browser posts them to the page, and the command prints only the
 # page's address and the email on file in its masked form. The gateway is not imported (that docks every plugin), so
 # the products the page lists are read from the plugin folders.
-# The command names and every sentence below but PAGE_REFRESHED are drafts until the wording pass; PAGE_REFRESHED's
-# wording was approved on 2026-10-19. The proposed new name for `welcome` is `menu`: a name added to its tuple, as
-# ("welcome", "menu"), is added to the parser and to the command table in main().
+# A second name for `welcome`, such as `menu`, is a name added to its tuple, as ("welcome", "menu"): it is added to
+# the parser and to the command table in main().
 _WELCOME_NAMES = ("welcome",)
 _EMAIL_NAMES = ("email",)
 _PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
