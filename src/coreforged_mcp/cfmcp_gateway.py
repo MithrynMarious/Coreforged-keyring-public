@@ -1847,6 +1847,29 @@ def _load_identity():
         log.warning("Failed to load identity (%s)", type(e).__name__)
 
 
+def _held_for_the_yes(plugins: list[str], registry: dict) -> list[str]:
+    """``plugins`` less the buyer's products that hold no standing yes, the one their dock yes writes
+    (cfmcp_docked.allow_at_a_terminal): naming a product in COREFORGED_PLUGINS or a loadout, which an agent can edit,
+    docks nothing without it. Each product left out gets the coreforged_status entry needs_your_yes, with the note
+    coreforged_dock gives the agent without a yes, and stays ready to dock on the yes. The KeyRing and plugins that
+    aren't products are kept, and so is a proxied product, held to the names approved for it (_approved_at_startup).
+    The standing yes is read once, and only when a product is named."""
+    from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+    products = {product.plugin for product in _PRODUCTS.values() if not product.bundled}
+    named = [name for name in plugins if name in products and registry[name].get("type", "native") != "proxy"]
+    if not named:
+        return plugins
+    standing = set(_standing_yes())
+    held = [name for name in named if name not in standing]
+    for name in held:
+        manifest = registry[name]
+        _plugin_status[name] = cfmcp_errors.tool_error(
+            "business", _needs_your_yes_note(name, _NO_STANDING_YES), status="needs_your_yes",
+            type=manifest.get("type", "native"), description=manifest.get("description", ""))
+        log.warning("  %s: not docked: %s", name, "needs_your_yes")
+    return [name for name in plugins if name not in held]
+
+
 def load_gateway():
     """Discover plugins, load loadouts, dock everything."""
     _load_identity()
@@ -1866,6 +1889,8 @@ def load_gateway():
     for name, entry in blocked.items():
         _plugin_status[name] = entry
         log.warning("  %s: not docked — %s", name, entry["error"])
+    # A product docks at start only on the user's standing yes, held here before its license is checked.
+    plugins = _held_for_the_yes(plugins, registry)
 
     # License gate: check paid plugins before docking
     licensed_plugins = []
