@@ -22,15 +22,14 @@ The user's standing yes, ~/.coreforged/agent_dock.json, is kept the same way, by
 "products": {"paid-media": {"since": "2026-10-18T19:35:03+00:00", "by": "menu"}}}, each product the agent may dock with
 no question (cfmcp_gateway._dock_by_name), since when, in UTC to the second, and how the yes was given: typed at a
 terminal ("terminal", or "terminal-once" for one dock), or, for a yes given before this version, by the menu's old
-switch ("menu") or in the client's old dialog ("elicitation"), which still count. read_standing (the names) and
-read_standing_records (with since and by) read it afresh each time, and only allow_at_a_terminal, allow and disallow
-write it, each with a line in the KeyRing's ledger: the
-same lock, temporary file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows
-kept, a newer gateway's file never written over (_FORMS says which file is which and how its entries are held). A
-claim never writes it, so a product claimed later starts with no yes. allow refuses a product's own code
-(_a_products_own_call), so no product gives itself or another one a yes; disallow only takes a yes away, so anyone may.
-allow writes its ledger line first and the yes only once the line is written, so a yes with no line behind it was
-written past the gateway (no line, no yes).
+switch ("menu") or in the client's old dialog ("elicitation"), which count once the buyer keeps them (keep_held).
+read_standing (the names) and read_standing_records (with since and by) read it afresh each time, and only
+allow_at_a_terminal, allow and disallow write it, each with a line in the KeyRing's ledger: the same lock, temporary
+file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows kept, a newer gateway's
+file never written over (_FORMS says which file is which and how its entries are held). A claim never writes it, so a
+product claimed later starts with no yes. allow refuses a product's own code (_a_products_own_call), so no product gives
+itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
+yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
 # debt: no longer read at start (docking is on demand) | revisit: UNBOXING-228 S-23
 import contextlib
@@ -65,9 +64,9 @@ MAX_ENTRIES = 64
 # holds them, a list of names (docked.json) or an object of each name's record (agent_dock.json).
 _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, "products", dict)}
 # How a standing yes is given, the "by" of its record and of its ledger line. "menu" and "elicitation" are yeses given
-# before this version, by the menu's old switch or a "from now on" in the client's old dialog, and they still count.
-# "terminal" and "terminal-once": a yes the person typed at a real console (cfmcp_dock_request), standing or for
-# one dock. A record may carry "until", the time it ends by the system clock.
+# before this version, by the menu's old switch or a "from now on" in the client's old dialog, and they count once the
+# buyer keeps them (keep_held). "terminal" and "terminal-once": a yes the person typed at a real console
+# (cfmcp_dock_request), standing or for one dock. A record may carry "until", the time it ends by the system clock.
 STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once")
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
@@ -430,9 +429,9 @@ def _bump_retire_generation() -> None:
 def allow(name: str, by: str) -> bool:
     """Give the user's standing yes for ``name``, a product's plugin name, so the agent docks it with no question from
     then on, recording since when and ``by`` what (STANDING_BY), and a line in the ledger. Before this version the
-    menu's old switch ("menu") and the client's old dialog ("elicitation") called it, and the yeses they gave still
-    count; now the yes is typed at a terminal (allow_at_a_terminal). Returns whether the file changed: False when the
-    yes was there already, which keeps its first since and by.
+    menu's old switch ("menu") and the client's old dialog ("elicitation") called it, and the yeses they gave count once
+    the buyer keeps them (keep_held); now the yes is typed at a terminal (allow_at_a_terminal). Returns whether the file
+    changed: False when the yes was there already, which keeps its first since and by.
 
     ``by`` has no default: each caller says how the yes was given, and a call without it is a
     TypeError, as Python raises it, before anything is written.
@@ -491,7 +490,8 @@ def disallow(name: str, by: str) -> bool:
 
 def _check_by(by) -> None:
     if by not in STANDING_BY:
-        raise ValueError("a standing yes is given on the menu or in the dialog")
+        raise ValueError("a standing yes is typed at a terminal, or was given on the menu or in the dialog before "
+                         "this version")
 
 
 def _a_record(record) -> bool:
