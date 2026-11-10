@@ -7,9 +7,10 @@ later patents or a logo brief, each a document of its own.
 The business plan's document is ``business-plan`` (PLAN). His decisions (2026-11-10): "Choices in the file, words by
 card", and "Any product the buyer owns" may write it. So it holds the plan's five choice answers and nothing else
 (PLAN_CHOICES): ``record`` takes there only those keys, each with one of its own choices, and no free text, brand term
-or competitor's name can enter it. The plan's words reach the other products by its Brand Card. The business plan,
-Paid Media, Financial Foundation, Digital Analytics and EOM read the document, and ``buyer_answer`` is the one shared
-way to read a single answer from it.
+or competitor's name can enter it. The plan's words reach the other products by its Brand Card. Five products may read
+the document: the business plan, Paid Media, Financial Foundation, Digital Analytics and EOM. None reads it yet, and
+each starts to read it when its own part of the feed is built. ``buyer_answer`` is the one shared way to read a single
+answer from it.
 
 Where it lives, on the buyer's computer only, in ~/.coreforged/buyer/ (the folder 0o700, its files 0o600
 where the platform allows):
@@ -30,8 +31,11 @@ What it never holds or does:
   module logs nothing, and no tool returns a fact. A product reads a fact to decide its own way, never to quote it.
 
 Who reads it: ``facts_for`` is the one function a product reads through. It answers a product the buyer owns and
-refuses any other caller (None). While a gateway serves in this process, a product the buyer owns is one the gateway
-docked: a product's dock passes its licence check (load_gateway's check_plugin_license) or its claim (_dock_gate).
+refuses any other caller (None). While a gateway serves in this process, a product the buyer owns is a CoreForged kit
+the gateway docked (cfmcp_kit_signature's is_kit): a kit's dock checks its signature and passes its licence check
+(load_gateway's check_plugin_license) or its claim (_dock_gate). A name on this module's list that isn't a kit yet is
+never served while a gateway serves, docked or not, because nothing checks a plugin that only takes the name. Today
+those names are Business Plan and Financial Foundation, until each joins the gateway's product table as a kit.
 Outside a serving gateway, in the buyer's own terminal command or a product's code run for one call, a product
 named in this module's list is served, since nothing else runs there. How far that holds: every plugin a gateway
 docks runs in the gateway's own Python process, so a plugin that means to can open these files itself, or name
@@ -51,6 +55,7 @@ import sys
 import time
 
 from coreforged_mcp.cfmcp_gate import journey_lock, update_journey
+from coreforged_mcp.cfmcp_kit_signature import is_kit
 
 # The gateway sets this as it starts serving (cfmcp_cli and cfmcp_gateway, before gateway.run()). load_gateway() alone
 # never does, so a test that builds a gateway is still the buyer's own process here.
@@ -58,7 +63,8 @@ GATEWAY_SERVES = False
 
 # The products that read or write the buyer's facts. A product joins the list when it reads them; a name not on it is
 # never served, and never names a document's owner. EOM, Business Plan and Financial Foundation join to read the
-# business plan's document (PLAN, below), which any product on the list may write.
+# business plan's document (PLAN, below), which any product on the list may write. While a gateway serves, a name is
+# also served only if it is a CoreForged kit (``owned``), which Business Plan and Financial Foundation are not yet.
 PRODUCTS = ("digital-analytics", "paid-media", "eom", "business-plan", "financial-foundation")
 
 # The business plan's document: its name, and the whole of what may be in it. Every product imports these two, so the
@@ -158,10 +164,13 @@ def _docked(product: str) -> bool:
 
 
 def owned(product: str) -> bool:
-    """Whether ``product`` is one the buyer owns, as far as this process can tell (the module docstring says how far)."""
+    """Whether ``product`` is one the buyer owns, as far as this process can tell (the module docstring says how far).
+    While a gateway serves, that is a CoreForged kit on the list that the gateway docked: a name that is only on the
+    list, such as a plugin that took the name of a product that isn't a kit yet, is not owned. Otherwise any name on
+    the list is."""
     if product not in PRODUCTS:
         return False
-    return _docked(product) if GATEWAY_SERVES else True
+    return (_docked(product) and is_kit(product)) if GATEWAY_SERVES else True
 
 
 def facts_for(product: str, document: str, *, with_source: bool = False, with_time: bool = False) -> dict | None:
