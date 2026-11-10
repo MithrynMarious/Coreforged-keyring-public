@@ -2018,9 +2018,10 @@ def load_gateway():
 
 
 # DRAFT: what coreforged_status says of the KeyRing's own tools waits for the wording pass.
-_LAUNCH_NAMES_A_PRODUCT = ("The caller this gateway's environment names is a product's own principal, which only that "
-                           "product's tools run as, so the KeyRing's own tools run as no principal and can use no key. "
-                           "Name a caller of your own to use your keys through them.")
+_LAUNCH_NAMES_A_PRODUCT = ("This gateway was started under one of your products' names (COREFORGED_CALLER), "
+                           "and only that product's tools run under it. So the KeyRing's own tools "
+                           "run under no name here and can use no key. To use your keys through them, "
+                           "start the gateway under a name of your own.")
 _AGENT_NAME_UNUSED = "The Agent name setting wasn't used: it isn't a name a key can be granted to."
 
 

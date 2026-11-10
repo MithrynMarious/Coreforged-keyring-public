@@ -770,7 +770,7 @@ def _is_product(caller_id) -> bool:
 
 
 # DRAFT: the words a call with no principal is refused with wait for the wording pass.
-_NO_PRINCIPAL = ("This call runs as no KeyRing principal, so it can use no key. A product's keys are used through "
+_NO_PRINCIPAL = ("This call runs under no KeyRing name, so it can use no key. A product's keys are used through "
                  "that product's own tools.")
 
 # DRAFT: the words a call is refused another product's key with wait for the wording pass. {tools} is ": " and the
