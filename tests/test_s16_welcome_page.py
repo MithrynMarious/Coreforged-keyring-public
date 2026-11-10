@@ -1011,8 +1011,8 @@ def test_the_module_logs_only_its_start_and_stop_and_neither_names_the_token_or_
     page.stop_page("the test said so")
     lines = [r.getMessage() for r in caplog.records if r.name == "coreforged.welcome_page"]
     assert len(lines) == 2, lines
-    assert lines[0].startswith(f"The welcome page started on 127.0.0.1:{port}.") and "stops by" in lines[0]
-    assert lines[1] == "The welcome page stopped (the test said so)."
+    assert lines[0].startswith(f"The CoreForged menu started on 127.0.0.1:{port}.") and "stops by" in lines[0]
+    assert lines[1] == "The CoreForged menu stopped (the test said so)."
     assert not [line for line in lines if _token(url) in line or url in line]
 
 
