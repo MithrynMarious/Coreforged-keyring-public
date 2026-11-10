@@ -8,8 +8,23 @@ from coreforged_mcp import cfmcp_buyer
 WHO = ("set_up_by", "phone_holder", "admin")
 
 
+def record_as_found(document, key, value, source, product="digital-analytics"):
+    """cfmcp_buyer.record, except that a source it refuses is left in the document as an older version, or a hand edit,
+    would leave it. record() takes only the buyer's channels and a product's scan, so the fact is recorded with one of
+    them and the file's source is then put back to the one the test wants."""
+    kept = source if source is None or source in cfmcp_buyer.RECORD_SOURCES else "scan"
+    cfmcp_buyer.record(document, key, value, source=kept, product=product)
+    if kept != source:
+        path = os.path.join(os.path.expanduser("~"), ".coreforged", "buyer", f"{document}.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["facts"][key]["source"] = source
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+
 def buyer_said(key, value, source="tty"):
-    cfmcp_buyer.record("discovery", key, value, source=source, product="digital-analytics")
+    record_as_found("discovery", key, value, source)
 
 
 def cloud(answer):

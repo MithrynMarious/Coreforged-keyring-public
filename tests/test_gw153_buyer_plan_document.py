@@ -13,6 +13,7 @@ import types
 
 import pytest
 
+from buyer_answers import record_as_found
 from coreforged_mcp import cfmcp_buyer as buyer
 
 HOME_UNTOUCHED = True  # the home starts empty: several tests check which files the store makes
@@ -56,7 +57,7 @@ def serving(monkeypatch, docked, refused=()):
 
 
 def said(key, value, *, source="tty", product="digital-analytics"):
-    buyer.record(PLAN, key, value, source=source, product=product)
+    record_as_found(PLAN, key, value, source, product)
 
 
 # --- The definition every product imports ---
@@ -241,7 +242,7 @@ def test_buyer_answer_is_none_for_a_document_or_key_nobody_wrote():
 
 def test_buyer_answer_applies_the_same_source_rule_to_the_other_documents():
     buyer.record("discovery", "set_up_by", "me", source="tty", product="digital-analytics")
-    buyer.record("discovery", "admin", "someone", source="discover", product="digital-analytics")
+    record_as_found("discovery", "admin", "someone", "discover")
     assert buyer.buyer_answer("paid-media", "discovery", "set_up_by") == "me"
     assert buyer.buyer_answer("paid-media", "discovery", "admin") is None
     assert buyer.buyer_answer("some-plugin", "discovery", "set_up_by") is None
