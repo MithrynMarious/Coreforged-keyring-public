@@ -1399,19 +1399,48 @@ def resolve_page_path(gate: Gate, journey_state: dict) -> str:
     return next(iter(gate.paths), picked)
 
 
+def _load_installed_journey(plugin: str, folder: str, path: str):
+    """The journey.py of the copy installed at ``folder``, loaded for this call alone, or None for one that is refused or
+    won't load. Once a release key is pinned (cfmcp_kit_signature.enforcing), a CoreForged kit's is read only after its
+    folder passes check_installed, and then from its source alone: check_installed lets a timestamp .pyc stand, because
+    no kit is loaded from a cache, so the default loader could run bytecode that the signed file never produced. Any
+    failure to check counts as a refusal. With no key pinned, or for a name that is not a kit, it loads as it always did."""
+    import importlib.util
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    name = f"_coreforged_gate_journey_{plugin}"
+    loader = None
+    if kit_signature.is_kit(plugin) and kit_signature.enforcing():
+        try:
+            kit_signature.check_installed(folder, plugin)
+        except Exception:
+            return None
+        loader = kit_signature.SourceOnlyLoader(name, path)
+    try:
+        spec = importlib.util.spec_from_file_location(name, path, loader=loader)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception:
+        return None
+    return module
+
+
 def product_journey(plugin: str):
     """The journey module of a product that declares gates, found where this process can reach it, or None.
 
     The wheel carries neither DAM nor Paid Media, so a buyer's install has no coreforged_mcp.plugins.<plugin>. The
     buyer's copy is in ~/.coreforged/plugins/<plugin>, and the gateway docks it as a package of its own. So, in order:
     the journey the docked product's own server imported (the gateway registers the server as _coreforged_plugin_<plugin>),
-    which is the copy its tools use; else the installed folder's journey.py, loaded for this call alone and left out of
-    sys.modules, which is how the buyer's own terminal, a process with nothing docked, reaches it; else the copy in the
-    source tree, which a source checkout has. ``plugin`` is a plugin's name from the caller's own list, never a
-    payload's.
+    which is the copy its tools use and which passed the kit check when it docked; else the installed folder's
+    journey.py, loaded for this call alone and left out of sys.modules, which is how the buyer's own terminal, a process
+    with nothing docked, reaches it; else the copy in the source tree, which a source checkout has and the wheel does
+    not. Once a release key is pinned (cfmcp_kit_signature.enforcing), the installed folder of a CoreForged kit is held
+    first to the record the key signed (check_installed), as the dock holds it, and its journey.py is read from its
+    source alone. A folder that fails has no journey, and this goes on to the source tree. With no key pinned, as in a
+    development build, the installed journey.py loads as before. ``plugin`` is a plugin's name from the caller's own
+    list, never a payload's.
     """
     import importlib
-    import importlib.util
     import sys
 
     def holds_gates(module) -> bool:
@@ -1421,14 +1450,10 @@ def product_journey(plugin: str):
     docked = getattr(sys.modules.get(f"_coreforged_plugin_{plugin}"), "journey", None)
     if holds_gates(docked):
         return docked
-    installed = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin, "journey.py")
+    folder = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin)
+    installed = os.path.join(folder, "journey.py")
     if os.path.isfile(installed):
-        try:
-            spec = importlib.util.spec_from_file_location(f"_coreforged_gate_journey_{plugin}", installed)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-        except Exception:
-            module = None
+        module = _load_installed_journey(plugin, folder, installed)
         if holds_gates(module):
             return module
     try:
