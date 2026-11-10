@@ -98,11 +98,11 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
-# yes, and of the sentence they end with, was approved on 2026-10-19; DOCK_PROMPT is a DRAFT for the wording pass. An
+# yes, and of the sentence they end with, was approved on 2026-10-19. An
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
-# DRAFT, for the product owner's read: the question when a proxied plugin's manifest names variables to pass through
+# The question when a proxied plugin's manifest names variables to pass through
 # that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
 # like keys or passwords (_looks_like_a_key), and is left out when none does.
 DOCK_PROMPT_PASSING = ("Dock {product} for this run and give it these values from your computer: {names}? {product} "
@@ -421,7 +421,7 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
 
     try:
         _drop_typeahead()
-    except Exception as e:  # never its text; DRAFT: the line waits for the wording pass
+    except Exception as e:  # never its text
         log.warning("What was typed before the terminal's question couldn't be dropped (%s), so it isn't asked",
                     type(e).__name__)
         return None

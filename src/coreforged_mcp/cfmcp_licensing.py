@@ -29,7 +29,7 @@ _GRACE_TTL = 72 * 60 * 60  # 72 hours offline grace
 
 
 _RECORD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_UNNAMED_PRODUCT = "this product"  # DRAFT: the word a line shows for a product whose name isn't a plain name
+_UNNAMED_PRODUCT = "this product"  # the word a line shows for a product whose name isn't a plain name
 
 
 def _shown_name(plugin_name) -> str:
@@ -234,7 +234,6 @@ def _polar_post(url: str, body: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-# DRAFT wording, waiting for approval.
 _KEY_REFUSED = "The licensing server didn't accept the key."
 _UNREACHABLE = "The licensing server could not be reached ({fault})."
 _SERVER_FAILED = "The licensing server couldn't check the key (HTTP {code})."
@@ -406,7 +405,7 @@ def _machine_label() -> str:
 
 def _activation_of(plugin_name: str, key: str, manifest: dict) -> dict:
     """This install's activation, for a check that lets the plugin dock: its state and, when it isn't active, the
-    DRAFT line that tells the buyer how to activate it. It reads the record and never spends one."""
+    line that tells the buyer how to activate it. It reads the record and never spends one."""
     state = activate_once(plugin_name, key, manifest.get("organization_id"))
     line = {"activation_message": state["message"]} if state.get("message") else {}
     return {"activation": state["activation"], **line}

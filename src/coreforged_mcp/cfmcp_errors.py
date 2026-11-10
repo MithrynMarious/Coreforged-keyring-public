@@ -38,7 +38,7 @@ from mcp.types import CallToolResult, TextContent
 
 CATEGORIES = ("transient", "validation", "business", "permission", "internal")
 
-# The internal shape's sentence. DRAFT wording, waiting for approval.
+# The internal shape's sentence.
 INTERNAL_SENTENCE = ("{tool} stopped on an unexpected fault inside CoreForged ({fault}). It may not "
                      "have finished its work. The details went to the server's log, not into this answer.")
 
@@ -624,7 +624,7 @@ def _flag(result: Any, tool: str = "tool") -> Any:
 
 
 _PLAIN_TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
-UNNAMED_FAULT = "an error with no plain name"  # DRAFT: the words for a fault whose type name isn't plain
+UNNAMED_FAULT = "an error with no plain name"  # the words for a fault whose type name isn't plain
 
 
 def type_name(exc: BaseException) -> str:

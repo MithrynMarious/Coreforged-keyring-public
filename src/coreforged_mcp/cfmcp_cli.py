@@ -311,12 +311,12 @@ INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to loa
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
 
-# --- init's question of which app, asked only at a terminal (_which_app); each line DRAFT until the wording pass. --
-# DRAFT: the question. Enter answers 1.
+# --- init's question of which app, asked only at a terminal (_which_app). --
+# The question. Enter answers 1.
 INIT_WHICH_APP = "Set up the gateway for which app? 1. Claude Code (this project), 2. Claude Desktop, 3. Both [1]: "
-# DRAFT: said once, before the question is asked again, after an answer that isn't 1, 2 or 3.
+# Said once, before the question is asked again, after an answer that isn't 1, 2 or 3.
 INIT_WHICH_APP_AGAIN = "Type 1, 2 or 3, or press Enter for 1."
-# DRAFT: after a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
+# After a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
 # with (cfmcp_welcome).
 INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude Code, run coreforged-mcp init to add "
                           "the gateway to your project, then restart Claude Code. In Claude Desktop, run "
@@ -326,7 +326,7 @@ INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude 
 # (cfmcp_gateway._CONSENT_TIMEOUT_S).
 _INIT_WAIT_S = 180
 
-# --- init --caller's words, DRAFT until the wording pass. A refusal never repeats the name it refused. --
+# --- init --caller's words. A refusal never repeats the name it refused. --
 INIT_CALLER_HELP = ("Set COREFORGED_CALLER in the generated entry: the name your keys are granted to (keyring add "
                     "--grant)")
 INIT_CALLER_SET = "Caller set to '{caller}' (COREFORGED_CALLER)."
@@ -1129,7 +1129,7 @@ def _apply_loadout_flag(args) -> int | None:
     return None
 
 
-# DRAFT: what `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
+# What `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
 # other plugin docks only when the launch names it.
 INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your CoreForged menu or when your agent "
                        "asks. Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you restart "
@@ -1276,7 +1276,7 @@ _LICENSE_HINTS = {
 }
 
 
-# DRAFT, for the product owner's read: the question `passthrough approve` asks, before the gateway starts. Its yes is
+# The question `passthrough approve` asks, before the gateway starts. Its yes is
 # kept for this plugin and exactly these names until it is taken back.
 PASSTHROUGH_PROMPT = ("Let {product} have these values from your computer each time it starts: {names}? {product} can "
                       "read them and send them anywhere.{keys} [y/N] ")
@@ -1754,7 +1754,7 @@ def _install_skill(skill_name: str, skill_text: str, not_installed: list | None 
     return os.path.basename(os.path.realpath(skill_dir))
 
 
-# DRAFT, for the product owner's read: the line for each skill that wasn't installed, and why, in plain words
+# The line for each skill that wasn't installed, and why, in plain words
 _SKILL_NOT_INSTALLED = "Skill '{name}' wasn't installed: {why}."
 _SKILL_NOT_INSTALLED_UNNAMED = "A skill without a clear name or missing a name wasn't installed: {why}."
 _SKILL_REFUSED = "the disk refused it"
@@ -2389,7 +2389,7 @@ def _cmd_keyring_add(args):
     ))
 
 
-# DRAFT: what `setup --plugin` says for a product that isn't installed waits for the wording pass.
+# What `setup --plugin` says for a product that isn't installed.
 SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
                        "CoreForged menu (coreforged-mcp welcome), then run this again.")
 

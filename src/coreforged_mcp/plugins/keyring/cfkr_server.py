@@ -83,7 +83,6 @@ _REASON_CATEGORY = {
     "store_unreadable": "internal",
 }
 
-# DRAFT wording, waiting for approval.
 _NO_BODY = "The service answered HTTP {status}, with no readable body."
 _TRIED_FRESH_TOKEN = "Google refused the token, so a fresh one was minted and the request sent once more."
 _TRIED_AGAIN = "The first try failed for a moment, so the request was sent once more."
@@ -447,7 +446,7 @@ class _LookupLater(Exception):
     """A host's name lookup failed for now (EAI_AGAIN) and may work in a moment. Nothing is sent: it fails closed."""
 
 
-# DRAFT: what a send says when its host's lookup failed for now, waiting for the wording pass.
+# What a send says when its host's lookup failed for now.
 _LOOKUP_LATER = "'{host}' couldn't be looked up just now, so nothing was sent. Try again in a moment."
 
 
@@ -769,11 +768,11 @@ def _is_product(caller_id) -> bool:
                                                           or cfmcp_principal.is_docked(caller_id))
 
 
-# DRAFT: the words a call with no principal is refused with wait for the wording pass.
+# The words a call with no principal is refused with.
 _NO_PRINCIPAL = ("This call runs under no KeyRing name, so it can use no key. A product's keys are used through "
                  "that product's own tools.")
 
-# DRAFT: the words a call is refused another product's key with wait for the wording pass. {tools} is ": " and the
+# The words a call is refused another product's key with. {tools} is ": " and the
 # product's tool names, or nothing while it has none docked.
 _PRODUCT_KEY = "'{name}' is {product}'s key, so this call can't use it. Use it through {product}'s own tools{tools}."
 

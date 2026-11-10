@@ -495,7 +495,7 @@ def _out_of_date(registry: dict) -> dict[str, dict]:
     return found
 
 
-# DRAFT: what coreforged_status says of a product a launch names that isn't installed waits for the wording pass.
+# What coreforged_status says of a product a launch names that isn't installed.
 _NOT_INSTALLED = "{name} isn't installed on this computer, so it wasn't docked."
 _NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp welcome."
 
@@ -531,7 +531,6 @@ def _requirement_fix(requirement: str, installed: bool) -> str:
 
 # The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
 _NOT_DOCKED_CATEGORY = {"missing_requirement": "validation", "failed": "internal"}
-# DRAFT wording, waiting for approval.
 _DOCK_FAULT = "{name} stopped while it was docking ({fault})."
 _PLUGIN_REFUSED = "{name} stopped its own dock. Its own words are under from_plugin; they aren't the gateway's."
 _CLAIMS_UNREADABLE = ("The licenses claimed on this computer couldn't be read, so status can't say which "
@@ -557,7 +556,7 @@ def _dock_failure_words(name: str, e: BaseException) -> str:
     return _DOCK_FAULT.format(name=name, fault=_fault_name(e))
 
 
-_UNNAMED_FAULT = cfmcp_errors.UNNAMED_FAULT  # DRAFT: in _DOCK_FAULT's brackets, waiting for the wording pass
+_UNNAMED_FAULT = cfmcp_errors.UNNAMED_FAULT  # in _DOCK_FAULT's brackets
 
 
 def _fault_name(e: BaseException) -> str:
@@ -648,7 +647,7 @@ _UNPLAIN_TOOL_NAME = "{name} has a tool whose name isn't a plain tool name, so {
 _NAMES_FIX = "Install a version of {name} whose tools have {names}, then restart Claude."
 
 
-# DRAFT: what coreforged_status says of a plugin refused for its tools' names waits for the wording pass.
+# What coreforged_status says of a plugin refused for its tools' names.
 def _names_refused(name: str, manifest: dict, refused: _ToolNamesRefused) -> dict:
     """The coreforged_status entry for a plugin none of whose tools docked because of their names."""
     if refused.status == "unplain_tool_name":  # its names carry other text, so none of them is shown
@@ -1158,7 +1157,6 @@ def _retire_when_free(pname: str) -> None:
         _retire_proxy(pname, _proxy_processes.get(pname), [])
 
 
-# DRAFT wording, waiting for approval.
 _PROXY_BAD = "Proxy {pname} answered {tname} with a line that isn't JSON-RPC, so its answer can't be read."
 _PROXY_CROSSED = ("Proxy {pname} sent {tname} a reply to a request the gateway never sent, so its answer "
                   "can't be trusted. The gateway stopped it, and the next call starts it afresh.")
@@ -2017,7 +2015,7 @@ def load_gateway():
                 log.warning("  %s: %s", name, notice["problem"])
 
 
-# DRAFT: what coreforged_status says of the KeyRing's own tools waits for the wording pass.
+# What coreforged_status says of the KeyRing's own tools.
 _LAUNCH_NAMES_A_PRODUCT = ("This gateway was started under one of your products' names (COREFORGED_CALLER), "
                            "and only that product's tools run under it. So the KeyRing's own tools "
                            "run under no name here and can use no key. To use your keys through them, "
@@ -2065,8 +2063,8 @@ def _identities() -> list[dict] | None:
             for slug, entry in claimed.items() if isinstance(entry, dict)]
 
 
-# DRAFT: what loadout info says in list mode, and what status and loadout info say after a start named a loadout that
-# isn't installed, wait for the wording pass.
+# What loadout info says in list mode, and what status and loadout info say after a start named a loadout that
+# isn't installed.
 _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
 
@@ -2202,7 +2200,7 @@ def coreforged_loadout_info() -> dict:
         }
     available = {name: prof.get("description", "") for name, prof in _loadouts.items()}
     if _list_mode:
-        # DRAFT: what loadout info says in list mode waits for the wording pass.
+        # What loadout info says in list mode.
         return {
             "loadout": None,
             "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else "No loadout active. " + _ON_DEMAND,
@@ -2210,7 +2208,7 @@ def coreforged_loadout_info() -> dict:
             "available_loadouts": available,
         }
     if _plugin_list is not None:
-        # DRAFT: what loadout info says under a plugin list waits for the wording pass.
+        # What loadout info says under a plugin list.
         return {
             "loadout": None,
             "message": ("No loadout active. The gateway docks the plugins COREFORGED_PLUGINS names: "
@@ -2374,7 +2372,7 @@ def _standing_state(record: dict | None) -> dict:
     return {"on": True, "since": record["since"], "by": record["by"]}
 
 
-# DRAFT: the tool's name and its description wait for the wording pass. The sentence it gives the agent, from WORDS,
+# The tool's name and its description. The sentence it gives the agent, from WORDS,
 # was approved on 2026-10-19.
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
@@ -3111,8 +3109,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 
 # --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------
 
-# DRAFT: the two tools' descriptions and what they answer wait for the wording pass, and they are new surface an agent
-# reads, for a final review. Each changes the tool list and nothing of the buyer's, and doing it twice
+# The two tools' descriptions and what they answer are new surface an agent
+# reads. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
 # before each tool's first use, was approved on 2026-10-19.
 # Its middle, on the user's yes and the two whys, was approved on 2026-11-01.

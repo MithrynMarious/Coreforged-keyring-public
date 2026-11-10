@@ -476,7 +476,6 @@ def pick_identity_for(source: str, choices: list[tuple[str, str]]) -> tuple[str,
     return _opener(source, choices) or choices[0]
 
 
-# DRAFT wording, waiting for approval.
 _NOT_DECODED = "The guide could not be decoded ({fault})."
 _NOT_READ = "The guide could not be read ({fault})."
 
@@ -1155,7 +1154,7 @@ def peek_plugin_name(path: str) -> str | None:
 
 
 def main():
-    # DRAFT: decode --help's description waits for the wording pass.
+    # decode --help's description.
     parser = argparse.ArgumentParser(
         description="Decrypt the locked sections of a RefinedWisdom™ guide",
         epilog="Output goes to stdout. Pipe or redirect as needed.",
