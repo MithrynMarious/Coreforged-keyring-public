@@ -53,6 +53,32 @@ def _no_test_opens_a_real_browser(monkeypatch):
     monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "release_pin: the test checks the release key pinned in the wheel, so the shared "
+                                       "fixture leaves the pin as committed instead of emptying it.")
+
+
+@pytest.fixture(autouse=True)
+def _the_release_pin_is_empty_unless_the_test_checks_it(
+        request, monkeypatch, _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one):
+    """His word, "A fixture empties the pin": a test runs the way a development or test build does, with no release key
+    pinned (cfmcp_kit_signature.RELEASE_PUBLIC_KEY empty, read at each call), so the unsigned kits the tests make install,
+    set up and dock unchecked, as they did before the key was pinned. The kit-signing tests and the release check say
+    @pytest.mark.release_pin and keep the pin as committed. A test that sets its own pin (monkeypatch.setattr) keeps
+    it, since that runs after this. Nothing in the package can turn its kit check off: this changes only this process's
+    module, for this test. It can't reach a child process the test starts: that child reads the pin as committed."""
+    if request.node.get_closest_marker("release_pin") is not None:
+        yield
+        return
+    try:
+        from coreforged_mcp import cfmcp_kit_signature as kit
+    except ImportError:  # a session without the gateway's package (the checkout guard's) has no pin to empty
+        yield
+        return
+    monkeypatch.setattr(kit, "RELEASE_PUBLIC_KEY", "")
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _a_test_never_leaves_the_route_label_it_set():
     """coreforged_mcp._route put back after each test to what it was before. cfmcp_cli.main() labels the route "cli" for
