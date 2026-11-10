@@ -127,8 +127,9 @@ WORDS: dict[str, str] = {
                     "it's right, send it as it is."),
     "email_mismatch": "Your shard and that email don't match. Enter the email you bought with, then send again.",
     "expired": ("This page has expired, to keep your shard safe. Go back to Claude and say: Open my CoreForged "
-                "welcome page."),
-    "too_many_tries": "That's too many tries for one page. Go back to Claude and ask for a new welcome page.",
+                "menu."),
+    "too_many_tries": ("That's too many tries for one page. Go back to Claude and ask it to open your CoreForged "
+                       "menu again."),
     "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
     "done_no_product": "You're all set. Go back to Claude to carry on.",
     # Shown under the message, as notices, without ending the try.
@@ -147,7 +148,7 @@ WORDS: dict[str, str] = {
     "shard_label": "The shard from your email",
     "send": "Send",
     "closes_at": "This page closes at {time}.",
-    "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged welcome page.",
+    "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged menu.",
     "your_products": "Your products",
     "no_products": "No products yet.",
     # How the products list says each product stands, by the status the gateway gives it. The CLI's list says
@@ -228,7 +229,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    "standing_off": "Off: Claude asks for your yes before it docks this.",
+    "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
     "standing_retired": ("CoreForged couldn't change the file, so the standing yes's signature was retired: each product "
@@ -671,7 +672,7 @@ class _Page:
         threading.Thread(target=self._server.serve_forever, args=(_SERVE_POLL_S,), name="coreforged-welcome-page",
                          daemon=True).start()
         threading.Thread(target=self._watch, name="coreforged-welcome-page-timer", daemon=True).start()
-        log.info("The welcome page started on %s:%d. It stops by %s at the latest.", LOOPBACK, self.port,
+        log.info("The CoreForged menu started on %s:%d. It stops by %s at the latest.", LOOPBACK, self.port,
                  _iso(self._expires))
 
     def route(self, path: str) -> str | None:
@@ -873,7 +874,7 @@ class _Page:
             self._end_try()
             self._changed.notify_all()
             # Logged under the lock, so no caller can find the page gone before the line that says so is written.
-            log.info("The welcome page stopped (%s).", reason)
+            log.info("The CoreForged menu stopped (%s).", reason)
         self._server.shutdown()
         self._server.server_close()
 

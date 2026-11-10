@@ -3113,7 +3113,7 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
 # reads. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
 # before each tool's first use, was approved on 2026-10-19.
-# Its middle, on the user's yes and the two whys, was approved on 2026-11-01.
+# Its middle, on the user's yes, was approved on 2026-11-01.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -3131,8 +3131,7 @@ async def coreforged_dock(ctx: Context, name: str) -> dict:
     Returns name, docked (whether it is docked now), code (null once it has docked, else why not; busy means another
     dock or undock is running, so try again in a moment) and tools (its tools' names once it is docked). The code
     needs_your_yes means it isn't docked because the user's yes is missing, and comes with why and note, what to tell
-    the user and what not to do. why is cannot_ask (no yes stands for it, and the note says how the user gives one) or
-    declined (the user said no, and the no stands until they act on it on their CoreForged menu).
+    the user and what not to do. why is cannot_ask: no yes stands for it, and the note says how the user gives one.
 
     If the user's app asks before each tool's first use, as Claude Desktop does, tell them it asks once per tool, and
     that Always allow stops the question for that tool."""

@@ -59,7 +59,6 @@ def _add_dock_commands(sub) -> None:
             dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
                                      help="keep the yes only this long, such as 8h, 30m or 2d")
         dock_parser.add_argument("--wait-for-enter", action="store_true", help=argparse.SUPPRESS)
-    # The help for dock-keep and dock-clear waits for approval.
     sub.add_parser("dock-keep", help="Keep the held standing yeses, so they count (a real terminal only)")
     sub.add_parser("dock-clear", help="Clear the held standing yeses, so an agent needs a new yes (a real terminal only)")
 
@@ -2988,10 +2987,10 @@ def main():
     )
 
     claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
-                                                "open the welcome page")
+                                                "open your CoreForged menu")
     claim_parser.add_argument("shard", nargs="?",
                               help="Identity shard (64-char hex from your activation page). Optional: without one, "
-                                   "the welcome page opens, where you paste it")
+                                   "your CoreForged menu opens, where you paste it")
     claim_parser.add_argument(
         "--force",
         action="store_true",
