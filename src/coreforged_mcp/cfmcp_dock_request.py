@@ -139,7 +139,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     print(f"This will {what} ({plugin}).")
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
-        print(f"error: {not_dropped}. Nothing was changed.", file=sys.stderr)
+        print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
         return 1
     if read("Type y to agree, anything else to cancel: ").strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")

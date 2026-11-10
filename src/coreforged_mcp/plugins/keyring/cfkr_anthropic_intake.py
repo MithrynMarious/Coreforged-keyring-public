@@ -296,7 +296,7 @@ def _yes(question: str) -> bool:
     from coreforged_mcp import cfmcp_terminal
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
-        print(f"error: {not_dropped}.", file=sys.stderr)
+        print(f"Error: {not_dropped}.", file=sys.stderr)
         return False
     try:
         return input(question).strip().lower() in ("y", "yes")

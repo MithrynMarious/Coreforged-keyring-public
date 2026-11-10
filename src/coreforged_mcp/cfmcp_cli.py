@@ -1319,7 +1319,7 @@ def cmd_passthrough(args):
     product = gateway_module._product_name(args.plugin)
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
-        print(f"Error: {not_dropped}; nothing was approved.", file=sys.stderr)
+        print(f"Error: {not_dropped}. Nothing was approved.", file=sys.stderr)
         sys.exit(1)
     said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
                                            keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
@@ -1381,7 +1381,7 @@ def cmd_dock_held(args):
     keep = args.command == "dock-keep"
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
-        print(f"Error: {not_dropped}; nothing was changed.", file=sys.stderr)
+        print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
         sys.exit(1)
     if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")
