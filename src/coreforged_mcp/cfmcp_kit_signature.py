@@ -55,7 +55,7 @@ from coreforged_mcp.cfmcp_plugin_copy import dock_copy
 
 # The release key's ed25519 public half, 64 hex characters, pinned at release prep from what the release key's minting
 # script prints. Empty until then, and while it is empty no door checks a kit (enforcing).
-RELEASE_PUBLIC_KEY = ""
+RELEASE_PUBLIC_KEY = "901c428bba7e88cc04ab9d60d0ac7651f6e8520f2ccd1e7828ce439231348225"  # pragma: allowlist secret
 
 # Keys that are published as examples, so whoever holds a copy of the example holds the private half: RFC 8032's
 # ed25519 test vectors 1 to 3, and the all-zero key. A wheel pinning one of them fails the release check.
