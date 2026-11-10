@@ -384,6 +384,21 @@ def _drop_typeahead() -> None:
         termios.tcflush(fd, termios.TCIFLUSH)
 
 
+# What a yes the command line asks with input() says when what was typed before it can't be dropped.
+NOT_DROPPED = "what was typed before the terminal's question couldn't be dropped ({kind}), so it isn't asked"
+
+
+def _dropped_before_asking() -> str | None:
+    """Drop what was typed before a yes the command line asks with input() (_drop_typeahead), just before it shows, so
+    a key pressed early can't answer it: None once it is dropped, else NOT_DROPPED with the error's type, never its
+    text, and then the yes isn't asked and nothing it would give is taken."""
+    try:
+        _drop_typeahead()
+    except Exception as e:
+        return NOT_DROPPED.format(kind=type(e).__name__)
+    return None
+
+
 async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
     """The person's answer to ``prompt``: the prompt on stderr, so stdout keeps the tool's output alone, and one line
     read from stdin, "" at the end of input, or None when no line comes within ``wait`` seconds. What was typed before

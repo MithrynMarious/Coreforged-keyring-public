@@ -1317,6 +1317,10 @@ def cmd_passthrough(args):
     keys = [name for name in names if cfmcp_terminal._looks_like_a_key(name)
             or passthrough.value_looks_like_a_key(os.environ.get(name))]
     product = gateway_module._product_name(args.plugin)
+    not_dropped = cfmcp_terminal._dropped_before_asking()
+    if not_dropped:
+        print(f"Error: {not_dropped}; nothing was approved.", file=sys.stderr)
+        sys.exit(1)
     said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
                                            keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
     if said.strip().lower() not in ("y", "yes"):
@@ -1375,6 +1379,10 @@ def cmd_dock_held(args):
     lines = "\n".join(HELD_LINE.format(product=product_name(plugin) or plugin, plugin=plugin, since=record["since"],
                                        by=record["by"]) for plugin, record in held.items())
     keep = args.command == "dock-keep"
+    not_dropped = cfmcp_terminal._dropped_before_asking()
+    if not_dropped:
+        print(f"Error: {not_dropped}; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
     if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")
         return
@@ -1594,16 +1602,21 @@ def cmd_install_plugin(args):
             # An activation is spent only on a person's own yes, typed at this terminal, and never twice for one
             # install. It asks only where the terminal's checks pass, and the end of input is a no.
             from coreforged_mcp.cfmcp_docked import _a_products_own_call
-            from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+            from coreforged_mcp.cfmcp_terminal import _at_a_terminal, _dropped_before_asking
             organization = manifest_data.get("organization_id")
             state = activate_once(plugin_name, args.key, organization)
             if state["activation"] != "active" and _at_a_terminal() and not _a_products_own_call():
                 if state["activation"] == "unconfirmed":
                     print(state["message"])
-                try:
-                    answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
-                except EOFError:
+                not_dropped = _dropped_before_asking()
+                if not_dropped:  # not asked, so no activation is spent
+                    print(f"Error: {not_dropped}.", file=sys.stderr)
                     answer = ""
+                else:
+                    try:
+                        answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
+                    except EOFError:
+                        answer = ""
                 if answer.strip().lower() == "yes":
                     try:
                         state = activate_once(plugin_name, args.key, organization, yes=True)
