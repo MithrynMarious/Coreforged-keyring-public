@@ -1847,31 +1847,66 @@ def _load_identity():
         log.warning("Failed to load identity (%s)", type(e).__name__)
 
 
+def _the_product_it_is(name, manifest: dict, products: set[str]) -> str | None:
+    """The product plugin ``name`` is: its own name, in any case, when that is a product's. Else, for a copy of a product
+    installed under another name, the product named by what renaming its folder or its plugin.json leaves as it was: the
+    record its kit's signature keeps beside it (cfmcp_product_install.KIT_RECORD), the signed manifest's plugin and the
+    signed plugin.json's name. None for a plugin that isn't a product. The record is read only to hold the plugin for
+    its product's yes, so its signature isn't checked here, and a record that can't be read names no product."""
+    if isinstance(name, str) and name.casefold() in products:
+        return name.casefold()
+    folder = manifest.get("_plugin_dir")
+    if not isinstance(folder, str) or not folder:
+        return None
+    from coreforged_mcp.cfmcp_kit_signature import MAX_RECORD_BYTES
+    from coreforged_mcp.cfmcp_product_install import KIT_RECORD, KIT_RECORD_FILES, MANIFEST, SIGNATURE_ENTRIES
+    for kept, field in ((KIT_RECORD_FILES[SIGNATURE_ENTRIES[0]], "plugin"), (KIT_RECORD_FILES[MANIFEST], "name")):
+        try:
+            with open(os.path.join(folder, KIT_RECORD, kept), "rb") as f:
+                said = json.loads(f.read(MAX_RECORD_BYTES))
+        except (OSError, ValueError, RecursionError):
+            continue
+        said = said.get(field) if isinstance(said, dict) else None
+        if isinstance(said, str) and said.casefold() in products:
+            return said.casefold()
+    return None
+
+
 def _held_for_the_yes(plugins: list[str], registry: dict) -> list[str]:
     """``plugins`` less the buyer's products that hold no standing yes, the one their dock yes writes
     (cfmcp_docked.allow_at_a_terminal): naming a product in COREFORGED_PLUGINS or a loadout, which an agent can edit,
     docks nothing without it. Each product left out gets the coreforged_status entry needs_your_yes, with the note
-    coreforged_dock gives the agent without a yes, and stays ready to dock on the yes. The KeyRing and plugins that
-    aren't products are kept, and so is a proxied product, held to the names approved for it (_approved_at_startup).
+    coreforged_dock gives the agent without a yes, and stays ready to dock on the yes. A copy of a product installed
+    under another name is held as the product it is (_the_product_it_is), on that product's yes. The KeyRing and plugins
+    that aren't products are kept, and so is a proxied product, held to the names approved for it (_approved_at_startup).
     The standing yes is read only when a product is named. A yes for one dock is spent by the start that docks on it,
     as the agent's dock and the menu's Dock spend it (_spend_the_yes_for_one_dock), so the next start holds the product
-    again; the standing yes is then read again, since a spend can end every yes."""
+    again, and docks only one plugin on it; the standing yes is then read again, since a spend can end every yes."""
     from coreforged_mcp.cfmcp_product_install import _PRODUCTS
     products = {product.plugin for product in _PRODUCTS.values() if not product.bundled}
-    named = [name for name in plugins if name in products and registry[name].get("type", "native") != "proxy"]
+    named = {}  # each plugin named that is a product or a copy of one, with the product it is
+    for name in plugins:
+        product = _the_product_it_is(name, registry[name], products)
+        if product and registry[name].get("type", "native") != "proxy":
+            named[name] = product
     if not named:
         return plugins
     standing = set(_standing_yes())
-    once = [name for name in named if name in standing and _a_yes_for_one_dock(name)]
-    for name in once:  # this start is the one dock it was for
-        _spend_the_yes_for_one_dock(name)
+    once = sorted({product for product in named.values() if product in standing and _a_yes_for_one_dock(product)})
+    for product in once:  # this start is the one dock it was for
+        _spend_the_yes_for_one_dock(product)
     if once:
         standing = set(_standing_yes()) | set(once)
-    held = [name for name in named if name not in standing]
+    held, spent = [], set()
+    for name, product in named.items():
+        if product not in standing or product in spent:
+            held.append(name)
+        elif product in once:
+            spent.add(product)
     for name in held:
         manifest = registry[name]
         _plugin_status[name] = cfmcp_errors.tool_error(
-            "business", _needs_your_yes_note(name, _NO_STANDING_YES), status="needs_your_yes",
+            "business", _needs_your_yes_note(named[name], _NO_STANDING_YES), status="needs_your_yes",
             type=manifest.get("type", "native"), description=manifest.get("description", ""))
         log.warning("  %s: not docked: %s", name, "needs_your_yes")
     return [name for name in plugins if name not in held]
