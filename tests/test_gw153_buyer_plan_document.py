@@ -85,7 +85,7 @@ def test_a_new_name_is_on_the_list_and_served_outside_a_serving_gateway(name):
 def test_a_serving_gateway_serves_a_new_name_only_when_it_docked_it(name, monkeypatch):
     said("business_goal", "lead")
     serving(monkeypatch, docked=[name])
-    kit = name == "eom"  # the other two aren't kits yet, so a docked plugin of either name is refused
+    kit = True  # all three are kits in the gateway's table, so a docked plugin of any of the names is served
     assert buyer.facts_for(name, PLAN) == ({"business_goal": "lead"} if kit else None)
     assert buyer.buyer_answer(name, PLAN, "business_goal") == ("lead" if kit else None)
     others = [other for other in NEW_PRODUCTS if other != name]

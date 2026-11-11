@@ -21,8 +21,8 @@ from coreforged_mcp.cfmcp_kit_signature import is_kit
 HOME_UNTOUCHED = True  # the home starts empty: one test checks which files the store makes
 
 PLAN = "business-plan"
-KITS = ("digital-analytics", "paid-media", "eom")
-NOT_KITS = ("business-plan", "financial-foundation")
+KITS = ("digital-analytics", "paid-media", "eom", "business-plan", "financial-foundation")
+NOT_KITS = ("new-product",)  # on the list only because the test puts it there, and not in the gateway's table
 
 
 def store_path(name):
@@ -56,6 +56,7 @@ def test_the_listed_names_that_are_kits_today():
 
 @pytest.mark.parametrize("name", NOT_KITS)
 def test_a_serving_gateway_does_not_serve_a_docked_name_that_is_not_a_kit(name, monkeypatch):
+    monkeypatch.setattr(buyer, "PRODUCTS", (*buyer.PRODUCTS, name))  # on the list, not in the table
     on_file()
     serving(monkeypatch, docked=[name])  # a plugin of that name docked: nothing signed or claimed it
     assert not buyer.owned(name)
