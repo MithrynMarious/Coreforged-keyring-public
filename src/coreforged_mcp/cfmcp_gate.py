@@ -1463,17 +1463,34 @@ def product_journey(plugin: str):
     return module if holds_gates(module) else None
 
 
+def _serves(journey) -> bool:
+    """Whether a journey gives the owner a step to answer: one that declares at least one gate. A journey whose GATES is
+    empty has none, so it is not served, and nothing raises."""
+    return journey is not None and bool(journey.GATES)
+
+
+def _table_kit(name: object):
+    """The product in the product table (the KeyRing aside) that ``name`` stands for, a kit's plugin name or its principal,
+    or None. ``name`` may be a payload's, so one that isn't a string, or that no kit in the table has, is None."""
+    if not isinstance(name, str):
+        return None
+    from coreforged_mcp.cfmcp_product_install import catalog
+    products = [product for product in catalog() if not product.bundled]
+    return (next((p for p in products if p.plugin == name), None)
+            or next((p for p in products if p.principal == name), None))
+
+
 def gate_kits() -> list:
     """The kits whose steps the buyer answers on the page and at the terminal, as (Product, journey module) pairs in the
     product table's order: each kit in the table (cfmcp_product_install.catalog, the KeyRing aside) whose journey is found
-    where the buyer has it (product_journey) and declares GATES. A kit whose journey declares none, or that has no journey
-    here, is left out and nothing raises. A plugin that isn't in the table is never in it, whatever its journey declares.
-    A kit that joins the table later and ships a journey with GATES is served with no change here."""
+    where the buyer has it (product_journey) and declares at least one gate. A kit whose journey declares none, or that has
+    no journey here, is left out and nothing raises. A plugin that isn't in the table is never in it, whatever its journey
+    declares. A kit that joins the table later and ships a journey with GATES is served with no change here."""
     from coreforged_mcp.cfmcp_product_install import catalog
     kits = []
     for product in catalog():
         journey = None if product.bundled else product_journey(product.plugin)
-        if journey is not None:
+        if _serves(journey):
             kits.append((product, journey))
     return kits
 
@@ -1481,15 +1498,21 @@ def gate_kits() -> list:
 def gate_kit(name: object):
     """The (Product, journey module) pair among gate_kits() that ``name`` stands for: a kit's plugin name or its principal
     (digital-analytics or dam), else None. Only that kit's journey is looked for. ``name`` may be a payload's, so one that
-    isn't a string, or that no kit in the table has, is None."""
-    if not isinstance(name, str):
-        return None
-    from coreforged_mcp.cfmcp_product_install import catalog
-    products = [product for product in catalog() if not product.bundled]
-    product = (next((p for p in products if p.plugin == name), None)
-               or next((p for p in products if p.principal == name), None))
+    isn't a string, or that no kit in the table has, is None, as is a kit whose journey declares no gate."""
+    product = _table_kit(name)
     journey = product_journey(product.plugin) if product is not None else None
-    return (product, journey) if journey is not None else None
+    return (product, journey) if _serves(journey) else None
+
+
+def refused_kit(name: object):
+    """The Product ``name`` stands for (a kit's plugin name or its principal) when a journey of it is installed in the
+    buyer's home and no journey of it can be used here, because the installed copy was refused at its check or would not
+    load; else None. The terminal says so of such a copy, in place of calling a product in the table unknown."""
+    product = _table_kit(name)
+    if product is None:
+        return None
+    installed = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", product.plugin, "journey.py")
+    return product if os.path.isfile(installed) and product_journey(product.plugin) is None else None
 
 
 # His approved line for when every way has been tried (2026-10-22).

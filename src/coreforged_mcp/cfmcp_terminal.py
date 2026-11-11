@@ -831,6 +831,11 @@ def _load_product_gates(product: str) -> dict:
     tree (cfmcp_gate.gate_kit). A name no served kit answers to raises KeyError, naming the kits that do."""
     kit = _gate_kit(product)
     if kit is None:
+        from coreforged_mcp.cfmcp_gate import refused_kit
+        refused = refused_kit(product)
+        if refused is not None:  # in the table, and its installed copy was refused: not an unknown product
+            raise KeyError(f"The installed copy of {_SHORT_NAMES.get(refused.plugin, refused.name)} didn't pass its check, "
+                           "so its steps can't be answered here.")
         raise KeyError(f"Unknown product {product!r}. {_served_names()}")
     return kit[1].GATES
 

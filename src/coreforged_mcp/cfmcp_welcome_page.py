@@ -482,6 +482,12 @@ def _dock_outcome(name: str, answer: object) -> dict:
     return _dock_answer(name, None, "server_error", False)
 
 
+# The two kits whose page script once sent no product. A payload that names none is still taken for their gates' and
+# questions' names, and for no other kit's: every kit the line makes names its sign-off gate sign_off, so which copies load
+# would decide whose it was.
+_KITS_THAT_SENT_NO_PRODUCT = ("digital-analytics", "paid-media")
+
+
 def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | None:
     """The gate this name stands for in one kit's journey and the journey file its step is recorded in, or None. The
     kits are the ones the page serves: the table's kits whose journey declares GATES, found where the buyer has them,
@@ -492,9 +498,10 @@ def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | N
     (every kit the line makes names its sign-off sign_off), and a name alone can't say whose it is. A plugin that isn't
     a served kit, or a name that kit doesn't declare, is None.
 
-    An old payload that names no kit (``plugin`` None) is taken only when exactly one served kit declares the name, and
-    is None otherwise. It then lands in the one journey that has the name, so it can never land in another kit's. DAM
-    and Paid Media share no name, so theirs are found as they were."""
+    An old payload that names no kit (``plugin`` None) is taken only for Digital Analytics' and Paid Media's names, the
+    two kits whose page script once sent none, and only when exactly one of them declares the name; it is None
+    otherwise. It then lands in that kit's journey, never another's. DAM and Paid Media share no name, so theirs are
+    found as they were."""
     from coreforged_mcp.cfmcp_gate import gate_kit, gate_kits
 
     def declared(journey) -> tuple[object, str] | None:
@@ -507,7 +514,8 @@ def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | N
     if plugin is not None:
         kit = gate_kit(plugin)
         return declared(kit[1]) if kit is not None and kit[0].plugin == plugin else None
-    owners = [owner for owner in (declared(journey) for _product, journey in gate_kits()) if owner is not None]
+    owners = [owner for owner in (declared(journey) for product, journey in gate_kits()
+                                  if product.plugin in _KITS_THAT_SENT_NO_PRODUCT) if owner is not None]
     return owners[0] if len(owners) == 1 else None
 
 
