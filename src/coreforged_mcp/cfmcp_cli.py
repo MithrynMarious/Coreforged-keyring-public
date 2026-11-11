@@ -1991,7 +1991,7 @@ PAGE_CLOSED_OTHER = "Your CoreForged menu has closed. Its last state was: {state
 # plugin.json description, and then by its name.
 # debt: the gateway holds this table too, and a test keeps the two equal | revisit: when a module both can import holds the products' names
 _PRODUCT_NAMES = {"keyring": "KeyRing", "digital-analytics": "Digital Analytics Manager",
-                  "paid-media": "Paid Media Manager"}
+                  "paid-media": "Paid Media Manager", "eom": "Engine Optimization Manager"}
 _KEYRING_PLUGIN = "keyring"
 
 

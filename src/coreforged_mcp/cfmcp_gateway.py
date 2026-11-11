@@ -2281,7 +2281,9 @@ _said_no: set[str] = set()
 _said_no_lock = threading.Lock()
 
 # The page's names for the plugins it knows; any other goes by its plugin.json's description.
-_DISPLAY_NAMES = {_KEYRING: "KeyRing", **_KEYRING_PRODUCTS}
+# EOM is named here though it is not in _KEYRING_PRODUCTS: that table is for the products whose copies the KeyRing route
+# can call out of date, and nothing says that of EOM's.
+_DISPLAY_NAMES = {_KEYRING: "KeyRing", **_KEYRING_PRODUCTS, "eom": "Engine Optimization Manager"}
 # What the page shows for each coreforged_status entry's status. A plugin with no entry is available.
 _MENU_STATUS = {"docked": "docked", "failed": "failed", "license_failed": "license_failed",
                 "missing_requirement": "blocked"}
