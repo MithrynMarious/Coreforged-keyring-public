@@ -665,6 +665,22 @@ def _early_sign_off(product: str, gate_name: str) -> str | None:
     return page_says(kit[0].plugin, gate_name)
 
 
+def _came_early(product: str, gate_name: str) -> bool:
+    """True when the answer just typed can't count yet, after printing why: the page's words for a sign-off typed before the
+    work it waits on is done (_early_sign_off), or the usual failure line for a journey that can't say what is left. The caller
+    returns 1 and records nothing. False when the answer can count. A way with a pause asks this at each of its two prompts,
+    since the work can reopen between the owner's two answers."""
+    try:
+        early = _early_sign_off(product, gate_name)
+    except Exception as e:  # the journey can't say what is left, so nothing counts and this never says it does
+        print(f"\nThat didn't work: {getattr(e, 'strerror', None) or str(e) or 'unknown error'}")
+        return True
+    if early is None:
+        return False
+    print(f"\n{early}")
+    return True
+
+
 def run_gate(product: str, gate_name: str, path_name: str) -> int:
     """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
 
@@ -743,15 +759,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
-        if answer:  # a sign-off typed before the work it waits on is done: said so as the page says it, and kept nowhere
-            try:
-                early = _early_sign_off(product, gate_name)
-            except Exception as e:  # the journey can't say what is left, so nothing counts and this never says it does
-                print(f"\nThat didn't work: {getattr(e, 'strerror', None) or str(e) or 'unknown error'}")
-                return 1
-            if early is not None:
-                print(f"\n{early}")
-                return 1
+        if answer and _came_early(product, gate_name):  # a sign-off typed before the work it waits on is done: said so as the
+            return 1                                    # page says it, and kept nowhere
         if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide
             result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
             words, answer = answer, None
@@ -763,6 +772,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                 answer = asyncio.run(_ask_the_terminal(f"\n  {asked_as(check)}\n\n  Your answer: ",
                                                        _GATE_TERMINAL_WAIT_S))
                 answer = answer.strip() if answer is not None else None
+                if answer and _came_early(product, gate_name):  # the work may have reopened since the first yes: checked again
+                    return 1
             elif reading in ("no", "unclear"):
                 if reading == "no":
                     print(f"\n{check.pause_help}")  # the help line, then the not-yet line below
