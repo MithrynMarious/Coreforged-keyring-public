@@ -56,11 +56,11 @@ class TestMenu:
         spec.loader.exec_module(mod)
         return mod
 
-    def test_upsell_names_paid_media_manager_as_coming_soon(self):
+    def test_upsell_names_paid_media_manager_as_a_product_that_has_shipped(self):
         products = {p["id"]: p for p in self._menu().COREFORGED_PRODUCTS}
         entry = products["paid-media"]
         assert entry["name"] == "Paid Media Manager"
-        assert entry["description"] == "Coming soon: Google Ads search campaigns through your agent"
+        assert entry["description"] == "Google Ads search campaigns through your agent"
         assert "paid-keywords" not in products
         text = MENU.read_text(encoding="utf-8")
         assert "Bing" not in text and "Paid Keywords" not in text
