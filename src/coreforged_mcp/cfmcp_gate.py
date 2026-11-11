@@ -1463,6 +1463,35 @@ def product_journey(plugin: str):
     return module if holds_gates(module) else None
 
 
+def gate_kits() -> list:
+    """The kits whose steps the buyer answers on the page and at the terminal, as (Product, journey module) pairs in the
+    product table's order: each kit in the table (cfmcp_product_install.catalog, the KeyRing aside) whose journey is found
+    where the buyer has it (product_journey) and declares GATES. A kit whose journey declares none, or that has no journey
+    here, is left out and nothing raises. A plugin that isn't in the table is never in it, whatever its journey declares.
+    A kit that joins the table later and ships a journey with GATES is served with no change here."""
+    from coreforged_mcp.cfmcp_product_install import catalog
+    kits = []
+    for product in catalog():
+        journey = None if product.bundled else product_journey(product.plugin)
+        if journey is not None:
+            kits.append((product, journey))
+    return kits
+
+
+def gate_kit(name: object):
+    """The (Product, journey module) pair among gate_kits() that ``name`` stands for: a kit's plugin name or its principal
+    (digital-analytics or dam), else None. Only that kit's journey is looked for. ``name`` may be a payload's, so one that
+    isn't a string, or that no kit in the table has, is None."""
+    if not isinstance(name, str):
+        return None
+    from coreforged_mcp.cfmcp_product_install import catalog
+    products = [product for product in catalog() if not product.bundled]
+    product = (next((p for p in products if p.plugin == name), None)
+               or next((p for p in products if p.principal == name), None))
+    journey = product_journey(product.plugin) if product is not None else None
+    return (product, journey) if journey is not None else None
+
+
 # His approved line for when every way has been tried (2026-10-22).
 HUMAN_GUIDE_LINE = "None of the ways worked, so here's how to do this step by hand."
 

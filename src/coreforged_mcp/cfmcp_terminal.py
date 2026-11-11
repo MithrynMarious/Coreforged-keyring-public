@@ -627,10 +627,31 @@ def run_call(tool: str, arguments_text: str | None) -> int:
     return 1 if is_error else 0
 
 
-_PRODUCT_DISPLAY = {
-    "dam": "Digital Analytics", "digital-analytics": "Digital Analytics",
-    "pmm": "Paid Media", "paid-media": "Paid Media",
-}
+# The kits whose steps the terminal has always named by a shorter name than the product table's. Any other kit it serves is
+# named as the table names it. The kits it serves are the table's kits whose journey declares GATES (cfmcp_gate.gate_kits).
+_SHORT_NAMES = {"digital-analytics": "Digital Analytics", "paid-media": "Paid Media"}
+
+
+def _gate_kit(product: str):
+    """The (Product, journey module) pair the terminal serves under ``product`` (a plugin's name or its principal), or None."""
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    return gate_kit(product)
+
+
+def _display_name(product: str) -> str:
+    """How the terminal names a product to the buyer: the shorter name above, else the product table's, else as typed."""
+    kit = _gate_kit(product)
+    return product if kit is None else _SHORT_NAMES.get(kit[0].plugin, kit[0].name)
+
+
+def _served_names() -> str:
+    """What follows an unknown product's name: the kits the terminal serves, each by the name it answers to (its principal,
+    such as dam or pmm), or that there are none."""
+    from coreforged_mcp.cfmcp_gate import gate_kits
+    names = [repr(product.principal or product.plugin) for product, _journey in gate_kits()]
+    if not names:
+        return "None of your products has steps to answer."
+    return "Use " + (", ".join(names[:-1]) + " or " if len(names) > 1 else "") + names[-1] + "."
 
 
 def run_gate(product: str, gate_name: str, path_name: str) -> int:
@@ -645,7 +666,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     from coreforged_mcp.cfmcp_gate import gate_wait, read_answer, resolve_gate_path
 
-    display = _PRODUCT_DISPLAY.get(product, product)
+    display = _display_name(product)
 
     try:
         gates = _load_product_gates(product)
@@ -772,15 +793,15 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
     Its other lines are run_gate's. Returns 0 on pass, 1 otherwise."""
     import asyncio
     from coreforged_mcp.cfmcp_gate import (
-        NOTHING_TO_CONFIRM_DRAFT, confirm_check, confirm_reopened, product_journey, reopen_on_read, reopened_waiting,
+        NOTHING_TO_CONFIRM_DRAFT, confirm_check, confirm_reopened, reopen_on_read, reopened_waiting,
     )
     journey_path = _get_product_journey_path(product)
     covered = reopened_waiting(reopen_on_read(journey_path, gates)) if journey_path else []
     if not covered:
         print(NOTHING_TO_CONFIRM_DRAFT)
         return 1
-    plugin = "digital-analytics" if product in ("dam", "digital-analytics") else "paid-media"
-    labels = getattr(product_journey(plugin), "STEP_LABELS", None)
+    kit = _gate_kit(product)
+    labels = getattr(kit[1], "STEP_LABELS", None) if kit is not None else None
     answer = asyncio.run(_ask_the_terminal(f"\n  {confirm_check(covered, labels).buyer_does}\n\n  Your answer: ", 300.0))
     answer = answer.strip() if answer else ""
     if not answer:
@@ -805,42 +826,27 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
 
 
 def _load_product_gates(product: str) -> dict:
-    """Load a product's GATES dict by its slug."""
-    import importlib
-    from coreforged_mcp.cfmcp_gate import product_journey
-    if product in ("dam", "digital-analytics"):
-        plugin = "digital-analytics"
-    elif product in ("pmm", "paid-media"):
-        plugin = "paid-media"
-    else:
-        raise KeyError(f"Unknown product {product!r}. Use 'dam' or 'pmm'.")
-    # Where the buyer has the product: docked, or installed in their home (this terminal is a process of its own, with
-    # nothing docked), or in the source tree. A product found nowhere raises the import's own error, as it always did.
-    mod = product_journey(plugin) or importlib.import_module(f"coreforged_mcp.plugins.{plugin}.journey")
-    gates = getattr(mod, "GATES", None)
-    if gates is None:
-        raise AttributeError(f"Product {product!r} has no GATES declared.")
-    return gates
+    """Load a product's GATES dict by its slug. The product is one the terminal serves, found where the buyer has it:
+    docked, or installed in their home (this terminal is a process of its own, with nothing docked), or in the source
+    tree (cfmcp_gate.gate_kit). A name no served kit answers to raises KeyError, naming the kits that do."""
+    kit = _gate_kit(product)
+    if kit is None:
+        raise KeyError(f"Unknown product {product!r}. {_served_names()}")
+    return kit[1].GATES
 
 
 def _load_product_questions(product: str) -> dict:
     """A product's discovery questions, found where its gates are; {} for a product, or an
     installed copy from before discovery questions existed, that declares none."""
-    from coreforged_mcp.cfmcp_gate import product_journey
-    plugin = {"dam": "digital-analytics", "digital-analytics": "digital-analytics",
-              "pmm": "paid-media", "paid-media": "paid-media"}.get(product)
-    questions = getattr(product_journey(plugin), "QUESTIONS", None) if plugin else None
+    kit = _gate_kit(product)
+    questions = getattr(kit[1], "QUESTIONS", None) if kit is not None else None
     return questions if isinstance(questions, dict) else {}
 
 
 def _get_product_journey_path(product: str) -> str | None:
-    """Return the path to a product's journey file, or None for unknown products."""
-    import os
-    if product in ("dam", "digital-analytics"):
-        return os.path.join(os.path.expanduser("~"), ".coreforged", "dam", "journey.json")
-    if product in ("pmm", "paid-media"):
-        return os.path.join(os.path.expanduser("~"), ".coreforged", "paid-media", "journey.json")
-    return None
+    """Return the path to a product's journey file, the one its own journey declares, or None for unknown products."""
+    kit = _gate_kit(product)
+    return kit[1].JOURNEY_PATH if kit is not None else None
 
 
 def _read_product_journey(product: str) -> dict:

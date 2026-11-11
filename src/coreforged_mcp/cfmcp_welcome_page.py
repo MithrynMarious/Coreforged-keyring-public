@@ -482,24 +482,33 @@ def _dock_outcome(name: str, answer: object) -> dict:
     return _dock_answer(name, None, "server_error", False)
 
 
-_GATE_PLUGINS = ("digital-analytics", "paid-media")  # the plugins whose journey.py declares GATES
+def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | None:
+    """The gate this name stands for in one kit's journey and the journey file its step is recorded in, or None. The
+    kits are the ones the page serves: the table's kits whose journey declares GATES, found where the buyer has them,
+    docked in this gateway, else installed in their home, else in the source tree (cfmcp_gate.gate_kits). Which file the
+    verdict lands in is the gateway's to say, and it is the file the product's own advance() reads.
 
+    The payload names the kit by its plugin's name, as the confirm for all does, because two kits can declare one name
+    (every kit the line makes names its sign-off sign_off), and a name alone can't say whose it is. A plugin that isn't
+    a served kit, or a name that kit doesn't declare, is None.
 
-def _gate_owner(gate_name: str) -> tuple[object, str] | None:
-    """The gate this name stands for and the journey file its step is recorded in, or None for a name no plugin
-    declares. The page's payload names the gate and nothing else: which file the verdict lands in is the gateway's to
-    say, and it is the file the product's own advance() reads. The product is found where the buyer has it: docked in this
-    gateway, else installed in their home, else in the source tree (cfmcp_gate.product_journey)."""
-    from coreforged_mcp.cfmcp_gate import product_journey
-    for plugin in _GATE_PLUGINS:
-        journey = product_journey(plugin)
-        gate = journey.GATES.get(gate_name) if journey is not None else None
-        if gate is None and journey is not None:  # discovery's questions answer here as gates do
+    An old payload that names no kit (``plugin`` None) is taken only when exactly one served kit declares the name, and
+    is None otherwise. It then lands in the one journey that has the name, so it can never land in another kit's. DAM
+    and Paid Media share no name, so theirs are found as they were."""
+    from coreforged_mcp.cfmcp_gate import gate_kit, gate_kits
+
+    def declared(journey) -> tuple[object, str] | None:
+        gate = journey.GATES.get(gate_name)
+        if gate is None:  # discovery's questions answer here as gates do
             questions = getattr(journey, "QUESTIONS", None)
             gate = questions.get(gate_name) if isinstance(questions, dict) else None
-        if gate is not None:
-            return gate, journey.JOURNEY_PATH
-    return None
+        return (gate, journey.JOURNEY_PATH) if gate is not None else None
+
+    if plugin is not None:
+        kit = gate_kit(plugin)
+        return declared(kit[1]) if kit is not None and kit[0].plugin == plugin else None
+    owners = [owner for owner in (declared(journey) for _product, journey in gate_kits()) if owner is not None]
+    return owners[0] if len(owners) == 1 else None
 
 
 def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
@@ -507,13 +516,13 @@ def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
     "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
     journey file where the buyer has it, as for a gate. The answer goes to confirm_reopened with the page as its
     source."""
-    if not isinstance(plugin, str) or plugin not in _GATE_PLUGINS:
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    kit = gate_kit(plugin)
+    if kit is None or kit[0].plugin != plugin:  # a served kit, by its plugin's name
         return 400, {"error": "bad_request"}
     import asyncio
-    from coreforged_mcp.cfmcp_gate import confirm_reopened, product_journey
-    journey = product_journey(plugin)
-    if journey is None:
-        return 400, {"error": "bad_request"}
+    from coreforged_mcp.cfmcp_gate import confirm_reopened
+    journey = kit[1]
     try:
         result = asyncio.run(confirm_reopened(None, journey.JOURNEY_PATH, journey.GATES,
                                               getattr(journey, "STEP_LABELS", None), page_answer=answer))
@@ -525,10 +534,12 @@ def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
 def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
-    The payload is {"gate": str, "answer": str}. A "path" is accepted and ignored: the gateway picks the gate from its
-    name, the journey file from the gate, and the path from the journey (resolve_page_path). The answer goes to
-    answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its source;
-    only this route hands it a typed answer, and no tool can. The page cards themselves come later.
+    The payload is {"gate": str, "product": <plugin>, "answer": str}. A "path" is accepted and ignored: the gateway picks
+    the gate from its product and name, the journey file from the gate, and the path from the journey
+    (resolve_page_path). A product that isn't a served kit, or a gate that kit doesn't declare, is a bad_request. The
+    old payload without a "product" is taken only for a name exactly one served kit declares (_gate_owner). The answer
+    goes to answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its
+    source; only this route hands it a typed answer, and no tool can. The page cards themselves come later.
     """
     if payload is None:
         return 400, {"error": "bad_request"}
@@ -542,7 +553,9 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     from coreforged_mcp.cfmcp_gate import REOPENED
     if gate_name == REOPENED:
         return _confirm_answer(payload.get("product"), answer)
-    owner = _gate_owner(gate_name)
+    if "product" in payload and not isinstance(payload["product"], str):  # one that tried to name a kit never falls back
+        return 400, {"error": "bad_request"}
+    owner = _gate_owner(gate_name, payload.get("product"))
     if owner is None:
         return 400, {"error": "bad_request"}
     gate, journey_path = owner
