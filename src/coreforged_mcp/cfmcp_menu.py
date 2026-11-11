@@ -42,7 +42,7 @@ KEYRING_TOOLS = [
 # (cfmcp_product_install.catalog), so a product that joins the table is offered with no change here; one with no line below
 # is listed by its name alone.
 _MENU_LINES = {
-    "digital-analytics": "GA4, GTM, Search Console — your keys are managed, now see what they reveal",
+    "digital-analytics": "GA4, GTM, Search Console — your keys are in place, let's put them to use",
     "paid-media": "Google Ads search campaigns through your agent",
     "eom": "SEO and AI Search checks",
     "business-plan": "An interview-led business plan for a small business",
