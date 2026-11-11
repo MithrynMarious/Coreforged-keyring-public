@@ -539,6 +539,28 @@ def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
     return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
+def _early_sign_off(plugin: object, gate_name: str) -> str | None:
+    """The words for an owner's answer to a kit's sign-off that can't count yet, or None. The page asks the kit's journey what
+    the sign-off still waits on (the sign_off_waits_on it stamps), as the journey decides whether a yes counts: only one given
+    after that work is done does. With work left the answer came early and is recorded nowhere, so the owner is asked once,
+    when it counts. None for a gate that isn't the kit's sign-off, for a journey that stamps no such function (every kit but
+    the line's), and for a sign-off with nothing left. A journey that can't say raises, and the caller records nothing."""
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    kit = gate_kit(plugin)
+    journey = kit[1] if kit is not None and kit[0].plugin == plugin else None
+    waits_on = getattr(journey, "sign_off_waits_on", None)
+    if not callable(waits_on) or gate_name != getattr(journey, "SIGN_OFF_GATE", None):
+        return None
+    left = waits_on()
+    if not left:
+        return None
+    labels = getattr(journey, "STEPS", None)
+    labels = labels if isinstance(labels, dict) else {}
+    todo = "; ".join(f"step {step} ({labels[step]})" if step in labels else f"step {step}" for step in left)
+    return (f"That came early, so your answer was not recorded. Still to do: {todo}. You will be asked again once that is "
+            "done, and your yes will count then.")
+
+
 def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
@@ -548,6 +570,10 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     old payload without a "product" is taken only for a name exactly one served kit declares (_gate_owner). The answer
     goes to answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its
     source; only this route hands it a typed answer, and no tool can. The page cards themselves come later.
+
+    A kit's sign-off answer that can't count yet (the journey's sign_off_waits_on lists work still open) is answered
+    200 "refuse" with what is left and recorded nowhere, so the owner is asked once, when the yes counts
+    (_early_sign_off).
     """
     if payload is None:
         return 400, {"error": "bad_request"}
@@ -577,6 +603,9 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
             prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
+        early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere
+        if early is not None:
+            return 200, {"verdict": "refuse", "assumption": early, "source": None}
         path = resolve_page_path(gate, state)
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
