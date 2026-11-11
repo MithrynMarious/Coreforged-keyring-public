@@ -2929,6 +2929,18 @@ def _get_version():
     return __version__
 
 
+def _which_product() -> str:
+    """The gate command's help for its product: the kits whose steps the terminal serves in this home (cfmcp_gate.gate_kits,
+    in the product table's order), each by the name it answers to and the name the terminal shows for it."""
+    from coreforged_mcp.cfmcp_gate import gate_kits
+    from coreforged_mcp.cfmcp_terminal import _SHORT_NAMES
+    names = [f"{product.principal or product.plugin} ({_SHORT_NAMES.get(product.plugin, product.name)})"
+             for product, _journey in gate_kits()]
+    if not names:
+        return "Which product: none of your products has steps to answer."
+    return "Which product: " + (", ".join(names[:-1]) + " or " if len(names) > 1 else "") + names[-1]
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="coreforged-mcp",
@@ -2949,7 +2961,13 @@ def main():
                              help="the tool's arguments as one JSON object (none, if left out)")
     _add_dock_commands(sub)
     gate_parser = sub.add_parser("gate", help="Answer a step that's yours, in your own terminal")
-    gate_parser.add_argument("product", help="Which product: dam (Digital Analytics) or pmm (Paid Media)")
+    product_arg = gate_parser.add_argument("product", help="Which product")
+
+    def _gate_help(format_help=gate_parser.format_help) -> str:
+        product_arg.help = _which_product()  # read when the help is shown, so no other command loads a kit
+        return format_help()
+
+    gate_parser.format_help = _gate_help
     gate_parser.add_argument("gate", help='Which step: the name on your "Your turn" card')
     gate_parser.add_argument("path", nargs="?", default=None,
                              help="Which way, if the step has more than one. Leave it out if you're not sure.")
