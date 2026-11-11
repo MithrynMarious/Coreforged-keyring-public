@@ -671,7 +671,8 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
     try:
         gates = _load_product_gates(product)
     except (ImportError, AttributeError, KeyError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        # A KeyError's str is its message in quotes; the buyer reads the message as it was written.
+        print(f"error: {e.args[0] if isinstance(e, KeyError) and e.args else e}", file=sys.stderr)
         return 1
 
     from coreforged_mcp.cfmcp_gate import REOPENED
@@ -828,13 +829,16 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
 def _load_product_gates(product: str) -> dict:
     """Load a product's GATES dict by its slug. The product is one the terminal serves, found where the buyer has it:
     docked, or installed in their home (this terminal is a process of its own, with nothing docked), or in the source
-    tree (cfmcp_gate.gate_kit). A name no served kit answers to raises KeyError, naming the kits that do."""
+    tree (cfmcp_gate.gate_kit). A name no served kit answers to raises KeyError, naming the kits that do. A kit in the table whose
+    installed copy gives no journey raises KeyError saying why: the copy didn't pass its check, or couldn't be loaded."""
     kit = _gate_kit(product)
     if kit is None:
         from coreforged_mcp.cfmcp_gate import refused_kit
         refused = refused_kit(product)
-        if refused is not None:  # in the table, and its installed copy was refused: not an unknown product
-            raise KeyError(f"The installed copy of {_SHORT_NAMES.get(refused.plugin, refused.name)} didn't pass its check, "
+        if refused is not None:  # in the table, and its installed copy gave no journey: not an unknown product
+            from coreforged_mcp.cfmcp_gate import copy_failed_its_check
+            why = "didn't pass its check" if copy_failed_its_check(refused.plugin) else "couldn't be loaded"
+            raise KeyError(f"The installed copy of {_SHORT_NAMES.get(refused.plugin, refused.name)} {why}, "
                            "so its steps can't be answered here.")
         raise KeyError(f"Unknown product {product!r}. {_served_names()}")
     return kit[1].GATES

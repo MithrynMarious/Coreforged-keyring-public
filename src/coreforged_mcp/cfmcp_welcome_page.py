@@ -558,7 +558,7 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
     labels = labels if isinstance(labels, dict) else {}
     todo = "; ".join(f"step {step} ({labels[step]})" if step in labels else f"step {step}" for step in left)
     return (f"That came early, so your answer was not recorded. Still to do: {todo}. You will be asked again once that is "
-            "done, and your yes will count then.")
+            "done.")
 
 
 def _gate_answer(payload: dict | None) -> tuple[int, dict]:

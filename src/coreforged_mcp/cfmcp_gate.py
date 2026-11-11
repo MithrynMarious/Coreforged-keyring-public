@@ -1515,6 +1515,23 @@ def refused_kit(name: object):
     return product if os.path.isfile(installed) and product_journey(product.plugin) is None else None
 
 
+def copy_failed_its_check(plugin: str) -> bool:
+    """Whether the copy of ``plugin`` installed in the buyer's home fails the check product_journey holds a CoreForged kit's
+    copy to: once a release key is pinned (cfmcp_kit_signature.enforcing), its folder must pass check_installed, and any
+    failure to check counts as a refusal. False with no key pinned, for a name that is not a kit, and for a copy that passes
+    the check: such a copy that gives no journey would not load. refused_kit says a copy was refused or would not load; this
+    says which, so the terminal can tell the buyer the true one."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    if not (kit_signature.is_kit(plugin) and kit_signature.enforcing()):
+        return False
+    folder = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin)
+    try:
+        kit_signature.check_installed(folder, plugin)
+    except Exception:
+        return True
+    return False
+
+
 # His approved line for when every way has been tried (2026-10-22).
 HUMAN_GUIDE_LINE = "None of the ways worked, so here's how to do this step by hand."
 
