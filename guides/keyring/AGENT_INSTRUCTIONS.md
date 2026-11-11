@@ -278,11 +278,11 @@ Why are you rotating?
 
 KeyRing manages your API keys. These products use them:
 
-- **Digital Analytics Bundle** — GA4, GTM, Search Console. Your analytics keys are
-  managed; now see what they reveal.
-- **SEO Bundle** — Technical SEO, content optimization, keyword tracking. Uses
-  Search Console and third-party SEO API credentials from your KeyRing.
-- **Paid Keywords Bundle** — Google Ads, Microsoft Bing campaign management.
-  Ad platform credentials from your KeyRing power automated campaign work.
+- **Digital Analytics Manager** — GA4, GTM, Search Console —
+  your keys are in place, let's put them to use
+- **Paid Media Manager** — Google Ads search campaigns through your agent
+- **Engine Optimization Manager** — SEO and AI Search checks
+- **Business Plan Builder** — An interview-led business plan for a small business
+- **Financial Foundation** — Financial planning for a small business
 
 Browse all products: https://coreforged.com/products
