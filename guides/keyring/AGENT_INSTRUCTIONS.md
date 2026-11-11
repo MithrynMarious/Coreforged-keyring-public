@@ -282,7 +282,5 @@ KeyRing manages your API keys. These products use them:
   your keys are in place, let's put them to use
 - **Paid Media Manager** — Google Ads search campaigns through your agent
 - **Engine Optimization Manager** — SEO and AI Search checks
-- **Business Plan Builder** — An interview-led business plan for a small business
-- **Financial Foundation** — Financial planning for a small business
 
 Browse all products: https://coreforged.com/products
