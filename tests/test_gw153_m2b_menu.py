@@ -19,7 +19,7 @@ from coreforged_mcp import cfmcp_product_install as table
 
 # The lines the Menu shows, in the table's order: the product's name from the table, then its line.
 LINES = [
-    "  Digital Analytics Manager — GA4, GTM, Search Console — your keys are managed, now see what they reveal",
+    "  Digital Analytics Manager — GA4, GTM, Search Console — your keys are in place, let's put them to use",
     "  Paid Media Manager — Google Ads search campaigns through your agent",
     "  Engine Optimization Manager — SEO and AI Search checks",
     "  Business Plan Builder — An interview-led business plan for a small business",
@@ -84,5 +84,5 @@ def test_the_keyring_route_table_still_holds_only_dam_and_paid_media():
 
 def test_digital_analytics_line_is_as_it_was(usage):
     for text in _texts():
-        assert "GA4, GTM, Search Console — your keys are managed, now see what they reveal" in text
+        assert "GA4, GTM, Search Console — your keys are in place, let's put them to use" in text
         assert f"  Browse all: {menu.PRODUCTS_URL}" in text.splitlines()
