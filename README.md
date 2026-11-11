@@ -223,7 +223,7 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | Plugin | Source | What It Does |
 |--------|--------|-------------|
 | **KeyRing** | [Free](https://coreforged.com/products/keyring) | Sovereign secrets: KeyRing's tools never put an API key in context |
-| Digital Analytics | [coreforged.com](https://coreforged.com) | GA4 + Search Console + PageSpeed |
+| Digital Analytics Manager | [coreforged.com](https://coreforged.com) | GA4 + Search Console + PageSpeed |
 | Engine Optimization Manager | [coreforged.com](https://coreforged.com) | SEO and AI Search checks |
 
 ## License
