@@ -1,9 +1,10 @@
 """The 1.5.3 feed, the gateway's half, round two: while a gateway serves, the buyer file's products are CoreForged kits.
 
-The buyer file lists five names, and three of them are kits in the gateway's product table (Digital Analytics, Paid
-Media, EOM). A kit's dock checks its signature and goes on only with the buyer's yes or a claim. Business Plan and
-Financial Foundation are not in the table yet, so nothing checks a plugin that takes either name: it docks unsigned. If
-the buyer file called that plugin owned, it would be served every document, discovery included. So while a gateway
+The buyer file lists five names, and all five are kits in the gateway's product table (Digital Analytics, Paid Media,
+EOM, Business Plan Builder, Financial Foundation). A kit's dock checks its signature and goes on only with the buyer's
+yes or a claim. A name on the list that is no kit in the table would be checked by nothing: a plugin that took it would
+dock unsigned. If the buyer file called that plugin owned, it would be served every document, discovery included. So
+while a gateway
 serves, a product is owned only when it is a docked kit; outside a serving gateway every name on the list is still
 served. ``record`` keeps no owner check, because the welcome page, which runs inside the gateway, records the buyer's
 answer for a product that is installed but not docked yet.
