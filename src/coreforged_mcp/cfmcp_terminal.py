@@ -654,11 +654,23 @@ def _served_names() -> str:
     return "Use " + (", ".join(names[:-1]) + " or " if len(names) > 1 else "") + names[-1] + "."
 
 
+def _early_sign_off(product: str, gate_name: str) -> str | None:
+    """The words for a sign-off typed before the work it waits on is done, or None when this answer can count. The check and
+    the words are the welcome page's own (cfmcp_welcome_page._early_sign_off), so the terminal and the page never judge a yes
+    differently. A journey that can't say what is left raises, and the caller records nothing."""
+    kit = _gate_kit(product)
+    if kit is None:
+        return None
+    from coreforged_mcp.cfmcp_welcome_page import _early_sign_off as page_says
+    return page_says(kit[0].plugin, gate_name)
+
+
 def run_gate(product: str, gate_name: str, path_name: str) -> int:
     """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
 
     Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
-    and prints the verdict. Returns 0 on pass, 1 otherwise."""
+    and prints the verdict. A kit's sign-off typed before the work it waits on is done is answered as the page answers it
+    (_early_sign_off): said so, and recorded nowhere. Returns 0 on pass, 1 otherwise."""
     if not _at_a_terminal():
         print("This step is yours to answer. Open your own terminal or PowerShell "
               "and run the same command there.", file=sys.stderr)
@@ -731,6 +743,15 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
+        if answer:  # a sign-off typed before the work it waits on is done: said so as the page says it, and kept nowhere
+            try:
+                early = _early_sign_off(product, gate_name)
+            except Exception as e:  # the journey can't say what is left, so nothing counts and this never says it does
+                print(f"\nThat didn't work: {getattr(e, 'strerror', None) or str(e) or 'unknown error'}")
+                return 1
+            if early is not None:
+                print(f"\n{early}")
+                return 1
         if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide
             result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
             words, answer = answer, None
