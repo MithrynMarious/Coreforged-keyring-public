@@ -424,7 +424,28 @@ def _commit(store_target: str, changes: dict, writes: list[tuple[str, dict]], en
 
 # --- keyring add ----------------------------------------------------------------------------
 
+def _replace_needs_terminal(args) -> None:
+    """``add --replace`` swaps the value of a key already on the ring and leaves the grants it had, so it takes a
+    person at a real terminal whatever the value's source: a file as much as the prompt. The flag is what is
+    checked, so this runs before the store, the value file or the records are read, and a refusal reads, writes and
+    signs nothing. A new key from a file, added without --replace, needs no terminal."""
+    if not getattr(args, "replace", False):
+        return
+    from_file = getattr(args, "from_file", None)
+    if getattr(args, "prompt", False):
+        source = "--prompt"
+    elif from_file:
+        path = str(from_file)
+        source = f'--from-file "{path}"' if any(c.isspace() for c in path) else f"--from-file {path}"
+    else:
+        source = "--from-file PATH"
+    command = (f"coreforged-mcp keyring add {getattr(args, 'name', 'NAME')} "
+               f"--grant {getattr(args, 'grant', 'CALLER')} {source} --replace")
+    _require_terminal(f"Replacing a key already on the ring ({command})")
+
+
 def cmd_add(args) -> int:
+    _replace_needs_terminal(args)
     _intake_open(args.name)
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
