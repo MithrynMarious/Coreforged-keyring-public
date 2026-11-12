@@ -1429,26 +1429,30 @@ def _key_typed_here(plugin_name, show=None):
 
 
 # install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
-# 2026-11-12), and how long it waits for the answer. The typed shard is used for the check alone and isn't kept.
+# 2026-11-12). The shard is read as a licence key is (read_secret), hidden as it's typed, and is used for the check
+# alone; nothing keeps it.
 SHARD_PROMPT = "Please enter the Activation code from your email"
-_SHARD_WAIT_S = 300.0
 
 
 def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
-    """The records install-plugin opens a sealed guide with: the buyer's claimed ones for the kit's product, else, with
-    the buyer at their own terminal, the shard they type from their purchase email, under each slug the product sells
-    under. With neither, none, and the sealed guide is refused."""
-    import asyncio
-
+    """The records install-plugin opens a sealed guide with: the buyer's claimed ones for the kit's product, else the
+    shard they type from their purchase email, under each slug the product sells under. It's asked only where a person
+    is at the terminal and no product's own code runs this, and read hidden unless they chose to see it (--show's
+    COREFORGED_SHOW_TYPING), as _key_typed_here reads a licence key. With neither, none, and the guide is refused."""
     from coreforged_mcp import cfmcp_kit_signature as kit_signature
     from coreforged_mcp import cfmcp_product_install as products
-    from coreforged_mcp import cfmcp_terminal as terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.cfmcp_terminal import _at_a_terminal
 
     records = kit_signature.claimed_records_for(plugin_name)
-    if records or not terminal._at_a_terminal():
+    if records or not _at_a_terminal() or _a_products_own_call():
         return records
-    said = asyncio.run(terminal._ask_the_terminal(f"{SHARD_PROMPT}: ", _SHARD_WAIT_S))
-    shard = said.strip() if isinstance(said, str) else ""
+    try:
+        typed = read_secret(f"{SHARD_PROMPT}: ")
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
+        return []
+    shard = typed.strip() if isinstance(typed, str) else ""
     return [(shard, slug) for slug in products.slugs_for(str(plugin_name).casefold())] if shard else []
 
 

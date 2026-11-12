@@ -757,7 +757,7 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
         out_path = os.path.join(GUIDES_DIR, fname.rsplit(".", 1)[0] + ".md")
 
         try:
-            with open(src_path, encoding="utf-8") as f:
+            with open(src_path, encoding="utf-8", newline="") as f:
                 source = f.read()
 
             decoded, status = _decode_whole(source, shard, product_slug, choices=choices)
@@ -910,7 +910,7 @@ def _write_decoded_guide(out_path: str, decoded: str) -> str | None:
     kept = None
     if os.path.isfile(out_path):
         try:
-            with open(out_path, encoding="utf-8") as f:
+            with open(out_path, encoding="utf-8", newline="") as f:
                 current = f.read()
         except (OSError, UnicodeDecodeError):
             current = None
@@ -937,7 +937,7 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str,
     and not touched. `choices`: as for _decode_whole.
     """
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline="") as f:  # as the install check reads it, untranslated
             source = f.read()
     except (OSError, UnicodeDecodeError) as e:
         return tool_error("internal", _NOT_READ.format(fault=type(e).__name__), file=path, status="error")
@@ -1197,7 +1197,7 @@ def main():
         print(f"ERROR: Activation code must be 64 hex characters, got {len(shard)}", file=sys.stderr)
         sys.exit(1)
 
-    with open(args.guidebook, encoding="utf-8") as f:
+    with open(args.guidebook, encoding="utf-8", newline="") as f:
         source = f.read()
 
     # With more than one product claimed, the guide says which: the one whose key opens it.
