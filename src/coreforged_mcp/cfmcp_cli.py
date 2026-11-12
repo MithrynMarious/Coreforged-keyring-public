@@ -1512,8 +1512,9 @@ def cmd_install_plugin(args):
         if kit and not kit_signature.enforcing():
             print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
-            try:
-                kit_signature.check_archive(zf, plugin_name)
+            try:  # a guide the download sealed opens with the buyer's own claimed record, read only if one is sealed
+                kit_signature.check_archive(zf, plugin_name,
+                                            claimed=lambda: kit_signature.claimed_records_for(plugin_name))
             except kit_signature.KitRefused as refused:
                 print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)

@@ -33,6 +33,17 @@ test builds, they check nothing: a kit installs and docks as before, and install
 checked (unchecked_note). The release check (release_key_problems, `python -m coreforged_mcp.cfmcp_kit_signature
 --release-check`) refuses a wheel whose pin is empty, malformed or a known test key, so every shipped wheel enforces.
 
+The menu's download seals each guide for its buyer after the kit was signed: the download service replaces the guide's
+bytes with an envelope that only that buyer's shard opens (cfmcp_guidebook_decode). So check_archive lets an entry
+differ from its signed bytes on four conditions, and on no others: the signed manifest lists it; its name is one the
+download seals (sealable_guide: GUIDE.md or a stage name, GUIDE_STAGE_NAME, at the zip's root, or a .md file under
+journey/; never a code file, and nothing under plugin/); it is an envelope that the gateway's own decoder opens in
+memory, with the buyer's claimed record (shard and product slug); and what it opens to has the signed sha-256. Every
+other entry is held byte for byte, a guide in the clear is held to its signed bytes as before, and nothing is written
+while the check runs. The claim passes the record it has just checked. install-plugin passes the records this computer
+has claimed for the kit's product (claimed_records_for), read only once a guide is found sealed; with none, a sealed
+guide is refused, and the refusal names the menu as the way in.
+
 Every refusal names the kit and what failed, and gives GET_SIGNED, the one way to fetch the signed copy: the CoreForged
 menu (`coreforged-mcp welcome`), whose claim downloads the package through cfmcp_product_download. Nothing here prints
 or logs a key.
@@ -95,6 +106,9 @@ REASONS = {
 CODE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".pyw", ".pth", ".so", ".dll", ".dylib")
 
 MAX_RECORD_BYTES = 1024 * 1024
+# The most bytes of a sealed guide the check reads to open it. A longer entry is refused (altered).
+MAX_SEALED_GUIDE_BYTES = 16 * 1024 * 1024
+_PLUGIN_PREFIX = PLUGIN_JSON_ENTRY.split("/")[0].casefold() + "/"
 _MAX_SIGNATURE_BYTES = 1024
 _CHUNK = 64 * 1024
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -163,19 +177,26 @@ def load_refusal(name: str, plugin_dir: str, code: str) -> str:
     return f"{shown(name)}, in the {folder} folder, was not docked: {REASONS.get(code, code)}. {GET_SIGNED}"
 
 
-def check_zip(zip_path: str, name: str, public_key: str | None = None) -> dict:
+def _no_claims() -> tuple:
+    return ()
+
+
+def check_zip(zip_path: str, name: str, public_key: str | None = None, *, claimed=_no_claims) -> dict:
     """check_archive on the zip at ``zip_path``."""
     try:
         archive = zipfile.ZipFile(zip_path)
     except Exception as e:  # zipfile raises several types for a file it can't read as a zip, and each means the same
         raise KitRefused("unreadable") from e
     with archive:
-        return check_archive(archive, name, public_key)
+        return check_archive(archive, name, public_key, claimed=claimed)
 
 
-def check_archive(archive: zipfile.ZipFile, name: str, public_key: str | None = None) -> dict:
-    """Refuse the open kit zip ``archive`` unless the release key signed it as it stands, for plugin ``name``: raise
-    KitRefused, or return the signed manifest. ``public_key`` is for tests; the pin is used when it is None."""
+def check_archive(archive: zipfile.ZipFile, name: str, public_key: str | None = None, *, claimed=_no_claims) -> dict:
+    """Refuse the open kit zip ``archive`` unless the release key signed it as it stands, for plugin ``name``, but for
+    guides the download sealed for the buyer (see the module's docstring): raise KitRefused, or return the signed
+    manifest. ``claimed`` returns the buyer's claimed records, (shard, product slug), that may open a sealed guide; it
+    is called once, and only when a listed entry's bytes differ from the signed ones. ``public_key`` is for tests; the
+    pin is used when it is None."""
     entries = {info.orig_filename: info for info in archive.infolist()}
     if not SIGNATURE_ENTRIES <= entries.keys():
         raise KitRefused("unsigned")
@@ -184,10 +205,80 @@ def check_archive(archive: zipfile.ZipFile, name: str, public_key: str | None = 
     files = {entry: info for entry, info in entries.items() if not info.is_dir() and entry not in SIGNATURE_ENTRIES}
     if len(files) != len(manifest["files"]) or files.keys() != manifest["files"].keys():
         raise KitRefused("altered")
+    records = None  # read once a guide is found sealed
     for entry, info in files.items():
-        if _entry_digest(archive, info) != manifest["files"][entry]:
+        signed = manifest["files"][entry]
+        if _entry_digest(archive, info) == signed:
+            continue
+        if not sealable_guide(entry):
+            raise KitRefused("altered")
+        if records is None:
+            records = _records(claimed)
+        if not records or _opened_digest(archive, info, records) != signed:
             raise KitRefused("altered")
     return manifest
+
+
+def sealable_guide(entry: str) -> bool:
+    """Is ``entry`` a name the download seals a guide under for its buyer: GUIDE.md or a stage name (the decoder's
+    GUIDE_STAGE_NAME) at the zip's root, in any case, or a .md file under journey/? Never a code file, and never
+    anything under plugin/, whose files install as the plugin itself."""
+    from coreforged_mcp.cfmcp_guidebook_decode import GUIDE_STAGE_NAME
+
+    if not isinstance(entry, str) or "\\" in entry:
+        return False
+    folded = entry.casefold()
+    if folded.endswith(CODE_SUFFIXES) or folded.startswith(_PLUGIN_PREFIX):
+        return False
+    if "/" not in entry:
+        return (entry.isascii() and entry.lower() == "guide.md") or GUIDE_STAGE_NAME.fullmatch(entry) is not None
+    parts = entry.split("/")
+    return parts[0] == "journey" and entry.endswith(".md") and all(part not in ("", ".", "..") for part in parts)
+
+
+def claimed_records_for(name: str) -> list[tuple[str, str]]:
+    """The records this computer has claimed for the product of the kit ``name``, as (shard, product slug), from where
+    the claim keeps them: identity.json and the KeyRing's store, read as decode_guides reads them, and nothing is
+    written. install-plugin opens a sealed guide with these. Empty when none is claimed or the claims can't be read."""
+    from coreforged_mcp.cfmcp_guidebook_decode import claimed_records
+
+    try:
+        records, _ = claimed_records()
+    except Exception:  # claims that can't be read open no guide, so a sealed one is refused
+        return []
+    plugin = str(name).casefold()
+    return [(shard, slug) for shard, slug in records if getattr(products.product_for(slug), "plugin", None) == plugin]
+
+
+def _records(claimed) -> list[tuple[str, str]]:
+    """The (shard, product slug) pairs ``claimed`` returns, each two strings that aren't empty. Anything else, or a
+    call that fails, opens no guide."""
+    try:
+        records = list(claimed())
+    except Exception:  # what can't be read opens nothing, so the sealed guide is refused
+        return []
+    return [(record[0], record[1]) for record in records
+            if isinstance(record, tuple) and len(record) == 2 and all(isinstance(part, str) and part for part in record)]
+
+
+def _opened_digest(archive: zipfile.ZipFile, info: zipfile.ZipInfo, records: list[tuple[str, str]]) -> str | None:
+    """The sha-256 of what the sealed guide ``info`` holds, opened in memory by the gateway's own decoder (the one
+    decode_guides writes guides back with) with the record of ``records`` whose key opens it. None when it doesn't
+    open whole: an entry over MAX_SEALED_GUIDE_BYTES or one that can't be read, text that isn't UTF-8 or holds no
+    envelope, or a section that doesn't decrypt."""
+    from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
+
+    try:
+        source = _read_entry(archive, info, MAX_SEALED_GUIDE_BYTES).decode("utf-8")
+    except (KitRefused, UnicodeDecodeError):
+        return None
+    try:
+        cleartext, status = _decode_whole(source, "", "", choices=records)
+    except Exception:  # whatever the decoder raises, a guide that doesn't open is refused
+        return None
+    if status != "decoded" or not isinstance(cleartext, str):
+        return None
+    return hashlib.sha256(cleartext.encode("utf-8")).hexdigest()
 
 
 def keep_record(archive: zipfile.ZipFile, plugin_dir: str) -> None:

@@ -257,7 +257,7 @@ def _download_and_install(request: ClaimRequest, slug: str, email: str, product:
             if refused.detail == "stopped":
                 raise _Abandoned("fetch_package") from None
             raise _download_stop(refused) from None
-        _check_package_signature(package, product)
+        _check_package_signature(package, product, (request.shard, slug))
         steps.phase("installing")
         _go_on(steps, "install_package")
         try:
@@ -279,15 +279,17 @@ def _download_stop(refused: download.DownloadRefused) -> _Stop:
     return _Stop(state, " ".join(part for part in (refused.code, refused.detail) if part))
 
 
-def _check_package_signature(path: str, product: products.Product) -> None:
+def _check_package_signature(path: str, product: products.Product, record: tuple[str, str] | None = None) -> None:
     """Refuse a downloaded package that the release key didn't sign as it stands, before it is installed, once a key
     is pinned (cfmcp_kit_signature.enforcing). With none pinned, as in a development build, check nothing and leave
-    ``path`` untouched. A refusal is logged and shown on the page by the product's name, with the one command that
-    gets the signed copy (menu_refusal), and the claim stops in kit_refused."""
+    ``path`` untouched. ``record`` is the claim's own (shard, product slug), with which a guide the download sealed for
+    this buyer opens to its signed bytes; without it a sealed guide is refused. A refusal is logged and shown on the
+    page by the product's name, with the one command that gets the signed copy (menu_refusal), and the claim stops in
+    kit_refused."""
     if not kit_signature.enforcing():
         return None
     try:
-        kit_signature.check_zip(path, product.plugin)
+        kit_signature.check_zip(path, product.plugin, claimed=lambda: [record] if record else [])
     except kit_signature.KitRefused as refused:
         refusal = kit_signature.menu_refusal(product.plugin, refused.code)
         log.warning("%s", refusal)
