@@ -187,7 +187,8 @@ def test_sign_controls_question_says_a_missing_list_starts_again_empty(file_back
         (_keyring(ring) / "control_sigs.json").unlink()
     shown = at_a_console(["sign"])
     assert intake.cmd_sign_control(argparse.Namespace()) == 0
-    assert shown == [SIGN_QUESTION % (STARTS_EMPTY + " ")], "the sentence comes before the ask"
+    assert shown == [SIGN_QUESTION % ("The KeyRing's list of removed keys is missing. " + STARTS_EMPTY + " ")], (
+        "the lead-in, then the sentence, come before the ask")
     assert shown[0].index(STARTS_EMPTY) < shown[0].index("To sign them"), "and it is true:"
     assert _held().removed() == frozenset(), "the list started again, empty"
 
