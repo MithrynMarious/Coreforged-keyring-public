@@ -1,0 +1,120 @@
+"""The KeyRing's record of the names it has held before: a name that was on the ring and was taken off it.
+
+Taking a key off the ring is not gated (cfkr_remove.py): it lowers exposure. Putting a name back is another matter.
+A new name goes on without a terminal, but a name the ring held before is not new: `keyring remove NAME`, then
+`keyring add NAME` with someone else's value, swaps the key the way `--replace` does. So the ring keeps this
+record, and `add`, `oauth`, the Anthropic proxy and consolidate treat a name in it as a replace
+(cfkr_intake._gate_a_replace).
+
+The record is held_names.json in the KeyRing's folder, one of the signed control files (cfkr_control_signing): it is
+refused when it is edited on disk, and `keyring sign-control` signs it with the others. A record that is refused, or
+that is missing while the KeyRing holds its signature, stops every writer that reads it; that is the fail-closed
+answer, and the way back is the re-sign. The record is made by the first removal, so a ring that never lost a key
+has none. A name is taken out of it when the key is stored again.
+
+Every function here reads and writes under a lock of its own (held_names.lock), taken inside the records' lock
+where a caller holds that one, never the other way round.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import cfkr_control_signing as control_signing  # noqa: E402
+import cfkr_crypto as crypto  # noqa: E402
+from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
+
+IDENTITY = "held_names.json"
+
+
+class HeldNamesRefused(Exception):
+    """The record could not be read, is not validly signed, or could not be written. The message never carries a
+    key's value; it names the record and, where there is one, the way back."""
+
+
+def path() -> str:
+    return os.path.join(user_keyring_dir(), IDENTITY)
+
+
+def _what() -> str:
+    return f"'{IDENTITY}', the KeyRing's record of the names it has held before,"
+
+
+def _load(p: str) -> set:
+    """The names in the record at ``p``, once it verifies. A record edited on disk, or missing while the KeyRing
+    holds its signature, is refused: an absent record would read as a ring that never lost a key."""
+    try:
+        control_signing.verify(p, IDENTITY)
+    except control_signing.ControlFileRefused as e:
+        raise HeldNamesRefused(str(e)) from None
+    if not os.path.exists(p):
+        registry = control_signing._load_registry()
+        if registry is not None and IDENTITY in registry["sigs"]:
+            raise HeldNamesRefused(f"{_what()} is missing, so the KeyRing can't tell which names it held. Re-sign the "
+                                   f"control files at a terminal: {control_signing.RESIGN_COMMAND}")
+        return set()
+    try:
+        with open(p, encoding="utf-8") as f:
+            names = json.load(f)["removed"]
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise ValueError("not a list of names")
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HeldNamesRefused(f"{_what()} could not be read, so the KeyRing can't tell which names it held. Look at "
+                               f"it, put it right, and re-sign it at a terminal: {control_signing.RESIGN_COMMAND}") from None
+    return set(names)
+
+
+def removed() -> frozenset:
+    """The names the ring held and let go of. Raises HeldNamesRefused for a record that does not verify."""
+    return frozenset(_load(path()))
+
+
+def _write(p: str, names: set) -> None:
+    control_signing.check_before_write(p)  # a record edited on disk is refused, never blessed
+    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
+    tmp = p + ".tmp"
+    data = (json.dumps({"removed": sorted(names)}, indent=2, ensure_ascii=False) + "\n").replace(
+        "\n", os.linesep).encode("utf-8")
+    try:
+        with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+            f.write(data)
+        crypto._replace(tmp, p)
+        control_signing.record_write(p, data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def _update(change) -> None:
+    p = path()
+    try:
+        with crypto.store_lock(os.path.join(user_keyring_dir(), "held_names")):
+            names = _load(p)
+            changed = change(set(names))
+            if changed != names:
+                _write(p, changed)
+    except HeldNamesRefused:
+        raise
+    except (control_signing.ControlFileRefused, crypto.StoreWriteRefused) as e:
+        raise HeldNamesRefused(str(e)) from None
+    except OSError as e:
+        raise HeldNamesRefused(f"{_what()} could not be written ({type(e).__name__}).") from None
+
+
+def record_removed(name: str) -> None:
+    """Put ``name`` in the record: the ring held it and has let it go. Raises HeldNamesRefused."""
+    _update(lambda names: names | {name})
+
+
+def record_back(names) -> None:
+    """Take each of ``names`` out of the record: the key is stored again. Nothing is written when none was in it.
+    Raises HeldNamesRefused."""
+    gone = set(names)
+    _update(lambda held: held - gone)

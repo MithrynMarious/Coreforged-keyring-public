@@ -434,6 +434,18 @@ def _git_note(path: str) -> str | None:
 
 # --- keyring proxy anthropic: the intake -------------------------------------------------------
 
+def _command(args) -> str:
+    """The command to run at a terminal: this one, as it was given."""
+    parts = ["coreforged-mcp keyring proxy anthropic"]
+    for flag, key in (("--env-file", "env_file"), ("--env-var", "env_var")):
+        value = getattr(args, key, None)
+        if value and value != DEFAULT_VAR:
+            parts += [flag, intake._quoted(value)]
+    parts += [flag for flag, key in (("--prompt", "prompt"), ("--remove-from-file", "remove_from_file"),
+                                     ("--replace", "replace")) if getattr(args, key, False)]
+    return " ".join(parts)
+
+
 def cmd_intake(args) -> int:
     """Put the Anthropic API key on the KeyRing for its proxy, from the lab's .env file or a hidden prompt, and offer to
     take it out of the file. Returns 0; a refusal is an IntakeError, whose message never holds the key."""
@@ -442,6 +454,9 @@ def cmd_intake(args) -> int:
     declared = adapter.declared(name)
     var = getattr(args, "env_var", None) or DEFAULT_VAR
     prompt = bool(getattr(args, "prompt", False))
+    # Writing over the key the ring holds, or over the name it held before, takes a terminal and a typed answer, as
+    # `keyring add` does. It comes first: nothing is read before it, not the .env file, the store or the records.
+    intake._gate_a_replace(name, bool(getattr(args, "replace", False)), _command(args))
     intake._intake_open(name)
     principal = intake._grant_principal(adapter.PROXY_PRINCIPAL)
 

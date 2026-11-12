@@ -63,7 +63,7 @@ RESIGN_COMMAND = "coreforged-mcp keyring sign-control"
 
 # The control files the server resolves and re-reads on every call. Adapters (cli_adapters/*.json)
 # are added to the target list at runtime because there is a file per service.
-CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json", "callers.json")
+CONTROL_NAMES = ("permissions.json", "secret_manifest.json", "caller_aliases.json", "callers.json", "held_names.json")
 
 # Control files kept outside the KeyRing's folder, signed with the same key: the gateway registers each one it keeps
 # (identity -> a function giving its path), so the KeyRing's own code never names them.

@@ -28,6 +28,7 @@ import re
 import cfkr_crypto as crypto
 from cfkr_keyring_paths import user_keyring_dir
 import cfkr_control_signing as control_signing  # sign what remove writes
+import cfkr_held_names as held_names  # the names the ring lets go of: putting one back takes a terminal
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
@@ -341,6 +342,14 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
             raise RemoveRefused(f"nothing was removed: {e}") from None
 
     handle = _open_ledger(ledger)
+    # The name goes in the record of names the ring let go before anything is taken off, so a removal that stops
+    # part-way is recorded too. A record that can't be updated never stops a removal, which lowers exposure; the
+    # caller is told, since putting the name back would then ask for no terminal.
+    held_record = None
+    try:
+        held_names.record_removed(name)
+    except held_names.HeldNamesRefused as e:
+        held_record = str(e)
     removed_store = had_entry = False  # what is actually off the ring so far
     principals: list[str] = []
     callers: list[str] = []
@@ -379,5 +388,8 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
     ledgered = _ledger_write(handle, {
         "status": "removed", "agent": agent, "secret": name, "service": service, "via": via,
         "store": in_store, "manifest": had_entry, "grants": principals})
-    return {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
+    done = {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
             "callers_removed": callers, "ledgered": ledgered, "backups": _rotation_copies()}
+    if held_record:
+        done["held_record"] = held_record  # only when the record could not be updated
+    return done

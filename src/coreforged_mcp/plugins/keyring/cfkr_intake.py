@@ -56,6 +56,7 @@ from cfkr_crypto import (  # noqa: E402
 from cfkr_keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cfkr_remove  # noqa: E402
+import cfkr_held_names as held_names  # noqa: E402
 import cli_adapters  # noqa: E402
 import cfkr_declarations as declarations  # noqa: E402
 import cfkr_oauth_loopback as oauth_loopback  # noqa: E402
@@ -336,6 +337,40 @@ def _require_terminal(what: str) -> None:
             "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
 
 
+def _console_answer(prompt: str) -> str | None:
+    """The line a person types at the console in answer to ``prompt``, or None when none could be had. It is read the
+    way a person at the console gives it, never from a pipe: stdin must be this process's own terminal
+    (_stdin_is_terminal), and what was typed before the prompt shows is dropped first
+    (cfmcp_terminal._dropped_before_asking), so a key pressed early, or written ahead by another program, can't answer
+    it. A console nobody sits at gives no line, so it can't pass. This is the seam tests supply, beside
+    _stdin_is_terminal."""
+    if not _stdin_is_terminal():
+        return None
+    from coreforged_mcp import cfmcp_terminal
+    if cfmcp_terminal._dropped_before_asking():
+        return None
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt, OSError):
+        print()
+        return None
+
+
+def _ask_typed(prompt: str, expected: str, nothing: str) -> None:
+    """One typed answer at the console, asked after the terminal check has passed and before anything is written or
+    signed: a terminal check alone can be passed by a console nobody sits at, a typed answer cannot. Raises IntakeError,
+    saying ``nothing`` was done, unless the person types ``expected``. No answer at all, Enter alone (stop) and any other
+    text are each refused."""
+    answer = _console_answer(prompt)
+    if answer is None:
+        raise IntakeError(f"no answer could be read at the console, so {nothing}.")
+    typed = answer.strip()
+    if not typed:
+        raise IntakeError(f"you stopped, so {nothing}.")
+    if typed != expected:
+        raise IntakeError(f"what you typed isn't '{expected}', so {nothing}.")
+
+
 def _show_typing() -> bool:
     """Whether a key's value should be echoed as it is typed -- the opt-in via COREFORGED_SHOW_TYPING."""
     return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
@@ -420,28 +455,94 @@ def _commit(store_target: str, changes: dict, writes: list[tuple[str, dict]], en
         ledger.close()
         raise
     _ledger_write(ledger, entry)
+    _back_on_the_ring(changes)
+
+
+def _back_on_the_ring(changes: dict) -> None:
+    """The names just stored are on the ring, so they leave the record of the names it let go (cfkr_held_names). The key
+    is stored whatever happens here; a record that can't be updated keeps the name in it, which only makes putting it
+    back ask for a terminal again."""
+    try:
+        held_names.record_back(changes)
+    except held_names.HeldNamesRefused as e:
+        print(f"warning: the key is stored, but the KeyRing's record of the names it let go could not be updated: {e}",
+              file=sys.stderr)
 
 
 # --- keyring add ----------------------------------------------------------------------------
 
-def _replace_needs_terminal(args) -> None:
-    """``add --replace`` swaps the value of a key already on the ring and leaves the grants it had, so it takes a
-    person at a real terminal whatever the value's source: a file as much as the prompt. The flag is what is
-    checked, so this runs before the store, the value file or the records are read, and a refusal reads, writes and
-    signs nothing. A new key from a file, added without --replace, needs no terminal."""
-    if not getattr(args, "replace", False):
-        return
+def _quoted(arg) -> str:
+    """``arg`` as it can stand in a command typed at PowerShell, cmd or a Unix shell: as it is when it holds only plain
+    characters, else in double quotes (a space, &, %, $, ^ or a quote would change what the shell runs)."""
+    text = str(arg)
+    return text if re.fullmatch(r"[A-Za-z0-9_@+=:,./\\-]+", text) else '"' + text.replace('"', '\\"') + '"'
+
+
+def _add_command(args) -> str:
+    """The `keyring add` command to run at a terminal: this one, as it was given, with the --service and --description
+    that were given."""
+    parts = ["coreforged-mcp keyring add", _quoted(getattr(args, "name", "NAME")), "--grant",
+             _quoted(getattr(args, "grant", None) or "CALLER")]
     from_file = getattr(args, "from_file", None)
     if getattr(args, "prompt", False):
-        source = "--prompt"
-    elif from_file:
-        path = str(from_file)
-        source = f'--from-file "{path}"' if any(c.isspace() for c in path) else f"--from-file {path}"
+        parts.append("--prompt")
     else:
-        source = "--from-file PATH"
-    command = (f"coreforged-mcp keyring add {getattr(args, 'name', 'NAME')} "
-               f"--grant {getattr(args, 'grant', 'CALLER')} {source} --replace")
-    _require_terminal(f"Replacing a key already on the ring ({command})")
+        parts += ["--from-file", _quoted(from_file) if from_file else "PATH"]
+    for flag, key in (("--service", "service"), ("--description", "description")):
+        value = getattr(args, key, None)
+        if value:
+            parts += [flag, _quoted(value)]
+    if getattr(args, "replace", False):
+        parts.append("--replace")
+    return " ".join(parts)
+
+
+def _names_let_go() -> frozenset:
+    """The names the ring held and let go of. A record that does not verify refuses, before anything else is read."""
+    try:
+        return held_names.removed()
+    except held_names.HeldNamesRefused as e:
+        raise IntakeError(str(e)) from None
+
+
+def _put_back_prompt(name: str) -> str:
+    return (f"'{name}' was on this ring before. To put it back, type its name, {name}, and press Enter. "
+            "To stop, press Enter alone: ")
+
+
+def _gate_a_replace(name: str, replace: bool, command: str) -> None:
+    """Writing a value over a key the ring holds, or over a name it held before, takes a person at a real terminal and one
+    typed answer there: the key's name. ``replace`` is --replace as it was given, so the gate needs neither the store, the
+    value file nor the records; the one thing it reads is the record of the names the ring let go (cfkr_held_names). A
+    refusal, at any step, reads nothing from the value's source and writes and signs nothing."""
+    put_back = name in _names_let_go()
+    if not (replace or put_back):
+        return
+    if put_back:
+        why = f"'{name}' was on this ring before and was removed, so putting it back"
+        aside = ""
+        ask = _put_back_prompt(name)
+    else:
+        why = "--replace writes over a key already on the ring, so it"
+        aside = f" If '{name}' is a new key, leave out --replace."
+        ask = (f"--replace writes over a key already on the ring. To go on, type the key's name, {name}, and press "
+               "Enter. To stop, press Enter alone: ")
+    try:
+        _require_terminal(why)
+    except IntakeError:
+        raise IntakeError(f"{why} needs a person at a real terminal, and stdin here is not one (piped input, Git "
+                          "Bash's own window and agent shells all count as not one). Open PowerShell, cmd or macOS "
+                          f"Terminal yourself and run it there: {command}.{aside} Nothing was read or stored.") from None
+    _ask_typed(ask, name, "nothing was read or stored")
+
+
+def _replace_needs_terminal(args) -> None:
+    """``add --replace`` swaps the value of a key already on the ring and leaves the grants it had, and putting back a
+    name the ring held before does the same to a key that was taken off: each takes a person at a real terminal, whatever
+    the value's source, and one typed answer there (_gate_a_replace). The flag and the record are what is checked, so this
+    runs before the store, the value file or the records are read. A new key from a file, added without --replace, needs
+    no terminal."""
+    _gate_a_replace(str(getattr(args, "name", "NAME")), bool(getattr(args, "replace", False)), _add_command(args))
 
 
 def cmd_add(args) -> int:
@@ -576,7 +677,8 @@ def cmd_oauth(args) -> int:
     client_decl = gads.declared(gads.OAUTH_CLIENT)
     token_decl = gads.declared(gads.REFRESH_TOKEN)
     store_source, store_target = _store_path()
-    raw_client = _load_store(store_source).get(gads.OAUTH_CLIENT)
+    on_ring = _load_store(store_source)
+    raw_client = on_ring.get(gads.OAUTH_CLIENT)
     if raw_client is None:
         raise IntakeError(f"'{gads.OAUTH_CLIENT}' is not on the KeyRing yet. Add the Desktop app "
                           f"client's JSON first: coreforged-mcp keyring add {gads.OAUTH_CLIENT} "
@@ -592,6 +694,15 @@ def cmd_oauth(args) -> int:
     perms_source, perms_target = _state_path("permissions.json")
     _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service, None, token_decl)
     _read_json(perms_source)
+    # The new token goes over the one the ring holds, or over a name it held before, and the consent in the browser asks
+    # nothing at the console: a terminal check alone can be passed by a console nobody sits at. So the token's name is
+    # typed here first, before the consent, as for `add --replace`.
+    put_back = gads.REFRESH_TOKEN not in on_ring and gads.REFRESH_TOKEN in _names_let_go()
+    if gads.REFRESH_TOKEN in on_ring or put_back:
+        _ask_typed(_put_back_prompt(gads.REFRESH_TOKEN) if put_back else
+                   (f"keyring oauth writes a new refresh token over the one on the ring. To go on, type its name, "
+                    f"{gads.REFRESH_TOKEN}, and press Enter. To stop, press Enter alone: "),
+                   gads.REFRESH_TOKEN, "nothing was stored")
 
     provider = oauth_loopback.Provider(
         name=args.provider, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
@@ -670,6 +781,9 @@ def cmd_remove(args) -> int:
     if done["callers_removed"]:
         noun = "caller" if len(done["callers_removed"]) == 1 else "callers"
         print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
+    if done.get("held_record"):
+        print(f"warning: '{name}' is removed, but the KeyRing's record of the names it has held could not be updated "
+              f"({done['held_record']}), so putting '{name}' back will ask for no terminal.", file=sys.stderr)
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)
@@ -834,6 +948,8 @@ def cmd_sign_control(args) -> int:
     """
     import cfkr_control_signing as control_signing
     _require_terminal("re-signing the KeyRing control files")
+    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now. To sign them, type sign "
+               "and press Enter. To stop, press Enter alone: ", "sign", "nothing was signed")
     try:
         signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
     except control_signing.ControlFileRefused as e:
@@ -854,11 +970,39 @@ def cmd_sign_control(args) -> int:
     return 0
 
 
-def _under_records_lock(func):
+def _ask_about_a_caller(what: str, does):
+    """What a caller command asks before it touches the caller file: the terminal, as the command itself checks it, then
+    the caller's name typed at the console. ``does`` says what the command will do, for the question. It runs outside
+    the records' lock, which is never held across a prompt."""
+    def ask(args) -> None:
+        _require_terminal(what)
+        if getattr(args, "duration", None) is not None:
+            _parse_duration(args.duration)
+        _caller_principal(args.name)  # a name that can't be a caller is refused before anyone is asked about it
+        name = args.name.strip()
+        _ask_typed(f"Type the caller's name, {name}, and press Enter to {does(args)}. To stop, press Enter alone: ",
+                   name, "nothing was changed")
+    return ask
+
+
+_CALLER_ASKS = {
+    "set-caller": _ask_about_a_caller("changing the KeyRing's default caller",
+                                      lambda a: "make it the KeyRing's default caller"),
+    "allow-caller": _ask_about_a_caller(
+        "letting a launch use another caller's keys",
+        lambda a: "let a launch that names it use its keys" + (f" for {a.duration}" if getattr(a, "duration", None)
+                                                              else " with no time limit")),
+    "revoke-caller": _ask_about_a_caller("ending a standing caller", lambda a: "end its standing yes"),
+}
+
+
+def _under_records_lock(func, ask=None):
     """``func``, run while it holds the records' lock, so the caller file is read, changed and written by one writer
-    at a time."""
+    at a time. ``ask`` runs first, outside the lock (_ask_about_a_caller)."""
     def run(args):
         import cfkr_crypto as crypto
+        if ask is not None:
+            ask(args)
         if not os.path.isdir(user_keyring_dir()):  # no caller file yet, and the lock would make the folder
             return func(args)
         with crypto.records_lock():
@@ -908,7 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "allow-caller":
             caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
                                     help="keep the yes only this long, such as 8h, 30m or 2d")
-        caller_cmd.set_defaults(func=_under_records_lock(func))
+        caller_cmd.set_defaults(func=_under_records_lock(func, _CALLER_ASKS[command]))
     args = parser.parse_args(argv)
     try:
         return args.func(args)

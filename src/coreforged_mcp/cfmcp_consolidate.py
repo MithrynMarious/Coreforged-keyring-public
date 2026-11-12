@@ -634,6 +634,23 @@ def _intake_refusal():
     return mod.intake_refusal()
 
 
+def _held_names_module():
+    """plugins/keyring/cfkr_held_names.py -- the KeyRing's record of the names it held and let go of -- loaded the way
+    _crypto_module() loads the store's seam. Like it, a failure to load raises rather than letting a write through."""
+    try:
+        from coreforged_mcp.plugins.keyring import cfkr_held_names as held
+        return held
+    except ImportError:
+        pass
+    import importlib.util
+    plugin_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+    spec = importlib.util.spec_from_file_location(
+        "coreforged_mcp_keyring_held_names", os.path.join(plugin_dir, "cfkr_held_names.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _read_existing_secrets(path):
     """(secrets dict, store existed) via the decrypt seam. Refuses -- raises --
     rather than treating undecryptable content as an empty ring: that would make
@@ -859,19 +876,32 @@ def cmd_consolidate(args):
         print(f"\n  REFUSED -- {refusal}", file=sys.stderr)
         sys.exit(1)
 
+    # Consolidate never writes over a key: one already on the ring is left as it is, and so is a name the ring held and
+    # let go of (cfkr_held_names), which it never puts back. Replacing one is `keyring add ... --replace` at a terminal.
+    # New keys still go on.
+    held = _held_names_module()
+    try:
+        let_go = held.removed()
+    except held.HeldNamesRefused as e:
+        print(f"\n  REFUSED -- {e} Not written.", file=sys.stderr)
+        sys.exit(1)
     new_secrets = gen_secrets(slots)
+    left = {n: n in existing_secrets for n in new_secrets if n in existing_secrets or n in let_go}  # name -> on the ring
+    new_secrets = {n: v for n, v in new_secrets.items() if n not in left}
+    written = [s for s in slots if s.keyring_name not in left]  # the slots this run sets
     merged = {**existing_secrets, **new_secrets}
     added = len(merged) - len(existing_secrets)
 
-    try:
-        _write_encrypted_secrets(SECRETS_PATH, new_secrets)
-    except RuntimeError as e:
-        print(f"\n  REFUSED -- {e}", file=sys.stderr)
-        sys.exit(1)
+    if new_secrets:
+        try:
+            _write_encrypted_secrets(SECRETS_PATH, new_secrets)
+        except RuntimeError as e:
+            print(f"\n  REFUSED -- {e}", file=sys.stderr)
+            sys.exit(1)
 
     try:
         with _crypto_module().records_lock():  # the records' one lock, which every KeyRing writer takes
-            manifest = _manifest_with(_read_manifest(MANIFEST_PATH), slots)  # read again: an entry added meanwhile is kept
+            manifest = _manifest_with(_read_manifest(MANIFEST_PATH), written)  # read again: an entry added meanwhile is kept
             _write_manifest(MANIFEST_PATH, manifest)
     except (RuntimeError, OSError) as e:
         why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
@@ -893,11 +923,20 @@ def cmd_consolidate(args):
     print(f"{'=' * W}")
     print(f"  KeyRing store: {KEYRING_DIR} (encrypted)")
     print(f"  Total keys:    {len(merged)} ({added} new, {len(existing_secrets)} existing)")
-    print(f"  Manifest:      {len(manifest['secrets'])} entries ({len(slots)} set by this run)")
+    print(f"  Manifest:      {len(manifest['secrets'])} entries ({len(written)} set by this run)")
     if notes_added:
         print(f"  Notes:         {notes_added} new service section(s) in KEYRING_NOTES.md")
     if conflicts:
         print(f"  Conflicts:     {len(conflicts)} (first value used with --force)")
+    for name, on_the_ring in left.items():
+        if on_the_ring:
+            print(f"  Left as it is: {name} is already on your KeyRing, and consolidate never writes over a key. "
+                  f"To replace it, run this at a terminal: coreforged-mcp keyring add {name} --from-file PATH "
+                  "--grant CALLER --replace")
+        else:
+            print(f"  Left off: {name} was on your KeyRing before and was removed, and consolidate never puts a key "
+                  f"back. To put it back, run this at a terminal: coreforged-mcp keyring add {name} --from-file PATH "
+                  "--grant CALLER")
     print()
     print(f"  Your KeyRing is loaded. Restart CoreforgedMCP to use the new secrets.")
     print()
