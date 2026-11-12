@@ -106,11 +106,12 @@ _clock = time.monotonic  # the page's limits run on this clock; the tests move i
 # approved on 2026-11-01.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
-    "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
-    "wrong_shard": ("That doesn't look like your shard. It's 64 letters and numbers, in your CoreForged email. "
+    "ready": ("Welcome to CoreForged. Paste your Activation code (older emails call it your Identity Shard) from your "
+              "email below. It stays on this computer."),
+    "wrong_shard": ("That doesn't look like your Activation code. It's 64 letters and numbers, in your CoreForged email. "
                     "Please try again."),
-    "not_found": "Shard not found. Check your activation email for the correct shard.",
-    "revoked": "This shard has been revoked. Contact support@coreforged.com.",
+    "not_found": "Activation code not found. Check your activation email for the correct Activation code.",
+    "revoked": "This Activation code has been revoked. Contact support@coreforged.com.",
     "download_limit": ("This product has reached its download limit. Write to support@coreforged.com, and we'll "
                        "sort it out."),
     "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
@@ -119,14 +120,14 @@ WORDS: dict[str, str] = {
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
     # words stand in only for a refusal that came without one. Added on the product owner's word.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
-                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the shard from "
+                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
                     "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
     "email_check": ("That email doesn't look like the one on your license ({masked}). Check it and send again. If "
                     "it's right, send it as it is."),
-    "email_mismatch": "Your shard and that email don't match. Enter the email you bought with, then send again.",
-    "expired": ("This page has expired, to keep your shard safe. Go back to Claude and say: Open my CoreForged "
+    "email_mismatch": "Your Activation code and that email don't match. Enter the email you bought with, then send again.",
+    "expired": ("This page has expired, to keep your Activation code safe. Go back to Claude and say: Open my CoreForged "
                 "menu."),
     "too_many_tries": ("That's too many tries for one page. Go back to Claude and ask it to open your CoreForged "
                        "menu again."),
@@ -139,13 +140,13 @@ WORDS: dict[str, str] = {
     "email_label": "The email you bought with",
     "email_hint": "CoreForged keeps it on this computer, encrypted, so you only enter it once.",
     "email_on_file": "Email on file: {masked}",
-    "no_email_on_file": "No email on file yet. You'll add it with your first shard.",
+    "no_email_on_file": "No email on file yet. You'll add it with your first Activation code.",
     "update_email": "Update email on file",
     "email_saved": "Saved. Email on file: {masked}",
     # The page's title, headings, labels and buttons, and what it says when its own server stops answering.
     "title": "CoreForged",
     "add_product": "Add a product",
-    "shard_label": "The shard from your email",
+    "shard_label": "The Activation code from your email",
     "send": "Send",
     "closes_at": "This page closes at {time}.",
     "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged menu.",
@@ -176,7 +177,7 @@ WORDS: dict[str, str] = {
     "status_failed": "stopped here",
     "status_skipped": "not needed",
     # What the gateway's tool gives the agent to tell the buyer when it opens the page; {url} is the page's address.
-    "agent_line": ("Your CoreForged menu is open in your browser. To add a product, paste the shard from your email "
+    "agent_line": ("Your CoreForged menu is open in your browser. To add a product, paste the Activation code from your email "
                    "there. If you don't see the page, open this address: {url}"),
     "agent_line_email": ("Your CoreForged menu is open in your browser, at your email on file. If you don't see the "
                          "page, open this address: {url}"),
@@ -207,7 +208,7 @@ WORDS: dict[str, str] = {
     "product_undocked_for_now": ("Undocked, but CoreForged couldn't note that on this computer. It docks again only "
                                  "when a task needs it."),
     "product_not_docked": "It isn't docked.",
-    "product_not_claimed": ("Its license isn't claimed on this computer yet. Add it above with the shard from your "
+    "product_not_claimed": ("Its license isn't claimed on this computer yet. Add it above with the Activation code from your "
                             "email."),
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",

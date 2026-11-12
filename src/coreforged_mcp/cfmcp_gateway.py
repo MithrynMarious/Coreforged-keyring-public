@@ -2379,8 +2379,9 @@ def _standing_state(record: dict | None) -> dict:
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
     """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
-    shard from their email, see their products, and update the email on file. Neither the shard nor the email ever
-    passes through this tool: the buyer types them into the page, so don't ask for them in the conversation.
+    Activation code from their email, see their products, and update the email on file. Neither the Activation code nor
+    the email ever passes through this tool: the buyer types them into the page, so don't ask for them in the
+    conversation.
     show="email" opens the page at the email on file. Returns the page's address (url), whether the browser opened,
     when the page closes and its state, and tell_the_buyer, a sentence to give the buyer as it is. While the page is
     open, another call returns the same page and opens no second window: a tab that has it open is refreshed, and
