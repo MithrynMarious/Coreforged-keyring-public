@@ -20,7 +20,7 @@ coreforged-mcp setup --auto  # or: full setup (dirs + MCP config + first key)
 | `coreforged-mcp consolidate [--dir DIR]` | Scan + load onto KeyRing |
 | `coreforged-mcp health` | Secret health dashboard |
 | `coreforged-mcp rotate-key [--dry-run]` | Rotate master encryption key |
-| `coreforged-mcp claim <activation-code>` | Claim an Activation code |
+| `coreforged-mcp claim <activation_code>` | Claim an Activation code |
 | `coreforged-mcp keyring bind [--custom] SECRET HOST [HOST ...]` | Bind a secret to the hosts you name; add `--custom` for a service KeyRing does not know |
 | `coreforged-mcp keyring unbind SECRET [HOST ...]` | Remove the hosts you name from a secret's binding; name none to clear it |
 | `coreforged-mcp allow-domain <domain>` | Add a domain to `allowed_domains.json`. No request reads that file |

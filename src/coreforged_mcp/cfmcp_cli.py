@@ -1982,7 +1982,7 @@ def cmd_unclaim(args):
         if product:
             print(f"Removed {_friendly_product(product)}. Other registered products are unchanged.")
         else:
-            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <activation-code>'.")
+            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <activation_code>'.")
     else:
         print("No identity to remove.")
 
@@ -2787,7 +2787,7 @@ def cmd_decode(args):
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not records:
-            print("No identity found. Run 'coreforged-mcp claim <activation-code>' first,")
+            print("No identity found. Run 'coreforged-mcp claim <activation_code>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
@@ -2802,7 +2802,7 @@ def cmd_decode(args):
             if not per_file:
                 claimed = ", ".join(product for _, product in records)
                 print(f"Error: no Activation code for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
-                      f"Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.", file=sys.stderr)
+                      f"Run 'coreforged-mcp claim <activation_code>' first, or pass --shard with --product.", file=sys.stderr)
                 _sys.exit(1)
             choices = per_file
         else:
@@ -2831,7 +2831,7 @@ def cmd_decode(args):
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
                 f"\nThe guide files in '{args.guidebook}' don't open for any product claimed on this machine. "
-                f"Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with "
+                f"Run 'coreforged-mcp claim <activation_code>' for the product this folder holds, or pass --shard with "
                 f"--product.",
                 file=sys.stderr,
             )
