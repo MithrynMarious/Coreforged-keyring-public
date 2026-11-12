@@ -1430,7 +1430,7 @@ def _key_typed_here(plugin_name, show=None):
 
 # install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
 # 2026-11-12), and how long it waits for the answer. The typed shard is used for the check alone and isn't kept.
-SHARD_PROMPT = "Please enter the Shard from your email"
+SHARD_PROMPT = "Please enter the Activation code from your email"
 _SHARD_WAIT_S = 300.0
 
 
@@ -1929,7 +1929,7 @@ def cmd_claim(args):
         # decrypt it, claim run from the unzipped folder and --path.
         print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, "
               "or name the .zip after --path:\n"
-              "    coreforged-mcp claim YOUR_SHARD --path PATH_TO_THE_ZIP")
+              "    coreforged-mcp claim YOUR_ACTIVATION_CODE --path PATH_TO_THE_ZIP")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:
@@ -1955,7 +1955,7 @@ def cmd_claim(args):
     if skipped_files:
         print(
             f"\nSkipped {len(skipped_files)} file(s) that didn't match this "
-            f"shard/product: {', '.join(skipped_files)}"
+            f"Activation code/product: {', '.join(skipped_files)}"
         )
     if damaged_files:
         print(
@@ -1978,7 +1978,7 @@ def cmd_unclaim(args):
         if product:
             print(f"Removed {_friendly_product(product)}. Other registered products are unchanged.")
         else:
-            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
+            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <activation-code>'.")
     else:
         print("No identity to remove.")
 
@@ -2002,7 +2002,7 @@ PAGE_REFRESHED = ("Your CoreForged menu was already open in your browser, so Cor
                   "instead of opening another window. If you don't see it, open the address above. This command waits "
                   "until the menu closes; press Ctrl+C to close it now.")
 PAGE_NOT_STARTED = "Your CoreForged menu couldn't start on this computer."
-WELCOME_HELP = "Open your CoreForged menu in your browser, where you add a product with the shard from your email"
+WELCOME_HELP = "Open your CoreForged menu in your browser, where you add a product with the Activation code from your email"
 EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open your CoreForged menu "
               "at its email form to replace it")
 NO_BROWSER_HELP = "don't open a browser; open the address this command prints yourself"
@@ -2783,7 +2783,7 @@ def cmd_decode(args):
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not records:
-            print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
+            print("No identity found. Run 'coreforged-mcp claim <activation-code>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
@@ -2797,8 +2797,8 @@ def cmd_decode(args):
             per_file = [r for r in records if r[1] == args.product]
             if not per_file:
                 claimed = ", ".join(product for _, product in records)
-                print(f"Error: no shard for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
-                      f"Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.", file=sys.stderr)
+                print(f"Error: no Activation code for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
+                      f"Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.", file=sys.stderr)
                 _sys.exit(1)
             choices = per_file
         else:
@@ -2806,7 +2806,7 @@ def cmd_decode(args):
     shard, product_slug = choices[0]
 
     if len(shard) != 64:
-        print(f"Shard must be 64 hex characters, got {len(shard)}")
+        print(f"Activation code must be 64 hex characters, got {len(shard)}")
         _sys.exit(1)
 
     # A directory or .zip holds many guide files (its guide + journey/*.md) — decrypt
@@ -2827,7 +2827,7 @@ def cmd_decode(args):
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
                 f"\nThe guide files in '{args.guidebook}' don't open for any product claimed on this machine. "
-                f"Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with "
+                f"Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with "
                 f"--product.",
                 file=sys.stderr,
             )
@@ -3034,10 +3034,10 @@ def main():
         help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
     )
 
-    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
+    claim_parser = sub.add_parser("claim", help="Claim an Activation code from your activation page; with no Activation code, "
                                                 "open your CoreForged menu")
-    claim_parser.add_argument("shard", nargs="?",
-                              help="Identity shard (64-char hex from your activation page). Optional: without one, "
+    claim_parser.add_argument("shard", nargs="?", metavar="ACTIVATION_CODE",
+                              help="Activation code (64-char hex from your activation page). Optional: without one, "
                                    "your CoreForged menu opens, where you paste it")
     claim_parser.add_argument(
         "--force",
@@ -3181,9 +3181,9 @@ def main():
     consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
     consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
 
-    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your identity shard")
+    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your Activation code")
     decode.add_argument("guidebook", help="Path to a .gbk/.guidebook file, or a directory/.zip to decrypt in place")
-    decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
+    decode.add_argument("--shard", metavar="ACTIVATION_CODE", help="Activation code (default: from ~/.coreforged/identity.json)")
     decode.add_argument("--product", help="Product slug (default: from identity)")
 
     dashboard = sub.add_parser("dashboard", help="Generate personalized KeyRing dashboard")

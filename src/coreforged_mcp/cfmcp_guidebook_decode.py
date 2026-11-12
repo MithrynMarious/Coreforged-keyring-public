@@ -82,7 +82,7 @@ _V3_INFO_AEAD_KEY = b"coreforged-guide-v3:aead-key:"
 _V3_INFO_KEY_CHECK = b"coreforged-guide-v3:key-check:"
 _V3_NONCE_LEN, _V3_TAG_LEN = 12, 16
 # fernet_decrypt's text for a signature that doesn't verify, word for word: every way a v3 file fails to open says it.
-_V3_FAILED = "Decryption failed — wrong shard or corrupted file."
+_V3_FAILED = "Decryption failed — wrong Activation code or corrupted file."
 
 # The guide files the per-buyer encoder targets: a guide name at the tree root, or
 # anything under journey/. A guide name, compared without regard to case, is GUIDE.md,
@@ -198,7 +198,7 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
 
     expected = hmac.new(signing_key, payload, hashlib.sha256).digest()
     if not hmac.compare_digest(sig, expected):
-        raise _DecodeFailure("Decryption failed — wrong shard or corrupted file.")
+        raise _DecodeFailure("Decryption failed — wrong Activation code or corrupted file.")
 
     iv = payload[9:25]
     ciphertext = payload[25:]
@@ -263,7 +263,7 @@ def _v3_blob(blob: str) -> bytes | None:
 def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
     """The cleartext of the v3 whole-file envelope ``source`` for this shard and product, as the bytes that were locked.
 
-    Raises ValueError("Decryption failed — wrong shard or corrupted file."), the text fernet_decrypt raises for a
+    Raises ValueError("Decryption failed — wrong Activation code or corrupted file."), the text fernet_decrypt raises for a
     signature that doesn't verify, whichever way the file fails to open: text that isn't a v3 envelope, a blob that
     isn't base64url of a nonce, ciphertext and tag, a KEY-CHECK line that is another shard's or product's, or a tag
     that fails. They are tried in that order, and AES-GCM runs only once the key check has passed. derive_keys_v3
@@ -355,7 +355,7 @@ def load_auto_identity() -> tuple[str, str] | None:
 
 # What `coreforged-mcp decode` and the decoder run by itself say, on stderr, when they used identity.json
 # because a newer KeyRing wrote the store. One line.
-NEWER_STORE_NOTE = ("Note: a newer KeyRing wrote the KeyRing store, so this used the shard saved in identity.json "
+NEWER_STORE_NOTE = ("Note: a newer KeyRing wrote the KeyRing store, so this used the Activation code saved in identity.json "
                     "(update the gateway to read the store).")
 
 
@@ -508,7 +508,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
         except Exception as e:
             print(
                 f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
-                f"Check that the shard and product slug are correct.",
+                f"Check that the Activation code and product slug are correct.",
                 file=sys.stderr,
             )
             return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
@@ -523,7 +523,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
         except (ValueError, Exception) as e:
             print(
                 f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
-                f"Check that the shard and product slug are correct.",
+                f"Check that the Activation code and product slug are correct.",
                 file=sys.stderr,
             )
             return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
@@ -586,7 +586,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
     if failed_count > 0:
         print(
             f"WARNING: {failed_count} section(s) failed to decrypt. "
-            f"Check that the shard and product slug are correct.",
+            f"Check that the Activation code and product slug are correct.",
             file=sys.stderr,
         )
 
@@ -726,9 +726,9 @@ def no_guidebooks_message() -> str:
     return (
         "\n  No guidebook files found in ~/.coreforged/guides/."
         "\n  Download your encoded guidebook from https://coreforged.com/download"
-        "\n  using your identity shard, then place the .gbk file in:"
+        "\n  using your Activation code, then place the .gbk file in:"
         f"\n    {GUIDES_DIR}"
-        "\n  Then run: coreforged-mcp claim YOUR_SHARD\n"
+        "\n  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n"
     )
 
 
@@ -766,7 +766,7 @@ def auto_decode_guides(shard: str, product_slug: str, choices: list[tuple[str, s
                 result = {"file": fname, "status": status}
                 if status == "wrong_shard":
                     result["hint"] = ("This .gbk was encrypted for a different identity. "
-                                      "Re-download from coreforged.com/download with your current shard.")
+                                      "Re-download from coreforged.com/download with your current Activation code.")
                     # Not a file whose first section opens and a later one fails: no record opens this one at all.
                     if _opener(source, choices if choices is not None else [(shard, product_slug)]) is None:
                         result["no_claimed_record"] = True
@@ -949,8 +949,8 @@ def _decode_file_in_place(path: str, shard: str, product_slug: str,
     if decoded is None:
         result = {"file": path, "status": status}
         if status == "wrong_shard":
-            result["hint"] = ("Encrypted for a different identity shard or product. "
-                              "Re-download from coreforged.com/download with your current shard.")
+            result["hint"] = ("Encrypted for a different Activation code or product. "
+                              "Re-download from coreforged.com/download with your current Activation code.")
         elif status == "damaged":
             result["hint"] = _DAMAGED_HINT
         return result
@@ -1063,7 +1063,7 @@ def _decode_zip_in_place(zip_path: str, shard: str, product_slug: str,
                             results.append({
                                 "file": item.filename,
                                 "status": "wrong_shard",
-                                "hint": "Encrypted for a different identity shard or product.",
+                                "hint": "Encrypted for a different Activation code or product.",
                             })
                         elif status == "damaged":
                             results.append({"file": item.filename, "status": "damaged", "hint": _DAMAGED_HINT})
@@ -1160,12 +1160,12 @@ def main():
         epilog="Output goes to stdout. Pipe or redirect as needed.",
     )
     parser.add_argument("guidebook", help="Path to .guidebook file")
-    parser.add_argument("shard", nargs="?", help="Identity shard (64-char hex)")
+    parser.add_argument("shard", nargs="?", metavar="ACTIVATION_CODE", help="Activation code (64-char hex)")
     parser.add_argument("product_slug", nargs="?", help="Product slug (e.g. 'coreforgedmcp-keyring')")
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Read shard from ~/.coreforged/identity.json",
+        help="Read the Activation code from ~/.coreforged/identity.json",
     )
     parser.add_argument(
         "--section",
@@ -1183,18 +1183,18 @@ def main():
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not choices:
             print(
-                "ERROR: no identity found. Run 'coreforged-mcp claim <shard>' first.",
+                "ERROR: no identity found. Run 'coreforged-mcp claim <activation-code>' first.",
                 file=sys.stderr,
             )
             sys.exit(1)
     elif args.shard and args.product_slug:
         choices = [(args.shard, args.product_slug)]
     else:
-        parser.error("Provide shard + product_slug, or use --auto")
+        parser.error("Provide Activation code + product_slug, or use --auto")
 
     shard, product_slug = choices[0]
     if len(shard) != 64:
-        print(f"ERROR: shard must be 64 hex characters, got {len(shard)}", file=sys.stderr)
+        print(f"ERROR: Activation code must be 64 hex characters, got {len(shard)}", file=sys.stderr)
         sys.exit(1)
 
     with open(args.guidebook, encoding="utf-8") as f:

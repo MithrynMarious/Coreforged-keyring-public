@@ -88,7 +88,7 @@ RECORD_SIGNATURE = products.KIT_RECORD_FILES[SIGNATURE_ENTRY]
 RECORD_PLUGIN_JSON = products.KIT_RECORD_FILES[PLUGIN_JSON_ENTRY]
 
 GET_SIGNED = ("Get the signed copy from your CoreForged menu: run coreforged-mcp welcome and add the product there "
-              "with the shard from your purchase email.")
+              "with the Activation code from your purchase email.")
 
 # What failed, by code, as the refusal says it after the kit's name.
 REASONS = {

@@ -429,7 +429,7 @@ def case_id(slug: str, kind: str, raw) -> str:
     key = case_key(kind, raw)
     shard, problem = _shard(slug)
     if problem:
-        raise MeterError(problem, "the product has no shard here, so it has no allowance")
+        raise MeterError(problem, "the product has no Activation code here, so it has no allowance")
     return _case_id(shard, slug, kind, key)
 
 
@@ -552,7 +552,7 @@ def note_coreforged(slug: str, *, count: int, allowance: int, at: datetime.datet
     acknowledged = {case for case in (synced or ()) if isinstance(case, str)}
     shard, problem = _shard(slug)
     if problem:
-        raise MeterError(problem, "the product has no shard here, so there is no license to note an answer for")
+        raise MeterError(problem, "the product has no Activation code here, so there is no license to note an answer for")
     fingerprint, path = _fingerprint(shard, slug), ledger_path(slug)
     try:
         with _held(path):
@@ -587,7 +587,7 @@ def unsynced_cases(slug: str) -> list[str]:
     slug = _checked(slug)
     shard, problem = _shard(slug)
     if problem:
-        raise MeterError(problem, "the product has no shard here, so it has no cases")
+        raise MeterError(problem, "the product has no Activation code here, so it has no cases")
     data, _problem = _view(slug)
     license_ = data["licenses"].get(_fingerprint(shard, slug)) if data else None
     return [case for case, entry in license_["cases"].items() if not entry["synced"]] if license_ else []
@@ -891,7 +891,7 @@ def unsynced_with_first_seen(slug: str) -> list[dict]:
     slug = _checked(slug)
     shard, problem = _shard(slug)
     if problem:
-        raise MeterError(problem, "the product has no shard here, so it has no cases")
+        raise MeterError(problem, "the product has no Activation code here, so it has no cases")
     data, _problem = _view(slug)
     license_ = data["licenses"].get(_fingerprint(shard, slug)) if data else None
     return ([{"id": case, "first_seen": entry["first_seen"]} for case, entry in license_["cases"].items()
@@ -927,8 +927,8 @@ STOPS = {
                 "working."),
     "licence_refused": "CoreForged doesn't recognize this license, so a new {one} can't start. Write to {support}.",
     "unclaimed": ("This product isn't claimed on this computer, so a new {one} can't start. Claim it with your "
-                  "license's shard first."),
-    "shard_unreadable": ("This computer can't read the license's shard just now, so a new {one} can't start. The "
+                  "license's Activation code first."),
+    "shard_unreadable": ("This computer can't read the license's Activation code just now, so a new {one} can't start. The "
                          "license is still claimed here. If this keeps happening, update CoreforgedMCP or write to "
                          "{support}."),
 }
