@@ -236,6 +236,13 @@ def _load_cli():
     return m
 
 
+def _a_person_answers(monkeypatch, name):
+    """The person at the console: a bind asks for the key's name, and the stand-in types it."""
+    import cfkr_intake  # on the path once the module above has loaded
+    monkeypatch.setattr(cfkr_intake, "_stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(cfkr_intake, "_console_answer", lambda prompt: name, raising=False)
+
+
 @pytest.fixture
 def manifest_path(tmp_path):
     p = tmp_path / "secret_manifest.json"
@@ -260,8 +267,9 @@ def test_cli_wildcard_refused_on_already_custom(manifest_path):
     assert rc == 1
 
 
-def test_cli_custom_opt_in_sets_flag_and_exact_host(manifest_path):
+def test_cli_custom_opt_in_sets_flag_and_exact_host(manifest_path, monkeypatch):
     cli = _load_cli()
+    _a_person_answers(monkeypatch, "acme-tok")
     rc = cli.main(["--manifest", str(manifest_path), "bind", "acme-tok", "api.example.test", "--custom"])
     assert rc == 0
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -269,8 +277,9 @@ def test_cli_custom_opt_in_sets_flag_and_exact_host(manifest_path):
     assert doc["secrets"]["acme-tok"]["hosts"] == ["api.example.test"]
 
 
-def test_cli_bind_without_custom_does_not_set_flag(manifest_path):
+def test_cli_bind_without_custom_does_not_set_flag(manifest_path, monkeypatch):
     cli = _load_cli()
+    _a_person_answers(monkeypatch, "acme-tok")
     rc = cli.main(["--manifest", str(manifest_path), "bind", "acme-tok", "api.example.test"])
     assert rc == 0
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))

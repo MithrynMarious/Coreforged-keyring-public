@@ -138,6 +138,8 @@ def _names(folder: Path) -> set:
 
 
 def test_no_writer_makes_a_file_in_the_package_or_a_plugin_folder(home, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     package = PLUGIN.parents[1]  # src/coreforged_mcp
     before = _names(package)
     bare = tmp_path / "bare-plugin"  # a bare install keeps its manifest beside the code

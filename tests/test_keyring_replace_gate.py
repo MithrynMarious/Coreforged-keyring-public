@@ -110,8 +110,10 @@ def test_replace_from_a_file_without_a_terminal_is_refused(ring, newer, spies, c
     reached = list(spies)
     err = capsys.readouterr().err
     assert "needs a person at a real terminal" in err
-    assert "Replacing a key already on the ring (coreforged-mcp keyring add k1 --grant sparta --from-file " in err
-    assert str(newer) in err and " --replace)" in err, "the refusal names the command to run at a terminal"
+    assert "--replace writes over a key already on the ring, so it needs a person at a real terminal" in err
+    assert "run this there:\n    coreforged-mcp keyring add k1 --grant sparta --from-file " in err
+    assert str(newer) in err and " --replace\nIf 'k1' is a new key, leave out --replace." in err, (
+        "the refusal names the command to run at a terminal")
     assert "Nothing was read or stored." in err
     assert reached == [], "a refused replace reads no value file, opens no store and writes nothing"
     assert _tree(ring) == before, "nothing is written or signed"
@@ -124,8 +126,8 @@ def test_replace_at_the_prompt_without_a_terminal_is_refused(ring, spies, no_pro
     assert intake.main(["add", "k1", "--prompt", "--grant", "sparta", "--replace"]) == 1
     reached = list(spies)
     err = capsys.readouterr().err
-    assert ("Replacing a key already on the ring (coreforged-mcp keyring add k1 --grant sparta --prompt --replace) "
-            "needs a person at a real terminal") in err
+    assert "--replace writes over a key already on the ring, so it needs a person at a real terminal" in err
+    assert "run this there:\n    coreforged-mcp keyring add k1 --grant sparta --prompt --replace\n" in err
     assert reached == [], "a refused replace reads no value file, opens no store and writes nothing"
     assert _tree(ring) == before, "nothing is written or signed"
     assert _stored("k1") == OLD
@@ -167,6 +169,8 @@ def test_the_gateway_command_is_gated_too(ring, newer, monkeypatch, capsys):
 
 @pytest.mark.parametrize("seam", ["stdin", "require"])
 def test_replace_at_a_terminal_still_replaces_from_a_file(ring, newer, monkeypatch, capsys, seam):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _at_a_terminal(monkeypatch, seam)
     assert intake.main(["add", "k1", "--from-file", str(newer), "--grant", "sparta", "--replace"]) == 0
     out = capsys.readouterr().out
@@ -177,6 +181,8 @@ def test_replace_at_a_terminal_still_replaces_from_a_file(ring, newer, monkeypat
 
 
 def test_replace_at_a_terminal_still_replaces_at_the_prompt(ring, monkeypatch, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     monkeypatch.setattr(intake, "_stdin_is_terminal", lambda: True)
     monkeypatch.setattr(getpass, "getpass", lambda prompt="", stream=None: NEW)
     assert intake.main(["add", "k1", "--prompt", "--grant", "sparta", "--replace"]) == 0

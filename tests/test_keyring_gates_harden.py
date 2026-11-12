@@ -153,7 +153,7 @@ def test_putting_back_a_removed_name_without_a_terminal_is_refused(ring, newer, 
     assert intake.main(["add", "k1", "--from-file", str(newer), "--grant", "sparta"]) == 1
     reached, err = list(spies), capsys.readouterr().err
     assert "'k1' was on this ring before and was removed, so putting it back needs a person at a real terminal" in err
-    assert f"run it there: coreforged-mcp keyring add k1 --grant sparta --from-file {intake._quoted(str(newer))}." in err
+    assert f"run this there:\n    coreforged-mcp keyring add k1 --grant sparta --from-file {intake._quoted(str(newer))}\n" in err
     assert err.endswith("Nothing was read or stored.\n")
     assert reached == [], "a refused put-back reads no value file, opens no store and writes nothing"
     assert _tree(ring) == before and _stored("k1") is None and NEW not in err
@@ -351,7 +351,7 @@ def test_proxy_replace_without_a_terminal_is_refused(home, tmp_path, monkeypatch
         anthropic_intake.cmd_intake(_proxy(replace=True, env_file=str(env)))
     text = str(refused.value)
     assert text.startswith("--replace writes over a key already on the ring, so it needs a person at a real terminal")
-    assert f"run it there: coreforged-mcp keyring proxy anthropic --env-file {intake._quoted(str(env))} --replace." in text
+    assert f"run this there:\n    coreforged-mcp keyring proxy anthropic --env-file {intake._quoted(str(env))} --replace\n" in text
     assert text.endswith("Nothing was read or stored.") and _tree(home) == before and NEW not in text
 
 
@@ -407,7 +407,8 @@ def test_consolidate_leaves_a_key_already_on_the_ring_as_it_is(consolidating, tm
     assert _stored(first) == OLD, "consolidate never writes over a key already on the ring"
     assert _stored(second) == NEW + "-b", "a new key still goes on"
     assert (f"Left as it is: {first} is already on your KeyRing, and consolidate never writes over a key. To replace it, "
-            f"run this at a terminal: coreforged-mcp keyring add {first} --from-file PATH --grant CALLER --replace") in out
+            "run this yourself in PowerShell, cmd or macOS Terminal:\n"
+            f"      coreforged-mcp keyring add {first} --prompt --grant CALLER --replace") in out
     assert f"Left as it is: {second}" not in out and OLD not in out and NEW not in out
 
 
@@ -419,7 +420,7 @@ def test_consolidate_does_not_put_back_a_removed_name(consolidating, tmp_path, c
     run()
     out = capsys.readouterr().out
     assert _stored(first) is None and _stored(second) == NEW + "-b"
-    assert f"Left off: {first} was on your KeyRing before and was removed, and consolidate never puts a key back." in out
+    assert f"Not added: {first} was on your KeyRing before and was removed, and consolidate never puts a key back." in out
 
 
 # --- 5. the refusal's words ---------------------------------------------------------------------------------
@@ -431,15 +432,16 @@ def test_the_refusal_is_cipherwards_words_and_names_the_whole_command(ring, newe
     assert capsys.readouterr().err == (
         "error: --replace writes over a key already on the ring, so it needs a person at a real terminal, and stdin here "
         "is not one (piped input, Git Bash's own window and agent shells all count as not one). Open PowerShell, cmd or "
-        f"macOS Terminal yourself and run it there: coreforged-mcp keyring add k9 --grant sparta --from-file {where} "
-        "--service svc --description \"two words\" --replace. If 'k9' is a new key, leave out --replace. "
-        "Nothing was read or stored.\n")
+        "macOS Terminal yourself and run this there:\n"
+        f"    coreforged-mcp keyring add k9 --grant sparta --from-file {where} "
+        "--service svc --description \"two words\" --replace\n"
+        "If 'k9' is a new key, leave out --replace. Nothing was read or stored.\n")
 
 
 def test_a_path_with_a_shell_character_is_quoted_in_the_named_command(ring, tmp_path, capsys):
     odd = _file(tmp_path, "a&b%c$d.txt", NEW)
     assert intake.main(["add", "k1", "--from-file", str(odd), "--grant", "sparta", "--replace"]) == 1
-    assert f'--from-file "{odd}" --replace.' in capsys.readouterr().err
+    assert f'--from-file "{odd}" --replace\n' in capsys.readouterr().err
     assert intake._quoted("plain/path-1.txt") == "plain/path-1.txt"
 
 

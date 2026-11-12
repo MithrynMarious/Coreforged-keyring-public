@@ -49,6 +49,8 @@ def test_a_name_that_only_points_elsewhere_is_pinned_never_inherited(monkeypatch
 
 
 def test_sign_control_shows_each_pinned_value_and_each_refused_declaration(monkeypatch, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     folder = Path(cli_adapters.user_adapter_dir())
     folder.mkdir(parents=True)
     (folder / "probe.json").write_text(json.dumps({

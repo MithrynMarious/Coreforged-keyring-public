@@ -62,6 +62,8 @@ def test_a_base_name_and_a_data_name_may_still_be_declared():
 
 
 def test_sign_control_shows_each_pinned_value_it_signs(monkeypatch, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     folder = Path(cli_adapters.user_adapter_dir())
     folder.mkdir(parents=True)
     (folder / "probe.json").write_text(json.dumps({**BASE, "service": "probe", "env_mapping": {

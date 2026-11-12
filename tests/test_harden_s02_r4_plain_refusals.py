@@ -26,6 +26,15 @@ def _file_backend(monkeypatch):
     monkeypatch.setenv("COREFORGED_MASTER_KEY_BACKEND", "file")
 
 
+@pytest.fixture(autouse=True)
+def _a_person_answers(monkeypatch):
+    """The person at the console: a bind asks for the key's name before the manifest is checked, and the stand-in types
+    the name the question asks for."""
+    import cfkr_intake
+    monkeypatch.setattr(cfkr_intake, "_stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(cfkr_intake, "_console_answer", lambda prompt: prompt.split("type the key's name, ", 1)[1].split(", and press Enter", 1)[0], raising=False)
+
+
 @pytest.fixture
 def ring():
     """An adopted ring whose manifest was then edited on disk."""

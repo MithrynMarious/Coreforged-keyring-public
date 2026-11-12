@@ -163,6 +163,8 @@ def test_a_proxy_or_ca_name_is_pinned_in_env_mapping_never_inherited_and_a_code_
 
 
 def test_a_pinned_proxy_reaches_the_cli_after_signing_with_its_value_shown(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "corp-ca.pem"))
     monkeypatch.setenv("HTTP_PROXY", "http://undeclared.invalid:8080")

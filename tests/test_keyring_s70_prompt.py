@@ -266,7 +266,9 @@ def test_a_prompted_value_is_stored_encrypted_with_a_receipt_and_a_ledger_line(h
     assert _server()._get_secret("k1") == TYPED
 
 
-def test_replace_needs_the_flag_and_is_refused_before_anyone_types(home, keyboard, capsys):
+def test_replace_needs_the_flag_and_is_refused_before_anyone_types(home, keyboard, capsys, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     keyboard.type(TYPED)
     assert _add("k1") == 0
     capsys.readouterr()

@@ -98,6 +98,8 @@ def test_a_signing_key_with_no_signatures_refuses(home):
 # --- sign-control keeps what still verifies ---------------------------------------------------------------------------
 
 def test_an_approval_still_counts_after_sign_control(home, monkeypatch):
+    monkeypatch.setattr(__import__("cfkr_intake"), "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(__import__("cfkr_intake"), "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _first_run()
     pt.approve(PLUGIN, [NAMED])
     assert pt.approval(PLUGIN) == ((NAMED,), ())
@@ -106,6 +108,8 @@ def test_an_approval_still_counts_after_sign_control(home, monkeypatch):
 
 
 def test_an_approval_edited_before_sign_control_loses_its_signature(home, monkeypatch):
+    monkeypatch.setattr(__import__("cfkr_intake"), "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(__import__("cfkr_intake"), "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _first_run()
     pt.approve(PLUGIN, [NAMED])
     record = Path(pt.record_path())
@@ -120,6 +124,8 @@ def test_an_approval_edited_before_sign_control_loses_its_signature(home, monkey
 
 
 def test_a_standing_yes_still_counts_after_sign_control(home, monkeypatch):
+    monkeypatch.setattr(__import__("cfkr_intake"), "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(__import__("cfkr_intake"), "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _first_run()
     docked.allow_at_a_terminal(PRODUCT, once=False, until=None)
     assert docked.read_standing()[0] == [PRODUCT]
@@ -128,6 +134,8 @@ def test_a_standing_yes_still_counts_after_sign_control(home, monkeypatch):
 
 
 def test_sign_control_never_signs_an_edited_standing_yes(home, monkeypatch):
+    monkeypatch.setattr(__import__("cfkr_intake"), "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(__import__("cfkr_intake"), "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _first_run()
     docked.allow_at_a_terminal(PRODUCT, once=False, until=None)
     path = Path(docked._path(docked.STANDING_FILE))

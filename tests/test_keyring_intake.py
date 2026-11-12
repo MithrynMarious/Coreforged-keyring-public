@@ -100,7 +100,9 @@ def test_a_bad_secret_name_is_refused(home, keyfile, name):
     assert not (_ring(home) / ".secrets.json").exists()
 
 
-def test_an_existing_key_needs_replace_and_keeps_its_binding(home, keyfile, tmp_path, capsys):
+def test_an_existing_key_needs_replace_and_keeps_its_binding(home, keyfile, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     assert intake.main(["add", "k1", "--from-file", str(keyfile), "--grant", "sparta"]) == 0
     manifest_path = _ring(home) / "secret_manifest.json"
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))

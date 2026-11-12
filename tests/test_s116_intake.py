@@ -519,7 +519,9 @@ def test_the_same_key_again_writes_nothing(lab, ring, git, run):
     assert fx.snapshot(ring.dir) == before and len(ring.ledger()) == 1
 
 
-def test_a_different_key_on_the_ring_is_refused_without_replace_and_replaced_with_it(lab, ring, git, run):
+def test_a_different_key_on_the_ring_is_refused_without_replace_and_replaced_with_it(lab, ring, git, run, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     ring.write(store={KEY_NAME: OTHER_KEY})
     path = env(lab, f"{VAR}={KEY}\n")
     before = path.read_bytes()
@@ -624,9 +626,11 @@ def test_only_a_grant_in_the_proxys_own_entry_counts_as_its_grant(lab, ring, git
     assert stored(ring) == {KEY_NAME: KEY}
 
 
-def test_a_value_consolidate_stored_that_fails_the_check_is_reported_and_nothing_is_written(lab, ring, git, run):
+def test_a_value_consolidate_stored_that_fails_the_check_is_reported_and_nothing_is_written(lab, ring, git, run, monkeypatch):
     """consolidate's own parser keeps a comment after the value, so the ring can hold the key and the comment, which the
     check refuses. Nothing is written, the proxy's grant included, until --replace puts the key in its place."""
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     consolidated(ring, lab, f"{VAR}={KEY} # the lab's key")
     assert stored(ring)[KEY_NAME] != KEY
     before = fx.snapshot(ring.dir)
@@ -646,7 +650,9 @@ def test_a_value_consolidate_stored_that_fails_the_check_is_reported_and_nothing
     no_key_anywhere(ring, git, r.out, r.err)
 
 
-def test_a_value_stored_before_the_check_is_replaced_whatever_the_key(terminal, lab, ring, git, run):
+def test_a_value_stored_before_the_check_is_replaced_whatever_the_key(terminal, lab, ring, git, run, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     ring.write(store={KEY_NAME: f"{OTHER_MARK} held from before the name was declared"})
     terminal.typed.extend([KEY, KEY])
     r = run()

@@ -165,6 +165,8 @@ def test_adds_write_back_is_committed_under_the_records_lock(ring, monkeypatch):
 
 
 def test_a_caller_command_writes_under_the_records_lock(ring, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     seen = _watch_writes(monkeypatch, intake, "_write_json")
     monkeypatch.setattr(intake, "_require_terminal", lambda what: None)  # set-caller asks for a real terminal
 
@@ -174,6 +176,8 @@ def test_a_caller_command_writes_under_the_records_lock(ring, monkeypatch):
 
 
 def test_hostbind_binds_under_the_records_lock(ring, monkeypatch):
+    monkeypatch.setattr(intake, "_stdin_is_terminal", lambda: True)  # a bind asks for a real terminal and the key's name
+    monkeypatch.setattr(intake, "_console_answer", lambda prompt: "alpha", raising=False)  # and a person types it
     seen = _watch_writes(monkeypatch, hostbind, "_save")
 
     assert hostbind.main(["--manifest", str(ring / "secret_manifest.json"), "bind", "alpha", "api.example.test"]) == 0
