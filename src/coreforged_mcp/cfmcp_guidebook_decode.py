@@ -82,7 +82,7 @@ _V3_INFO_AEAD_KEY = b"coreforged-guide-v3:aead-key:"
 _V3_INFO_KEY_CHECK = b"coreforged-guide-v3:key-check:"
 _V3_NONCE_LEN, _V3_TAG_LEN = 12, 16
 # fernet_decrypt's text for a signature that doesn't verify, word for word: every way a v3 file fails to open says it.
-_V3_FAILED = "Decryption failed — wrong Activation code or corrupted file."
+_V3_FAILED = "Decryption failed — wrong shard or corrupted file."
 
 # The guide files the per-buyer encoder targets: a guide name at the tree root, or
 # anything under journey/. A guide name, compared without regard to case, is GUIDE.md,
@@ -198,7 +198,7 @@ def fernet_decrypt(token: bytes, key: bytes) -> bytes:
 
     expected = hmac.new(signing_key, payload, hashlib.sha256).digest()
     if not hmac.compare_digest(sig, expected):
-        raise _DecodeFailure("Decryption failed — wrong Activation code or corrupted file.")
+        raise _DecodeFailure("Decryption failed — wrong shard or corrupted file.")
 
     iv = payload[9:25]
     ciphertext = payload[25:]
@@ -263,7 +263,7 @@ def _v3_blob(blob: str) -> bytes | None:
 def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
     """The cleartext of the v3 whole-file envelope ``source`` for this shard and product, as the bytes that were locked.
 
-    Raises ValueError("Decryption failed — wrong Activation code or corrupted file."), the text fernet_decrypt raises for a
+    Raises ValueError("Decryption failed — wrong shard or corrupted file."), the text fernet_decrypt raises for a
     signature that doesn't verify, whichever way the file fails to open: text that isn't a v3 envelope, a blob that
     isn't base64url of a nonce, ciphertext and tag, a KEY-CHECK line that is another shard's or product's, or a tag
     that fails. They are tried in that order, and AES-GCM runs only once the key check has passed. derive_keys_v3
@@ -480,12 +480,19 @@ _NOT_DECODED = "The guide could not be decoded ({fault})."
 _NOT_READ = "The guide could not be read ({fault})."
 
 
+def _for_the_buyer(text: str) -> str:
+    """A failure's text as the buyer reads it. The sentence the decoders raise, "Decryption failed — wrong shard or
+    corrupted file.", is the one the shared v3 vectors pin in both repos, so it stays as it is where it is raised and is
+    worded for the buyer here, where it is printed."""
+    return text.replace("wrong shard or corrupted file", "wrong Activation code or corrupted file")
+
+
 def _failure_words(e: BaseException) -> str:
     """The words a decoded guide shows for a failure: this module's own sentence, raised as _DecodeFailure, with any
     key shape cut, and for anything else only the exception's type, never its text."""
     if isinstance(e, _DecodeFailure):
         from coreforged_mcp.cfmcp_errors import scrub
-        return scrub(str(e)) or type(e).__name__
+        return _for_the_buyer(scrub(str(e))) or type(e).__name__
     kind = type(e)
     return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
@@ -507,7 +514,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             return decrypt_whole_file_v3(source, shard, product_slug).decode("utf-8")
         except Exception as e:
             print(
-                f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
+                f"WARNING: whole-file decryption failed — {_for_the_buyer(str(e)).rstrip('.')}. "
                 f"Check that the Activation code and product slug are correct.",
                 file=sys.stderr,
             )
@@ -522,7 +529,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             return cleartext.decode("utf-8")
         except (ValueError, Exception) as e:
             print(
-                f"WARNING: whole-file decryption failed — {str(e).rstrip('.')}. "
+                f"WARNING: whole-file decryption failed — {_for_the_buyer(str(e)).rstrip('.')}. "
                 f"Check that the Activation code and product slug are correct.",
                 file=sys.stderr,
             )
