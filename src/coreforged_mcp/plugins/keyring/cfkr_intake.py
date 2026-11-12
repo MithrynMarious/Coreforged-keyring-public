@@ -844,17 +844,21 @@ def _shown(value) -> str:
 
 
 def _require_still_there(path: str, identity: str) -> None:
-    """Refuse (IntakeError) a control file the KeyRing signed that has gone. Read as absent it would be the built-in
-    default (the caller file) or no map (the caller names), and the command would write over what that dropped."""
+    """Refuse (IntakeError) a control file the KeyRing signed that has changed or gone, as the server does when it reads
+    the same file. Read as it is on disk, an edit steers the command (a caller map sends a grant to another seat, a
+    caller file hides a caller), and putting the signed bytes back would make everything verify. Read as absent, a file
+    that has gone would be the built-in default (the caller file) or no map (the caller names), and the command would
+    write over what that dropped. A file the KeyRing never wrote, and a ring it never signed, read as they always did."""
     import cfkr_control_signing as control_signing
     try:
+        control_signing.verify(path, identity)
         control_signing.require_present(path, identity)
     except control_signing.ControlFileRefused as e:
         raise IntakeError(str(e)) from None
 
 
 def _aliases_path() -> str:
-    """The caller map the KeyRing reads, once it is known not to have gone since it was signed."""
+    """The caller map the KeyRing reads, once it is known not to have changed or gone since it was signed."""
     path = resolve_path("caller_aliases.json", _KEYRING_DIR)
     _require_still_there(path, "caller_aliases.json")
     return path
@@ -862,7 +866,7 @@ def _aliases_path() -> str:
 
 def _callers_doc() -> tuple[str, dict]:
     """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default", unless
-    the KeyRing signed one that has gone, which is refused."""
+    the KeyRing signed one that has changed or gone, which is refused."""
     path = os.path.join(user_keyring_dir(), "callers.json")
     _require_still_there(path, "callers.json")
     doc = {"default": "default", "standing": [], "until": {}}
@@ -982,8 +986,10 @@ def cmd_sign_control(args) -> int:
     """
     import cfkr_control_signing as control_signing
     _require_terminal("re-signing the KeyRing control files")
-    # A list of removed keys that is gone is started again, empty, by the re-sign: the question says so before it asks.
-    forgets = held_names.STARTS_EMPTY + " " if held_names.is_lost() else ""
+    # A list of removed keys that is gone is started again, empty, by the re-sign: the question says that it is gone, then
+    # what the re-sign does about it, before it asks.
+    forgets = ("The KeyRing's list of removed keys is missing. " + held_names.STARTS_EMPTY + " "
+               if held_names.is_lost() else "")
     _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now, whatever changed them. "
                f"{forgets}Sign only right after a change you made yourself. To sign them, type sign and press Enter. To "
                "stop, press Enter alone: ", "sign", "nothing was signed")
