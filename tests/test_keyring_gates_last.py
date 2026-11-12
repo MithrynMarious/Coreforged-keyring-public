@@ -174,17 +174,17 @@ def test_the_name_typed_at_a_console_binds_and_signs(signed, monkeypatch, at_a_c
     entry = _entry(signed, "acme-tok")
     assert entry["hosts"] == ["api.acme.example"] and entry["custom"] is True
     control_signing.verify(str(signed), "secret_manifest.json")  # signed after the answer, and reads back
-    assert shown == ["This lets 'acme-tok' be sent to api.acme.example, and marks it custom, so a caller may choose where "
-                     "it goes among its bound hosts. To go on, type the key's name, acme-tok, and press Enter. To stop, "
-                     "press Enter alone: "]
+    assert shown == ["This lets 'acme-tok' be sent to api.acme.example, and marks it custom, so a caller may choose which "
+                     "of its bound hosts it goes to. Bind a key only to hosts you trust with it. To go on, type the key's "
+                     "name, acme-tok, and press Enter. To stop, press Enter alone: "]
 
 
 @DOORS
 def test_a_bind_with_no_custom_says_only_where_the_key_may_go(signed, monkeypatch, at_a_console, door):
     shown = at_a_console(["acme-tok"])
     assert _via(door, signed, ["bind", "acme-tok", "api.acme.example"], monkeypatch) == 0
-    assert shown == ["This lets 'acme-tok' be sent to api.acme.example. To go on, type the key's name, acme-tok, and "
-                     "press Enter. To stop, press Enter alone: "]
+    assert shown == ["This lets 'acme-tok' be sent to api.acme.example. Bind a key only to hosts you trust with it. To go "
+                     "on, type the key's name, acme-tok, and press Enter. To stop, press Enter alone: "]
 
 
 @DOORS
@@ -204,8 +204,9 @@ def test_unbind_with_no_host_named_clears_the_binding_only_for_the_name_typed(si
     shown = at_a_console(["bound-tok"])
     assert _via(door, signed, ["unbind", "bound-tok"], monkeypatch) == 0
     assert "hosts" not in _entry(signed, "bound-tok") and _entry(signed, "bound-tok")["custom"] is True
-    assert shown[-1] == ("This clears the hosts 'bound-tok' is bound to, so they no longer limit where it may be sent. To "
-                         "go on, type the key's name, bound-tok, and press Enter. To stop, press Enter alone: ")
+    assert shown[-1] == ("This clears the hosts 'bound-tok' is bound to. A custom key is then refused for every host until "
+                         "you bind one again; a key for a service the KeyRing knows goes only to that service's own host. "
+                         "To go on, type the key's name, bound-tok, and press Enter. To stop, press Enter alone: ")
 
 
 @DOORS
@@ -331,7 +332,7 @@ def test_the_caller_prompts(home, at_a_console):
         "Type the caller's name, pmm, and press Enter to make it the KeyRing's default caller. To stop, press Enter alone: ",
         "Type the caller's name, pmm, and press Enter to let a launch that names it use its keys with no time limit. To "
         "stop, press Enter alone: ",
-        "Type the caller's name, pmm, and press Enter to stop letting a launch that names it use its keys. To stop, press "
+        "Type the caller's name, pmm, and press Enter to no longer let a launch that names it use its keys. To stop, press "
         "Enter alone: "]
 
 
@@ -393,7 +394,8 @@ def test_a_missing_list_is_refused_in_the_approved_words_and_re_signing_starts_i
     assert intake.main(["add", "k1", "--from-file", str(newer), "--grant", "sparta"]) == 1
     assert capsys.readouterr().err == (
         f"error: the KeyRing's list of removed keys ({record}) is missing, so it can't tell which keys were removed. "
-        "Re-signing starts the list again, empty. If you didn't delete it, close your AI apps first. Then run this yourself "
+        "Re-signing starts the list again, empty, so any key removed earlier can then be added back without the "
+        "KeyRing asking you. If you didn't delete it, close your AI apps first. Then run this yourself "
         "at a terminal:\n    coreforged-mcp keyring sign-control\n")
     # The words say the list starts again, empty. From the code: re-signing signs only the files that are there, so the
     # missing list has no signature afterwards and reads as no removed names (the first removal makes and signs it).

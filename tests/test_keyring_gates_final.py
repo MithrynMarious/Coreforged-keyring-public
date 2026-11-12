@@ -31,7 +31,11 @@ import cfkr_intake as intake  # noqa: E402
 from test_keyring_gates_last import (  # noqa: E402,F401  (the last round's fixtures, as they are)
     NO_ANSWER, NOT_A_TERMINAL, OLD, _file, _held, at_a_console, file_backend, home, newer, ring, signed)
 
-REGISTRY_CHANGED = "'control_sigs.json' has changed since it was signed, so the KeyRing refuses to use it."
+REGISTRY_CHANGED = ("the file that holds the KeyRing's control-file signatures (control_sigs.json) has changed since it was "
+                    "signed, so the KeyRing refuses all its control files. Re-signing accepts them as they are now, and if "
+                    "the list of removed keys is gone, it starts again, empty, so any key removed earlier can then be added "
+                    "back without the KeyRing asking you. If you didn't change it, close your AI apps first. Then run this "
+                    "yourself at a terminal:")
 
 
 def _keyring(home):
@@ -86,8 +90,7 @@ def test_dropping_the_lists_line_from_the_registry_and_deleting_the_list_is_refu
     _put_registry(ring, doc)
     (_keyring(ring) / "held_names.json").unlink()
     assert intake.main(_add_k1(newer)) == 1, "the list forgot k1"
-    assert capsys.readouterr().err == f"error: {REGISTRY_CHANGED} If you meant to change it, re-sign it at a terminal: " \
-                                      "coreforged-mcp keyring sign-control\n"
+    assert capsys.readouterr().err == f"error: {REGISTRY_CHANGED}\n    coreforged-mcp keyring sign-control\n"
 
 
 @pytest.mark.parametrize("edit", ["emptied", "not json", "no marker", "another line dropped", "deleted"])
@@ -112,7 +115,7 @@ def test_an_edit_of_the_registry_and_no_list_is_refused(file_backend, ring, newe
     (_keyring(ring) / "held_names.json").unlink()
     assert intake.main(_add_k1(newer)) == 1, f"the list forgot k1 ({edit})"
     err = capsys.readouterr().err
-    assert (REGISTRY_CHANGED in err) if edit != "deleted" else ("control-file signatures are missing" in err)
+    assert (REGISTRY_CHANGED in err) if edit != "deleted" else ("the KeyRing's signatures can't be checked" in err)
     assert "coreforged-mcp keyring sign-control" in err
 
 
@@ -173,8 +176,8 @@ def test_a_whole_registry_and_no_list_reads_as_a_ring_that_never_lost_a_key(file
 # --- 2. a missing list: no message tells the buyer to run the same command again ----------------------------------------------
 
 MISSING = ("the KeyRing's list of removed keys (%s) is missing, so it can't tell which keys were removed. Re-signing "
-           "starts the list again, empty, so a key removed before can then be added back without the KeyRing asking you. "
-           "If you didn't delete it, close your AI apps first. Then run this yourself at a terminal:\n"
+           "starts the list again, empty, so any key removed earlier can then be added back without the KeyRing asking "
+           "you. If you didn't delete it, close your AI apps first. Then run this yourself at a terminal:\n"
            "    coreforged-mcp keyring sign-control")
 
 
@@ -184,7 +187,9 @@ def test_a_repeat_remove_with_the_list_missing_gives_the_re_sign_steps(file_back
     record.unlink()
     assert intake.main(["remove", "k1"]) == 1
     err = capsys.readouterr().err
-    assert err == f"error: 'k1' was already removed, but {MISSING % record}\n"
+    assert err == ("error: 'k1' was already removed, but the KeyRing's list of removed keys can't be updated yet: "
+                   f"{MISSING % record}\nAfter you re-sign, run the remove command again so the list records it:\n"
+                   "    coreforged-mcp keyring remove k1\n")
     assert "run the same command again" not in err
 
 
@@ -196,7 +201,8 @@ def test_a_removal_that_finds_the_list_missing_warns_with_the_re_sign_steps(file
     assert intake.main(["remove", "k2"]) == 0, "the removal itself goes through"
     err = capsys.readouterr().err
     assert ("warning: 'k2' is removed. If it is ever added back, the KeyRing won't ask you first, because "
-            + MISSING % record) in err
+            + MISSING % record + "\nAfter you re-sign, run the remove command again so the list records it:\n"
+            "    coreforged-mcp keyring remove k2\n") in err
     assert "run the same command again" not in err
 
 
@@ -253,8 +259,8 @@ def test_the_clear_prompt_says_what_happens_to_a_custom_key_and_a_known_service_
     assert hostbind.main(["--manifest", str(signed), "unbind", "bound-tok"]) == 0
     assert shown == [
         "This clears the hosts 'bound-tok' is bound to. A custom key is then refused for every host until you bind one "
-        "again; a key for a service KeyRing knows goes only to that service's own host. To go on, type the key's name, "
-        "bound-tok, and press Enter. To stop, press Enter alone: "]
+        "again; a key for a service the KeyRing knows goes only to that service's own host. To go on, type the key's "
+        "name, bound-tok, and press Enter. To stop, press Enter alone: "]
 
 
 def test_unbinds_no_terminal_refusal_says_how_to_take_off_only_some_hosts(signed, capsys):
