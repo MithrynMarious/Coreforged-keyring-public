@@ -3,11 +3,11 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.5.2] — <release date>
+## [1.5.3] — <release date>
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Digital
 Analytics Manager, Paid Media Manager, Engine Optimization Manager and the
-KeyRing are each at 1.5.2 now, and each needs gateway 1.5.2 or later. Your keys,
+KeyRing are each at 1.5.3 now, and each needs gateway 1.5.3 or later. Your keys,
 your claimed products and the products you have installed carry over. The first
 time the gateway runs after you upgrade, it moves the KeyRing's master key into
 your operating system's keystore and signs the KeyRing's own files, and it says
@@ -114,11 +114,11 @@ limits before you rely on this release.
 ### Changed
 
 - **One version for every product.** Digital Analytics Manager moves from 0.2.1
-  to 1.5.2, Paid Media Manager from 0.3.0 to 1.5.2, Engine Optimization Manager
-  from 0.1.1 to 1.5.2 and the KeyRing from 1.5.1 to 1.5.2, so the gateway and
+  to 1.5.3, Paid Media Manager from 0.3.0 to 1.5.3, Engine Optimization Manager
+  from 0.1.1 to 1.5.3 and the KeyRing from 1.5.1 to 1.5.3, so the gateway and
   every product you own are on the same number. Digital Analytics Manager and
   Paid Media Manager used to need gateway 1.4.0 or later; all four now need
-  1.5.2.
+  1.5.3.
 - **A product your project's `.mcp.json` names docks at start only with your
   standing yes.** When `COREFORGED_PLUGINS` or a loadout in `.mcp.json` names a
   product you have claimed, the gateway docks it at start only if you have given
@@ -190,7 +190,7 @@ limits before you rely on this release.
 
 ### Known limits
 
-These are the limits we know about in 1.5.2. Each says what happens, when it
+These are the limits we know about in 1.5.3. Each says what happens, when it
 matters and what you can do now.
 
 - **Importing the gateway, or running `coreforged-mcp status`, starts a gateway
