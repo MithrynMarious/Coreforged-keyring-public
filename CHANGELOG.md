@@ -88,6 +88,10 @@ and Engine Optimization Manager 0.1.1, and each moves straight to 1.5.3.
   init --client claude-desktop --caller my-agent`), and covers adding, rotating
   and removing keys, and what to do when your agent gets none of your keys. You
   run the bind yourself, and your agent gives you the command.
+- **The code in your purchase email is called your Activation code.** The
+  CoreForged menu, the claim command and the install guides use that name now.
+  Older emails call it your Identity Shard. It is the same code, and it works as
+  before.
 
 ### Fixed
 
