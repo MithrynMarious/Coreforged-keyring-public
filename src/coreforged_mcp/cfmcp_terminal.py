@@ -709,8 +709,9 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
 
     questions = _load_product_questions(product)  # discovery's questions answer here as gates do
     if gate_name not in gates and gate_name not in questions:
+        asked = f" Its questions are: {", ".join(questions)}." if questions else ""
         print(f'{display} has no step called "{gate_name}". '
-              f"Its steps are: {", ".join(gates)}.",
+              f"Its steps are: {", ".join(gates)}.{asked}",
               file=sys.stderr)
         return 1
 

@@ -2975,7 +2975,7 @@ def main():
         return format_help()
 
     gate_parser.format_help = _gate_help
-    gate_parser.add_argument("gate", help='Which step: the name on your "Your turn" card')
+    gate_parser.add_argument("gate", help="Which step: the question's name your agent gives you, or sign_off")
     gate_parser.add_argument("path", nargs="?", default=None,
                              help="Which way, if the step has more than one. Leave it out if you're not sure.")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
