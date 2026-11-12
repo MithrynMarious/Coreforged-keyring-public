@@ -165,8 +165,11 @@ def setup_refusal(name: str, plugin_dir: str, code: str) -> str:
 
 
 def install_refusal(zip_path: str, name: str, code: str) -> str:
-    """What install-plugin says when it refuses the kit zip at ``zip_path``."""
-    return (f"Refused {zip_path}, a {shown(name)} kit: {REASONS.get(code, code)}. Nothing was installed. "
+    """What install-plugin says when it refuses the kit zip at ``zip_path``: "an" before a name that starts with a
+    vowel, as Engine Optimization Manager does, else "a"."""
+    product = shown(name)
+    article = "an" if product[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
+    return (f"Refused {zip_path}, {article} {product} kit: {REASONS.get(code, code)}. Nothing was installed. "
             f"{GET_SIGNED}")
 
 
