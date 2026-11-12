@@ -3,6 +3,113 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.5.3] — <release date>
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). The
+KeyRing, Digital Analytics Manager, Paid Media Manager and Engine Optimization
+Manager are each at 1.5.3 now, Business Plan Builder and Financial Foundation
+join them at 1.5.3, and each needs gateway 1.5.3 or later. Your keys, your
+claimed products and the products you have installed carry over. A KeyRing from
+1.5.2 starts with no new step. What changes is what some KeyRing commands ask of
+you: a command that replaces a key, puts back one you removed, lets a key go to
+a new host, changes who may use your keys, or re-signs the KeyRing's files now
+asks you to type an answer at your own terminal. Read Changed first, and Known
+limits before you rely on this release.
+
+If you are coming from 1.5.1 or earlier, read 1.5.2's entry below as well. Its
+first-run steps happen the first time 1.5.3 runs. The products' downloads were
+last at KeyRing 1.5.1, Digital Analytics Manager 0.2.1, Paid Media Manager 0.3.0
+and Engine Optimization Manager 0.1.1, and each moves straight to 1.5.3.
+
+### Added
+
+- **Business Plan Builder and Financial Foundation are CoreForged products.**
+  The CoreForged menu offers them as "An interview-led business plan for a small
+  business" and "Financial planning for a small business". They dock like the
+  other products, and both are in the Small Business Bundle. In Business Plan
+  Builder, a step that is yours counts only on your own answer, given in your AI
+  app, on your CoreForged page or in your own terminal. `coreforged-mcp gate
+  --help` names the products it serves.
+- **A key you removed stays removed until you put it back yourself.** The
+  KeyRing keeps a list of removed keys, signed like its other files. Putting a
+  key back asks you to type its name at your own terminal. If the list couldn't
+  be updated when you removed a key, the warning gives the steps: re-sign, then
+  run the remove command again so the list records it.
+- **A signed file that goes missing is refused, like one that was edited.** The
+  file that holds the KeyRing's control-file signatures (`control_sigs.json`)
+  names each file it signs. Deleting the list of removed keys, or a callers file
+  the KeyRing signed, doesn't wipe it: the KeyRing refuses until you re-sign. A
+  KeyRing that never wrote a callers file keeps the built-in default. If
+  `control_sigs.json` itself has changed since it was signed, the KeyRing
+  refuses all its control files.
+- **A sign-off typed before its work is done doesn't count yet.** On your
+  CoreForged page and in your terminal, a product's sign-off counts only once
+  the work it waits on is done. If you type it early, both places turn it away
+  in the same words, and nothing is recorded.
+
+### Changed
+
+- **What asks for a typed answer.** Each of these runs only at a real terminal
+  you open yourself (PowerShell, cmd or macOS Terminal), not through your agent.
+  It asks you to type an answer to go on. To stop, press Enter alone. An agent
+  that runs one is refused, and the refusal shows the command on its own line
+  for you to run.
+  - Replacing a key already on the ring (`keyring add --replace` or `keyring
+    proxy anthropic --replace`), and putting back a key you removed: type the
+    key's name, not the key itself. Then paste the new key at the hidden prompt.
+  - `keyring oauth`, when it would replace a key or put a removed one back, asks
+    the same way before your browser opens.
+  - `keyring bind`, and `keyring unbind` with no host named: type the key's
+    name. Bind a key only to hosts you trust with it. Taking off only the hosts
+    you name doesn't ask.
+  - `keyring set-caller`, `allow-caller` and `revoke-caller`: type the caller's
+    name.
+  - `keyring sign-control`: type sign. Sign only right after a change you made
+    yourself.
+- **sign-control says what a re-sign forgets.** When the KeyRing's list of
+  removed keys is missing, its question starts with that: "The KeyRing's list of
+  removed keys is missing. Re-signing starts the list again, empty, so any key
+  removed earlier can then be added back without the KeyRing asking you." If you
+  didn't delete it, close your AI apps first, then run sign-control yourself.
+- **`consolidate` never writes over a key, and never puts a removed key back.**
+  It reports a key already on your KeyRing as "Left as it is" and a removed one
+  as "Not added", and each line gives the command to run yourself in PowerShell,
+  cmd or macOS Terminal.
+- **A refusal gives you the next step.** If you stop, if no answer can be read,
+  or if what you typed doesn't match, the KeyRing says which and changes
+  nothing. To go on, run the command again and type your answer exactly as
+  shown.
+- **Product names match the CoreForged menu everywhere.** The welcome page, the
+  value-proposition page and the README use the menu's names. The KeyRing guide
+  lists the three products that use its keys. Digital Analytics Manager's menu
+  line now reads "your keys are in place, let's put them to use".
+- **The KeyRing guide follows the new prompts.** It shows each typed answer
+  beside its command, sets up Claude Desktop with one command (`coreforged-mcp
+  init --client claude-desktop --caller my-agent`), and covers adding, rotating
+  and removing keys, and what to do when your agent gets none of your keys. You
+  run the bind yourself, and your agent gives you the command.
+
+### Fixed
+
+- **In 1.5.2, a key could be replaced, or let go to a new host, without your
+  yes.** A key on the ring could be replaced with no terminal: by `consolidate`,
+  by `keyring proxy anthropic --replace` reading a second `.env` file, or by
+  removing the key and adding it back. `keyring bind` and `unbind` asked
+  nothing, so an agent could bind a key to a new host. In 1.5.3, each of these
+  asks you at your own terminal or doesn't happen (see Changed).
+
+### Known limits
+
+- **1.5.2's limits still hold**, and each one is in 1.5.2's entry below. Two
+  more come with the typed answers:
+  - **Removing a key asks nothing.** `keyring remove` runs without a terminal,
+    so an agent can take a key off your ring. It can't put the key back without
+    you.
+  - **A typed answer stops an agent that works through its own shell. It doesn't
+    stop a program already running as you.** As 1.5.2's limit on the yes prompts
+    says, a program that sets up a terminal of its own can imitate what you
+    type. Run only commands and scripts you trust under your account.
+
 ## [1.5.2] — 2026-11-10
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). Digital
