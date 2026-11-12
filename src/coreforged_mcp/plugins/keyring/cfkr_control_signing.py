@@ -370,20 +370,43 @@ def _tampered_message(identity: str) -> str:
             f"meant to change it, re-sign it at a terminal: {RESIGN_COMMAND}")
 
 
-def require_whole() -> None:
+def _registry_changed_message() -> str:
+    return ("the file that holds the KeyRing's control-file signatures (control_sigs.json) has changed since it was "
+            "signed, so the KeyRing refuses all its control files. Re-signing accepts them as they are now, and if the "
+            "list of removed keys is gone, it starts again, empty, so any key removed earlier can then be added back "
+            "without the KeyRing asking you. If you didn't change it, close your AI apps first. Then run this yourself "
+            f"at a terminal:\n    {RESIGN_COMMAND}")
+
+
+def require_whole() -> dict | None:
     """Refuse (:class:`ControlFileRefused`) when the KeyRing's signing is set up but its registry or its key is gone, or
     the registry fails its own check. :func:`verify` leaves a file that is not on disk to its caller; this is for a file
-    whose absence is allowed and grants more than the file would (the list of removed keys), which may read as absent only
-    while the signatures that would name it are whole. Nothing before adoption."""
+    whose absence is allowed and grants more than the file would (the list of removed keys, the caller files), which may
+    read as absent only while the signatures that would name it are whole. Returns the registry that holds, so the
+    caller can ask what it names; ``None`` before adoption, when there is nothing to ask."""
     registry, key = _load_registry(), signing_key(create=False)
     if registry is not None and registry.get("tampered"):
-        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
+        raise ControlFileRefused(_registry_changed_message())
     if registry is None and key is None:
-        return  # not adopted yet
+        return None  # not adopted yet
     if key is None:
         raise ControlFileRefused(_missing_key_message())
     if registry is None:
         raise ControlFileRefused(_missing_registry_message())
+    return registry
+
+
+def require_present(path: str, identity: str) -> None:
+    """Refuse (:class:`ControlFileRefused`) a control file that is gone but was signed. A file the KeyRing never wrote
+    may be absent, and its reader starts as it always did; one the registry names, or one the signatures can't speak
+    for (the registry or the key is gone), may not read as absent, because deleting it would then act like a change a
+    person made at a terminal. Nothing when the file is on disk (:func:`verify` checks that), before adoption, or when
+    the signatures are whole and don't name it. The way back is the same re-sign, which signs what is there."""
+    if os.path.exists(path):
+        return
+    registry = require_whole()
+    if registry is not None and identity in registry["sigs"]:
+        raise ControlFileRefused(_tampered_message(identity))
 
 
 def verify(path: str, identity: str) -> None:
@@ -398,7 +421,7 @@ def verify(path: str, identity: str) -> None:
     if registry is not None and registry.get("tampered"):
         # The list of signatures fails its check, so nothing in it counts -- and a file that is not on disk is no
         # exception: an absence that is allowed (the list of removed keys) must not read as new because its line is gone.
-        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
+        raise ControlFileRefused(_registry_changed_message())
     if not os.path.exists(path):
         return
     key = signing_key(create=False)
@@ -443,7 +466,7 @@ def _shipped_default(path: str, identity: str, data: bytes) -> bool:
 
 def _record(registry: dict, identity: str, sig: str, *, template: bool) -> None:
     if registry.get("tampered"):  # a writer never rebuilds, and so never blesses, a registry that fails its check
-        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
+        raise ControlFileRefused(_registry_changed_message())
     sigs = dict(registry["sigs"])
     sigs[identity] = sig
     defaults = set(registry["defaults"])

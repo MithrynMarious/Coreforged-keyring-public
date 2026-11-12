@@ -258,7 +258,7 @@ def _grant_principal(caller: str) -> str:
     """The principal a grant to ``caller`` lands on, or IntakeError."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
-    principal = principal_for(caller, resolve_path("caller_aliases.json", _KEYRING_DIR))
+    principal = principal_for(caller, _aliases_path())
     if caller.lower() in _NOT_A_CALLER or principal.lower() in _NOT_A_CALLER or principal == "*":
         raise IntakeError(f"'{caller}' is not a caller you can grant to: a key goes to a named "
                           "caller, which the gateway is launched as (COREFORGED_CALLER).")
@@ -791,7 +791,7 @@ def cmd_remove(args) -> int:
         print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
     if done.get("held_record_steps"):  # running the command again can't finish it: the list is put right first
         print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because "
-              f"{done['held_record_steps']}", file=sys.stderr)
+              f"{done['held_record_steps']}{held_names.then_remove_again(name)}", file=sys.stderr)
     elif done.get("held_record"):
         print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because its "
               f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command "
@@ -843,9 +843,28 @@ def _shown(value) -> str:
     return re.sub(r"(//[^/:@\s]+):[^@/\s]*@", r"\1:***@", value) if isinstance(value, str) else repr(value)
 
 
+def _require_still_there(path: str, identity: str) -> None:
+    """Refuse (IntakeError) a control file the KeyRing signed that has gone. Read as absent it would be the built-in
+    default (the caller file) or no map (the caller names), and the command would write over what that dropped."""
+    import cfkr_control_signing as control_signing
+    try:
+        control_signing.require_present(path, identity)
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
+
+
+def _aliases_path() -> str:
+    """The caller map the KeyRing reads, once it is known not to have gone since it was signed."""
+    path = resolve_path("caller_aliases.json", _KEYRING_DIR)
+    _require_still_there(path, "caller_aliases.json")
+    return path
+
+
 def _callers_doc() -> tuple[str, dict]:
-    """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default"."""
+    """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default", unless
+    the KeyRing signed one that has gone, which is refused."""
     path = os.path.join(user_keyring_dir(), "callers.json")
+    _require_still_there(path, "callers.json")
     doc = {"default": "default", "standing": [], "until": {}}
     try:
         with open(path, encoding="utf-8") as f:
@@ -901,7 +920,7 @@ def _caller_principal(name) -> str:
     name = (name or "").strip()
     if not name or any(c.isspace() for c in name):
         raise IntakeError("name the caller exactly, as the launch configuration names it; nothing was changed.")
-    return principal_for(name, resolve_path("caller_aliases.json", _KEYRING_DIR))
+    return principal_for(name, _aliases_path())
 
 
 def cmd_set_caller(args) -> int:
@@ -963,9 +982,11 @@ def cmd_sign_control(args) -> int:
     """
     import cfkr_control_signing as control_signing
     _require_terminal("re-signing the KeyRing control files")
-    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now, whatever changed them. Sign "
-               "only right after a change you made yourself. To sign them, type sign and press Enter. To stop, press "
-               "Enter alone: ", "sign", "nothing was signed")
+    # A list of removed keys that is gone is started again, empty, by the re-sign: the question says so before it asks.
+    forgets = held_names.STARTS_EMPTY + " " if held_names.is_lost() else ""
+    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now, whatever changed them. "
+               f"{forgets}Sign only right after a change you made yourself. To sign them, type sign and press Enter. To "
+               "stop, press Enter alone: ", "sign", "nothing was signed")
     try:
         signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
     except control_signing.ControlFileRefused as e:
@@ -997,6 +1018,7 @@ def _ask_about_a_caller(what: str, does):
         if getattr(args, "duration", None) is not None:
             _parse_duration(args.duration)
         _caller_principal(args.name)  # a name that can't be a caller is refused before anyone is asked about it
+        _callers_doc()  # and so is a caller file that has gone since it was signed
         name = args.name.strip()
         _ask_typed(f"Type the caller's name, {name}, and press Enter to {does(args)}. To stop, press Enter alone: ",
                    name, "nothing was changed")

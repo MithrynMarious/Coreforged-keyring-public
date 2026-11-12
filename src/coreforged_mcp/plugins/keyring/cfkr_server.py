@@ -586,6 +586,7 @@ def principal_for(name: str | None) -> str:
     In a gateway that manages principals, an entry naming a product's principal on either side is
     ignored, so a product's principal is never another name's, and no other name maps to it."""
     control_signing.verify(_CALLER_ALIASES_PATH, "caller_aliases.json")  # refuse a tampered caller map
+    control_signing.require_present(_CALLER_ALIASES_PATH, "caller_aliases.json")  # and one signed that has gone
     mapped = _alias_principal(name, _CALLER_ALIASES_PATH)
     if GATEWAY_PRINCIPALS is not None and any(isinstance(n, str) and n.lower() in GATEWAY_PRINCIPALS
                                               for n in (name, mapped)):
@@ -659,12 +660,13 @@ def _callers_path() -> str:
 def signed_callers() -> dict:
     """{"default": the signed default caller, or None when the file was refused; "standing": the standing callers;
     "until": each time-limited standing caller's end, as written}. No file means the KeyRing's own default,
-    "default", and no standing caller."""
+    "default", and no standing caller, unless the KeyRing signed one that has gone: that is refused, like an edited one."""
     path = _callers_path()
-    if not os.path.exists(path):
-        return {"default": "default", "standing": [], "until": {}}
     try:
         control_signing.verify(path, CALLERS_FILE)
+        control_signing.require_present(path, CALLERS_FILE)  # a signed file that is gone is never the built-in default
+        if not os.path.exists(path):  # one the KeyRing never wrote starts as it always did
+            return {"default": "default", "standing": [], "until": {}}
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (control_signing.ControlFileRefused, OSError, ValueError):

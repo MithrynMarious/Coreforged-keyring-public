@@ -129,7 +129,7 @@ def _widening(kind: str, args):
         what = f"clearing the hosts '{secret}' is bound to"
         # Both halves are printed, whichever key it is: the question is decided from the command alone, before the lock.
         does = (f"This clears the hosts '{secret}' is bound to. A custom key is then refused for every host until you "
-                "bind one again; a key for a service KeyRing knows goes only to that service's own host.")
+                "bind one again; a key for a service the KeyRing knows goes only to that service's own host.")
     else:
         return None
     return what, f"{does} To go on, type the key's name, {secret}, and press Enter. To stop, press Enter alone: "

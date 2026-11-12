@@ -353,7 +353,8 @@ def _finish_the_record(name: str, ledger: str) -> dict:
         held_names.record_removed(name)
     except held_names.HeldNamesRefused as e:
         if not e.again:  # running it again can't finish this: the list has to be put right first, and its message says how
-            raise RemoveRefused(f"'{name}' was already removed, but {e}", "business") from None
+            raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys can't be "
+                                f"updated yet: {e}{held_names.then_remove_again(name)}", "business") from None
         raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys could not be "
                             f"updated: {e.why}\nTo finish, run the same command again:\n"
                             f"    coreforged-mcp keyring remove {name}", "transient") from None

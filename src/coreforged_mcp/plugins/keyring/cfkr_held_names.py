@@ -34,6 +34,18 @@ from cfkr_keyring_paths import user_keyring_dir  # noqa: E402
 
 IDENTITY = "held_names.json"
 
+# What re-signing does to a list that is gone, said once for every place that tells a person (the list's refusals, the
+# registry's, and sign-control's question).
+STARTS_EMPTY = ("Re-signing starts the list again, empty, so any key removed earlier can then be added back without the "
+                "KeyRing asking you.")
+
+
+def then_remove_again(name: str) -> str:
+    """The two lines that follow a refusal whose way back is the re-sign: a re-sign leaves the key just removed off the
+    list, so the removal is run again once it is done."""
+    return ("\nAfter you re-sign, run the remove command again so the list records it:\n"
+            f"    coreforged-mcp keyring remove {name}")
+
 
 class HeldNamesRefused(Exception):
     """The record could not be read, is not validly signed, or could not be written. The message never carries a
@@ -55,17 +67,21 @@ def _load(p: str) -> set:
     holds its signature, is refused: an absent record would read as a ring that never lost a key."""
     try:
         control_signing.verify(p, IDENTITY)
-        if not os.path.exists(p):  # an absent record reads as one that never was only while the signatures are whole
-            control_signing.require_whole()
     except control_signing.ControlFileRefused as e:
         raise HeldNamesRefused(str(e)) from None
-    if not os.path.exists(p):
-        registry = control_signing._load_registry()
+    if not os.path.exists(p):  # an absent record reads as one that never was only while the signatures are whole
+        try:
+            registry = control_signing.require_whole()
+        except control_signing.ControlFileRefused:
+            raise HeldNamesRefused(
+                f"the KeyRing's list of removed keys ({p}) is missing, and the KeyRing's signatures can't be checked, so "
+                f"it can't tell which keys were removed. {STARTS_EMPTY} If you didn't delete it, close your AI apps "
+                f"first. Then run this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}",
+                "it is missing") from None
         if registry is not None and IDENTITY in registry["sigs"]:
             raise HeldNamesRefused(
                 f"the KeyRing's list of removed keys ({p}) is missing, so it can't tell which keys were removed. "
-                "Re-signing starts the list again, empty, so a key removed before can then be added back without the "
-                "KeyRing asking you. If you didn't delete it, close your AI apps first. Then run "
+                f"{STARTS_EMPTY} If you didn't delete it, close your AI apps first. Then run "
                 f"this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}", "it is missing")
         return set()
     try:
@@ -79,6 +95,20 @@ def _load(p: str) -> set:
             f"you edited it, undo the edit, then run this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}",
             "it could not be read") from None
     return set(names)
+
+
+def is_lost() -> bool:
+    """Whether the list is missing in a way a re-sign would forget what it held: the file is not there, and the
+    KeyRing can't say it was never written (the registry names it, or the registry or the key can't be checked). A ring
+    that never lost a key has no list and is not lost."""
+    p = path()
+    if os.path.exists(p):
+        return False
+    try:
+        _load(p)
+    except HeldNamesRefused:
+        return True
+    return False
 
 
 def removed() -> frozenset:
