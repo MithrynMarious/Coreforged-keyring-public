@@ -1197,7 +1197,7 @@ def main():
     elif args.shard and args.product_slug:
         choices = [(args.shard, args.product_slug)]
     else:
-        parser.error("Provide Activation code + product_slug, or use --auto")
+        parser.error("Provide an Activation code + product_slug, or use --auto")
 
     shard, product_slug = choices[0]
     if len(shard) != 64:

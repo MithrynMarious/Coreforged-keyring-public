@@ -102,10 +102,10 @@ and Engine Optimization Manager 0.1.1, and each moves straight to 1.5.3.
   nothing, so an agent could bind a key to a new host. In 1.5.3, each of these
   asks you at your own terminal or doesn't happen (see Changed).
 - **A product whose guides the menu seals for you now installs.** The menu's
-  download seals each guide with your shard, and the signature check refused
-  every sealed guide as altered. Now a sealed guide passes only if your shard
-  opens it to the text CoreForged signed, and every other file must still match
-  byte for byte.
+  download seals each guide with your Activation code, and the signature check
+  refused every sealed guide as altered. Now a sealed guide passes only if your
+  Activation code opens it to the text CoreForged signed, and every other file
+  must still match byte for byte.
 
 ### Known limits
 
