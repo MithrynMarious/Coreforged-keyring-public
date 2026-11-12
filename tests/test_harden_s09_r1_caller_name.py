@@ -112,6 +112,8 @@ def test_the_caller_commands_refuse_without_a_real_terminal(adopted, command):
 
 
 def test_a_standing_caller_works_from_a_config_until_revoked(adopted, monkeypatch, capsys):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     server, ring = adopted
     _at_a_terminal(monkeypatch)
     assert intake.cmd_allow_caller(argparse.Namespace(name="bob")) == 0
@@ -125,6 +127,7 @@ def test_a_standing_caller_works_from_a_config_until_revoked(adopted, monkeypatc
 
 
 def test_set_caller_moves_the_default(adopted, monkeypatch):
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # a person at a terminal types the caller's name
     server, _ = adopted
     _at_a_terminal(monkeypatch)
     assert intake.cmd_set_caller(argparse.Namespace(name="bob")) == 0
@@ -135,6 +138,7 @@ def test_set_caller_moves_the_default(adopted, monkeypatch):
 
 
 def test_an_edited_callers_file_names_no_one(adopted, monkeypatch):
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # a person at a terminal types the caller's name
     server, ring = adopted
     (ring / "callers.json").write_text(json.dumps({"default": "alice", "standing": ["bob"]}), encoding="utf-8")
     monkeypatch.setenv("COREFORGED_CALLER", "bob")

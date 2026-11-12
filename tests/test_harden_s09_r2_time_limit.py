@@ -58,6 +58,7 @@ def world(monkeypatch):
     monkeypatch.setattr(server, "_now", clock)
     monkeypatch.setattr(intake, "_now", clock)
     monkeypatch.setattr(intake, "_require_terminal", lambda what: None)
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # a person at a terminal types the caller's name
     return server, ring, clock
 
 
@@ -97,7 +98,9 @@ def test_without_for_the_yes_has_no_limit_and_replaces_one(world, monkeypatch):
     assert server._caller() == "bob"
 
 
-def test_sign_control_shows_each_standing_callers_time_left_or_no_limit(world, capsys):
+def test_sign_control_shows_each_standing_callers_time_left_or_no_limit(world, capsys, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _, _, clock = world
     _allow("bob", "8h")
     _allow("carol")
@@ -171,6 +174,7 @@ def test_no_per_run_yes_is_left_to_fill(world):
 
 
 def test_on_the_terminal_route_a_time_limit_serves_until_then_and_refuses_after(tmp_path, monkeypatch):
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # a person at a terminal types the caller's name
     from terminal_fixtures import first_run_done, home_of, project_of, run_cli
     home, project = home_of(tmp_path), project_of(tmp_path, "proj")
     first_run_done(home)
