@@ -35,15 +35,16 @@ IDENTITY = "held_names.json"
 
 class HeldNamesRefused(Exception):
     """The record could not be read, is not validly signed, or could not be written. The message never carries a
-    key's value; it names the record and, where there is one, the way back."""
+    key's value; it names the record by its path and, where there is one, the way back. ``why`` is the reason alone,
+    for a warning that already says the list could not be updated."""
+
+    def __init__(self, message: str, why: str | None = None):
+        super().__init__(message)
+        self.why = why or message
 
 
 def path() -> str:
     return os.path.join(user_keyring_dir(), IDENTITY)
-
-
-def _what() -> str:
-    return f"'{IDENTITY}', the KeyRing's record of the names it has held before,"
 
 
 def _load(p: str) -> set:
@@ -56,8 +57,10 @@ def _load(p: str) -> set:
     if not os.path.exists(p):
         registry = control_signing._load_registry()
         if registry is not None and IDENTITY in registry["sigs"]:
-            raise HeldNamesRefused(f"{_what()} is missing, so the KeyRing can't tell which names it held. Re-sign the "
-                                   f"control files at a terminal: {control_signing.RESIGN_COMMAND}")
+            raise HeldNamesRefused(
+                f"the KeyRing's list of removed keys ({p}) is missing, so it can't tell which keys were removed. "
+                "Re-signing starts the list again, empty. If you didn't delete it, close your AI apps first. Then run "
+                f"this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}", "it is missing")
         return set()
     try:
         with open(p, encoding="utf-8") as f:
@@ -65,8 +68,10 @@ def _load(p: str) -> set:
         if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
             raise ValueError("not a list of names")
     except (OSError, ValueError, KeyError, TypeError):
-        raise HeldNamesRefused(f"{_what()} could not be read, so the KeyRing can't tell which names it held. Look at "
-                               f"it, put it right, and re-sign it at a terminal: {control_signing.RESIGN_COMMAND}") from None
+        raise HeldNamesRefused(
+            f"the KeyRing's list of removed keys ({p}) could not be read, so it can't tell which keys were removed. If "
+            f"you edited it, undo the edit, then run this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}",
+            "it could not be read") from None
     return set(names)
 
 
@@ -105,7 +110,8 @@ def _update(change) -> None:
     except (control_signing.ControlFileRefused, crypto.StoreWriteRefused) as e:
         raise HeldNamesRefused(str(e)) from None
     except OSError as e:
-        raise HeldNamesRefused(f"{_what()} could not be written ({type(e).__name__}).") from None
+        raise HeldNamesRefused(f"the KeyRing's list of removed keys ({p}) could not be written ({type(e).__name__}).",
+                               type(e).__name__) from None
 
 
 def record_removed(name: str) -> None:

@@ -2208,7 +2208,7 @@ def cmd_keyring(args):
     elif args.keyring_command == "sign-control":
         _cmd_keyring_sign_control(args)
     elif args.keyring_command in ("set-caller", "allow-caller", "revoke-caller"):
-        _run_intake("cmd_" + args.keyring_command.replace("-", "_"),
+        _run_intake("run_" + args.keyring_command.replace("-", "_"),
                     argparse.Namespace(name=args.name, duration=getattr(args, "duration", None)))
     elif args.keyring_command == "proxy":
         _cmd_keyring_proxy(args)
@@ -2337,8 +2337,14 @@ def _run_hostbind(func_name: str, **fields):
     if not isinstance(doc, dict):
         print(f"error: '{manifest}' is not a JSON object; nothing was written.", file=sys.stderr)
         sys.exit(1)
+    ns = argparse.Namespace(manifest=manifest, **fields)
+    try:  # a bind, or an unbind that clears the binding, takes a terminal and a typed answer before anything is written
+        hostbind.ask_first("bind" if func_name == "cmd_bind" else "unbind", doc, ns)
+    except hostbind.Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
     try:
-        rc = getattr(hostbind, func_name)(doc, argparse.Namespace(manifest=manifest, **fields))
+        rc = getattr(hostbind, func_name)(doc, ns)
     except hostbind.control_signing.ControlFileRefused as e:  # a manifest edited on disk
         print(hostbind.refused_message(manifest, e), file=sys.stderr)
         sys.exit(1)

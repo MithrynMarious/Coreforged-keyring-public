@@ -363,12 +363,14 @@ def _ask_typed(prompt: str, expected: str, nothing: str) -> None:
     text are each refused."""
     answer = _console_answer(prompt)
     if answer is None:
-        raise IntakeError(f"no answer could be read at the console, so {nothing}.")
+        raise IntakeError(f"no answer could be read at the console, so {nothing}. To go on, run the command again and "
+                          "type your answer when it asks.")
     typed = answer.strip()
     if not typed:
         raise IntakeError(f"you stopped, so {nothing}.")
     if typed != expected:
-        raise IntakeError(f"what you typed isn't '{expected}', so {nothing}.")
+        raise IntakeError(f"what you typed isn't '{expected}', so {nothing}. To go on, run the command again and type "
+                          "it exactly as shown.")
 
 
 def _show_typing() -> bool:
@@ -465,8 +467,9 @@ def _back_on_the_ring(changes: dict) -> None:
     try:
         held_names.record_back(changes)
     except held_names.HeldNamesRefused as e:
-        print(f"warning: the key is stored, but the KeyRing's record of the names it let go could not be updated: {e}",
-              file=sys.stderr)
+        names = ", ".join(f"'{n}'" for n in changes)
+        print(f"warning: the key is stored. The next time {names} is changed, the KeyRing will ask you to type its "
+              f"name at a terminal, because its list of removed keys could not be updated: {e.why}", file=sys.stderr)
 
 
 # --- keyring add ----------------------------------------------------------------------------
@@ -506,8 +509,8 @@ def _names_let_go() -> frozenset:
 
 
 def _put_back_prompt(name: str) -> str:
-    return (f"'{name}' was on this ring before. To put it back, type its name, {name}, and press Enter. "
-            "To stop, press Enter alone: ")
+    return (f"'{name}' was on this ring before. To put it back, type its name, {name}, not the key itself, and press "
+            "Enter. To stop, press Enter alone: ")
 
 
 def _gate_a_replace(name: str, replace: bool, command: str) -> None:
@@ -524,15 +527,16 @@ def _gate_a_replace(name: str, replace: bool, command: str) -> None:
         ask = _put_back_prompt(name)
     else:
         why = "--replace writes over a key already on the ring, so it"
-        aside = f" If '{name}' is a new key, leave out --replace."
-        ask = (f"--replace writes over a key already on the ring. To go on, type the key's name, {name}, and press "
-               "Enter. To stop, press Enter alone: ")
+        aside = f"If '{name}' is a new key, leave out --replace. "
+        ask = (f"--replace writes over a key already on the ring. To go on, type the key's name, {name}, not the key "
+               "itself, and press Enter. To stop, press Enter alone: ")
     try:
         _require_terminal(why)
     except IntakeError:
         raise IntakeError(f"{why} needs a person at a real terminal, and stdin here is not one (piped input, Git "
                           "Bash's own window and agent shells all count as not one). Open PowerShell, cmd or macOS "
-                          f"Terminal yourself and run it there: {command}.{aside} Nothing was read or stored.") from None
+                          f"Terminal yourself and run this there:\n    {command}\n{aside}Nothing was read or stored."
+                          ) from None
     _ask_typed(ask, name, "nothing was read or stored")
 
 
@@ -770,6 +774,10 @@ def cmd_remove(args) -> int:
     except cfkr_remove.RemoveRefused as e:
         raise IntakeError(str(e)) from None
     name = done["secret"]
+    if done.get("record_finished"):  # a repeat run: the name was off the ring, and its record is now finished
+        print(f"'{name}' was already off the KeyRing. It is now on the KeyRing's list of removed keys: "
+              f"{held_names.path()}")
+        return 0
     if done["store"]:
         print(f"removed '{name}' from the KeyRing store (encrypted): {store}")
     else:
@@ -782,8 +790,9 @@ def cmd_remove(args) -> int:
         noun = "caller" if len(done["callers_removed"]) == 1 else "callers"
         print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
     if done.get("held_record"):
-        print(f"warning: '{name}' is removed, but the KeyRing's record of the names it has held could not be updated "
-              f"({done['held_record']}), so putting '{name}' back will ask for no terminal.", file=sys.stderr)
+        print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because its "
+              f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command "
+              f"again:\n    coreforged-mcp keyring remove {name}", file=sys.stderr)
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)
@@ -948,8 +957,9 @@ def cmd_sign_control(args) -> int:
     """
     import cfkr_control_signing as control_signing
     _require_terminal("re-signing the KeyRing control files")
-    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now. To sign them, type sign "
-               "and press Enter. To stop, press Enter alone: ", "sign", "nothing was signed")
+    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now, whatever changed them. Sign "
+               "only right after a change you made yourself. To sign them, type sign and press Enter. To stop, press "
+               "Enter alone: ", "sign", "nothing was signed")
     try:
         signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
     except control_signing.ControlFileRefused as e:
@@ -992,7 +1002,8 @@ _CALLER_ASKS = {
         "letting a launch use another caller's keys",
         lambda a: "let a launch that names it use its keys" + (f" for {a.duration}" if getattr(a, "duration", None)
                                                               else " with no time limit")),
-    "revoke-caller": _ask_about_a_caller("ending a standing caller", lambda a: "end its standing yes"),
+    "revoke-caller": _ask_about_a_caller("ending a standing caller",
+                                         lambda a: "stop letting a launch that names it use its keys"),
 }
 
 
@@ -1009,6 +1020,13 @@ def _under_records_lock(func, ask=None):
             return func(args)
     run.__doc__ = func.__doc__
     return run
+
+
+# The caller commands as the command line runs them: asked first, then done under the records' lock. `coreforged-mcp
+# keyring set-caller` reaches these, as this module's own entry point does, so neither skips the typed answer.
+run_set_caller = _under_records_lock(cmd_set_caller, _CALLER_ASKS["set-caller"])
+run_allow_caller = _under_records_lock(cmd_allow_caller, _CALLER_ASKS["allow-caller"])
+run_revoke_caller = _under_records_lock(cmd_revoke_caller, _CALLER_ASKS["revoke-caller"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1045,14 +1063,14 @@ def main(argv: list[str] | None = None) -> int:
     signc = sub.add_parser("sign-control",
                            help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
     signc.set_defaults(func=cmd_sign_control)
-    for command, func in (("set-caller", cmd_set_caller), ("allow-caller", cmd_allow_caller),
-                          ("revoke-caller", cmd_revoke_caller)):
+    for command, func in (("set-caller", run_set_caller), ("allow-caller", run_allow_caller),
+                          ("revoke-caller", run_revoke_caller)):
         caller_cmd = sub.add_parser(command, help=func.__doc__.splitlines()[0])
         caller_cmd.add_argument("name")
         if command == "allow-caller":
             caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
                                     help="keep the yes only this long, such as 8h, 30m or 2d")
-        caller_cmd.set_defaults(func=_under_records_lock(func, _CALLER_ASKS[command]))
+        caller_cmd.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

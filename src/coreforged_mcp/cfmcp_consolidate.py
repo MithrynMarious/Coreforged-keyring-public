@@ -883,7 +883,7 @@ def cmd_consolidate(args):
     try:
         let_go = held.removed()
     except held.HeldNamesRefused as e:
-        print(f"\n  REFUSED -- {e} Not written.", file=sys.stderr)
+        print(f"\n  REFUSED -- {e}\n  Not written.", file=sys.stderr)
         sys.exit(1)
     new_secrets = gen_secrets(slots)
     left = {n: n in existing_secrets for n in new_secrets if n in existing_secrets or n in let_go}  # name -> on the ring
@@ -931,12 +931,12 @@ def cmd_consolidate(args):
     for name, on_the_ring in left.items():
         if on_the_ring:
             print(f"  Left as it is: {name} is already on your KeyRing, and consolidate never writes over a key. "
-                  f"To replace it, run this at a terminal: coreforged-mcp keyring add {name} --from-file PATH "
-                  "--grant CALLER --replace")
+                  "To replace it, run this yourself in PowerShell, cmd or macOS Terminal:\n"
+                  f"      coreforged-mcp keyring add {name} --prompt --grant CALLER --replace")
         else:
-            print(f"  Left off: {name} was on your KeyRing before and was removed, and consolidate never puts a key "
-                  f"back. To put it back, run this at a terminal: coreforged-mcp keyring add {name} --from-file PATH "
-                  "--grant CALLER")
+            print(f"  Not added: {name} was on your KeyRing before and was removed, and consolidate never puts a key "
+                  "back. To put it back, run this yourself in PowerShell, cmd or macOS Terminal:\n"
+                  f"      coreforged-mcp keyring add {name} --prompt --grant CALLER")
     print()
     print(f"  Your KeyRing is loaded. Restart CoreforgedMCP to use the new secrets.")
     print()

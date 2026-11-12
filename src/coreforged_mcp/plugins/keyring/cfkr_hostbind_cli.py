@@ -88,6 +88,97 @@ def _valid_host(host: str) -> bool:
     return bool(h) and "*" not in h and "." in h
 
 
+class Refused(Exception):
+    """A bind or unbind that was not asked about, or not answered. The message says why, and that nothing was changed."""
+
+
+def _problem(kind: str, doc: dict, args) -> str | None:
+    """Why the command can't be done, in a line, or None: the checks that need no write and no answer, so a command
+    refused for one of them asks nothing."""
+    entry = _entry(doc, args.secret)
+    if entry is None:
+        return f"'{args.secret}' is not in the manifest."
+    if kind == "bind":
+        bad = [h for h in args.hosts if not _valid_host(h)]
+        if bad:
+            return f"not valid host(s): {', '.join(bad)}"
+        # A wildcard is refused whenever the secret is (or becomes) custom — not only
+        # when --custom is on this same command. A custom secret must be
+        # bound to exact hosts so a caller cannot pick any tenant under a wildcard.
+        after = set(entry.get("hosts", [])) | set(args.hosts)
+        if (args.custom or bool(entry.get("custom"))) and any("*" in h for h in after):
+            return "a custom secret must be bound to exact hosts, not a wildcard."
+    return None
+
+
+def _widening(kind: str, args):
+    """(what the command does, the question to put) when the command lets a key go further than it could, else None.
+    A bind adds hosts to where the key may be sent, and --custom lets a caller choose among them; an unbind that names no
+    host clears the binding. An unbind that names hosts only takes them off the list, which narrows where the key may
+    go, as taking a key off the ring does, so it is not asked about. Decided from the command alone, so it needs neither
+    the manifest nor the lock."""
+    secret = args.secret
+    if kind == "bind":
+        hosts = ", ".join(args.hosts)
+        custom = bool(args.custom)
+        what = f"binding '{secret}' to {hosts}" + (" and marking it custom" if custom else "")
+        does = (f"This lets '{secret}' be sent to {hosts}"
+                + (", and marks it custom, so a caller may choose where it goes among its bound hosts" if custom else "")
+                + ".")
+    elif not args.hosts:
+        what = f"clearing the hosts '{secret}' is bound to"
+        does = f"This clears the hosts '{secret}' is bound to, so they no longer limit where it may be sent."
+    else:
+        return None
+    return what, f"{does} To go on, type the key's name, {secret}, and press Enter. To stop, press Enter alone: "
+
+
+def _command(kind: str, args) -> str:
+    """The command to run at a terminal: this one, as it was given."""
+    import cfkr_intake as intake
+    parts = ["coreforged-mcp keyring", kind, intake._quoted(args.secret), *(intake._quoted(h) for h in args.hosts)]
+    if kind == "bind" and args.custom:
+        parts.append("--custom")
+    return " ".join(parts)
+
+
+def ask_first(kind: str, doc, args) -> None:
+    """Take the terminal and the typed answer a command needs when it lets a key go further (``_widening``), before the
+    records' lock is taken and before anything is written or signed: the lock is never held across a prompt, and a
+    manifest is re-signed only after the answer. The same terminal check and typed answer as the other gates
+    (cfkr_intake._ask_typed). A command that something else refuses (``_problem``), or that was read from a manifest
+    that can't be read (``doc`` None), asks nothing here; cmd_bind and cmd_unbind ask again when it was not asked.
+    Raises Refused. Sets ``args.asked`` once the command may go on."""
+    if getattr(args, "asked", False):
+        return
+    plan = _widening(kind, args)
+    if plan is None:
+        args.asked = True
+        return
+    if doc is None or _problem(kind, doc, args):
+        return
+    import cfkr_intake as intake
+    what, question = plan
+    if not intake._stdin_is_terminal():
+        raise Refused(f"{what} needs a person at a real terminal, and stdin here is not one (piped input, Git Bash's "
+                      "own window and agent shells all count as not one). Open PowerShell, cmd or macOS Terminal "
+                      f"yourself and run this there:\n    {_command(kind, args)}\nNothing was changed.")
+    try:
+        intake._ask_typed(question, args.secret, "nothing was changed")
+    except intake.IntakeError as e:
+        raise Refused(str(e)) from None
+    args.asked = True
+
+
+def _try_load(path: str):
+    """The manifest as it reads now, or None when it can't be read: for the question, which is asked outside the lock."""
+    try:
+        doc = _load(path)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 def cmd_list(doc: dict, args) -> int:
     secrets = doc.get("secrets", {})
     names = [args.secret] if args.secret else sorted(
@@ -105,24 +196,18 @@ def cmd_list(doc: dict, args) -> int:
 
 
 def cmd_bind(doc: dict, args) -> int:
+    problem = _problem("bind", doc, args)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 1
+    try:
+        ask_first("bind", doc, args)  # the entry points ask before the lock; a caller that did not is asked here
+    except Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     entry = _entry(doc, args.secret)
-    if entry is None:
-        print(f"error: '{args.secret}' is not in the manifest.", file=sys.stderr)
-        return 1
-    bad = [h for h in args.hosts if not _valid_host(h)]
-    if bad:
-        print(f"error: not valid host(s): {', '.join(bad)}", file=sys.stderr)
-        return 1
     before = list(entry.get("hosts", []))
     after = sorted(set(before) | set(args.hosts))
-    # A wildcard is refused whenever the secret is (or becomes) custom — not only
-    # when --custom is on this same command. A custom secret must be
-    # bound to exact hosts so a caller cannot pick any tenant under a wildcard.
-    will_be_custom = args.custom or bool(entry.get("custom"))
-    if will_be_custom and any("*" in h for h in after):
-        print("error: a custom secret must be bound to exact hosts, not a wildcard.",
-              file=sys.stderr)
-        return 1
     entry["hosts"] = after
     custom_note = "custom: unchanged"
     if args.custom:
@@ -134,10 +219,16 @@ def cmd_bind(doc: dict, args) -> int:
 
 
 def cmd_unbind(doc: dict, args) -> int:
-    entry = _entry(doc, args.secret)
-    if entry is None:
-        print(f"error: '{args.secret}' is not in the manifest.", file=sys.stderr)
+    problem = _problem("unbind", doc, args)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
+    try:
+        ask_first("unbind", doc, args)  # naming hosts only takes them off, which asks nothing; clearing the binding asks
+    except Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    entry = _entry(doc, args.secret)
     before = list(entry.get("hosts", []))
     bound = "hosts" in entry
     if args.hosts and bound:
@@ -179,6 +270,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     import contextlib
     import cfkr_crypto as crypto
+    if args.func in (cmd_bind, cmd_unbind):
+        try:  # the terminal and the typed answer come first, outside the lock, which is never held across a prompt
+            ask_first(args.command, _try_load(args.manifest), args)
+        except Refused as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     # bind and unbind read and write the manifest under the records' lock, as intake and removal do; list writes nothing
     with crypto.records_lock() if args.func in (cmd_bind, cmd_unbind) else contextlib.nullcontext():
         doc = _load(args.manifest)

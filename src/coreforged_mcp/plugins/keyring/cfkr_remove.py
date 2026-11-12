@@ -315,10 +315,48 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
         raise RemoveRefused(record, "business")
     if not (_in_store(store, name) or _take_entry(_read_json(manifest), name)[0]
             or _drop_grants(_read_json(permissions), name)):
-        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
+        return _finish_the_record(name, ledger)  # a name already off the ring: refused, unless its record is unfinished
     with crypto.records_lock():
         return _remove_secret_held(name, store=store, manifest=manifest, permissions=permissions, ledger=ledger,
                                    agent=agent, via=via)
+
+
+def _ledger_shows_a_removal(ledger: str, name: str) -> bool:
+    """Whether the checkout ledger holds a line saying ``name`` was taken off the ring, in full or part-way. A name
+    typed wrong, or one the ring never held, has no such line."""
+    try:
+        with open(ledger, encoding="utf-8") as f:
+            for line in f:
+                if name not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("secret") == name and row.get("status") in ("removed", "partial"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _finish_the_record(name: str, ledger: str) -> dict:
+    """``name`` is not on the ring. When the ledger shows the ring took it off and the KeyRing's list of removed keys
+    does not hold it, the first removal could not write the list: this run writes it, and putting the name back then
+    takes a terminal. Any other name is refused as before, and so is a name the list already holds."""
+    not_there = RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
+    if not _ledger_shows_a_removal(ledger, name):
+        raise not_there
+    try:
+        if name in held_names.removed():
+            raise not_there
+        held_names.record_removed(name)
+    except held_names.HeldNamesRefused as e:
+        raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys could not be "
+                            f"updated: {e.why}\nTo finish, run the same command again:\n"
+                            f"    coreforged-mcp keyring remove {name}", "transient") from None
+    return {"secret": name, "store": False, "manifest_entry": False, "grants": [], "callers_removed": [],
+            "ledgered": True, "backups": None, "record_finished": True}
 
 
 def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: str, ledger: str,
@@ -349,7 +387,7 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
     try:
         held_names.record_removed(name)
     except held_names.HeldNamesRefused as e:
-        held_record = str(e)
+        held_record = e.why
     removed_store = had_entry = False  # what is actually off the ring so far
     principals: list[str] = []
     callers: list[str] = []
