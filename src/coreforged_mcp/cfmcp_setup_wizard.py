@@ -303,7 +303,7 @@ def run_setup(auto: bool = False):
             print(f"  Identity: {format_identity_line(identity)}")
     else:
         print("  No identity claimed. If you purchased a product, run:")
-        print("    coreforged-mcp claim <activation_code>")
+        print("    coreforged-mcp claim <activation-code>")
         print("  (find your Activation code on the activation page after purchase)")
 
     # Summary

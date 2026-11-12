@@ -499,7 +499,7 @@ def _friendly_product(slug: str) -> str:
 def format_identity_line(identity: dict | None) -> str:
     """One-line identity summary for status display."""
     if identity is None:
-        return "Not registered (run 'coreforged-mcp claim <activation_code>' to register)"
+        return "Not registered (run 'coreforged-mcp claim <activation-code>' to register)"
     email = identity.get("email_masked", "unknown")
     product = _friendly_product(identity.get("product", "unknown"))
     return f"Registered to: {email} — {product}"
@@ -514,7 +514,7 @@ def format_all_identities_line() -> str:
             raise
         return f"could not be read: {e}"
     if not products:
-        return "Not registered (run 'coreforged-mcp claim <activation_code>' to register)"
+        return "Not registered (run 'coreforged-mcp claim <activation-code>' to register)"
     lines = []
     for slug, entry in products.items():
         email = entry.get("email_masked", "unknown")

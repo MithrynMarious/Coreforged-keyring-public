@@ -5,7 +5,7 @@ This tool ships alongside .guidebook files. Any AI agent (Claude, Codex, Gemini)
 call it with the customer's shard to read the encrypted AI-Assisted sections.
 
 Usage:
-    python cfmcp_guidebook_decode.py <file.guidebook> <activation_code> <product_slug>
+    python cfmcp_guidebook_decode.py <file.guidebook> <activation-code> <product_slug>
     python cfmcp_guidebook_decode.py <file.guidebook> --auto  # reads the Activation code from ~/.coreforged/identity.json
 
 Output goes to stdout (cleartext is never written to disk). The agent reads it, walks the
@@ -1190,7 +1190,7 @@ def main():
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not choices:
             print(
-                "ERROR: no identity found. Run 'coreforged-mcp claim <activation_code>' first.",
+                "ERROR: no identity found. Run 'coreforged-mcp claim <activation-code>' first.",
                 file=sys.stderr,
             )
             sys.exit(1)
