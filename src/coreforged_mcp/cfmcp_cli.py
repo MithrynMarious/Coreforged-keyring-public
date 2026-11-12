@@ -1428,6 +1428,30 @@ def _key_typed_here(plugin_name, show=None):
     return typed.strip() or None
 
 
+# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
+# 2026-11-12), and how long it waits for the answer. The typed shard is used for the check alone and isn't kept.
+SHARD_PROMPT = "Please enter the Shard from your email"
+_SHARD_WAIT_S = 300.0
+
+
+def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
+    """The records install-plugin opens a sealed guide with: the buyer's claimed ones for the kit's product, else, with
+    the buyer at their own terminal, the shard they type from their purchase email, under each slug the product sells
+    under. With neither, none, and the sealed guide is refused."""
+    import asyncio
+
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    from coreforged_mcp import cfmcp_product_install as products
+    from coreforged_mcp import cfmcp_terminal as terminal
+
+    records = kit_signature.claimed_records_for(plugin_name)
+    if records or not terminal._at_a_terminal():
+        return records
+    said = asyncio.run(terminal._ask_the_terminal(f"{SHARD_PROMPT}: ", _SHARD_WAIT_S))
+    shard = said.strip() if isinstance(said, str) else ""
+    return [(shard, slug) for slug in products.slugs_for(str(plugin_name).casefold())] if shard else []
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
@@ -1512,9 +1536,8 @@ def cmd_install_plugin(args):
         if kit and not kit_signature.enforcing():
             print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
-            try:  # a guide the download sealed opens with the buyer's own claimed record, read only if one is sealed
-                kit_signature.check_archive(zf, plugin_name,
-                                            claimed=lambda: kit_signature.claimed_records_for(plugin_name))
+            try:  # a guide the download sealed opens with the buyer's record, read or asked for only if one is sealed
+                kit_signature.check_archive(zf, plugin_name, claimed=lambda: _sealed_guide_records(plugin_name))
             except kit_signature.KitRefused as refused:
                 print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
