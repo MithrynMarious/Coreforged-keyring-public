@@ -152,6 +152,7 @@ def run_claim(request: ClaimRequest, steps: Steps, *, dock: Dock | None = None) 
                 installed = _download_and_install(request, slug, email, product, steps)
                 step = "guides"
                 _open_guides(installed, steps)
+                _hold_opened_guides(installed, product, (request.shard, slug))
                 step = "tools"
                 _make_ready(product, steps, dock)
         steps.finish(product.name)
@@ -311,6 +312,25 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
         steps.step("guides", "failed", "guides_failed")
         return
     steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
+
+
+def _hold_opened_guides(installed: products.Installed, product: products.Product, record: tuple[str, str]) -> None:
+    """Once the guides are opened in place, and once a release key is pinned, hold every guide the signed record lists
+    to it as it now sits on disk: its signed bytes, or still sealed and opening with the claim's ``record`` to them
+    (cfmcp_kit_signature.check_guides). Anything else rolls the install back, so the refusal's "Nothing was installed"
+    holds and no guide text the release key didn't sign stays on disk, and the claim stops in kit_refused."""
+    if not kit_signature.enforcing():
+        return None
+    try:
+        kit_signature.check_guides(installed.path, product.plugin, claimed=lambda: [record])
+    except kit_signature.KitRefused as refused:
+        shutil.rmtree(installed.path, ignore_errors=True)
+        if os.path.lexists(installed.path):
+            log.warning("The refused install's folder could not be removed")
+        refusal = kit_signature.menu_refusal(product.plugin, refused.code)
+        log.warning("%s", refusal)
+        raise _Stop("kit_refused", f"guides {refused.code}", refusal) from None
+    return None
 
 
 def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> None:

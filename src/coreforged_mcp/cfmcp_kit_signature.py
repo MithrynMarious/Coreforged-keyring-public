@@ -40,7 +40,9 @@ download seals (sealable_guide: GUIDE.md or a stage name, GUIDE_STAGE_NAME, at t
 journey/; never a code file, and nothing under plugin/); it is an envelope that the gateway's own decoder opens in
 memory, with the buyer's claimed record (shard and product slug); and what it opens to has the signed sha-256. Every
 other entry is held byte for byte, a guide in the clear is held to its signed bytes as before, and nothing is written
-while the check runs. The claim passes the record it has just checked. install-plugin passes the records this computer
+while the check runs. Once the claim has opened the guides in place, check_guides holds each listed guide on disk to
+the same rule, so whatever the decoder made of a file, no guide text the release key didn't sign is left as opened.
+The claim passes the record it has just checked. install-plugin passes the records this computer
 has claimed for the kit's product (claimed_records_for), read only once a guide is found sealed; with none, a sealed
 guide is refused, and the refusal names the menu as the way in.
 
@@ -269,11 +271,20 @@ def _opened_digest(archive: zipfile.ZipFile, info: zipfile.ZipInfo, records: lis
     decode_guides writes guides back with) with the record of ``records`` whose key opens it. None when it doesn't
     open whole: an entry over MAX_SEALED_GUIDE_BYTES or one that can't be read, text that isn't UTF-8 or holds no
     envelope, or a section that doesn't decrypt."""
+    try:
+        data = _read_entry(archive, info, MAX_SEALED_GUIDE_BYTES)
+    except KitRefused:
+        return None
+    return _opened_digest_of(data, records)
+
+
+def _opened_digest_of(data: bytes, records: list[tuple[str, str]]) -> str | None:
+    """The sha-256 of what the sealed guide ``data`` holds, opened in memory as _opened_digest says, or None."""
     from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
 
     try:
-        source = _read_entry(archive, info, MAX_SEALED_GUIDE_BYTES).decode("utf-8")
-    except (KitRefused, UnicodeDecodeError):
+        source = data.decode("utf-8")
+    except UnicodeDecodeError:
         return None
     try:
         cleartext, status = _decode_whole(source, "", "", choices=records)
@@ -311,16 +322,9 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
     """Refuse the kit installed at ``plugin_dir`` unless its record verifies with the release key and the plugin's
     files are the ones it signed: raise KitRefused. See the module's docstring for what is and isn't checked."""
     record = os.path.join(plugin_dir, RECORD_DIR)
-    try:
-        signed = _read_file(os.path.join(record, RECORD_MANIFEST))
-        signature = _read_file(os.path.join(record, RECORD_SIGNATURE), _MAX_SIGNATURE_BYTES)
-    except FileNotFoundError:
-        raise KitRefused("unsigned") from None
-    except OSError:
-        raise KitRefused("bad_record") from None
-    manifest = _verified(signed, signature, name, public_key)
+    manifest = _installed_manifest(plugin_dir, name, public_key)
     prefix = PLUGIN_JSON_ENTRY.split("/")[0] + "/"
-    expected = {entry[len(prefix):]: digest for entry, digest in manifest["files"].items()
+    expected ={entry[len(prefix):]: digest for entry, digest in manifest["files"].items()
                 if entry.startswith(prefix) and len(entry) > len(prefix)}
     for relative, digest in expected.items():
         path = os.path.join(plugin_dir, *relative.split("/"))
@@ -357,6 +361,46 @@ def check_installed(plugin_dir: str, name: str, public_key: str | None = None) -
                     raise KitRefused("altered")
             elif "/".join(parts + [file]).casefold() not in known:
                 raise KitRefused("altered")
+
+
+def check_guides(plugin_dir: str, name: str, public_key: str | None = None, *, claimed=_no_claims) -> None:
+    """Refuse the kit installed at ``plugin_dir`` unless every entry its record lists outside plugin/ is, as it now
+    sits in guide/, its signed bytes, or a guide still sealed that one of ``claimed()``'s records opens to its signed
+    sha-256, as check_archive holds it: raise KitRefused. The claim runs it once the guides are opened in place, so no
+    guide text the release key didn't sign is left as opened, whatever the decoder made of a file. Nothing is
+    written."""
+    manifest = _installed_manifest(plugin_dir, name, public_key)
+    prefix = PLUGIN_JSON_ENTRY.split("/")[0] + "/"
+    records = None  # read once a guide is found still sealed
+    for entry, digest in manifest["files"].items():
+        if entry.startswith(prefix) or entry in SIGNATURE_ENTRIES:
+            continue
+        try:
+            data = _read_file(os.path.join(plugin_dir, products.GUIDE_FOLDER, *entry.split("/")),
+                              MAX_SEALED_GUIDE_BYTES)
+        except (OSError, KitRefused):  # missing, unreadable or over the cap
+            raise KitRefused("altered") from None
+        if hashlib.sha256(data).hexdigest() == digest:
+            continue
+        if not sealable_guide(entry):
+            raise KitRefused("altered")
+        if records is None:
+            records = _records(claimed)
+        if not records or _opened_digest_of(data, records) != digest:
+            raise KitRefused("altered")
+
+
+def _installed_manifest(plugin_dir: str, name: str, public_key: str | None) -> dict:
+    """The signed manifest the kit installed at ``plugin_dir`` keeps in its record, once the release key verifies it."""
+    record = os.path.join(plugin_dir, RECORD_DIR)
+    try:
+        signed = _read_file(os.path.join(record, RECORD_MANIFEST))
+        signature = _read_file(os.path.join(record, RECORD_SIGNATURE), _MAX_SIGNATURE_BYTES)
+    except FileNotFoundError:
+        raise KitRefused("unsigned") from None
+    except OSError:
+        raise KitRefused("bad_record") from None
+    return _verified(signed, signature, name, public_key)
 
 
 class SourceOnlyLoader(importlib.machinery.SourceFileLoader):
