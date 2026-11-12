@@ -354,7 +354,7 @@ class TestClaimOutput:
         out = capsys.readouterr().out
         assert (folder / "GUIDE.md").read_bytes() == before
         assert "look cut off or damaged and were left exactly as they are: GUIDE.md" in out
-        assert "didn't match this shard/product" not in out, "a cut-off file is not a wrong shard"
+        assert "didn't match this Activation code/product" not in out, "a cut-off file is not a wrong shard"
 
     def test_a_plaintext_gbk_is_not_listed_as_a_file_that_failed_to_match(self, claim_cli, tmp_path, capsys):
         cli, gb, home = claim_cli

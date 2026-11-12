@@ -58,7 +58,7 @@ def test_one_file_exits_1_when_its_text_says_decryption_failed(gateway, monkeypa
     assert code == expected, err
     if expected:
         assert out == gateway.decode.decode_guide(source, SHARD, PRODUCT), "what it wrote before, failure marks and all"
-        assert "[DECRYPTION FAILED" in out and "Check that the shard and product slug are correct." in err
+        assert "[DECRYPTION FAILED" in out and "Check that the Activation code and product slug are correct." in err
     else:
         assert "[DECRYPTION FAILED" not in out and "CIPHERTEXT" not in out and err == ""
         assert (out == GUIDE.decode("utf-8")) if shape == "whole-file envelope" else ("The locked step, made up." in out)
@@ -127,7 +127,7 @@ def test_a_folder_no_claimed_product_opens_gets_the_hint_and_its_exit(gateway, m
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
     assert code == 1
     assert err == (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
-                   "Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with --product.\n"
+                   "Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with --product.\n"
                    "  Products claimed on this machine: prod-x\n")
     assert "Decrypted" not in out, "it stops before the summary, as it always did"
 

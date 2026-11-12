@@ -51,7 +51,7 @@ def test_the_decoder_exits_1_when_its_text_says_decryption_failed(gmod, tmp_path
     assert proc.returncode == expected, proc.stderr
     if expected:
         assert proc.stdout == gmod.decode_guide(source, SHARD, PRODUCT).encode("utf-8"), "what it wrote before"
-        assert b"[DECRYPTION FAILED" in proc.stdout and b"Check that the shard and product slug are correct." in proc.stderr
+        assert b"[DECRYPTION FAILED" in proc.stdout and b"Check that the Activation code and product slug are correct." in proc.stderr
     else:
         assert b"[DECRYPTION FAILED" not in proc.stdout and b"CIPHERTEXT" not in proc.stdout and proc.stderr == b""
         assert (proc.stdout == GUIDE) if shape == "whole-file envelope" else (b"The locked step, made up." in proc.stdout)

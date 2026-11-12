@@ -46,6 +46,7 @@ FILE = json.loads(DATA.read_bytes().decode("utf-8"))
 VECTORS = {vector["name"]: vector for vector in FILE["vectors"]}
 NEGATIVES = FILE["negative"]
 FAILED = FILE["constants"]["failure_text"]  # the text fernet_decrypt raises for a signature that doesn't verify
+SHOWN = FAILED.replace("wrong shard", "wrong Activation code")  # what the decoder prints of it, worded for the buyer
 
 KEYRING_GUIDE = VECTORS["keyring-guide-lf"]
 DAM_JOURNEY = VECTORS["dam-journey-nonascii-crlf"]
@@ -94,8 +95,8 @@ def v2_failures(gmod, capsys) -> dict:
     shown = {"whole-file": (gmod.decode_guide(whole, S1, KEYRING), capsys.readouterr().err)}
     sections = per_section(gmod, shard=S2, product=KEYRING).decode("utf-8")
     shown["section"] = (gmod.decode_guide(sections, S1, KEYRING), capsys.readouterr().err)
-    assert shown["whole-file"][0] == f"[DECRYPTION FAILED — whole-file: {FAILED}]" and shown["whole-file"][1]
-    assert f"[DECRYPTION FAILED — section 1: {FAILED}]" in shown["section"][0] and shown["section"][1]
+    assert shown["whole-file"][0] == f"[DECRYPTION FAILED — whole-file: {SHOWN}]" and shown["whole-file"][1]
+    assert f"[DECRYPTION FAILED — section 1: {SHOWN}]" in shown["section"][0] and shown["section"][1]
     return shown
 
 
@@ -229,7 +230,7 @@ def test_a_negative_case_opens_only_where_one_of_the_paths_opens_it(gmod, capsys
     assert err in (shown["whole-file"][1], shown["section"][1]), "no new stderr line"
     text = gmod.decode_guide(case["envelope"], case["shard"], case["product"])
     capsys.readouterr()
-    marker = shown["whole-file"][0] if err == shown["whole-file"][1] else f"[DECRYPTION FAILED — section 1: {FAILED}]"
+    marker = shown["whole-file"][0] if err == shown["whole-file"][1] else f"[DECRYPTION FAILED — section 1: {SHOWN}]"
     assert marker in text, "no new failure mark"
 
 
@@ -580,7 +581,7 @@ def test_claim_decrypts_a_v3_guide_in_place_and_skips_another_products_without_a
     before = put(kit / JOURNEY_NAME, DAM_JOURNEY["envelope"].encode("utf-8"))
     code, out, err = run(gateway, monkeypatch, capsys, "claim", S1, cwd=kit)
     assert code == 0, err
-    assert "Decrypted 1 file(s)" in out and "Skipped 1 file(s) that didn't match this shard/product" in out
+    assert "Decrypted 1 file(s)" in out and "Skipped 1 file(s) that didn't match this Activation code/product" in out
     assert (kit / "GUIDE.md").read_bytes() == KEYRING_GUIDE["plaintext"].encode("utf-8")
     assert (kit / JOURNEY_NAME).read_bytes() == before
     assert "WARNING" not in err and "WARNING" not in out
@@ -612,7 +613,7 @@ def test_the_decoder_run_by_itself_opens_a_v3_file_and_exits_1_when_it_does_not(
         assert proc.stdout == DAM_JOURNEY["plaintext"].encode("utf-8") and proc.stderr == b""
     else:
         assert b"[DECRYPTION FAILED" in proc.stdout
-        assert b"Check that the shard and product slug are correct." in proc.stderr
+        assert b"Check that the Activation code and product slug are correct." in proc.stderr
 
 
 # --- the encoder ---------------------------------------------------------------------------------------------------

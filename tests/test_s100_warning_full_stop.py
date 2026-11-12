@@ -11,8 +11,8 @@ import pytest
 from dam_fixtures import load_guidebook_decode
 from guide_cli_fixtures import OTHER_SHARD, PRODUCT, SHARD, per_section, whole_file
 
-FAILED = "Decryption failed — wrong shard or corrupted file."
-CHECK = "Check that the shard and product slug are correct."
+FAILED = "Decryption failed — wrong Activation code or corrupted file."
+CHECK = "Check that the Activation code and product slug are correct."
 # A v2 whole-file envelope whose ciphertext is three characters: base64 raises "Incorrect padding", which has no full stop.
 BAD_PADDING = "\n".join([
     "<!-- GUIDEBOOK-FORMAT: afm-journey v2 -->", "<!-- ENCRYPTED: shard-required -->",

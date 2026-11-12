@@ -23,9 +23,9 @@ def _advice(gateway) -> str:
     """The lines as claim printed them before this change: deploy_guides' print(), word for word."""
     return ("\n  No guidebook files found in ~/.coreforged/guides/."
             "\n  Download your encoded guidebook from https://coreforged.com/download"
-            "\n  using your identity shard, then place the .gbk file in:"
+            "\n  using your Activation code, then place the .gbk file in:"
             f"\n    {gateway.decode.GUIDES_DIR}"
-            "\n  Then run: coreforged-mcp claim YOUR_SHARD\n\n")
+            "\n  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n\n")
 
 
 def _kit(tmp_path, gateway):

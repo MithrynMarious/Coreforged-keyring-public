@@ -33,7 +33,7 @@ def test_a_guide_in_the_scanned_folder_locked_for_another_shard_gets_neither_the
     args = ("claim", SHARD, "--path", str(where)) if how == "--path" else ("claim", SHARD)
     code, out, err = run(gateway, monkeypatch, capsys, *args, cwd=None if how == "--path" else where)
     assert code == 0, err
-    assert "Skipped 1 file(s) that didn't match this shard/product: GUIDE.md" in out
+    assert "Skipped 1 file(s) that didn't match this Activation code/product: GUIDE.md" in out
     assert "No guidebook files found" not in out
     assert ".zip" not in out and "PATH_TO_THE_ZIP" not in out
 

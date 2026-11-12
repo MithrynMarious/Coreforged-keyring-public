@@ -31,7 +31,7 @@ def test_claim_with_a_shard_mismatch_skip_does_not_print_the_gbk_advice(
     assert "No guidebook files found" not in out
     assert ".gbk" not in out
     assert "coreforged.com/download" not in out
-    assert "Skipped 1 file(s) that didn't match this shard/product: GUIDE.md" in out
+    assert "Skipped 1 file(s) that didn't match this Activation code/product: GUIDE.md" in out
 
 
 def test_claim_with_no_files_at_all_still_shows_the_gbk_advice(

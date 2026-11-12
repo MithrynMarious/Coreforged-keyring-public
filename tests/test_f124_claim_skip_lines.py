@@ -1,7 +1,7 @@
 """claim's guidebook lines agree with each other, and a leftover guide is named where it sits (1.4.1, finding F-124).
 
 A claim run from a DAM download folder printed "Found 1 guidebook(s) ready for decoding." and, at the end, "Skipped 1 file(s)
-that didn't match this shard/product: GUIDE.guidebook". The file was a leftover in ~/.coreforged/guides/, outside the folder
+that didn't match this Activation code/product: GUIDE.guidebook". The file was a leftover in ~/.coreforged/guides/, outside the folder
 the buyer was in. The first line counted the guidebook files in that folder, whether or not any claimed product's key opens
 them. It now counts what opens, which is what it says and what the "Decoded" line lists next. A guidebook in the guides folder
 that no claimed product opens also gets a line of its own, before the closing "Skipped" line, that says where it is, why it
@@ -32,7 +32,7 @@ TWO_SECTIONS = (
 )
 FOUND = re.compile(r"Found (\d+) guidebook\(s\) ready for decoding\.")
 DECODED = re.compile(r"Decoded (\d+) guide\(s\):")
-SKIPPED = re.compile(r"^Skipped (\d+) file\(s\) that didn't match this shard/product: (.*)$", re.MULTILINE)
+SKIPPED = re.compile(r"^Skipped (\d+) file\(s\) that didn't match this Activation code/product: (.*)$", re.MULTILINE)
 DAMAGED = re.compile(r"^(\d+) file\(s\) look cut off or damaged and were left exactly as they are: (.*?)\. Download them again",
                      re.MULTILINE)
 
@@ -93,7 +93,7 @@ def test_a_guidebook_nothing_claimed_opens_is_not_called_ready_and_is_named_wher
     out = _claim(gateway, monkeypatch, capsys, tmp_path)
     assert "Found" not in out and "ready for decoding" not in out
     assert _leftover_line(gateway, "GUIDE.guidebook") in out.splitlines()
-    assert out.endswith("\nSkipped 1 file(s) that didn't match this shard/product: GUIDE.guidebook\n")
+    assert out.endswith("\nSkipped 1 file(s) that didn't match this Activation code/product: GUIDE.guidebook\n")
     assert out.index(_leftover_line(gateway, "GUIDE.guidebook")) < out.index("Skipped 1 file(s)")
     assert (gateway.home / ".coreforged" / "guides" / "GUIDE.guidebook").read_bytes() == before["GUIDE.guidebook"], (
         "claim says what to do and deletes nothing")
@@ -150,7 +150,7 @@ def test_two_leftovers_get_a_line_each_and_one_summary(gateway, monkeypatch, cap
     out = _claim(gateway, monkeypatch, capsys, tmp_path)
     for name in ("a-old.guidebook", "b-old.gbk"):
         assert out.count(_leftover_line(gateway, name)) == 1
-    assert out.endswith("Skipped 2 file(s) that didn't match this shard/product: a-old.guidebook, b-old.gbk\n")
+    assert out.endswith("Skipped 2 file(s) that didn't match this Activation code/product: a-old.guidebook, b-old.gbk\n")
 
 
 def test_a_leftover_beside_a_kit_that_decrypts_says_where_it_is(gateway, monkeypatch, capsys, tmp_path):
@@ -163,7 +163,7 @@ def test_a_leftover_beside_a_kit_that_decrypts_says_where_it_is(gateway, monkeyp
     assert f"Decrypted 1 file(s) in {kit}:\n  GUIDE.md" in out
     assert "Found" not in out
     assert _leftover_line(gateway, "GUIDE.guidebook") in out.splitlines()
-    assert out.endswith("Skipped 1 file(s) that didn't match this shard/product: GUIDE.guidebook\n")
+    assert out.endswith("Skipped 1 file(s) that didn't match this Activation code/product: GUIDE.guidebook\n")
 
 
 # --- the line is for the guides folder only ------------------------------------------------------------------------------
@@ -175,7 +175,7 @@ def test_a_file_no_claimed_product_opens_in_the_folder_claim_scans_gets_no_lefto
     code, out, err = run(gateway, monkeypatch, capsys, "claim", SHARD, "--path", str(where))
     assert code == 0, err
     assert "so claim left it alone" not in out and "you can delete it" not in out
-    assert out.endswith("Skipped 1 file(s) that didn't match this shard/product: GUIDE.md\n")
+    assert out.endswith("Skipped 1 file(s) that didn't match this Activation code/product: GUIDE.md\n")
 
 
 # --- the flag the line is built from ------------------------------------------------------------------------------------
