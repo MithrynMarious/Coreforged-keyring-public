@@ -123,11 +123,13 @@ def _widening(kind: str, args):
         custom = bool(args.custom)
         what = f"binding '{secret}' to {hosts}" + (" and marking it custom" if custom else "")
         does = (f"This lets '{secret}' be sent to {hosts}"
-                + (", and marks it custom, so a caller may choose where it goes among its bound hosts" if custom else "")
-                + ".")
+                + (", and marks it custom, so a caller may choose which of its bound hosts it goes to" if custom else "")
+                + ". Bind a key only to hosts you trust with it.")
     elif not args.hosts:
         what = f"clearing the hosts '{secret}' is bound to"
-        does = f"This clears the hosts '{secret}' is bound to, so they no longer limit where it may be sent."
+        # Both halves are printed, whichever key it is: the question is decided from the command alone, before the lock.
+        does = (f"This clears the hosts '{secret}' is bound to. A custom key is then refused for every host until you "
+                "bind one again; a key for a service KeyRing knows goes only to that service's own host.")
     else:
         return None
     return what, f"{does} To go on, type the key's name, {secret}, and press Enter. To stop, press Enter alone: "
@@ -160,9 +162,11 @@ def ask_first(kind: str, doc, args) -> None:
     import cfkr_intake as intake
     what, question = plan
     if not intake._stdin_is_terminal():
+        aside = ("To take off only some of its hosts, name them after the key's name. That needs no terminal.\n"
+                 if kind == "unbind" else "")
         raise Refused(f"{what} needs a person at a real terminal, and stdin here is not one (piped input, Git Bash's "
                       "own window and agent shells all count as not one). Open PowerShell, cmd or macOS Terminal "
-                      f"yourself and run this there:\n    {_command(kind, args)}\nNothing was changed.")
+                      f"yourself and run this there:\n    {_command(kind, args)}\n{aside}Nothing was changed.")
     try:
         intake._ask_typed(question, args.secret, "nothing was changed")
     except intake.IntakeError as e:

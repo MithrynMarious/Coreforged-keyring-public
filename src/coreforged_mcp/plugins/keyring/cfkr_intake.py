@@ -789,7 +789,10 @@ def cmd_remove(args) -> int:
     if done["callers_removed"]:
         noun = "caller" if len(done["callers_removed"]) == 1 else "callers"
         print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
-    if done.get("held_record"):
+    if done.get("held_record_steps"):  # running the command again can't finish it: the list is put right first
+        print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because "
+              f"{done['held_record_steps']}", file=sys.stderr)
+    elif done.get("held_record"):
         print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because its "
               f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command "
               f"again:\n    coreforged-mcp keyring remove {name}", file=sys.stderr)
@@ -903,6 +906,7 @@ def _caller_principal(name) -> str:
 
 def cmd_set_caller(args) -> int:
     """Make a caller the KeyRing's default, at a real terminal only: the caller a launch may name without asking."""
+    _CALLER_ASKS["set-caller"](args)  # asks the typed answer here too, so no entry point skips it; once per command
     _require_terminal("changing the KeyRing's default caller")
     path, doc = _callers_doc()
     doc["default"] = _caller_principal(args.name)
@@ -914,6 +918,7 @@ def cmd_set_caller(args) -> int:
 def cmd_allow_caller(args) -> int:
     """Make a caller standing, at a real terminal only: a launch that names it gets its keys, for good or, with
     --for, until a set time by the system clock."""
+    _CALLER_ASKS["allow-caller"](args)
     _require_terminal("letting a launch use another caller's keys")
     duration = getattr(args, "duration", None)
     span = _parse_duration(duration) if duration is not None else None
@@ -934,7 +939,8 @@ def cmd_allow_caller(args) -> int:
 
 def cmd_revoke_caller(args) -> int:
     """End a caller's standing yes, at a real terminal only."""
-    _require_terminal("ending a standing caller")
+    _CALLER_ASKS["revoke-caller"](args)
+    _require_terminal("stopping a launch from using another caller's keys")
     path, doc = _callers_doc()
     caller = _caller_principal(args.name)
     if caller not in doc["standing"]:
@@ -985,6 +991,8 @@ def _ask_about_a_caller(what: str, does):
     the caller's name typed at the console. ``does`` says what the command will do, for the question. It runs outside
     the records' lock, which is never held across a prompt."""
     def ask(args) -> None:
+        if getattr(args, "asked", False):  # asked already, outside the lock: a person is asked once per command
+            return
         _require_terminal(what)
         if getattr(args, "duration", None) is not None:
             _parse_duration(args.duration)
@@ -992,6 +1000,7 @@ def _ask_about_a_caller(what: str, does):
         name = args.name.strip()
         _ask_typed(f"Type the caller's name, {name}, and press Enter to {does(args)}. To stop, press Enter alone: ",
                    name, "nothing was changed")
+        args.asked = True
     return ask
 
 
@@ -1002,8 +1011,8 @@ _CALLER_ASKS = {
         "letting a launch use another caller's keys",
         lambda a: "let a launch that names it use its keys" + (f" for {a.duration}" if getattr(a, "duration", None)
                                                               else " with no time limit")),
-    "revoke-caller": _ask_about_a_caller("ending a standing caller",
-                                         lambda a: "stop letting a launch that names it use its keys"),
+    "revoke-caller": _ask_about_a_caller("stopping a launch from using another caller's keys",
+                                         lambda a: "no longer let a launch that names it use its keys"),
 }
 
 

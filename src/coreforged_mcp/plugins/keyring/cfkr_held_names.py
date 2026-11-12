@@ -10,7 +10,9 @@ The record is held_names.json in the KeyRing's folder, one of the signed control
 refused when it is edited on disk, and `keyring sign-control` signs it with the others. A record that is refused, or
 that is missing while the KeyRing holds its signature, stops every writer that reads it; that is the fail-closed
 answer, and the way back is the re-sign. The record is made by the first removal, so a ring that never lost a key
-has none. A name is taken out of it when the key is stored again.
+has none. A name is taken out of it when the key is stored again. The registry that holds its signature is checked too
+(cfkr_control_signing), so taking the record's line out of the registry and deleting the record is refused, never read as
+a ring that never lost a key.
 
 Every function here reads and writes under a lock of its own (held_names.lock), taken inside the records' lock
 where a caller holds that one, never the other way round.
@@ -38,9 +40,10 @@ class HeldNamesRefused(Exception):
     key's value; it names the record by its path and, where there is one, the way back. ``why`` is the reason alone,
     for a warning that already says the list could not be updated."""
 
-    def __init__(self, message: str, why: str | None = None):
+    def __init__(self, message: str, why: str | None = None, *, again: bool = False):
         super().__init__(message)
         self.why = why or message
+        self.again = again  # True only for a write that failed, which running the command again can finish
 
 
 def path() -> str:
@@ -52,6 +55,8 @@ def _load(p: str) -> set:
     holds its signature, is refused: an absent record would read as a ring that never lost a key."""
     try:
         control_signing.verify(p, IDENTITY)
+        if not os.path.exists(p):  # an absent record reads as one that never was only while the signatures are whole
+            control_signing.require_whole()
     except control_signing.ControlFileRefused as e:
         raise HeldNamesRefused(str(e)) from None
     if not os.path.exists(p):
@@ -59,7 +64,8 @@ def _load(p: str) -> set:
         if registry is not None and IDENTITY in registry["sigs"]:
             raise HeldNamesRefused(
                 f"the KeyRing's list of removed keys ({p}) is missing, so it can't tell which keys were removed. "
-                "Re-signing starts the list again, empty. If you didn't delete it, close your AI apps first. Then run "
+                "Re-signing starts the list again, empty, so a key removed before can then be added back without the "
+                "KeyRing asking you. If you didn't delete it, close your AI apps first. Then run "
                 f"this yourself at a terminal:\n    {control_signing.RESIGN_COMMAND}", "it is missing")
         return set()
     try:
@@ -108,10 +114,10 @@ def _update(change) -> None:
     except HeldNamesRefused:
         raise
     except (control_signing.ControlFileRefused, crypto.StoreWriteRefused) as e:
-        raise HeldNamesRefused(str(e)) from None
+        raise HeldNamesRefused(str(e), again=isinstance(e, crypto.StoreWriteRefused)) from None
     except OSError as e:
         raise HeldNamesRefused(f"the KeyRing's list of removed keys ({p}) could not be written ({type(e).__name__}).",
-                               type(e).__name__) from None
+                               type(e).__name__, again=True) from None
 
 
 def record_removed(name: str) -> None:

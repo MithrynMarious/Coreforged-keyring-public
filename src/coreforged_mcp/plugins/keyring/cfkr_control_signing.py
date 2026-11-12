@@ -27,6 +27,15 @@ Forcing a re-adoption of tampered files therefore means removing BOTH the regist
 a machine with an OS keystore the key is not a file a reader of ~/.coreforged can reach. Where no
 keystore exists the key is a file beside the store, the same residual accepted for the master
 key, and the re-sign command is still terminal-only, so an agent's shell cannot bless an edit.
+
+The registry is checked too. Its envelope carries an HMAC (``mac``) over its signatures, made with the same key, so a
+signature taken out of it, a registry emptied or swapped for another, or one whose mac was taken off, is refused as a
+changed control file (``control_sigs.json``) whether or not the file the line belonged to is on disk. That matters for a
+file whose absence is allowed: the list of removed keys must not read as a ring that never lost a key because its line
+was dropped. A registry from before the mac is read as it was until the first time the KeyRing writes one; that write
+adds the mac and, where there is an OS keystore, a seal there (``SEAL_ACCOUNT``). From then on a registry with no mac is
+refused, because no edit of a file takes the seal out of the keystore. With no keystore there is no seal, the same
+residual as the key itself.
 """
 from __future__ import annotations
 
@@ -57,6 +66,12 @@ _SIGN_KEY_FILENAME = ".control_sign_key"       # the file fallback, beside the .
 _REGISTRY_FILENAME = "control_sigs.json"
 _REGISTRY_MARKER = "__coreforged_control_sigs__"
 _REGISTRY_VERSION = 1
+
+# The registry's own seal: an HMAC in its envelope, and, on a machine with an OS keystore, a marker kept there once the
+# KeyRing has written a registry with the mac. A registry whose mac was taken off is told from one that never had it (a
+# registry from before the mac) by that marker, which no edit of a file can remove.
+SEAL_ACCOUNT = "control_sigs_seal"
+_MAC_DOMAIN = b"coreforged control registry mac 1\n"
 
 # The one command that (re-)signs the control files, at a real terminal.
 RESIGN_COMMAND = "coreforged-mcp keyring sign-control"
@@ -242,10 +257,62 @@ def _read_bytes(path: str) -> bytes:
         return f.read()
 
 
+def _registry_mac(key: bytes, data: dict) -> str:
+    """The HMAC over the registry's version, signatures and defaults, as they read back from the file."""
+    body = json.dumps({"v": data.get("v"), "sigs": data.get("sigs"), "defaults": data.get("defaults")},
+                      sort_keys=True, separators=(",", ":"))
+    return hmac.new(key, _MAC_DOMAIN + body.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sealed() -> bool:
+    """Whether this machine's OS keystore holds the registry's seal: a registry has been written here with its mac. A
+    keystore that can't be asked counts as sealed. With no keystore there is no seal to keep out of a file's reach, so
+    it is never sealed."""
+    try:
+        store = get_master_key_store()
+    except Exception:  # a keystore probe should never take the KeyRing down
+        return False
+    if store is None:
+        return False
+    try:
+        return store.get(SEAL_ACCOUNT) is not None
+    except KeyStoreError:
+        return True
+
+
+def _seal() -> None:
+    """Put the seal in the OS keystore once a registry with its mac has been written. A keystore that refuses leaves the
+    registry with its mac and no seal, which is how it was before."""
+    try:
+        store = get_master_key_store()
+    except Exception:
+        return
+    if store is None:
+        return
+    with contextlib.suppress(KeyStoreError):
+        if store.get(SEAL_ACCOUNT) is None:
+            store.set(SEAL_ACCOUNT, b"1")
+
+
+def _registry_holds(data: dict) -> bool:
+    """Whether the registry's envelope passes its own check. With a mac, the mac must match (a missing key is the
+    missing-key refusal, not this one). With none, only where no seal was set: a registry from before the mac."""
+    mac = data.get("mac")
+    if mac is None:
+        return not _sealed()
+    key = signing_key(create=False)
+    return key is None or (isinstance(mac, str) and hmac.compare_digest(mac, _registry_mac(key, data)))
+
+
+def _tampered_registry() -> dict:
+    """A registry that fails its check reads as one with no signatures, and says so (``tampered``)."""
+    return {"sigs": {}, "defaults": set(), "tampered": True}
+
+
 def _load_registry() -> dict | None:
-    """The signature registry, or ``None`` when there is none. A registry that is present but
-    unreadable or the wrong shape is treated as present-and-broken (an empty ``sigs``), so every
-    file fails to verify and is refused -- never as absent, which would read unsigned."""
+    """The signature registry, or ``None`` when there is none. A registry that is present but unreadable, the wrong
+    shape, or failing its own check (:func:`_registry_holds`) is treated as present-and-broken (no ``sigs``, and
+    ``tampered`` set), so every file fails to verify and is refused -- never as absent, which would read unsigned."""
     path = _registry_path()
     if not os.path.exists(path):
         return None
@@ -253,9 +320,9 @@ def _load_registry() -> dict | None:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return {"sigs": {}, "defaults": set()}
-    if not isinstance(data, dict) or not data.get(_REGISTRY_MARKER):
-        return {"sigs": {}, "defaults": set()}
+        return _tampered_registry()
+    if not isinstance(data, dict) or not data.get(_REGISTRY_MARKER) or not _registry_holds(data):
+        return _tampered_registry()
     sigs, defaults = data.get("sigs"), data.get("defaults")
     # "defaults": the identities whose signature is over the package's template, not a buyer's copy.
     return {"sigs": sigs if isinstance(sigs, dict) else {},
@@ -268,12 +335,17 @@ def _write_registry(sigs: dict, defaults=()) -> None:
     if d and not os.path.isdir(d):
         os.makedirs(d, exist_ok=True)
     envelope = {_REGISTRY_MARKER: True, "v": _REGISTRY_VERSION, "sigs": sigs, "defaults": sorted(defaults)}
+    key = signing_key(create=False)
+    if key is not None:  # signed with the files' key; with no key it is written as it was, and read as refused
+        envelope["mac"] = _registry_mac(key, envelope)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", opener=_owner_only) as f:
         f.write(json.dumps(envelope, indent=2))
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+    if key is not None:
+        _seal()  # after the file landed: a seal with no registry carrying the mac would refuse the ring
 
 
 # --- verification (on the read path) ---------------------------------------------------------------
@@ -298,17 +370,37 @@ def _tampered_message(identity: str) -> str:
             f"meant to change it, re-sign it at a terminal: {RESIGN_COMMAND}")
 
 
+def require_whole() -> None:
+    """Refuse (:class:`ControlFileRefused`) when the KeyRing's signing is set up but its registry or its key is gone, or
+    the registry fails its own check. :func:`verify` leaves a file that is not on disk to its caller; this is for a file
+    whose absence is allowed and grants more than the file would (the list of removed keys), which may read as absent only
+    while the signatures that would name it are whole. Nothing before adoption."""
+    registry, key = _load_registry(), signing_key(create=False)
+    if registry is not None and registry.get("tampered"):
+        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
+    if registry is None and key is None:
+        return  # not adopted yet
+    if key is None:
+        raise ControlFileRefused(_missing_key_message())
+    if registry is None:
+        raise ControlFileRefused(_missing_registry_message())
+
+
 def verify(path: str, identity: str) -> None:
     """Refuse (:class:`ControlFileRefused`) when the control file at ``path`` is not validly signed.
 
     A no-op in the pre-adoption state -- no signing key AND no registry -- so a fresh install and the
     whole existing behaviour read unsigned exactly as before. Once either the key or the registry
     exists, every control file must verify. A file that is not on disk has nothing to redirect, so
-    its absence is left to the caller.
+    its absence is left to the caller, unless the registry itself is refused.
     """
+    registry = _load_registry()
+    if registry is not None and registry.get("tampered"):
+        # The list of signatures fails its check, so nothing in it counts -- and a file that is not on disk is no
+        # exception: an absence that is allowed (the list of removed keys) must not read as new because its line is gone.
+        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
     if not os.path.exists(path):
         return
-    registry = _load_registry()
     key = signing_key(create=False)
     if registry is None and key is None:
         return  # not adopted yet; legacy unsigned read
@@ -350,6 +442,8 @@ def _shipped_default(path: str, identity: str, data: bytes) -> bool:
 
 
 def _record(registry: dict, identity: str, sig: str, *, template: bool) -> None:
+    if registry.get("tampered"):  # a writer never rebuilds, and so never blesses, a registry that fails its check
+        raise ControlFileRefused(_tampered_message(_REGISTRY_FILENAME))
     sigs = dict(registry["sigs"])
     sigs[identity] = sig
     defaults = set(registry["defaults"])
@@ -491,8 +585,8 @@ def retire(identity: str) -> bool:
     With no registry nothing verifies, so there is nothing to retire; with no key it is taken out all the same, so a key
     put back can't make an old copy verify. Raises OSError when the registry can't be written."""
     registry = _load_registry()
-    if registry is None or identity not in registry["sigs"]:
-        return False
+    if registry is None or registry.get("tampered") or identity not in registry["sigs"]:
+        return False  # a registry that fails its check verifies nothing, so there is nothing to retire (and it stays so)
     _write_registry({name: sig for name, sig in registry["sigs"].items() if name != identity},
                     set(registry["defaults"]) - {identity})
     return True

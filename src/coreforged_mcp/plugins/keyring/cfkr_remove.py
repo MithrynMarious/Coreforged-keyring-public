@@ -352,6 +352,8 @@ def _finish_the_record(name: str, ledger: str) -> dict:
             raise not_there
         held_names.record_removed(name)
     except held_names.HeldNamesRefused as e:
+        if not e.again:  # running it again can't finish this: the list has to be put right first, and its message says how
+            raise RemoveRefused(f"'{name}' was already removed, but {e}", "business") from None
         raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys could not be "
                             f"updated: {e.why}\nTo finish, run the same command again:\n"
                             f"    coreforged-mcp keyring remove {name}", "transient") from None
@@ -383,11 +385,12 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
     # The name goes in the record of names the ring let go before anything is taken off, so a removal that stops
     # part-way is recorded too. A record that can't be updated never stops a removal, which lowers exposure; the
     # caller is told, since putting the name back would then ask for no terminal.
-    held_record = None
+    held_record = held_steps = None
     try:
         held_names.record_removed(name)
     except held_names.HeldNamesRefused as e:
         held_record = e.why
+        held_steps = None if e.again else str(e)  # what running the command again can't mend, and how to mend it
     removed_store = had_entry = False  # what is actually off the ring so far
     principals: list[str] = []
     callers: list[str] = []
@@ -430,4 +433,6 @@ def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: st
             "callers_removed": callers, "ledgered": ledgered, "backups": _rotation_copies()}
     if held_record:
         done["held_record"] = held_record  # only when the record could not be updated
+        if held_steps:
+            done["held_record_steps"] = held_steps  # and only when running the command again would not finish it
     return done
