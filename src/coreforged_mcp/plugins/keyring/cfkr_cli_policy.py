@@ -1,4 +1,4 @@
-"""What the keyring knows about the programs a CLI adapter may run (KEYRING-220 S-67).
+"""What the keyring knows about the programs a CLI adapter may run.
 
 A program run by bare name takes the caller's arguments, and some arguments decide where the
 credential goes (a registry, a repository URL, a host) or which code runs while it sits in

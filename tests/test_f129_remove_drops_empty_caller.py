@@ -135,7 +135,9 @@ def test_the_gateway_command_prints_the_same_line(home, monkeypatch, capsys):
     assert _grants(ring) == {"_default": []}
 
 
-def test_a_dropped_caller_can_be_granted_a_key_again(home, tmp_path, capsys):
+def test_a_dropped_caller_can_be_granted_a_key_again(home, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     ring = _build(home, {"solo": ["alpha"], "_default": []})
     assert _remove("alpha") == 0
     value = tmp_path / "value.txt"

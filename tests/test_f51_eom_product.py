@@ -25,7 +25,7 @@ def test_a_licence_for_eom_finds_eom(slug):
 
 def test_the_catalog_lists_eom_once_after_the_others():
     plugins = [product.plugin for product in products.catalog()]
-    assert plugins.count("eom") == 1 and plugins[-1] == "eom"
+    assert plugins.count("eom") == 1 and plugins[-3] == "eom"  # the two kits that joined after it follow it
 
 
 def test_eoms_loadout_docks_the_keyring_and_eom_as_eom():

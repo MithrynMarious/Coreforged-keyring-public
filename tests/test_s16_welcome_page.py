@@ -467,7 +467,7 @@ def test_fail_email_check_puts_the_masked_form_in_the_message_and_takes_no_try(h
     held.steps.fail("email_check", masked_email=MASKED)
     after = status(url)
     assert after["state"] == "email_check" and after["tries_left"] == 5
-    assert after["message"] == ("That email doesn't look like the one on your licence (c***@e***.invalid). Check it "
+    assert after["message"] == ("That email doesn't look like the one on your license (c***@e***.invalid). Check it "
                                 "and send again. If it's right, send it as it is.")
 
 
@@ -602,7 +602,7 @@ def test_post_email_hands_the_stripped_email_and_confirm_email_to_the_hook():
 
 @pytest.mark.parametrize("state, masked, message", [
     ("saved", MASKED, "Saved. Email on file: c***@e***.invalid"),
-    ("email_check", "z***@g***.com", "That email doesn't look like the one on your licence (z***@g***.com). Check it "
+    ("email_check", "z***@g***.com", "That email doesn't look like the one on your license (z***@g***.com). Check it "
                                       "and send again. If it's right, send it as it is."),
     ("not_saved", None, WORDS["email_not_saved"]),
     ("server_error", None, WORDS["server_error"]),
@@ -1011,8 +1011,8 @@ def test_the_module_logs_only_its_start_and_stop_and_neither_names_the_token_or_
     page.stop_page("the test said so")
     lines = [r.getMessage() for r in caplog.records if r.name == "coreforged.welcome_page"]
     assert len(lines) == 2, lines
-    assert lines[0].startswith(f"The welcome page started on 127.0.0.1:{port}.") and "stops by" in lines[0]
-    assert lines[1] == "The welcome page stopped (the test said so)."
+    assert lines[0].startswith(f"The CoreForged menu started on 127.0.0.1:{port}.") and "stops by" in lines[0]
+    assert lines[1] == "The CoreForged menu stopped (the test said so)."
     assert not [line for line in lines if _token(url) in line or url in line]
 
 

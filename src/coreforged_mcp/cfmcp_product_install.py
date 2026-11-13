@@ -23,6 +23,10 @@ it checks anything, takes the folder's name from plugin.json unchecked, and has 
 decode_guides then decrypts the installed guides in place with the gateway's own decoder, each file with the claimed
 record whose key opens it, so the licence must be claimed first. It reports counts and nothing of a guide, shard or key.
 
+A package that carries a kit signature keeps it: its two signature entries (SIGNATURE_ENTRIES), and the signed
+plugin.json, go in the installed copy's KIT_RECORD folder instead of guide/. The gateway checks the plugin's files
+against that record each time it docks the copy (cfmcp_kit_signature). This module checks no signature itself.
+
 Nothing here reaches the network: fetching the package is the caller's job.
 """
 import json
@@ -48,6 +52,13 @@ MAX_MANIFEST_BYTES = 64 * 1024
 PLUGIN_FOLDER = "plugin/"
 MANIFEST = "plugin/plugin.json"
 GUIDE_FOLDER = "guide"
+# A kit's signature (cfmcp_kit_signature): the two entries that carry it, and where the installed copy keeps them with
+# the signed plugin.json, by the name each is kept under. The folder holds no code. A folder whose name starts with
+# "_" can still be imported from, as a namespace package, so the gateway's check refuses any code file in it.
+SIGNATURE_ENTRIES = ("signature/manifest.json", "signature/manifest.sig")
+KIT_RECORD = "_kit_signature"
+KIT_RECORD_FILES = {"signature/manifest.json": "manifest.json", "signature/manifest.sig": "manifest.sig",
+                    MANIFEST: "plugin.json"}
 
 _CHUNK = 64 * 1024
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -108,6 +119,8 @@ class PackageRefused(Exception):
 _DIGITAL_ANALYTICS = Product("digital-analytics", "analytics", "Digital Analytics Manager", False, "dam")
 _PAID_MEDIA = Product("paid-media", "paid-media", "Paid Media Manager", False, "pmm")
 _EOM = Product("eom", "eom", "Engine Optimization Manager", False, "eom")
+_BUSINESS_PLAN = Product("business-plan", "business-plan", "Business Plan Builder", False, "bpb")
+_FINANCIAL_FOUNDATION = Product("financial-foundation", "financial-foundation", "Financial Foundation", False, "ff")
 _KEYRING = Product("keyring", "default", "CoreforgedMCP KeyRing", True)
 
 # A product sells under its own slug and under the gateway's, and the KeyRing under three.
@@ -118,6 +131,10 @@ _PRODUCTS = {
     "coreforgedmcp-paid-media": _PAID_MEDIA,
     "engine-optimization-manager": _EOM,  # the licence slug, from the Polar product's name
     "coreforgedmcp-eom": _EOM,
+    "business-plan-builder": _BUSINESS_PLAN,  # the store's slug: the kit's name, hyphenated
+    "coreforgedmcp-business-plan": _BUSINESS_PLAN,
+    "financial-foundation": _FINANCIAL_FOUNDATION,  # the store's slug: the kit's name, hyphenated
+    "coreforgedmcp-financial-foundation": _FINANCIAL_FOUNDATION,
     "coreforgedmcp-keyring": _KEYRING,
     "keyring": _KEYRING,
     "coreforgedmcp": _KEYRING,
@@ -146,6 +163,11 @@ _check_principals(_PRODUCTS)
 def product_for(slug: str) -> Product | None:
     """The product a licence's slug names, in any case, or None for a slug this gateway doesn't know."""
     return _PRODUCTS.get(slug.lower()) if isinstance(slug, str) else None
+
+
+def slugs_for(plugin: str) -> tuple[str, ...]:
+    """The slugs ``plugin``'s product sells under, in the table's order, and none for a plugin that isn't a product."""
+    return tuple(slug for slug, product in _PRODUCTS.items() if product.plugin == plugin)
 
 
 def catalog() -> list[Product]:
@@ -257,6 +279,12 @@ def _open_package(package) -> zipfile.ZipFile:
         raise PackageRefused("bad_zip") from e
 
 
+def is_encrypted(info: zipfile.ZipInfo) -> bool:
+    """Whether the zip marks the entry ``info`` as encrypted. check_package refuses such an entry ("encrypted_entry"),
+    and so does install-plugin."""
+    return bool(info.flag_bits & 0x1)
+
+
 def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
     entries = archive.infolist()
     if len(entries) > MAX_ENTRIES:
@@ -268,7 +296,7 @@ def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
             raise PackageRefused("unsafe_path")
         if stat.S_ISLNK(info.external_attr >> 16):
             raise PackageRefused("symlink")
-        if info.flag_bits & 0x1:
+        if is_encrypted(info):
             raise PackageRefused("encrypted_entry")
         if info.file_size > MAX_ENTRY_BYTES:
             raise PackageRefused("too_big")
@@ -291,13 +319,21 @@ def _check(archive: zipfile.ZipFile, product: Product) -> Plan:
     return Plan(manifest["name"], version, tuple(info.orig_filename for info in entries))
 
 
-def _unsafe(name: str) -> bool:
-    """Is ``name`` an entry's name that can't be unpacked as written on every system the gateway runs on?"""
-    if not name or name.startswith(("/", "\\")) or "\\" in name or ":" in name:
+def unsafe_name(name) -> bool:
+    """Is ``name`` a relative, "/"-separated path that can't be written as given on every system the gateway runs on?
+    The rule check_package holds each entry's name to (unsafe_path), without its rule for plugin/guide. install-plugin
+    holds to it every file it unpacks, its plugin's name and each skill's name."""
+    if not isinstance(name, str) or not name or name.startswith(("/", "\\")) or "\\" in name or ":" in name:
         return True
     parts = (name[:-1] if name.endswith("/") else name).split("/")
-    if any(_unsafe_part(part) for part in parts):
+    return any(_unsafe_part(part) for part in parts)
+
+
+def _unsafe(name: str) -> bool:
+    """Is ``name`` an entry's name that can't be unpacked as written on every system the gateway runs on?"""
+    if unsafe_name(name):
         return True
+    parts = (name[:-1] if name.endswith("/") else name).split("/")
     return parts[0] == "plugin" and len(parts) > 1 and parts[1].casefold() == GUIDE_FOLDER
 
 
@@ -374,6 +410,8 @@ def _unpack(archive: zipfile.ZipFile, staging: str) -> None:
     os.mkdir(os.path.join(staging, GUIDE_FOLDER))
     written, total = [], 0
     for info in archive.infolist():
+        if info.orig_filename in SIGNATURE_ENTRIES:  # kept by keep_signature, below
+            continue
         target = os.path.join(staging, *_destination(info.orig_filename).rstrip("/").split("/"))
         if info.is_dir():
             os.makedirs(target, exist_ok=True)
@@ -391,6 +429,24 @@ def _unpack(archive: zipfile.ZipFile, staging: str) -> None:
     root = os.path.normcase(os.path.realpath(staging)) + os.sep
     if not all(os.path.normcase(os.path.realpath(path)).startswith(root) for path in written):
         raise PackageRefused("unsafe_path")
+    keep_signature(archive, staging)
+
+
+def keep_signature(archive: zipfile.ZipFile, folder: str) -> None:
+    """Keep the kit signature ``archive`` carries, with its plugin.json, in ``folder``/KIT_RECORD, each under its name
+    in KIT_RECORD_FILES. A package without both signature entries keeps nothing. Damaged data raises PackageRefused
+    ("bad_zip")."""
+    entries = {info.orig_filename: info for info in archive.infolist()}
+    if not all(entry in entries for entry in SIGNATURE_ENTRIES):
+        return
+    record = os.path.join(folder, KIT_RECORD)
+    os.makedirs(record, exist_ok=True)
+    for entry, kept in KIT_RECORD_FILES.items():
+        if entry in entries:
+            if entries[entry].file_size > MAX_MANIFEST_BYTES * 16:
+                raise PackageRefused("too_big")
+            with _open_entry(archive, entries[entry]) as source, open(os.path.join(record, kept), "wb") as out:
+                out.write(_read(source, MAX_MANIFEST_BYTES * 16))
 
 
 def _swap(staging: str, dest: str, previous: str) -> None:

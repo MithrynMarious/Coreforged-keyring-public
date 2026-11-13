@@ -18,6 +18,7 @@ import pytest
 from coreforged_mcp import cfmcp_terminal as terminal
 
 from terminal_fixtures import first_run_done, home_of, project_of, run_cli, write_entry
+import signed_standing as signed  # S-14k: the signed home a buyer has once item 4 holds standing yeses
 
 DAM, PMM = "digital-analytics", "paid-media"
 SLUGS = {DAM: "digital-analytics-manager", PMM: "paid-media-manager"}
@@ -64,6 +65,7 @@ def standing_yes(home, *names: str) -> None:
     given = {name: {"since": "2026-10-18T19:35:03+00:00", "by": "menu"} for name in names}
     (home / ".coreforged" / "agent_dock.json").write_text(json.dumps({"version": 2, "products": given}),
                                                           encoding="utf-8")
+    signed.sign(home)  # S-14k: signed as allow signs it
 
 
 def docked_by_the_run(home) -> list[str]:
@@ -76,8 +78,9 @@ def docked_by_the_run(home) -> list[str]:
 
 
 @pytest.fixture
-def scene(tmp_path):
+def scene(tmp_path, monkeypatch):
     """A scratch home and project whose entry names no loadout, with the welcome already shown."""
+    signed.set_up(monkeypatch)  # S-14k: the KeyRing's first run, as on a buyer's machine
     home, project = home_of(tmp_path), project_of(tmp_path)
     first_run_done(home)
     write_entry(project, {})

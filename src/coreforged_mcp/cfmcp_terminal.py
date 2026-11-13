@@ -98,10 +98,24 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
-# yes, and of the sentence they end with, was approved on 2026-10-19; DOCK_PROMPT is a DRAFT for the wording pass. An
-# agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does (CipherWard's
-# condition 1): the agent mustn't give the yes itself, nor answer the prompt for the person (CipherWard's C-1).
+# yes, and of the sentence they end with, was approved on 2026-10-19. An
+# agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
+# the agent mustn't give the yes itself, nor answer the prompt for the person.
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
+# The question when a proxied plugin's manifest names variables to pass through
+# that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
+# like keys or passwords (_looks_like_a_key), and is left out when none does.
+DOCK_PROMPT_PASSING = ("Dock {product} for this run and give it these values from your computer: {names}? {product} "
+                       "can read them and send them anywhere. [y/N] ")
+DOCK_PROMPT_PASSING_KEYS = ("Dock {product} for this run and give it these values from your computer: {names}? "
+                            "{product} can read them and send them anywhere. These look like keys or passwords: "
+                            "{keys}. [y/N] ")
+# A name looks like a key or a password when it holds one of these, in any case.
+_KEY_WORDS = ("KEY", "TOKEN", "SECRET", "PASS", "PWD", "AUTH", "CRED", "PRIVATE", "SESSION", "COOKIE", "CERT")
+
+
+def _looks_like_a_key(name: str) -> bool:
+    return any(word in name.upper() for word in _KEY_WORDS)
 NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't answer the terminal's prompt for you, "
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
                       "address, the page's endpoints or agent_dock.json.")
@@ -287,8 +301,8 @@ def _run_in_session(server, work):
     """Run ``work(session)``, a coroutine function, against ``server`` over an in-memory connection, and return what it
     returns. The session is the SDK's client session, and the server end is the gateway's own request handling, so a
     request goes through the same initialize, validation and result-building steps as it does over a pipe. Its client
-    declares no way to answer the gateway's questions to the user, so the gateway never asks through it (CipherWard's
-    check 3): a question at the terminal is this process's own (dock_ready)."""
+    declares no way to answer the gateway's questions to the user, so the gateway never asks through it:
+    a question at the terminal is this process's own (dock_ready)."""
     import anyio
     from mcp.shared.memory import create_connected_server_and_client_session
 
@@ -299,7 +313,7 @@ def _run_in_session(server, work):
     return anyio.run(go)
 
 
-# --- Whether a person is here to say yes (CipherWard's check 3) ---------------------------------------------------
+# --- Whether a person is here to say yes -----------------------------------------------------------------------------
 
 _IS_WINDOWS = os.name == "nt"
 _isatty = os.isatty  # a seam, as the KeyRing's intake has one, so each case can be tested without a terminal
@@ -347,7 +361,7 @@ _TERMINAL_MARGIN_S = 2
 
 def _drop_typeahead() -> None:
     """Drop what was typed at the terminal before its question shows, so a key pressed early, for something else, can't
-    answer it (CipherWard's C-5): on POSIX the terminal's input queue (termios.tcflush), on Windows the console's input
+    answer it: on POSIX the terminal's input queue (termios.tcflush), on Windows the console's input
     buffer (FlushConsoleInputBuffer). Only at a real terminal, the only place the question shows: stdin that is no
     terminal, such as a pipe or NUL, is left as it is. Raises when a terminal's input can't be dropped."""
     try:
@@ -368,6 +382,21 @@ def _drop_typeahead() -> None:
     else:
         import termios
         termios.tcflush(fd, termios.TCIFLUSH)
+
+
+# What a yes the command line asks with input() says when what was typed before it can't be dropped.
+NOT_DROPPED = "what was typed before the terminal's question couldn't be dropped ({kind}), so it isn't asked"
+
+
+def _dropped_before_asking() -> str | None:
+    """Drop what was typed before a yes the command line asks with input() (_drop_typeahead), just before it shows, so
+    a key pressed early can't answer it: None once it is dropped, else NOT_DROPPED with the error's type, never its
+    text, and then the yes isn't asked and nothing it would give is taken."""
+    try:
+        _drop_typeahead()
+    except Exception as e:
+        return NOT_DROPPED.format(kind=type(e).__name__)
+    return None
 
 
 async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
@@ -392,7 +421,7 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
 
     try:
         _drop_typeahead()
-    except Exception as e:  # never its text; DRAFT: the line waits for the wording pass
+    except Exception as e:  # never its text
         log.warning("What was typed before the terminal's question couldn't be dropped (%s), so it isn't asked",
                     type(e).__name__)
         return None
@@ -400,7 +429,7 @@ async def _ask_the_terminal(prompt: str, wait: float) -> str | None:
     threading.Thread(target=read, name="coreforged-terminal-yes", daemon=True).start()
     try:
         return await asyncio.wait_for(line, wait)
-    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own (CipherWard's C-4)
+    except (TimeoutError, asyncio.TimeoutError):  # Python 3.10's wait_for raises asyncio's own
         return None
 
 
@@ -411,8 +440,16 @@ def _the_person_at_the_terminal(gateway_module):
     case, and covers this one dock; no_answer when no line comes in time, or none can be asked for (_ask_the_terminal);
     and declined for anything else, the end of input included. Nothing it answers gives the standing yes."""
 
-    async def ask(plugin_name: str) -> str | None:
-        prompt = DOCK_PROMPT.format(product=gateway_module._product_name(plugin_name))
+    async def ask(plugin_name: str, *passthrough: str) -> str | None:
+        product = gateway_module._product_name(plugin_name)
+        from coreforged_mcp.cfmcp_passthrough import value_looks_like_a_key
+        keys = [name for name in passthrough if _looks_like_a_key(name) or value_looks_like_a_key(os.environ.get(name))]
+        if not passthrough:
+            prompt = DOCK_PROMPT.format(product=product)
+        elif keys:
+            prompt = DOCK_PROMPT_PASSING_KEYS.format(product=product, names=", ".join(passthrough), keys=", ".join(keys))
+        else:
+            prompt = DOCK_PROMPT_PASSING.format(product=product, names=", ".join(passthrough))
         said = await _ask_the_terminal(prompt, gateway_module._CONSENT_TIMEOUT_S + _TERMINAL_MARGIN_S)
         if said is None:
             return "no_answer"
@@ -588,3 +625,276 @@ def run_call(tool: str, arguments_text: str | None) -> int:
         return 1
     print(text, file=sys.stderr if is_error else sys.stdout)
     return 1 if is_error else 0
+
+
+# The kits whose steps the terminal has always named by a shorter name than the product table's. Any other kit it serves is
+# named as the table names it. The kits it serves are the table's kits whose journey declares GATES (cfmcp_gate.gate_kits).
+_SHORT_NAMES = {"digital-analytics": "Digital Analytics", "paid-media": "Paid Media"}
+
+
+def _gate_kit(product: str):
+    """The (Product, journey module) pair the terminal serves under ``product`` (a plugin's name or its principal), or None."""
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    return gate_kit(product)
+
+
+def _display_name(product: str) -> str:
+    """How the terminal names a product to the buyer: the shorter name above, else the product table's, else as typed."""
+    kit = _gate_kit(product)
+    return product if kit is None else _SHORT_NAMES.get(kit[0].plugin, kit[0].name)
+
+
+def _served_names() -> str:
+    """What follows an unknown product's name: the kits the terminal serves, each by the name it answers to (its principal,
+    such as dam or pmm), or that there are none."""
+    from coreforged_mcp.cfmcp_gate import gate_kits
+    names = [repr(product.principal or product.plugin) for product, _journey in gate_kits()]
+    if not names:
+        return "None of your products has steps to answer."
+    return "Use " + (", ".join(names[:-1]) + " or " if len(names) > 1 else "") + names[-1] + "."
+
+
+def _early_sign_off(product: str, gate_name: str) -> str | None:
+    """The words for a sign-off typed before the work it waits on is done, or None when this answer can count. The check and
+    the words are the welcome page's own (cfmcp_welcome_page._early_sign_off), so the terminal and the page never judge a yes
+    differently. A journey that can't say what is left raises, and the caller records nothing."""
+    kit = _gate_kit(product)
+    if kit is None:
+        return None
+    from coreforged_mcp.cfmcp_welcome_page import _early_sign_off as page_says
+    return page_says(kit[0].plugin, gate_name)
+
+
+def _came_early(product: str, gate_name: str) -> bool:
+    """True when the answer just typed can't count yet, after printing why: the page's words for a sign-off typed before the
+    work it waits on is done (_early_sign_off), or the usual failure line for a journey that can't say what is left. The caller
+    returns 1 and records nothing. False when the answer can count. A way with a pause asks this at each of its two prompts,
+    since the work can reopen between the owner's two answers."""
+    try:
+        early = _early_sign_off(product, gate_name)
+    except Exception as e:  # the journey can't say what is left, so nothing counts and this never says it does
+        print(f"\nThat didn't work: {getattr(e, 'strerror', None) or str(e) or 'unknown error'}")
+        return True
+    if early is None:
+        return False
+    print(f"\n{early}")
+    return True
+
+
+def run_gate(product: str, gate_name: str, path_name: str) -> int:
+    """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
+
+    Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
+    and prints the verdict. A kit's sign-off typed before the work it waits on is done is answered as the page answers it
+    (_early_sign_off): said so, and recorded nowhere. Returns 0 on pass, 1 otherwise."""
+    if not _at_a_terminal():
+        print("This step is yours to answer. Open your own terminal or PowerShell "
+              "and run the same command there.", file=sys.stderr)
+        return 1
+
+    from coreforged_mcp.cfmcp_gate import gate_wait, read_answer, resolve_gate_path
+
+    display = _display_name(product)
+
+    try:
+        gates = _load_product_gates(product)
+    except (ImportError, AttributeError, KeyError) as e:
+        # A KeyError's str is its message in quotes; the buyer reads the message as it was written.
+        print(f"error: {e.args[0] if isinstance(e, KeyError) and e.args else e}", file=sys.stderr)
+        return 1
+
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_at_terminal(product, gates)
+
+    questions = _load_product_questions(product)  # discovery's questions answer here as gates do
+    if gate_name not in gates and gate_name not in questions:
+        asked = f" Its questions are: {', '.join(questions)}." if questions else ""
+        print(f'{display} has no step called "{gate_name}". '
+              f"Its steps are: {', '.join(gates)}.{asked}",
+              file=sys.stderr)
+        return 1
+
+    gate = gates[gate_name] if gate_name in gates else questions[gate_name]
+
+    journey_state = _read_product_journey(product)
+    from coreforged_mcp.cfmcp_gate import waiting_on_question
+    waiting = waiting_on_question(gate, journey_state)
+    if waiting is not None:
+        # Its way follows an answer not given yet, so it asks for that, whatever way is named: no way passes the gate
+        # before the answer is recorded.
+        print(f"\n  {waiting['assumption']}\n")
+        print(f"This step waits on your answer to that question. To answer it here, run: "
+              f"coreforged-mcp gate {product} {waiting['asking'][0]}")
+        return 1
+    if not path_name or (path_name == "default" and "default" not in gate.paths):
+        # cmd_gate names the way "default" when the buyer names none; the journey picks it then
+        path_name = resolve_gate_path(gate, journey_state)
+
+    if path_name not in gate.paths:
+        print(f'Step "{gate_name}" has no way called "{path_name}". '
+              f"Its ways are: {', '.join(gate.paths)}.",
+              file=sys.stderr)
+        return 1
+
+    check = gate.paths[path_name]
+
+    if "tty" not in check.sources:
+        print(f'Step "{gate_name}" doesn\'t take a typed answer on this path. '
+              f"It resolves from a product check directly from the product working, not your words in the terminal.",
+              file=sys.stderr)
+        return 1
+
+    journey_state = _read_product_journey(product)
+    result = gate_wait(gate, path_name, journey_state)
+    words = None  # what the buyer typed at the prompt, kept beside the verdict in their journey file only
+
+    if result["waiting"]:
+        import asyncio
+        _GATE_TERMINAL_WAIT_S = 300.0
+        from coreforged_mcp.cfmcp_gate import (FAILS_ON_DRAFT, asked_as, pause_passed, pause_pending, read_pause, typed_ua,
+                                               unclear_line)
+        paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
+        first = check.pause if paused else asked_as(check)
+        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
+        answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
+        if answer is not None:
+            answer = answer.strip()
+        if answer and _came_early(product, gate_name):  # a sign-off typed before the work it waits on is done: said so as the
+            return 1                                    # page says it, and kept nowhere
+        if answer and not gate.question and typed_ua(check, answer):  # the one failure typed words decide
+            result = {"verdict": "error", "assumption": FAILS_ON_DRAFT["ua_id"], "source": "tty", "waiting": False}
+            words, answer = answer, None
+        if answer and paused:  # yes asks the way's own prompt next, a number is the count, and no is not yet
+            reading = read_pause(answer)
+            if reading == "yes" and _get_product_journey_path(product):  # a yes ends the pause; a number is the count
+                pause_passed(_get_product_journey_path(product), gate, "tty")
+            if reading == "yes":
+                answer = asyncio.run(_ask_the_terminal(f"\n  {asked_as(check)}\n\n  Your answer: ",
+                                                       _GATE_TERMINAL_WAIT_S))
+                answer = answer.strip() if answer is not None else None
+                if answer and _came_early(product, gate_name):  # the work may have reopened since the first yes: checked again
+                    return 1
+            elif reading in ("no", "unclear"):
+                if reading == "no":
+                    print(f"\n{check.pause_help}")  # the help line, then the not-yet line below
+                result = {"verdict": "not_yet" if reading == "no" else "unclear", "source": "tty", "waiting": False,
+                          "assumption": check.pause_help if reading == "no" else (check.pause_again or check.pause)}
+                answer = None
+        if answer and gate.question:  # a discovery question: its choice or its yes or no
+            from coreforged_mcp.cfmcp_gate import question_reply, read_question
+            verdict, value = read_question(gate, answer)
+            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
+                      "waiting": False, "value": value}
+        elif answer:
+            verdict, assumption = read_answer(answer, check.expects)
+            assumption = unclear_line(check, verdict, assumption)  # the way's own line
+            result = {"verdict": verdict, "assumption": assumption, "source": "tty", "waiting": False}
+            words = answer
+
+    if result["verdict"] in ("pass", "refuse", "error"):
+        from coreforged_mcp.cfmcp_gate import _record
+        journey_path = _get_product_journey_path(product)
+        if journey_path:  # a step's verdict under gate_verdicts, or a question's answer in the buyer's store
+            _record(journey_path, gate, result["verdict"], result.get("source"), words=words,
+                    value=result.get("value"), path=path_name)
+
+    verdict = result["verdict"]
+    assumption = result.get("assumption", "")
+
+    if verdict == "pass":
+        if assumption:
+            print(f"\n{assumption}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
+    elif verdict == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    elif verdict == "refuse":
+        print("\nGot it. We'll take another way.")
+    elif verdict == "error":
+        reason = assumption or "unknown error"
+        print(f"\nThat didn't work: {reason}")
+    elif verdict == "unclear":
+        print(f"\n{assumption}")
+    else:
+        print(f"\n{assumption}")
+
+    return 0 if verdict == "pass" else 1
+
+
+def _confirm_at_terminal(product: str, gates: dict) -> int:
+    """`coreforged-mcp gate <product> reopened`: one confirm for all, typed at the buyer's
+    own terminal. It asks the confirm's question, and a yes counts every human step the journey finished before the reopen rule shipped.
+    Its other lines are run_gate's. Returns 0 on pass, 1 otherwise."""
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import (
+        NOTHING_TO_CONFIRM_DRAFT, confirm_check, confirm_reopened, reopen_on_read, reopened_waiting,
+    )
+    journey_path = _get_product_journey_path(product)
+    covered = reopened_waiting(reopen_on_read(journey_path, gates)) if journey_path else []
+    if not covered:
+        print(NOTHING_TO_CONFIRM_DRAFT)
+        return 1
+    kit = _gate_kit(product)
+    labels = getattr(kit[1], "STEP_LABELS", None) if kit is not None else None
+    answer = asyncio.run(_ask_the_terminal(f"\n  {confirm_check(covered, labels).buyer_does}\n\n  Your answer: ", 300.0))
+    answer = answer.strip() if answer else ""
+    if not answer:
+        print("\nNot yet. Run this again when it's ready.")
+        return 1
+    try:
+        result = asyncio.run(confirm_reopened(None, journey_path, gates, labels, tty_answer=answer))
+    except OSError as e:  # the passes didn't reach the disk, so nothing counts and this never says it does
+        print(f"\nThat didn't work: {e.strerror or e}")
+        return 1
+    if result["verdict"] == "pass":
+        print(f"\n{result['assumption']}")
+        print('That counts. Now go back to your AI chat and say "carry on".')
+        return 0
+    if result["verdict"] == "refuse":
+        print("\nGot it. Those steps stay waiting until you confirm them.")  # his words, 2026-11-03
+    elif result["verdict"] == "not_yet":
+        print("\nNot yet. Run this again when it's ready.")
+    else:
+        print(f"\n{result['assumption']}")
+    return 1
+
+
+def _load_product_gates(product: str) -> dict:
+    """Load a product's GATES dict by its slug. The product is one the terminal serves, found where the buyer has it:
+    docked, or installed in their home (this terminal is a process of its own, with nothing docked), or in the source
+    tree (cfmcp_gate.gate_kit). A name no served kit answers to raises KeyError, naming the kits that do. A kit in the table whose
+    installed copy gives no journey raises KeyError saying why: the copy didn't pass its check, or couldn't be loaded."""
+    kit = _gate_kit(product)
+    if kit is None:
+        from coreforged_mcp.cfmcp_gate import refused_kit
+        refused = refused_kit(product)
+        if refused is not None:  # in the table, and its installed copy gave no journey: not an unknown product
+            from coreforged_mcp.cfmcp_gate import copy_failed_its_check
+            why = "didn't pass its check" if copy_failed_its_check(refused.plugin) else "couldn't be loaded"
+            raise KeyError(f"The installed copy of {_SHORT_NAMES.get(refused.plugin, refused.name)} {why}, "
+                           "so its steps can't be answered here.")
+        raise KeyError(f"Unknown product {product!r}. {_served_names()}")
+    return kit[1].GATES
+
+
+def _load_product_questions(product: str) -> dict:
+    """A product's discovery questions, found where its gates are; {} for a product, or an
+    installed copy from before discovery questions existed, that declares none."""
+    kit = _gate_kit(product)
+    questions = getattr(kit[1], "QUESTIONS", None) if kit is not None else None
+    return questions if isinstance(questions, dict) else {}
+
+
+def _get_product_journey_path(product: str) -> str | None:
+    """Return the path to a product's journey file, the one its own journey declares, or None for unknown products."""
+    kit = _gate_kit(product)
+    return kit[1].JOURNEY_PATH if kit is not None else None
+
+
+def _read_product_journey(product: str) -> dict:
+    """Read a product's journey state from disk."""
+    from coreforged_mcp.cfmcp_gate import read_journey
+    path = _get_product_journey_path(product)
+    if path is None:
+        return {}
+    return read_journey(path)

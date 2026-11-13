@@ -178,11 +178,11 @@ def _setup_keyring_secret(auto: bool, use_color: bool) -> bool:
     print()
     print("  Paste the secret value below. It will be stored in your KeyRing")
     print("  and never displayed again.")
+    from coreforged_mcp.cfmcp_cli import read_secret, SecretInputError, show_typing_enabled
     try:
-        import getpass
-        value = getpass.getpass("  Secret value: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\n  Skipped.")
+        value = read_secret("  Secret value: ", show=show_typing_enabled()).strip()
+    except SecretInputError as e:
+        print(f"\n  {e}")
         return False
 
     if not value:
@@ -303,8 +303,8 @@ def run_setup(auto: bool = False):
             print(f"  Identity: {format_identity_line(identity)}")
     else:
         print("  No identity claimed. If you purchased a product, run:")
-        print("    coreforged-mcp claim <shard>")
-        print("  (find your shard on the activation page after purchase)")
+        print("    coreforged-mcp claim <activation-code>")
+        print("  (find your Activation code on the activation page after purchase)")
 
     # Summary
     print()

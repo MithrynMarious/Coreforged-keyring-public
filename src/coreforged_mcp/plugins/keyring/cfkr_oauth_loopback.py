@@ -1,4 +1,4 @@
-"""OAuth installed-app loopback: consent in the browser, refresh token to the ring (KEYRING-220 S-71).
+"""OAuth installed-app loopback: consent in the browser, refresh token to the ring.
 
 The flow a Desktop OAuth client runs (RFC 8252), cut to what a KeyRing needs:
 
@@ -17,11 +17,11 @@ The flow a Desktop OAuth client runs (RFC 8252), cut to what a KeyRing needs:
 What is provider-specific (endpoints, scope, extra parameters) comes from the caller, so the
 same flow can serve another provider later. Google Ads is the first (adapters/cfkr_google_ads.py).
 
-The refresh grant (S-72) sits beside the code exchange and keeps its guards: it trades the
+The refresh grant sits beside the code exchange and keeps its guards: it trades the
 stored refresh token for a short-lived access token, https to the declared token host only,
 over the same no-redirect opener, and a refusal is reported by Google's error code alone.
 
-The JWT-bearer grant (BIAB-261 S-45) keeps the same guards for a service account's key: the
+The JWT-bearer grant keeps the same guards for a service account's key: the
 KeyRing signs an assertion with the key in this process, and only the assertion goes to the
 token endpoint. The key never leaves, and the access token comes back to the caller alone.
 """
@@ -64,7 +64,7 @@ class FlowError(Exception):
 
 
 class TokenRefused(FlowError):
-    """The token endpoint gave no usable access token (S-72). ``error`` names why, and neither
+    """The token endpoint gave no usable access token. ``error`` names why, and neither
     it nor the message ever carries a value: Google's OAuth error code (invalid_grant,
     invalid_client, ...), 'HTTP <status>' when it answered an error or a redirect without one,
     'unusable_answer' when a 200 held no usable token, or the failure's class name when no
@@ -294,7 +294,7 @@ def exchange_code(provider: Provider, client_id: str, client_secret: str, code: 
     except urllib.error.HTTPError as e:
         raise FlowError(f"Google refused the exchange ({_oauth_error_name(e)})") from None
     except Exception as e:
-        # Never str(e): an error from the request can quote what was sent (S-65 r2).
+        # Never str(e): an error from the request can quote what was sent.
         raise FlowError(f"the exchange failed ({type(e).__name__})") from None
 
     if not isinstance(payload, dict):
@@ -349,7 +349,7 @@ def refresh_access_token(provider: Provider, client_id: str, client_secret: str,
         name = _oauth_error_name(e)
         raise TokenRefused(f"Google refused the token refresh ({name})", name) from None
     except Exception as e:
-        # Never str(e): an error from the request can quote what was sent (S-65 r2).
+        # Never str(e): an error from the request can quote what was sent.
         raise TokenRefused(f"the token refresh failed ({type(e).__name__})",
                            type(e).__name__) from None
 
@@ -402,7 +402,7 @@ def service_account_assertion(client_email: str, private_key_pem: str, scope: st
             raise ValueError("not an RSA key")
         signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
     except Exception:
-        # Never the exception's text: an error from parsing a key can quote the key (S-65 r2).
+        # Never the exception's text: an error from parsing a key can quote the key.
         raise TokenRefused("the service account's key on the ring could not sign an assertion",
                            "unusable_key") from None
     return signing_input.decode("ascii") + "." + _b64url(signature)
@@ -432,7 +432,7 @@ def jwt_bearer_access_token(provider: Provider, assertion: str) -> AccessToken:
         name = _oauth_error_name(e)
         raise TokenRefused(f"Google refused the service account's assertion ({name})", name) from None
     except Exception as e:
-        # Never str(e): an error from the request can quote what was sent (S-65 r2).
+        # Never str(e): an error from the request can quote what was sent.
         raise TokenRefused(f"the token request failed ({type(e).__name__})",
                            type(e).__name__) from None
 

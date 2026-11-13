@@ -271,6 +271,8 @@ def test_testing_records_a_seven_day_expiry(ring_with_client, monkeypatch, capsy
 
 
 def test_googles_refresh_token_lifetime_is_recorded_and_the_earlier_one_wins(ring_with_client, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     three_days = 3 * 24 * 3600
     payload = {"access_token": ACCESS, "refresh_token": REFRESH, "scope": ADS_SCOPE,
                "refresh_token_expires_in": three_days}
@@ -284,6 +286,8 @@ def test_googles_refresh_token_lifetime_is_recorded_and_the_earlier_one_wins(rin
 
 
 def test_every_run_replaces_the_refresh_token_and_drops_a_stale_expiry(ring_with_client, monkeypatch):
+    monkeypatch.setattr(intake, "_gate_a_replace", lambda *a, **k: None)  # a person at a terminal types the key's name
+    monkeypatch.setattr(intake, "_ask_typed", lambda *a, **k: None)  # and the typed answer the other commands ask for
     _google(monkeypatch)
     assert _oauth("--testing") == 0
     newer = "1//0dummyNEWERrefreshTOKEN-S71-qrstuvwx"

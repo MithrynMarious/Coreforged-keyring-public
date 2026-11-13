@@ -17,13 +17,50 @@ _BUNDLED_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plu
 # (the keyring's intake refuses the same ones).
 _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
-# Commands whose stdout is the answer an agent reads (S-08). The first-run welcome would print ahead of it, and be marked
+# Commands whose stdout is the answer an agent reads. The first-run welcome would print ahead of it, and be marked
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
 # init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
 _KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
 # Commands that start by giving, on the error stream, the note for an ARM64 Python on Windows (cfmcp_python_build). It
 # is a warning: the command goes on.
 _SHOWS_THE_X64_NOTE = ("claim", "status", "run")
+
+
+def cmd_dock_yes(args) -> int:
+    """`dock`, `dock-allow [--for]` and `dock-revoke`: the person's yes for an agent's dock, at a real terminal only
+    (cfmcp_dock_request). In a window the menu opened (--wait-for-enter) it waits for Enter after its last line,
+    whatever that line was, since such a window closes the moment its command ends."""
+    from coreforged_mcp import cfmcp_dock_request as request
+    asked = (args.command, args.product, getattr(args, "duration", None))
+    if not getattr(args, "wait_for_enter", False):
+        return request.ask_and_write(*asked)
+    try:
+        return request.ask_and_write(*asked)
+    except Exception:  # its last line is then the error, which the window holds as well
+        import traceback
+        traceback.print_exc()
+        return 1
+    finally:
+        request.wait_for_enter()
+
+
+def _add_dock_commands(sub) -> None:
+    """dock, dock-allow and dock-revoke. --wait-for-enter, which only a window the menu opens passes, stays out of
+    their help."""
+    # The help for dock, dock-allow and dock-revoke was approved on 2026-11-01.
+    for kind, text in (
+            ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
+            ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
+                           "(a real terminal only)"),
+            ("dock-revoke", "End PRODUCT's standing yes, so an agent needs a new one (a real terminal only)")):
+        dock_parser = sub.add_parser(kind, help=text, description=text)
+        dock_parser.add_argument("product", metavar="PRODUCT", help="the product's plugin name, such as paid-media")
+        if kind == "dock-allow":
+            dock_parser.add_argument("--for", dest="duration", metavar="DURATION",
+                                     help="keep the yes only this long, such as 8h, 30m or 2d")
+        dock_parser.add_argument("--wait-for-enter", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("dock-keep", help="Keep the held standing yeses, so they count (a real terminal only)")
+    sub.add_parser("dock-clear", help="Clear the held standing yeses, so an agent needs a new yes (a real terminal only)")
 
 
 def _show_x64_note() -> None:
@@ -40,6 +77,8 @@ def cmd_run(args):
     if rc:
         return rc
     from coreforged_mcp.cfmcp_gateway import gateway
+    from coreforged_mcp import cfmcp_buyer
+    cfmcp_buyer.GATEWAY_SERVES = True  # from here, the buyer's facts go only to products this gateway docked
     gateway.run()
 
 
@@ -95,6 +134,12 @@ def cmd_call(args):
     from coreforged_mcp.cfmcp_terminal import run_call
     with _replace_unencodable_output():
         return run_call(args.tool, args.arguments)
+
+
+def cmd_gate(args):
+    """Ask a gate question at the terminal, behind _at_a_terminal()."""
+    from coreforged_mcp.cfmcp_terminal import run_gate
+    return run_gate(args.product, args.gate, args.path or "default")
 
 
 def cmd_init(args):
@@ -265,12 +310,12 @@ INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to loa
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
 
-# --- init's question of which app, asked only at a terminal (_which_app); each line DRAFT until the wording pass. --
-# DRAFT: the question. Enter answers 1.
+# --- init's question of which app, asked only at a terminal (_which_app). --
+# The question. Enter answers 1.
 INIT_WHICH_APP = "Set up the gateway for which app? 1. Claude Code (this project), 2. Claude Desktop, 3. Both [1]: "
-# DRAFT: said once, before the question is asked again, after an answer that isn't 1, 2 or 3.
+# Said once, before the question is asked again, after an answer that isn't 1, 2 or 3.
 INIT_WHICH_APP_AGAIN = "Type 1, 2 or 3, or press Enter for 1."
-# DRAFT: after a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
+# After a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
 # with (cfmcp_welcome).
 INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude Code, run coreforged-mcp init to add "
                           "the gateway to your project, then restart Claude Code. In Claude Desktop, run "
@@ -280,7 +325,7 @@ INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude 
 # (cfmcp_gateway._CONSENT_TIMEOUT_S).
 _INIT_WAIT_S = 180
 
-# --- init --caller's words, DRAFT until the wording pass. A refusal never repeats the name it refused. --
+# --- init --caller's words. A refusal never repeats the name it refused. --
 INIT_CALLER_HELP = ("Set COREFORGED_CALLER in the generated entry: the name your keys are granted to (keyring add "
                     "--grant)")
 INIT_CALLER_SET = "Caller set to '{caller}' (COREFORGED_CALLER)."
@@ -1083,27 +1128,385 @@ def _apply_loadout_flag(args) -> int | None:
     return None
 
 
-# DRAFT: what `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
+# What `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
 # other plugin docks only when the launch names it.
 INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your CoreForged menu or when your agent "
                        "asks. Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you restart "
                        "Claude.")
 
 
+def _under_home(path: str) -> str:
+    """``path`` as a line shows it: a place under the home as ~/..., so no line names the buyer's home folder."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    full = os.path.abspath(path)
+    if os.path.normcase(full).startswith(os.path.normcase(home) + os.sep):
+        return "~/" + full[len(home) + 1:].replace(os.sep, "/")
+    return full
+
+
+def _shadow_on_install(plugin_name: str, manifest: dict, dest: str) -> str | None:
+    """The warning install-plugin prints when the copy it just installed will dock in place of the one the gateway
+    ships (cfmcp_plugin_copy.shadow_note), or None."""
+    from coreforged_mcp.cfmcp_kit_signature import shadow_note
+
+    bundled_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", plugin_name, "plugin.json")
+    if not os.path.isfile(bundled_json):
+        return None
+    try:
+        with open(bundled_json, encoding="utf-8") as f:
+            bundled = json.load(f)
+    except (OSError, ValueError):
+        bundled = {}
+    note = shadow_note(plugin_name, bundled if isinstance(bundled, dict) else {}, {**manifest, "_plugin_dir": dest})
+    return note and note.replace(dest, _under_home(dest))  # the folder under the home, with ~
+
+
+# What no folder name may hold, since it renders as nothing or as blank space: Unicode's Default_Ignorable_Code_Point,
+# as the gateway strips it from plugin output, and the braille blank. _invisible adds the categories.
+_INVISIBLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+              (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800),
+              (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
+              (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def _invisible(c: str) -> bool:
+    """Does ``c`` render as nothing, or as blank space other than the plain space? A control, format or surrogate code
+    point, any space or separator but U+0020, a default-ignorable code point (the Hangul fillers among them) or the
+    braille blank."""
+    import unicodedata
+    return c != " " and (unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zs", "Zl", "Zp")
+                         or any(low <= ord(c) <= high for low, high in _INVISIBLE))
+
+
+def _not_one_folder(name) -> bool:
+    """Is ``name`` anything but one folder's name that stays where it's joined? install-plugin holds a plugin's name and
+    each skill's name to the package's name rule (cfmcp_product_install.unsafe_name), as one part of at most 64
+    characters, with no character that renders as nothing or as blank space but the plain one (_invisible), and with no
+    space at its start or two in a row (_hidden_spaces), before either goes into a path."""
+    from coreforged_mcp.cfmcp_product_install import unsafe_name
+    return (not isinstance(name, str) or "/" in name or len(name) > 64 or unsafe_name(name)
+            or any(_invisible(c) for c in name) or bool(_hidden_spaces(name)))
+
+
+def _hidden_spaces(name) -> str:
+    """Why ``name``'s spaces could let it pass for another name in a listing, or "" when they can't: a space at its
+    start, or two in a row. The package's name rule refuses one at its end, and a single space inside a name stays
+    allowed, since it shows as a gap."""
+    if not isinstance(name, str):
+        return ""
+    if name.startswith(" "):
+        return "it starts with a space, which is easy to miss in a listing"
+    return "it holds two spaces in a row, which can look like one in a listing" if "  " in name else ""
+
+
+def _repr_shown(text: str) -> str:
+    """``text`` repr'd, always in single quotes with any of its own escaped, and with each character that renders as
+    nothing escaped too, where repr would print it as it is."""
+    shown = repr(text)
+    if shown.startswith('"'):  # repr's double quotes, for a name holding ': its own ' would read as the name's end
+        shown = "'" + shown[1:-1].replace("'", "\\'") + "'"
+    return "".join((f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}") if _invisible(c) else c
+                   for c in shown)
+
+
+def _quoted(name, at: int = 120) -> str:
+    """``name`` as a line shows it (_repr_shown), so its quotes show where it starts and ends. A name shown longer than
+    ``at`` characters is cut before it's quoted, never after, and the line says it was cut. A name that isn't text, as a
+    manifest's can be, is shown by its repr's text, cut and quoted the same way."""
+    if not isinstance(name, str):
+        return _quoted(repr(name), at)
+    if len(_repr_shown(name)) <= at:
+        return _repr_shown(name)
+    cut = name[:at]
+    while cut and len(_repr_shown(cut)) > at - len(" (cut short)"):
+        cut = cut[:-1]
+    return f"{_repr_shown(cut)} (cut short)"
+
+
+def _same_skill(folder: str, text: str) -> bool:
+    """Does ``folder`` already hold this skill as written, so that writing it again replaces nothing?"""
+    try:
+        with open(os.path.join(folder, "SKILL.md"), encoding="utf-8") as f:
+            return f.read() == text.replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _owner_only(path, flags):
+    """An opener that creates the file readable and writable by its owner only (0600 on POSIX)."""
+    return os.open(path, flags, 0o600)
+
+
+def _install_refused(why: str) -> None:
+    print(f"Error: {why}, so nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+# The ways of packing an entry that install-plugin unpacks: stored and deflated (zipfile.ZIP_STORED, ZIP_DEFLATED). Any
+# other, and any encrypted entry, is refused from the zip's own directory before anything is read out of it.
+_UNPACKED_METHODS = (0, 8)
+# Why an entry whose size or checksum the zip states falsely is refused.
+_FALSE_ENTRY = "isn't what the zip says it holds: its size or checksum doesn't match"
+# Flag bits 5 and 6 (patched data, strong encryption), which zipfile can't unpack.
+_UNPACKED_FLAGS_REFUSED = 0x20 | 0x40
+# What install-plugin says when the system refuses one of its reads or writes. It names no path.
+_OS_ERROR = ("install-plugin couldn't read or write the plugin's files ({kind}): the disk may be full, or another "
+             "program may have one of them open")
+
+
+def _install_os_error(e: OSError) -> None:
+    """install-plugin's own line for an OS error while it stages, unpacks or swaps in a plugin, as from an antivirus
+    lock or a full disk. It names no path, and exits 1; the caller's clean-up removes the staging copy."""
+    print(f"Error: {_OS_ERROR.format(kind=type(e).__name__)}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+def _zip_refused(name, why: str) -> None:
+    """install-plugin's own line for a zip it can't use. It names only the entry, or the zip's own file name, repr'd
+    with both its quotes (_quoted), and exits 1 before anything is installed."""
+    print(f"  Rejected: {_quoted(name)} {why}. Nothing was installed.", file=sys.stderr)
+    sys.exit(1)
+
+
+# What install-plugin says when the license server couldn't check the key. The server's own reply isn't shown.
+_LICENSE_HINTS = {
+    "unreachable": "The license server couldn't be reached. Check the connection and try again.",
+    "api_error": "The license server couldn't check the key just now. Try again later.",
+}
+
+
+# The question `passthrough approve` asks, before the gateway starts. Its yes is
+# kept for this plugin and exactly these names until it is taken back.
+PASSTHROUGH_PROMPT = ("Let {product} have these values from your computer each time it starts: {names}? {product} can "
+                      "read them and send them anywhere.{keys} [y/N] ")
+PASSTHROUGH_KEYS = " These look like keys or passwords: {keys}."
+PASSTHROUGH_UNSET = " (not set here)"
+
+
+def cmd_passthrough(args):
+    """Approve, or take back, the variables a proxied plugin's manifest names to pass through, in the buyer's own
+    terminal (cfmcp_passthrough). Nothing is written without a real terminal's yes."""
+    from coreforged_mcp import cfmcp_passthrough as passthrough
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+
+    if _a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    if args.action == "revoke":
+        try:
+            had_one = passthrough.revoke(args.plugin)
+        except passthrough.NotSigned as e:  # changed under the write: no approval counts, this one included
+            print(f"Error: {e}." if isinstance(e, passthrough.RecordChangedWhileWritten)
+                  else f"Error: {e}; nothing was taken back.", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            print(f"Error: the approval couldn't be taken back ({type(e).__name__}).", file=sys.stderr)
+            sys.exit(1)
+        print("Taken back." if had_one else f"There was no approval for {args.plugin}.")
+        return
+    from coreforged_mcp import cfmcp_gateway as gateway_module  # importing it docks the loadout: after the checks
+    manifest = gateway_module._discover_plugins().get(args.plugin)
+    names = gateway_module._passthrough_names(manifest) if isinstance(manifest, dict) and manifest.get("type") == "proxy" else ()
+    if not names:
+        print(f"Error: {args.plugin} isn't a proxied plugin whose manifest names values to pass through; nothing "
+              "was changed.", file=sys.stderr)
+        sys.exit(1)
+    shown = [name + ("" if name in os.environ else PASSTHROUGH_UNSET) for name in names]
+    keys = [name for name in names if cfmcp_terminal._looks_like_a_key(name)
+            or passthrough.value_looks_like_a_key(os.environ.get(name))]
+    product = gateway_module._product_name(args.plugin)
+    not_dropped = cfmcp_terminal._dropped_before_asking()
+    if not_dropped:
+        print(f"Error: {not_dropped}. Nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
+                                           keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
+    if said.strip().lower() not in ("y", "yes"):
+        print("Nothing was approved.")
+        return
+    try:
+        passthrough.approve(args.plugin, names, keys)
+    except passthrough.NotSigned as e:
+        print(f"Error: {e}; nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        print(f"Error: the approval couldn't be written ({type(e).__name__}); nothing was approved.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Approved for {product}: {', '.join(names)}. It takes effect when the gateway next starts.")
+
+
+# What dock-keep and dock-clear say.
+HELD_LINE = "  {product} ({plugin}): the record says since {since}, given by {by}"
+HELD_NONE = "No standing yeses are held. Nothing was changed."
+HELD_RETIRED = ("The file changed while it was being cleared, so the standing yes's signature was retired: each product "
+                "needs a new yes.")
+HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signature, so they're held and don't count:\n"
+             "{lines}\nThat can happen to a yes from an earlier version, one given before the KeyRing first ran, or one "
+             "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
+             "these products with no question, or anything else to leave them held: ")
+HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
+HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
+HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
+HELD_REFUSED = {
+    "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
+    "changed": "the held standing yeses changed while you were asked: run this again to see them",
+    "swapped": "another program changed the standing yes while your keep was being written, so it wasn't signed and "
+               "nothing in it counts: run this again to see what's held",
+    "not_retired": "the KeyRing's signature for the standing yes couldn't be retired, so an old copy of it could "
+                   "still count: run this again",
+    "busy": "another program is changing the standing yes: try again in a moment",
+    "newer": "a newer gateway wrote the standing yes: update this one",
+}
+
+
+def cmd_dock_held(args):
+    """dock-keep and dock-clear: keep the standing yeses that are held (cfmcp_docked.held_standing), so they count, or
+    clear them, in the buyer's own terminal. Nothing is written without a real terminal's yes, and dock-keep keeps
+    exactly the yeses it showed."""
+    from coreforged_mcp import cfmcp_docked as docked
+    from coreforged_mcp import cfmcp_terminal
+    from coreforged_mcp.cfmcp_dock_request import product_name
+
+    if docked._a_products_own_call() or not cfmcp_terminal._at_a_terminal():
+        print("Error: run this yourself, in your own terminal; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    held = docked.held_standing()
+    if not held:
+        print(HELD_NONE)
+        return
+    lines = "\n".join(HELD_LINE.format(product=product_name(plugin) or plugin, plugin=plugin, since=record["since"],
+                                       by=record["by"]) for plugin, record in held.items())
+    keep = args.command == "dock-keep"
+    not_dropped = cfmcp_terminal._dropped_before_asking()
+    if not_dropped:
+        print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
+        print("Nothing was changed.")
+        return
+    try:
+        done = docked.keep_held(held) if keep else docked.clear_held()
+    except docked.StandingYesRefused as refused:
+        why = HELD_REFUSED.get(refused.code, "run this yourself, in your own terminal")
+        print(f"Error: {why}." if refused.code == "swapped" else f"Error: {why}; nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        retired = docked.retired_words(e)  # the signature was retired before the error, so no yes counts now
+        print(f"Error: {retired}." if retired else
+              f"Error: the standing yes couldn't be changed ({type(e).__name__}); nothing was changed.", file=sys.stderr)
+        sys.exit(1)
+    products = ", ".join(product_name(plugin) or plugin for plugin in done)
+    if done:
+        print((HELD_KEPT if keep else HELD_CLEARED).format(products=products))
+    else:  # nothing held to clear, but a file that changed under the lock has its signature retired all the same
+        print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
+
+
+_INSTALLED = "Installed plugin '{name}' to the plugins folder."  # install-plugin's success line
+_NEEDS_KEY_HERE = "Error: plugin '{name}' requires a license key."
+_VALIDATING = "Validating license key for '{name}'..."
+
+
+def _key_typed_here(plugin_name, show=None):
+    """The license key a person types for ``plugin_name`` at this terminal, or None. It's hidden as they type it,
+    unless they chose to see it (--show or COREFORGED_SHOW_TYPING), and the prompt says which. Nothing is asked where
+    nobody is at the terminal or a product's own code runs this, and an empty answer or the end of input is no key.
+    Where the prompt can't read a key, its own advice is printed, such as a window that can hide typing. The key is
+    never printed."""
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.cfmcp_licensing import _KEY_PROMPT, _KEY_PROMPT_SHOWN, _said
+    from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+    if not _at_a_terminal() or _a_products_own_call():
+        return None
+    prompt = _said(_KEY_PROMPT_SHOWN if show_typing_enabled(show) else _KEY_PROMPT, plugin_name)
+    try:
+        typed = read_secret(prompt, show=show)
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
+        return None
+    return typed.strip() or None
+
+
+# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
+# 2026-11-12). The shard is read as a licence key is (read_secret), hidden as it's typed, and is used for the check
+# alone; nothing keeps it.
+SHARD_PROMPT = "Please enter the Activation code from your email"
+
+
+def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
+    """The records install-plugin opens a sealed guide with: the buyer's claimed ones for the kit's product, else the
+    shard they type from their purchase email, under each slug the product sells under. It's asked only where a person
+    is at the terminal and no product's own code runs this, and read hidden unless they chose to see it (--show's
+    COREFORGED_SHOW_TYPING), as _key_typed_here reads a licence key. With neither, none, and the guide is refused."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    from coreforged_mcp import cfmcp_product_install as products
+    from coreforged_mcp.cfmcp_docked import _a_products_own_call
+    from coreforged_mcp.cfmcp_terminal import _at_a_terminal
+
+    records = kit_signature.claimed_records_for(plugin_name)
+    if records or not _at_a_terminal() or _a_products_own_call():
+        return records
+    try:
+        typed = read_secret(f"{SHARD_PROMPT}: ")
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
+        return []
+    shard = typed.strip() if isinstance(typed, str) else ""
+    return [(shard, slug) for slug in products.slugs_for(str(plugin_name).casefold())] if shard else []
+
+
 def cmd_install_plugin(args):
-    """Install a plugin from a zip file."""
-    import zipfile
+    """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
+    key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
+
+    Every check runs before anything is changed: the plugin's name and each skill's name must be one folder name, and
+    every file's path must stay inside the plugin's folder. The copy is unpacked in a staging folder and swapped in, so
+    an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
+    with --replace-skills."""
+    import http.client
+    import io
+    import secrets
     import shutil
+    import zipfile
+    import zlib
+
+    from coreforged_mcp import cfmcp_product_install as package
+    from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
+    zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
+    zip_shown = _quoted(zip_name)  # quoted as _zip_refused does, so both quotes show where it ends
     if not os.path.isfile(zip_path):
-        print(f"Error: {zip_path} not found", file=sys.stderr)
+        print(f"Error: {zip_shown} not found", file=sys.stderr)
         sys.exit(1)
+    if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
+        _install_refused(f"{zip_shown} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
-    os.makedirs(user_dir, exist_ok=True)
+    skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
+    try:
+        archive = zipfile.ZipFile(zip_path, "r")
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # not a zip, cut short, or names unread
+        _zip_refused(os.path.basename(zip_path), "isn't a zip that can be read: it's damaged or cut short")
+    with archive as zf:
+        # The package installer's caps, from the zip's own directory, before anything is read out of it.
+        entries = zf.infolist()
+        if len(entries) > package.MAX_ENTRIES:
+            _install_refused(f"the zip has more than {package.MAX_ENTRIES} entries")
+        if (any(info.file_size > package.MAX_ENTRY_BYTES for info in entries)
+                or sum(info.file_size for info in entries) > package.MAX_UNPACKED_BYTES):
+            _install_refused(f"the zip unpacks to more than the installer allows ({package.MAX_ENTRY_BYTES // 2**20} MB "
+                             f"a file, {package.MAX_UNPACKED_BYTES // 2**20} MB in all)")
+        for info in entries:  # packed only in ways install-plugin unpacks, and not encrypted (check_package's rule)
+            if package.is_encrypted(info):
+                _zip_refused(info.filename, "is encrypted")
+            if info.compress_type not in _UNPACKED_METHODS or info.flag_bits & _UNPACKED_FLAGS_REFUSED:
+                why = ("it uses strong encryption" if info.flag_bits & 0x40 else
+                       "it holds patched data" if info.flag_bits & 0x20 else
+                       "only stored and deflated entries are")
+                _zip_refused(info.filename, f"is packed in a way install-plugin doesn't unpack: {why}")
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
@@ -1111,86 +1514,316 @@ def cmd_install_plugin(args):
             sys.exit(1)
 
         manifest_path = manifest_candidates[0]
-        manifest_data = json.loads(zf.read(manifest_path))
+        if zf.getinfo(manifest_path).file_size > package.MAX_MANIFEST_BYTES:
+            _install_refused(f"{_quoted(manifest_path)} is over {package.MAX_MANIFEST_BYTES // 1024} KB")
+        try:
+            manifest_data = json.loads(zf.read(manifest_path))
+        except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+            _zip_refused(manifest_path, _FALSE_ENTRY)
+        except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
+            manifest_data = None
+        if not isinstance(manifest_data, dict):
+            _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
+        if args.key:  # a licensed install writes the manifest back with its key, so find one too deep to write first
+            try:
+                json.dump(manifest_data, io.StringIO(), indent=2)  # as the write below does, through the same encoder
+            except RecursionError:
+                _install_refused(f"{_quoted(manifest_path)} isn't a JSON object")
         plugin_name = manifest_data.get("name", os.path.basename(zip_path).replace(".zip", ""))
+        if _not_one_folder(plugin_name):
+            rule = _hidden_spaces(plugin_name) or "1 to 64 characters, with no \"/\", \"\\\", \":\" or \"..\""
+            _install_refused(f"the plugin's name {_quoted(plugin_name, 80)} isn't one folder name in the plugins "
+                             f"folder ({rule})")
 
-        if args.key:
-            manifest_data["license_key"] = args.key
-
-        if manifest_data.get("license_required", False):
-            if not args.key:
-                print(f"Error: plugin '{plugin_name}' requires a license key.", file=sys.stderr)
-                print("  Install with: coreforged-mcp install-plugin <zip> --key YOUR_KEY", file=sys.stderr)
+        from coreforged_mcp import cfmcp_kit_signature as kit_signature
+        kit = kit_signature.is_kit(plugin_name)
+        if kit and not kit_signature.enforcing():
+            print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
+        elif kit:  # before the licence check and before any earlier copy is touched
+            try:  # a guide the download sealed opens with the buyer's record, read or asked for only if one is sealed
+                kit_signature.check_archive(zf, plugin_name, claimed=lambda: _sealed_guide_records(plugin_name))
+            except kit_signature.KitRefused as refused:
+                print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
 
-            from coreforged_mcp.cfmcp_licensing import validate_key, activate_key, _machine_label
-            print(f"Validating license key for '{plugin_name}'...")
-            result = validate_key(args.key, manifest_data.get("organization_id"))
-            if not result["valid"]:
-                print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
-                if result.get("error"):
-                    print(f"  Detail: {result['error']}", file=sys.stderr)
-                sys.exit(1)
-
-            print("License valid. Activating on this machine...")
-            act = activate_key(args.key, _machine_label(), manifest_data.get("organization_id"))
-            if act.get("activated"):
-                print("Activated.")
-            else:
-                print(f"Warning: activation failed — {act.get('error', 'unknown')}", file=sys.stderr)
-                print("The plugin will install but may hit activation limits.", file=sys.stderr)
-
-        dest = os.path.join(user_dir, plugin_name)
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
-
+        # The files: every path is checked before anything is written or moved.
         prefix = os.path.dirname(manifest_path)
+        members = []
         for member in names:
-            if prefix and not member.startswith(prefix):
+            if prefix and not member.startswith(prefix + "/"):
                 continue
             rel = member[len(prefix):].lstrip("/") if prefix else member
             if not rel or rel.endswith("/"):
                 continue
             if ".." in rel.split("/") or ".." in rel.split("\\"):
-                print(f"  Rejected: path traversal in '{rel}'", file=sys.stderr)
+                print(f"  Rejected: path traversal in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
                 sys.exit(1)
-            target = os.path.join(dest, rel)
-            real_target = os.path.realpath(target)
-            real_dest = os.path.realpath(dest)
-            if not real_target.startswith(real_dest + os.sep) and real_target != real_dest:
-                print(f"  Rejected: path escape in '{rel}'", file=sys.stderr)
+            if unsafe_name(rel):
+                print(f"  Rejected: unsafe name {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
                 sys.exit(1)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as out:
-                out.write(zf.read(member))
+            members.append((member, rel))
 
-        if args.key:
-            manifest_out = os.path.join(dest, "plugin.json")
-            with open(manifest_out, "w", encoding="utf-8") as f:
-                json.dump(manifest_data, f, indent=2)
-
-        skills_installed = []
+        # The skills: each name is checked, and none already there is replaced unless the person asked.
+        skills = []
         if not getattr(args, "no_skills", False):
-            skill_members = sorted(
-                n for n in names if re.match(r"^skills/[^/]+\.md$", n)
-            )
-            for member in skill_members:
-                skill_text = zf.read(member).decode("utf-8")
-                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(
-                    os.path.basename(member)
-                )[0]
-                skill_dir = os.path.join(
-                    os.path.expanduser("~"), ".claude", "skills", skill_name
-                )
-                os.makedirs(skill_dir, exist_ok=True)
-                with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as out:
-                    out.write(skill_text)
-                skills_installed.append(skill_name)
+            for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
+                try:
+                    skill_text = zf.read(member).decode("utf-8")
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                    _zip_refused(member, _FALSE_ENTRY)
+                except UnicodeDecodeError:  # a skill is UTF-8 text
+                    _zip_refused(member, "isn't UTF-8 text")
+                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
+                if _not_one_folder(skill_name):
+                    spaces = _hidden_spaces(skill_name)
+                    _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
+                                     "which isn't one folder name in the skills folder"
+                                     + (f" ({spaces})" if spaces else ""))
+                folder = os.path.join(skills_dir, skill_name)
+                if os.path.lexists(folder) and not os.path.isdir(folder):
+                    _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
+                skills.append((skill_name, folder, skill_text))
+            if len({name.casefold() for name, _, _ in skills}) < len(skills):
+                _install_refused("two of the plugin's skills have the same name")
+            taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
+            if taken and not getattr(args, "replace_skills", False):
+                named = ", ".join(_quoted(name, 80) for name in taken)
+                print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
+                      file=sys.stderr)
+                print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
+                      "without its skills.", file=sys.stderr)
+                sys.exit(1)
 
-    print(f"Installed plugin '{plugin_name}' to {dest}")
-    if skills_installed:
-        print(f"Installed {len(skills_installed)} skill(s) to ~/.claude/skills/: {', '.join(skills_installed)}")
+        if manifest_data.get("license_required", False) and not args.key:
+            args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))
+        if args.key:
+            manifest_data["license_key"] = args.key
+
+        if manifest_data.get("license_required", False):
+            if not args.key:
+                from coreforged_mcp.cfmcp_licensing import _ADD_KEY, _said_quoted
+                print(_said_quoted(_NEEDS_KEY_HERE, plugin_name), file=sys.stderr)
+                print(f"  {_ADD_KEY}", file=sys.stderr)
+                sys.exit(1)
+
+            from coreforged_mcp.cfmcp_licensing import (_ACTIVATION_PROMPT, _ACTIVATION_UNKNOWN, _said, _said_quoted,
+                                                        activate_once, validate_key)
+            # A call that ends in an exception of its own, not a reply it reads, gets install-plugin's own line: a
+            # connection dropped, reset or cut short is "unreachable", and a reply that isn't the JSON object the call
+            # reads, or one nested too deeply to read, is "api_error". Neither shows the exception's text.
+            cut_off, unread = (OSError, http.client.HTTPException), (ValueError, AttributeError, RecursionError)
+            print(_said_quoted(_VALIDATING, plugin_name))
+            try:
+                result = validate_key(args.key, manifest_data.get("organization_id"))
+            except cut_off:
+                result = {"valid": False, "status": "unreachable"}
+            except unread:
+                result = {"valid": False, "status": "api_error"}
+            if not result["valid"]:
+                print(f"Error: license key is not valid — {result.get('status', 'unknown')}", file=sys.stderr)
+                if result.get("status") in _LICENSE_HINTS:
+                    print(f"  {_LICENSE_HINTS[result['status']]}", file=sys.stderr)
+                sys.exit(1)
+
+            print("License valid.")
+            # An activation is spent only on a person's own yes, typed at this terminal, and never twice for one
+            # install. It asks only where the terminal's checks pass, and the end of input is a no.
+            from coreforged_mcp.cfmcp_docked import _a_products_own_call
+            from coreforged_mcp.cfmcp_terminal import _at_a_terminal, _dropped_before_asking
+            organization = manifest_data.get("organization_id")
+            state = activate_once(plugin_name, args.key, organization)
+            if state["activation"] != "active" and _at_a_terminal() and not _a_products_own_call():
+                if state["activation"] == "unconfirmed":
+                    print(state["message"])
+                not_dropped = _dropped_before_asking()
+                if not_dropped:  # not asked, so no activation is spent
+                    print(f"Error: {not_dropped}.", file=sys.stderr)
+                    answer = ""
+                else:
+                    try:
+                        answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
+                    except EOFError:
+                        answer = ""
+                if answer.strip().lower() == "yes":
+                    try:
+                        state = activate_once(plugin_name, args.key, organization, yes=True)
+                    except cut_off + unread:  # its pending record was saved first, so one may have been spent
+                        state = {"activation": "unconfirmed", "message": _said(_ACTIVATION_UNKNOWN, plugin_name)}
+            if state["activation"] == "active":
+                print("Activated.")
+            else:
+                print(state.get("message") or f"Warning: activation failed — {state.get('error', 'unknown')}",
+                      file=sys.stderr)
+
+        # Unpack beside the plugin's folder, then swap the new copy in. An earlier copy is moved aside first and
+        # removed only once the new one has taken its place; a failure leaves it as it was.
+        dest = os.path.join(user_dir, plugin_name)
+        staging = os.path.join(user_dir, f"_staging-{plugin_name}-{secrets.token_hex(4)}")
+        try:
+            os.makedirs(user_dir, exist_ok=True)
+            os.mkdir(staging)
+        except OSError as e:  # an antivirus lock or a full disk
+            _install_os_error(e)
+        try:
+            root = os.path.normcase(os.path.realpath(staging)) + os.sep
+            unpacked = 0
+            for member, rel in members:
+                if args.key and rel == "plugin.json":
+                    continue  # written below, owner-only, with the key
+                target = os.path.join(staging, rel)
+                if not os.path.normcase(os.path.realpath(target)).startswith(root):
+                    print(f"  Rejected: path escape in {_quoted(rel)}. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                size = 0
+                try:
+                    with zf.open(member) as source, open(target, "wb") as out:  # streamed, counting what is written
+                        while chunk := source.read(64 * 1024):
+                            size += len(chunk)
+                            unpacked += len(chunk)
+                            if size > package.MAX_ENTRY_BYTES or unpacked > package.MAX_UNPACKED_BYTES:
+                                print(f"  Rejected: {_quoted(rel)} unpacks to more than the installer allows. Nothing "
+                                      "was installed.", file=sys.stderr)
+                                sys.exit(1)
+                            out.write(chunk)
+                except UnicodeDecodeError:  # the name in the entry's own header, which the zip says is UTF-8
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its name inside the zip "
+                          "can't be read. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum, or a name that differs
+                    print(f"  Rejected: {_quoted(rel)} isn't what the zip says it holds: its size or checksum doesn't "
+                          "match. Nothing was installed.", file=sys.stderr)
+                    sys.exit(1)
+
+            if args.key:  # the gateway reads the key here at each dock, so it is kept here, readable by its owner only
+                with open(os.path.join(staging, "plugin.json"), "x", encoding="utf-8", opener=_owner_only) as f:
+                    json.dump(manifest_data, f, indent=2)
+
+            if kit:
+                kit_signature.keep_record(zf, staging)
+            _swap(staging, dest, os.path.join(user_dir, f"_previous-{plugin_name}-{secrets.token_hex(4)}"))
+        except kit_signature.KitRefused as refused:  # the zip changed after its check
+            print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:  # an antivirus lock or a full disk while unpacking or swapping in
+            _install_os_error(e)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        shadow = _shadow_on_install(plugin_name, manifest_data, dest)
+        if shadow:
+            print(shadow, file=sys.stderr)
+
+        skills_installed, skills_not_installed, skills_why = [], 0, []
+        for skill_name, _folder, skill_text in skills:  # each one checked above, before anything was written
+            landed = _install_skill(skill_name, skill_text, skills_why)
+            if landed is None:
+                skills_not_installed += 1
+            elif landed not in skills_installed:  # each folder once, as it lands on disk
+                skills_installed.append(landed)
+
+    from coreforged_mcp.cfmcp_licensing import _said_quoted
+    print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
+    if skills_installed or skills_not_installed:
+        print(_skills_line(skills_installed, skills_not_installed))
+    for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
+        print(line, file=sys.stderr)
     print(INSTALL_PLUGIN_NEXT)
+
+
+try:
+    from lzma import LZMAError as _LZMA_ERROR  # what a damaged LZMA skill entry raises
+except ImportError:  # a Python without lzma can't read an LZMA entry at all, and zipfile says so with a RuntimeError
+    _LZMA_ERROR = RuntimeError
+
+_SKILLS_INSTALLED = "Installed {count} skill(s) to ~/.claude/skills/{listed}."  # install-plugin's skills line
+
+
+_SKILLS_NAMED_AT_MOST = 3  # the skills line quotes at most this many names, so several can't spell a sentence
+
+
+def _install_skill(skill_name: str, skill_text: str, not_installed: list | None = None):
+    """Write one skill's SKILL.md to its own folder under ~/.claude/skills, and give that folder's name as it lands on
+    disk: Windows drops a trailing dot and keeps an existing folder's case. Every name here has already passed the name
+    rule (_not_one_folder), a single plain space included. A skill named as the word the lines give a name they don't
+    show (cfmcp_licensing._UNNAMED_PRODUCT) gets None with nothing written, and so does a skill the disk refuses; for
+    each, the line saying which skill wasn't installed and why (_skill_not_installed) is added to ``not_installed``.
+    Neither raises, and neither prints. The SKILL.md is written to a new file beside it and moved into place, so a write
+    that fails partway leaves the old one whole. A folder it made for a skill whose first write fails is removed again;
+    one already there stays."""
+    import secrets
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT
+    if skill_name == _UNNAMED_PRODUCT:
+        if not_installed is not None:
+            not_installed.append(_skill_not_installed(skill_name, _SKILL_NAME_KEPT))
+        return None
+    skill_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", skill_name)
+    target = os.path.join(skill_dir, "SKILL.md")
+    temporary = f"{target}.{secrets.token_hex(4)}.tmp"
+    made = not os.path.isdir(skill_dir)  # a folder this install makes for this skill goes again if nothing lands in it
+    try:
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(temporary, "x", encoding="utf-8") as out:
+            out.write(skill_text)
+        os.replace(temporary, target)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        if made:
+            with contextlib.suppress(OSError):  # an empty folder only: anything in it keeps it
+                os.rmdir(skill_dir)
+        if not_installed is not None:
+            not_installed.append(_skill_not_installed(skill_name, _skill_refused_why(e)))
+        return None
+    finally:
+        with contextlib.suppress(OSError):  # there only if the move didn't happen
+            os.remove(temporary)
+    return os.path.basename(os.path.realpath(skill_dir))
+
+
+# The line for each skill that wasn't installed, and why, in plain words
+_SKILL_NOT_INSTALLED = "Skill '{name}' wasn't installed: {why}."
+_SKILL_NOT_INSTALLED_UNNAMED = "A skill without a clear name or missing a name wasn't installed: {why}."
+_SKILL_REFUSED = "the disk refused it"
+_SKILL_REFUSED_PERMISSION = "the disk refused it (permission denied)"
+_SKILL_REFUSED_FULL = "the disk refused it (the disk is full)"
+_SKILL_NAME_KEPT = "its name is the installer's own word for a name it doesn't show"
+
+
+def _skill_refused_why(e: OSError) -> str:
+    """Why the disk refused a skill's file, in plain words, with no traceback, no path and no error code."""
+    import errno
+    if isinstance(e, PermissionError) or e.errno in (errno.EACCES, errno.EPERM):
+        return _SKILL_REFUSED_PERMISSION
+    if e.errno == errno.ENOSPC:
+        return _SKILL_REFUSED_FULL
+    return _SKILL_REFUSED
+
+
+def _skill_not_installed(skill_name: str, why: str) -> str:
+    """The line for one skill that wasn't installed, and why: its name in quotes when it's a plain name, by the rule
+    the skills line follows (_skills_line), and otherwise no name at all, so no skill file can word the line."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    if _shown_name(skill_name) == skill_name != _UNNAMED_PRODUCT:
+        return _SKILL_NOT_INSTALLED.format(name=skill_name, why=why)
+    return _SKILL_NOT_INSTALLED_UNNAMED.format(why=why)
+
+
+def _skills_line(skills: list, not_installed: int = 0) -> str:
+    """install-plugin's skills line: how many skill folders landed, at most three of their names, quoted, and how many
+    skills weren't installed. Only a plain name shows, by the rule the plugin's own name follows
+    (cfmcp_licensing._shown_name), and the rest are counted, so no skill file, nor several together, can word it."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    named = [skill for skill in skills if _shown_name(skill) == skill != _UNNAMED_PRODUCT]
+    listed = ": " + ", ".join(f"'{skill}'" for skill in named[:_SKILLS_NAMED_AT_MOST]) if named else ""
+    if len(named) > _SKILLS_NAMED_AT_MOST:
+        listed += f" and {len(named) - _SKILLS_NAMED_AT_MOST} more"
+    counts = [f"{len(skills) - len(named)} not named here"] if len(named) < len(skills) else []
+    if not_installed:
+        counts.append(f"{not_installed} not installed")
+    if counts:  # both counts join in one bracket
+        listed += f" ({', '.join(counts)})"
+    return _SKILLS_INSTALLED.format(count=len(skills), listed=listed)
 
 
 def _skill_name_from_frontmatter(text: str) -> str | None:
@@ -1300,7 +1933,7 @@ def cmd_claim(args):
         # decrypt it, claim run from the unzipped folder and --path.
         print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, "
               "or name the .zip after --path:\n"
-              "    coreforged-mcp claim YOUR_SHARD --path PATH_TO_THE_ZIP")
+              "    coreforged-mcp claim YOUR_ACTIVATION_CODE --path PATH_TO_THE_ZIP")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:
@@ -1326,7 +1959,7 @@ def cmd_claim(args):
     if skipped_files:
         print(
             f"\nSkipped {len(skipped_files)} file(s) that didn't match this "
-            f"shard/product: {', '.join(skipped_files)}"
+            f"Activation code/product: {', '.join(skipped_files)}"
         )
     if damaged_files:
         print(
@@ -1349,7 +1982,7 @@ def cmd_unclaim(args):
         if product:
             print(f"Removed {_friendly_product(product)}. Other registered products are unchanged.")
         else:
-            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <shard>'.")
+            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <activation-code>'.")
     else:
         print("No identity to remove.")
 
@@ -1360,34 +1993,33 @@ def cmd_unclaim(args):
 # Neither a shard nor an email reaches this file: the browser posts them to the page, and the command prints only the
 # page's address and the email on file in its masked form. The gateway is not imported (that docks every plugin), so
 # the products the page lists are read from the plugin folders.
-# The command names and every sentence below but PAGE_REFRESHED are drafts until the wording pass; PAGE_REFRESHED's
-# wording was approved on 2026-10-19. The proposed new name for `welcome` is `menu`: a name added to its tuple, as
-# ("welcome", "menu"), is added to the parser and to the command table in main().
+# A second name for `welcome`, such as `menu`, is a name added to its tuple, as ("welcome", "menu"): it is added to
+# the parser and to the command table in main().
 _WELCOME_NAMES = ("welcome",)
 _EMAIL_NAMES = ("email",)
 _PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
-PAGE_OPENED = ("Your CoreForged welcome page is open in your browser. If you don't see it, open the address above. "
-               "This command waits until the page closes; press Ctrl+C to close it now.")
-PAGE_READY = ("Your CoreForged welcome page is ready. Open the address above in your browser. This command waits until "
-              "the page closes; press Ctrl+C to close it now.")
-PAGE_REFRESHED = ("Your CoreForged welcome page was already open in your browser, so CoreForged refreshed it there "
+PAGE_OPENED = ("Your CoreForged menu is open in your browser. If you don't see it, open the address above. "
+               "This command waits until the menu closes; press Ctrl+C to close it now.")
+PAGE_READY = ("Your CoreForged menu is ready. Open the address above in your browser. This command waits until "
+              "the menu closes; press Ctrl+C to close it now.")
+PAGE_REFRESHED = ("Your CoreForged menu was already open in your browser, so CoreForged refreshed it there "
                   "instead of opening another window. If you don't see it, open the address above. This command waits "
-                  "until the page closes; press Ctrl+C to close it now.")
-PAGE_NOT_STARTED = "CoreForged couldn't start its welcome page on this computer."
-WELCOME_HELP = "Open the CoreForged welcome page in your browser, where you add a product with the shard from your email"
-EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open the welcome page at its email form "
-              "to replace it")
+                  "until the menu closes; press Ctrl+C to close it now.")
+PAGE_NOT_STARTED = "Your CoreForged menu couldn't start on this computer."
+WELCOME_HELP = "Open your CoreForged menu in your browser, where you add a product with the Activation code from your email"
+EMAIL_HELP = ("Show the email CoreForged has on file (part of it hidden), and open your CoreForged menu "
+              "at its email form to replace it")
 NO_BROWSER_HELP = "don't open a browser; open the address this command prints yourself"
 # How the page's last state reads once it has closed; a state not named here reads PAGE_CLOSED_OTHER.
-PAGE_CLOSED = {"done": "The welcome page has closed. You're all set.",
-               "too_many_tries": "The welcome page has closed after too many tries.",
-               "expired": "The welcome page has closed because its time was up."}
-PAGE_CLOSED_OTHER = "The welcome page has closed. Its last state was: {state}."
+PAGE_CLOSED = {"done": "Your CoreForged menu has closed. You're all set.",
+               "too_many_tries": "Your CoreForged menu has closed after too many tries.",
+               "expired": "Your CoreForged menu has closed because its time was up."}
+PAGE_CLOSED_OTHER = "Your CoreForged menu has closed. Its last state was: {state}."
 # The names the page gives the products the gateway knows (cfmcp_gateway._DISPLAY_NAMES); any other plugin goes by its
 # plugin.json description, and then by its name.
 # debt: the gateway holds this table too, and a test keeps the two equal | revisit: when a module both can import holds the products' names
 _PRODUCT_NAMES = {"keyring": "KeyRing", "digital-analytics": "Digital Analytics Manager",
-                  "paid-media": "Paid Media Manager"}
+                  "paid-media": "Paid Media Manager", "eom": "Engine Optimization Manager"}
 _KEYRING_PLUGIN = "keyring"
 
 
@@ -1469,7 +2101,7 @@ def _standing_yes_for_page() -> dict:
     """What the page shows of the user's standing yes, read-only, each time it lists its products: for each product in
     the catalog but the KeyRing that a licence claimed here is for, {"on", "since", "by"}, read afresh. This page has
     no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
-    line behind it is what CipherWard's KILL watches for, so the page says the switch is on the menu Claude opens
+    line behind it is a yes written past the gateway, so the page says the switch is on the menu Claude opens
     (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
     from coreforged_mcp.cfmcp_docked import read_standing_records
     from coreforged_mcp.cfmcp_identity import claimed_plugins
@@ -1590,7 +2222,7 @@ KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name n
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `bind` and `unbind`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `bind`, `unbind` and `proxy`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
@@ -1601,6 +2233,13 @@ def cmd_keyring(args):
         _cmd_keyring_bind(args)
     elif args.keyring_command == "unbind":
         _cmd_keyring_unbind(args)
+    elif args.keyring_command == "sign-control":
+        _cmd_keyring_sign_control(args)
+    elif args.keyring_command in ("set-caller", "allow-caller", "revoke-caller"):
+        _run_intake("run_" + args.keyring_command.replace("-", "_"),
+                    argparse.Namespace(name=args.name, duration=getattr(args, "duration", None)))
+    elif args.keyring_command == "proxy":
+        _cmd_keyring_proxy(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -1618,7 +2257,7 @@ def _run_intake(func_name: str, ns: argparse.Namespace):
 
 
 def _cmd_keyring_oauth(args):
-    """Run an OAuth consent in the browser and put the refresh token on the KeyRing (S-71).
+    """Run an OAuth consent in the browser and put the refresh token on the KeyRing.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_oauth, as `keyring add` delegates to
     cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake oauth` behaves the same.
@@ -1633,13 +2272,73 @@ def _cmd_keyring_oauth(args):
 
 
 def _cmd_keyring_remove(args):
-    """Remove one secret from the KeyRing, naming it exactly (UPGRADEPATH-265 S-06).
+    """Remove one secret from the KeyRing, naming it exactly.
 
     Delegates to plugins/keyring/cfkr_intake.py's cmd_remove, as `keyring add` delegates to cmd_add.
     Its value, manifest entry and grants all go. It is the one way a key leaves the ring on
     purpose, and unlike adding one it is never refused for an out-of-date DAM.
     """
     _run_intake("cmd_remove", argparse.Namespace(name=args.name))
+
+
+def _cmd_keyring_sign_control(args):
+    """Sign (or re-sign) the KeyRing's own control files, via cfkr_intake.py's cmd_sign_control.
+
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_sign_control, as `keyring add` delegates to
+    cmd_add, so `python -m coreforged_mcp.plugins.keyring.intake sign-control` behaves the same, except that only
+    this command names the gateway's own signed records (_keep_the_gateways_records), so only here does a re-sign keep
+    their signatures while they still verify. The intake's own entry point drops them, which fails closed.
+    """
+    _keep_the_gateways_records()
+    _run_intake("cmd_sign_control", argparse.Namespace())
+
+
+def _keep_the_gateways_records() -> None:
+    """Name the gateway's own signed records to the KeyRing's signing, the pass-through approvals and the standing
+    yes, so a re-sign keeps each one's signature while the file's bytes still verify against it and never signs
+    either as it stands (cfkr_control_signing.keep_on_resign)."""
+    from coreforged_mcp import cfmcp_docked, cfmcp_passthrough
+    cfmcp_passthrough.keep_on_resign()
+    cfmcp_docked.keep_on_resign()
+def _cmd_keyring_proxy(args):
+    """Put the Anthropic API key on the KeyRing for the KeyRing's Anthropic proxy, from the .env file a lab keeps it in
+    or a hidden prompt, and offer to take it out of the file.
+
+    The intake is plugins/keyring/cfkr_anthropic_intake.py's, reached as _run_intake reaches cfkr_intake.py, and its
+    refusals exit non-zero the same way. --setup-only stops after the intake. Serving isn't in this build yet, so
+    without it the command exits 2 once the intake is done.
+    """
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    import cfkr_anthropic_intake as anthropic_intake
+
+    try:
+        rc = anthropic_intake.cmd_intake(argparse.Namespace(
+            env_file=args.env_file,
+            env_var=args.env_var,
+            prompt=args.prompt,
+            remove_from_file=args.remove_from_file,
+            replace=args.replace,
+        ))
+    except anthropic_intake.IntakeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    if rc:
+        sys.exit(rc)
+    if not args.setup_only:
+        print("error: serving isn't in this build yet. The key is on the KeyRing; --setup-only ends the command "
+              "there.", file=sys.stderr)
+        sys.exit(2)
+
+
+def _positive_int(text: str) -> int:
+    """argparse's type for a whole number above zero."""
+    try:
+        number = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"{number} is not above zero")
+    return number
 
 
 def _run_hostbind(func_name: str, **fields):
@@ -1666,8 +2365,17 @@ def _run_hostbind(func_name: str, **fields):
     if not isinstance(doc, dict):
         print(f"error: '{manifest}' is not a JSON object; nothing was written.", file=sys.stderr)
         sys.exit(1)
+    ns = argparse.Namespace(manifest=manifest, **fields)
+    try:  # a bind, or an unbind that clears the binding, takes a terminal and a typed answer before anything is written
+        hostbind.ask_first("bind" if func_name == "cmd_bind" else "unbind", doc, ns)
+    except hostbind.Refused as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
     try:
-        rc = getattr(hostbind, func_name)(doc, argparse.Namespace(manifest=manifest, **fields))
+        rc = getattr(hostbind, func_name)(doc, ns)
+    except hostbind.control_signing.ControlFileRefused as e:  # a manifest edited on disk
+        print(hostbind.refused_message(manifest, e), file=sys.stderr)
+        sys.exit(1)
     except OSError as e:
         print(f"error: the manifest at '{manifest}' could not be written ({type(e).__name__}); nothing was "
               "changed.", file=sys.stderr)
@@ -1713,7 +2421,7 @@ def _cmd_keyring_add(args):
     ))
 
 
-# DRAFT: what `setup --plugin` says for a product that isn't installed waits for the wording pass.
+# What `setup --plugin` says for a product that isn't installed.
 SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
                        "CoreForged menu (coreforged-mcp welcome), then run this again.")
 
@@ -1726,6 +2434,22 @@ def cmd_setup(args):
         return
     from coreforged_mcp.cfmcp_setup_wizard import run_setup
     run_setup(auto=args.auto)
+
+
+def _check_kit_before_setup(plugin_name: str, copy: dict) -> None:
+    """Before an installed copy's setup is imported: once a release key is pinned (cfmcp_kit_signature.enforcing), a
+    CoreForged kit whose files aren't the ones the key signed is refused, by name and with the way to fetch the signed
+    copy, and the setup never runs (exit 1). With no key pinned, or for a plugin that isn't a kit, nothing changes."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if not kit_signature.is_kit(plugin_name) or not kit_signature.enforcing():
+        return
+    plugin_dir = copy.get("_plugin_dir", "")
+    try:
+        kit_signature.check_installed(plugin_dir, plugin_name)
+    except kit_signature.KitRefused as refused:
+        print(kit_signature.setup_refusal(plugin_name, plugin_dir, refused.code), file=sys.stderr)
+        sys.exit(1)
 
 
 def _run_plugin_setup(plugin_name: str, auto: bool = False):
@@ -1750,6 +2474,8 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     loss = setup_note(plugin_name, bundled, installed)
     if loss:
         print(loss)
+    if used is not None and used is not bundled:
+        _check_kit_before_setup(plugin_name, used)
     with _replace_unencodable_output():
         mod = None
         if used is not None and used is bundled:
@@ -1864,7 +2590,11 @@ def _load_setup_at(plugin_dir: str, plugin_name: str):
     if not os.path.isfile(setup_path):
         return None
     safe = re.sub(r"[^A-Za-z0-9_]", "_", plugin_name)
-    spec = importlib.util.spec_from_file_location(f"_coreforged_user_plugin_{safe}_setup", setup_path)
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    if kit_signature.is_kit(plugin_name):  # its setup, and every module it imports from the kit, read the source
+        kit_signature.load_from_source(plugin_dir)
+    name = f"_coreforged_user_plugin_{safe}_setup"
+    spec = importlib.util.spec_from_file_location(name, setup_path, loader=kit_signature.loader_for(name, setup_path))
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
@@ -1914,6 +2644,127 @@ def cmd_rotate_key(args):
             print(menu)
 
 
+class SecretInputError(Exception):
+    """A visible prompt could not run (stdin is not a real terminal), or the read was cancelled."""
+
+
+def show_typing_enabled(flag=None) -> bool:
+    """Whether to echo what is typed: an explicit --show flag, or COREFORGED_SHOW_TYPING set truthy."""
+    import os
+    if flag:
+        return True
+    return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def stdin_is_terminal() -> bool:
+    """True only when stdin is a real terminal a person types at -- not a pipe, a file, NUL, or a
+    replaced sys.stdin. On Windows isatty() is true for NUL too, so the console mode is read as well."""
+    import os
+    import sys
+    stream = sys.stdin
+    if stream is None or stream is not sys.__stdin__:
+        return False
+    try:
+        fd = stream.fileno()
+        if not os.isatty(fd):
+            return False
+    except (AttributeError, OSError, ValueError):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def read_secret(prompt, *, show=None):
+    """Read a secret at ``prompt``. Hidden by default (getpass, no echo). With ``show`` (from --show) or
+    COREFORGED_SHOW_TYPING set, print one line that the input will be shown, then read it with echo --
+    but only at a real terminal; otherwise raise SecretInputError rather than hang or echo to a log."""
+    import getpass
+    if not show_typing_enabled(show):
+        import warnings
+        with warnings.catch_warnings():
+            # A terminal that can't hide input makes getpass warn and read with echo on; treat that
+            # warning as a refusal, as the keyring's intake does, so a secret is never echoed into a log.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return getpass.getpass(prompt)
+            except getpass.GetPassWarning:
+                raise SecretInputError(
+                    "this terminal cannot hide what you type, so nothing was read. Use PowerShell, cmd "
+                    "or macOS Terminal, or pass --show to type it where it is visible.") from None
+            except (EOFError, KeyboardInterrupt):
+                raise SecretInputError("cancelled; nothing was read.") from None
+    if not stdin_is_terminal():
+        raise SecretInputError(
+            "showing what you type needs a real terminal, and stdin here is not one (a pipe, a file, "
+            "NUL, or an agent shell). Run it in PowerShell, cmd or a terminal, or leave the show option off.")
+    print("Note: what you type next will be shown on screen.")
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        raise SecretInputError("cancelled; nothing was read.") from None
+
+
+def _key_passphrase(prompt, show=None):
+    """The passphrase for a key export/import: from COREFORGED_KEY_PASSPHRASE for automation, else a
+    prompt. Hidden by default; with --show or COREFORGED_SHOW_TYPING the input is echoed, but only at a
+    real terminal. Keeps the passphrase out of argv and shell history."""
+    import os
+    env = os.environ.get("COREFORGED_KEY_PASSPHRASE")
+    if env:
+        return env
+    return read_secret(prompt, show=show)
+
+
+def cmd_export_key(args):
+    """Export the master key to a passphrase-protected file, so it can move to another machine."""
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import export_master_key, StoreDecryptError
+    try:
+        passphrase = _key_passphrase("Passphrase to protect the export: ", show=getattr(args, "show", False))
+    except SecretInputError as e:
+        print(str(e))
+        return 1
+    if not passphrase:
+        print("A passphrase is required.")
+        return 1
+    try:
+        path = export_master_key(passphrase, args.path)
+    except StoreDecryptError:
+        print("There is no master key on this machine to export.")
+        return 1
+    except (ValueError, OSError) as e:
+        print(str(e))
+        return 1
+    print(f"Master key exported to {path}. Keep the passphrase safe -- it is the only way to open this file.")
+
+
+def cmd_import_key(args):
+    """Import a passphrase-protected master key export onto this machine's keystore."""
+    from coreforged_mcp.plugins.keyring.cfkr_crypto import import_master_key
+    try:
+        passphrase = _key_passphrase("Passphrase for the export: ", show=getattr(args, "show", False))
+    except SecretInputError as e:
+        print(str(e))
+        return 1
+    try:
+        import_master_key(passphrase, args.path)
+    except (ValueError, OSError) as e:
+        print(str(e))
+        return 1
+    print("Master key imported into this machine's keystore.")
+
+
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
@@ -1936,7 +2787,7 @@ def cmd_decode(args):
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not records:
-            print("No identity found. Run 'coreforged-mcp claim <shard>' first,")
+            print("No identity found. Run 'coreforged-mcp claim <activation-code>' first,")
             print("or pass --shard and --product explicitly.")
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
@@ -1950,8 +2801,8 @@ def cmd_decode(args):
             per_file = [r for r in records if r[1] == args.product]
             if not per_file:
                 claimed = ", ".join(product for _, product in records)
-                print(f"Error: no shard for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
-                      f"Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.", file=sys.stderr)
+                print(f"Error: no Activation code for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
+                      f"Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.", file=sys.stderr)
                 _sys.exit(1)
             choices = per_file
         else:
@@ -1959,7 +2810,7 @@ def cmd_decode(args):
     shard, product_slug = choices[0]
 
     if len(shard) != 64:
-        print(f"Shard must be 64 hex characters, got {len(shard)}")
+        print(f"Activation code must be 64 hex characters, got {len(shard)}")
         _sys.exit(1)
 
     # A directory or .zip holds many guide files (its guide + journey/*.md) — decrypt
@@ -1980,7 +2831,7 @@ def cmd_decode(args):
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
                 f"\nThe guide files in '{args.guidebook}' don't open for any product claimed on this machine. "
-                f"Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with "
+                f"Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with "
                 f"--product.",
                 file=sys.stderr,
             )
@@ -2112,6 +2963,18 @@ def _get_version():
     return __version__
 
 
+def _which_product() -> str:
+    """The gate command's help for its product: the kits whose steps the terminal serves in this home (cfmcp_gate.gate_kits,
+    in the product table's order), each by the name it answers to and the name the terminal shows for it."""
+    from coreforged_mcp.cfmcp_gate import gate_kits
+    from coreforged_mcp.cfmcp_terminal import _SHORT_NAMES
+    names = [f"{product.principal or product.plugin} ({_SHORT_NAMES.get(product.plugin, product.name)})"
+             for product, _journey in gate_kits()]
+    if not names:
+        return "Which product: none of your products has steps to answer."
+    return "Which product: " + (", ".join(names[:-1]) + " or " if len(names) > 1 else "") + names[-1]
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="coreforged-mcp",
@@ -2130,6 +2993,18 @@ def main():
     call_parser.add_argument("tool", help="the tool's name, as `coreforged-mcp tools` lists it")
     call_parser.add_argument("arguments", nargs="?", default=None,
                              help="the tool's arguments as one JSON object (none, if left out)")
+    _add_dock_commands(sub)
+    gate_parser = sub.add_parser("gate", help="Answer a step that's yours, in your own terminal")
+    product_arg = gate_parser.add_argument("product", help="Which product")
+
+    def _gate_help(format_help=gate_parser.format_help) -> str:
+        product_arg.help = _which_product()  # read when the help is shown, so no other command loads a kit
+        return format_help()
+
+    gate_parser.format_help = _gate_help
+    gate_parser.add_argument("gate", help="Which step: the question's name your agent gives you, or sign_off")
+    gate_parser.add_argument("path", nargs="?", default=None,
+                             help="Which way, if the step has more than one. Leave it out if you're not sure.")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
@@ -2143,19 +3018,31 @@ def main():
     setup_parser.add_argument("--auto", action="store_true", help="Non-interactive mode (apply safe defaults)")
     setup_parser.add_argument("--plugin", type=str, default=None, help="Run setup for a specific plugin (e.g. digital-analytics)")
 
+    passthrough = sub.add_parser("passthrough", help="Approve, or take back, the values a proxied plugin is given "
+                                                     "from your computer each time it starts (run it yourself)")
+    passthrough.add_argument("action", choices=["approve", "revoke"])
+    passthrough.add_argument("plugin", help="The proxied plugin's name")
+
     install = sub.add_parser("install-plugin", help="Install a plugin from a zip file")
     install.add_argument("path", help="Path to plugin .zip file")
-    install.add_argument("--key", help="License key for paid plugins")
+    install.add_argument("--key", help="License key for paid plugins. Left out at a terminal, install-plugin asks "
+                                       "for it, hidden as you type unless you choose to see it (--show)")
+    install.add_argument("--show", action="store_true",
+                         help="Show the key as you type it when install-plugin asks, at a real terminal")
     install.add_argument(
         "--no-skills", action="store_true",
         help="Don't install the plugin's bundled skills/*.md to ~/.claude/skills/",
     )
+    install.add_argument(
+        "--replace-skills", action="store_true",
+        help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
+    )
 
-    claim_parser = sub.add_parser("claim", help="Claim an identity shard from your activation page; with no shard, "
-                                                "open the welcome page")
-    claim_parser.add_argument("shard", nargs="?",
-                              help="Identity shard (64-char hex from your activation page). Optional: without one, "
-                                   "the welcome page opens, where you paste it")
+    claim_parser = sub.add_parser("claim", help="Claim an Activation code from your activation page; with no Activation code, "
+                                                "open your CoreForged menu")
+    claim_parser.add_argument("shard", nargs="?", metavar="ACTIVATION_CODE",
+                              help="Activation code (64-char hex from your activation page). Optional: without one, "
+                                   "your CoreForged menu opens, where you paste it")
     claim_parser.add_argument(
         "--force",
         action="store_true",
@@ -2187,6 +3074,15 @@ def main():
 
     rotate = sub.add_parser("rotate-key", help="Rotate the master encryption key")
     rotate.add_argument("--dry-run", action="store_true", help="Show what would happen without rotating")
+
+    export_key = sub.add_parser("export-key", help="Export the master key to a passphrase-protected file, to move machines")
+    export_key.add_argument("path", help="Where to write the encrypted key export")
+    export_key.add_argument("--show", action="store_true",
+                            help="Show the passphrase as you type it (needs a real terminal)")
+    import_key = sub.add_parser("import-key", help="Import a passphrase-protected master key export onto this machine")
+    import_key.add_argument("path", help="The encrypted key export to read")
+    import_key.add_argument("--show", action="store_true",
+                            help="Show the passphrase as you type it (needs a real terminal)")
 
     keyring = sub.add_parser("keyring", help="Manage KeyRing secrets")
     keyring_sub = keyring.add_subparsers(dest="keyring_command", required=True)
@@ -2231,6 +3127,53 @@ def main():
     keyring_unbind = keyring_sub.add_parser("unbind", help=KEYRING_UNBIND_HELP, description=KEYRING_UNBIND_HELP)
     keyring_unbind.add_argument("secret", metavar="SECRET")
     keyring_unbind.add_argument("hosts", nargs="*", metavar="HOST")
+    keyring_sub.add_parser(
+        "sign-control",
+        help="Sign (or re-sign) the KeyRing's own control files so an edit on disk is refused (a real terminal only)",
+        description="Sign (or re-sign) the KeyRing's grants, host bindings, caller map and CLI adapters. "
+                    "After signing, an edit to any of them on disk is refused until you re-sign here. "
+                    "Run it yourself in PowerShell, cmd or macOS Terminal, never through an agent's shell.")
+    for command, text in (
+            ("set-caller", "Make NAME the KeyRing's default caller, the one a launch may name without asking "
+                           "(a real terminal only)"),
+            ("allow-caller", "Let a launch that names NAME use its keys, for good or, with --for, for a set time "
+                             "(a real terminal only)"),
+            ("revoke-caller", "End NAME's standing yes (a real terminal only)")):
+        caller_parser = keyring_sub.add_parser(command, help=text, description=text)
+        caller_parser.add_argument("name", metavar="NAME")
+        if command == "allow-caller":
+            caller_parser.add_argument("--for", dest="duration", metavar="DURATION",
+                                       help="keep the yes only this long, such as 8h, 30m or 2d")
+    keyring_proxy = keyring_sub.add_parser(
+        "proxy", help="Serve a service's API on this computer with a key the KeyRing holds, which no script sees"
+    )
+    proxy_sub = keyring_proxy.add_subparsers(dest="proxy_service", required=True)
+    proxy_anthropic = proxy_sub.add_parser(
+        "anthropic", help="Take your Anthropic API key from your .env file, or a hidden prompt, onto the KeyRing"
+    )
+    proxy_anthropic.add_argument("--env-file", help="the .env file that holds the key (default: the one "
+                                                    "python-dotenv's load_dotenv() finds from this folder)")
+    proxy_anthropic.add_argument("--env-var", default="ANTHROPIC_API_KEY",
+                                 help="the variable in it that holds the key (default: ANTHROPIC_API_KEY)")
+    proxy_anthropic.add_argument(
+        "--prompt", action="store_true",
+        help="type or paste the key at a hidden prompt instead; run it yourself in PowerShell, cmd or macOS "
+             "Terminal, never through an agent's shell",
+    )
+    proxy_anthropic.add_argument("--remove-from-file", action="store_true",
+                                 help="once the ring holds the key, take its line out of the .env file without asking")
+    proxy_anthropic.add_argument("--replace", action="store_true",
+                                 help="put this key on the ring in place of a different one already there")
+    proxy_anthropic.add_argument("--setup-only", action="store_true",
+                                 help="put the key on the ring, then stop instead of serving")
+    proxy_anthropic.add_argument("--port", type=_positive_int, default=None,
+                                 help="the port to serve on, on 127.0.0.1 (default: a free one)")
+    proxy_anthropic.add_argument("--cap-tokens", type=_positive_int, default=None,
+                                 help="the session's cap on tokens (default: the proxy's own)")
+    proxy_anthropic.add_argument("--cap-messages", type=_positive_int, default=None,
+                                 help="the session's cap on requests (default: the proxy's own)")
+    proxy_anthropic.add_argument("--max-tokens-ceiling", type=_positive_int, default=None,
+                                 help="the most max_tokens one request may ask for (default: the proxy's own)")
 
     scan = sub.add_parser("scan", help="Discover credentials in your filesystem")
     scan.add_argument("--dir", action="append", help="Directories to scan (repeatable; default: home + common dev dirs)")
@@ -2242,9 +3185,9 @@ def main():
     consolidate.add_argument("--dry-run", action="store_true", help="Show what would be written without writing")
     consolidate.add_argument("--force", action="store_true", help="Use first value found when keys conflict")
 
-    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your identity shard")
+    decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your Activation code")
     decode.add_argument("guidebook", help="Path to a .gbk/.guidebook file, or a directory/.zip to decrypt in place")
-    decode.add_argument("--shard", help="Identity shard (default: from ~/.coreforged/identity.json)")
+    decode.add_argument("--shard", metavar="ACTIVATION_CODE", help="Activation code (default: from ~/.coreforged/identity.json)")
     decode.add_argument("--product", help="Product slug (default: from identity)")
 
     dashboard = sub.add_parser("dashboard", help="Generate personalized KeyRing dashboard")
@@ -2268,8 +3211,12 @@ def main():
         "status": cmd_status,
         "tools": cmd_tools,
         "call": cmd_call,
+        **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
+        **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
+        "gate": cmd_gate,
         "init": cmd_init,
         "setup": cmd_setup,
+        "passthrough": cmd_passthrough,
         "install-plugin": cmd_install_plugin,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
@@ -2283,6 +3230,8 @@ def main():
         "consolidate": _cmd_consolidate,
         "health": cmd_health,
         "rotate-key": cmd_rotate_key,
+        "export-key": cmd_export_key,
+        "import-key": cmd_import_key,
         "decode": cmd_decode,
         "dashboard": cmd_dashboard,
     }

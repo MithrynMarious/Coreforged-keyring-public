@@ -15,14 +15,17 @@ How the bridge keeps a command contained:
 - A pinned script must match its pin both as written and with symlinks resolved, and it
   launches by the pin's absolute path, so neither a look-alike tree nor a symlinked
   directory can hand the interpreter other code to import.
-- The child gets a sanitized copy of the environment: variables that look like credentials,
-  and the keyring's own configuration, are dropped before the adapter's variables are set.
+- The child's environment is a strict list: the few inherited names a process needs
+  to run on this OS, plus the inherited names the adapter declares in ``inherit_env``, then the
+  adapter's own variables. Every other inherited name is dropped. A declaration is signed with
+  the adapter, so a name added by an edit on disk is refused with the adapter.
 - A timeout kills the command and everything it started, so a grandchild holding the
   output pipes cannot keep the call open past its bound.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -30,12 +33,25 @@ import re
 import signal
 import subprocess
 import sys
+import urllib.parse
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
     sys.path.insert(0, _KEYRING_DIR)
 
-import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get, S-67)
+import cfkr_cli_policy as cli_policy  # noqa: E402  (which subcommands and flags a program may get)
+
+try:
+    from coreforged_mcp.cfmcp_errors import tool_error  # one shape for every failure
+except ImportError:  # run without the gateway's package, or beside one that predates it: the sentence alone
+    def tool_error(category, message, *, retryable=None, tried=None, partial=None, **detail):
+        return {"error": message, **detail}
+
+
+def _program_name(command) -> str:
+    """The program a command runs, by its file name alone: no arguments and no folder."""
+    first = str(command[0]) if command else ""
+    return first.replace("\\", "/").rsplit("/", 1)[-1] or first
 
 log = logging.getLogger("keyring.cli_bridge")
 
@@ -49,9 +65,11 @@ _realpath = os.path.realpath  # a seam, so a symlinked tree can be tested where 
 # The keyring process may hold other credentials in its environment, and the child is a
 # program the caller picked from the adapter's list. Names that look like credentials, and
 # the keyring's own configuration, are dropped; the adapter's variables are set afterwards.
+# Any name ending in _KEY counts too (SUPABASE_SERVICE_KEY, say): an adapter may not declare one in
+# inherit_env, and none passes from the keyring's environment even if declared.
 _CREDENTIAL_NAME = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL"
-    r"|COOKIE|SESSION_?KEY|AUTH_SOCK|_PW$|_SA_JSON$|_SA_KEY$",
+    r"|COOKIE|SESSION_?KEY|AUTH_SOCK|_PW$|_SA_JSON$|_KEY$",
     re.IGNORECASE,
 )
 _CONFIG_PREFIXES = ("KEYRING_", "COREFORGED_")
@@ -77,14 +95,117 @@ def unsafe_env_name(name: str) -> bool:
     return upper in _UNSAFE_ENV_NAMES or upper.startswith(_UNSAFE_ENV_PREFIXES)
 
 
-def _sanitized_environ() -> dict[str, str]:
+# The strict list. Only these inherited names reach the child, plus
+# the ones its adapter declares in "inherit_env"; every other name in the keyring's environment is
+# dropped. That stops a name the keyring merely happened to inherit (a GH_HOST, an OPENSSL_CONF) from
+# reaching a CLI; it does not stop a signed adapter from declaring one, which is what loads_code and
+# points_elsewhere below govern. These are the names a process needs to run at all on each OS.
+_BASE_ENV_POSIX = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"})
+_BASE_ENV_WINDOWS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+})
+
+
+def _env_key(name: str) -> str:
+    """How a variable name compares: case-blind on Windows, exact elsewhere."""
+    return name.upper() if _IS_WINDOWS else name
+
+
+def base_env_names() -> frozenset[str]:
+    """The inherited names every child gets on this OS, before its adapter's declarations."""
+    return _BASE_ENV_WINDOWS if _IS_WINDOWS else _BASE_ENV_POSIX
+
+
+# Names that say how a CLI reaches the network: a proxy, or the CA bundle that checks it, and their kin. One is
+# never taken from the keyring's environment, which an agent can change through the launch config: a declared
+# HTTPS_PROXY with REQUESTS_CA_BUNDLE would put a credential through the agent's own proxy and certificate. An
+# adapter that needs one pins its value as a literal in env_mapping, signed with the adapter, and sign-control
+# shows each pinned value it signs.
+NETWORK_ENV_NAMES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SOCKS_PROXY", "SOCKS5_PROXY",
+    "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+})
+
+
+def network_name(name: str) -> bool:
+    """True for a proxy or CA-bundle name (either case, as curl reads both)."""
+    return isinstance(name, str) and name.upper() in NETWORK_ENV_NAMES
+
+
+# Names that point a CLI somewhere else come in two kinds:
+# - Refused, like a code-loading name, in inherit_env and env_mapping alike: a config file that can name a command
+#   or a library to run (KUBECONFIG's exec plugins, AWS_CONFIG_FILE's credential_process, DOCKER_CONFIG's credential
+#   helpers, OPENSSL_CONF's engines, GH_CONFIG_DIR's shell aliases), and a package index, registry or mirror
+#   (PIP_INDEX_URL, UV_INDEX_URL, PIP_FIND_LINKS, GOPROXY), plus GOFLAGS (-toolexec).
+# - Pinned, never inherited: a name that only points a CLI at another host or endpoint (GH_HOST, OPENAI_BASE_URL,
+#   HF_ENDPOINT, SUPABASE_URL). Its value from the keyring's environment could be an agent's (the launch config),
+#   so an adapter pins it as a literal in env_mapping, and sign-control shows the value it signs.
+# A word is matched whole between underscores, so DATABASE_NAME is not BASE. CONFIG matches anywhere (KUBECONFIG),
+# and so does a name ending in HOME (CURL_HOME's .curlrc, GNUPGHOME, JAVA_HOME). The base names and the proxy and
+# CA names are checked first.
+_CODE_WORDS = ("CONF", "INDEX", "REGISTRY", "REGISTRIES", "MIRROR", "FIND_LINKS")
+_LOADS_CODE = re.compile(r"(?:^|_)(?:" + "|".join(_CODE_WORDS) + r")(?:_|$)|CONFIG|HOME$|^GOPROXY$|^GOFLAGS$",
+                         re.IGNORECASE)
+_HOST_WORDS = ("HOST", "HOSTS", "HOSTNAME", "URL", "URLS", "URI", "ENDPOINT", "ENDPOINTS", "SERVER", "SERVERS",
+               "ADDR", "ADDRESS", "DOMAIN", "ORIGIN", "BASE", "REPO", "REPOSITORY", "CONTEXT", "CLUSTER", "PROXY")
+_POINTS_ELSEWHERE = re.compile(r"(?:^|_)(?:" + "|".join(_HOST_WORDS) + r")(?:_|$)|PROXY$", re.IGNORECASE)
+
+
+def loads_code(name: str) -> bool:
+    """True for a name whose value can make a CLI load or run other code: a config file that can name a command
+    or a library, or a package index. Refused in inherit_env and env_mapping alike."""
+    return isinstance(name, str) and bool(_LOADS_CODE.search(name))
+
+
+def points_elsewhere(name: str) -> bool:
+    """True for a name that only points a CLI at another host or endpoint: pinned in env_mapping, never inherited."""
+    return isinstance(name, str) and not loads_code(name) and bool(_POINTS_ELSEWHERE.search(name))
+
+
+def inherit_problem(name: str) -> str | None:
+    """Why an adapter may not declare ``name`` in inherit_env; None when it may. A base name is
+    always allowed (declaring it changes nothing). A credential comes from the KeyRing through
+    env_mapping, never from the keyring's own environment. A proxy, CA-bundle, host or endpoint name
+    is pinned in env_mapping instead, because the keyring's environment is the launch config's, which
+    an agent can edit. Any other name that decides which code runs or where it connects may no more be
+    passed through than set (see _UNSAFE_ENV_NAMES)."""
+    if _env_key(name) in {_env_key(n) for n in base_env_names()}:
+        return None
+    if _CREDENTIAL_NAME.search(name):
+        return (f"'{name}' looks like a credential; the KeyRing supplies a credential through "
+                "env_mapping, never from its own environment")
+    if network_name(name) or points_elsewhere(name):
+        return (f"'{name}' points a CLI at a host, a proxy or a certificate, and a value from the KeyRing's "
+                "environment can be changed by whatever edits its launch config; pin its value in env_mapping, "
+                "where it is signed with the adapter")
+    if loads_code(name):
+        return (f"'{name}' points a CLI at other code to load or run (a config file that names a command or a "
+                "library, or a package index); an adapter may not pass it through or set it")
+    if unsafe_env_name(name):
+        return f"'{name}' decides which code runs or where it connects; an adapter may not pass it through"
+    return None
+
+
+def _inherited_environ(adapter_cfg: dict) -> dict[str, str]:
+    """The keyring's environment cut to the strict list: the base names for this OS and the names
+    the adapter declares. A credential-like name or the keyring's own configuration never passes,
+    even if declared, in case a config reaches here without passing cli_adapters.validate."""
+    declared = adapter_cfg.get("inherit_env")
+    declared = declared if isinstance(declared, list) else []
+    keep = {_env_key(n) for n in base_env_names()}
+    keep.update(_env_key(n) for n in declared if isinstance(n, str) and not inherit_problem(n))
     return {k: v for k, v in os.environ.items()
-            if not _CREDENTIAL_NAME.search(k) and not k.upper().startswith(_CONFIG_PREFIXES)}
+            if _env_key(k) in keep
+            and not _CREDENTIAL_NAME.search(k) and not k.upper().startswith(_CONFIG_PREFIXES)}
 
 
 def _build_env(adapter_cfg: dict, secret: str) -> dict[str, str]:
-    """A sanitized copy of the environment, with the adapter's variables set."""
-    env = _sanitized_environ()
+    """The strict list of inherited names, with the adapter's variables set."""
+    env = _inherited_environ(adapter_cfg)
     for var_name, template in adapter_cfg["env_mapping"].items():
         env[var_name] = secret.strip() if template == "{secret}" else template
     return env
@@ -94,8 +215,8 @@ def _build_env(adapter_cfg: dict, secret: str) -> dict[str, str]:
 
 # Launchers that run code named on the command line: a script file, or (npx) a package. The
 # secret sits in the child's environment, so whoever picks that code can transform the secret
-# and print it past the exact-match scrubber (S-44). For these the adapter PINS what may run
-# (S-65 r4 P6c): ``argv_prefixes`` lists [interpreter, script] pairs (npx: [npx, package]).
+# and print it past the exact-match scrubber. For these the adapter PINS what may run
+# : ``argv_prefixes`` lists [interpreter, script] pairs (npx: [npx, package]).
 # An interpreter with no pin is refused outright.
 _INTERPRETERS = {"python", "python3", "python2", "node", "npx", "deno", "ruby",
                  "bun", "sh", "bash", "zsh", "pwsh", "powershell", "perl", "php"}
@@ -274,7 +395,7 @@ def _check_command_allowed(command: list[str], adapter_cfg: dict,
     if executable in _INTERPRETERS:
         return _check_pinned(executable, suffix, command, adapter_cfg, working_dir)[0]
     # A program takes the caller's arguments, so its subcommands and flags are bounded too:
-    # by the keyring's own policy for it, and by what its adapter declares (S-67).
+    # by the keyring's own policy for it, and by what its adapter declares.
     return (_check_binary(executable, suffix, command)
             or cli_policy.check(executable, command[1:], adapter_cfg))
 
@@ -436,18 +557,124 @@ def _secret_needles(secret: str) -> list[str]:
         data = json.loads(value)
     except ValueError:
         data = None
+    fields: set[str] = set()  # a sensitive field is cut at any length: a short one is usually a password
     if isinstance(data, dict):
         for key, field in data.items():
             if isinstance(key, str) and isinstance(field, str) and _SENSITIVE_FIELD.search(key):
-                if len(field) > 8:
-                    needles.update({field, json.dumps(field)[1:-1]})
+                if field:
+                    fields.update({field, json.dumps(field)[1:-1]})
                 needles.update(_lines_worth_scrubbing(field))
-    return sorted((n for n in needles if len(n) > 8), key=len, reverse=True)
+    return sorted({n for n in needles if len(n) > 8} | {n for n in fields if n}, key=len, reverse=True)
+
+
+def _whole_forms(value: str) -> set[str]:
+    """The secret ``value`` whole, as a program might print it: raw, JSON-escaped, URL-encoded and base64 (standard and
+    URL-safe, padded or not). Cut at any length."""
+    value = value.strip()
+    if not value:
+        return set()
+    forms = {value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        form = encode(value.encode("utf-8")).decode("ascii")
+        forms.update((form, form.rstrip("=")))
+    return {form for form in forms if form}
+
+
+# A run of base64 long enough to hold a short secret with its prefix ("Basic " + user:password, "Bearer " + token).
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+_DECODED_FLOOR = 4  # a decoded run is checked for needles of at least this many characters
+
+
+def _cut_encoded(text: str, needles) -> str:
+    """``text`` with every base64 run cut whose decoded bytes hold one of ``needles``. That catches a short secret
+    encoded after a prefix, whose own base64 fragments are too short to scrub as text."""
+    wanted = [n.encode("utf-8") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    # UTF-16LE too: PowerShell's -EncodedCommand is base64 of UTF-16LE text, which can carry the secret.
+    wanted += [n.encode("utf-16-le") for n in needles if isinstance(n, str) and len(n) >= _DECODED_FLOOR]
+    if not wanted:
+        return text
+
+    def cut(match):
+        run = match.group(0)
+        standard = run.replace("-", "+").replace("_", "/").rstrip("=")
+        for start in range(4):
+            body = standard[start:]
+            try:
+                decoded = base64.b64decode(body + "=" * (-len(body) % 4))
+            except ValueError:
+                continue
+            if any(n in decoded for n in wanted):
+                return _REDACTED
+        return run
+
+    return _BASE64_RUN.sub(cut, text)
+
+
+def _b64_embedded_forms(raw: bytes) -> set[str]:
+    """Every base64 run that would reveal ``raw``: the whole value (standard and URL-safe, padded
+    or not), and the interior fragment for each of the three byte alignments. A value encoded
+    mid-stream — "Bearer " + token, encoded together — starts at a byte offset that shifts its
+    encoding, so the whole-value form never appears; the fragment for that alignment still does.
+    The leading chars the prefix bytes touch and the trailing chars the following bytes touch are
+    dropped, leaving a run that is the value's alone."""
+    forms: set[str] = set()
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        whole = encode(raw).decode("ascii")
+        forms.update((whole, whole.rstrip("=")))
+        for pre in range(3):
+            blob = encode(b"\x00" * pre + raw).decode("ascii").rstrip("=")
+            lead = -(-pre * 8 // 6)                 # ceil(pre*8/6): chars the prefix bytes touch
+            last = (pre * 8 + len(raw) * 8) // 6     # last char no following byte contaminates
+            forms.add(blob[lead:last])
+    return {form for form in forms if len(form) > 8}
+
+
+def _route_needles(*values) -> list[str]:
+    """What the HTTP routes scrub a result of: each value as _secret_needles finds it in output,
+    URL-encoded, and base64-encoded — whole, and at each byte alignment so a value encoded after a
+    prefix is caught too (_b64_embedded_forms) — and as a service's JSON may echo it, longest first."""
+    needles: set[str] = set()
+    for value in values:
+        if isinstance(value, str) and value:
+            needles.update(_whole_forms(value))
+            needles.update(_secret_needles(value))
+            needles.update(form for form in (urllib.parse.quote(value, safe=""),
+                                             urllib.parse.quote_plus(value)) if len(form) > 8)
+            needles.update(_b64_embedded_forms(value.encode("utf-8")))
+            # As a service's JSON may echo it: as JavaScript writes it ('"' and '\' escaped, the rest as it is), as
+            # Go does ("<", ">", "&" and the line separators escaped too), as ASCII JSON, and each with PHP's "/" as
+            # "\/", on every slash or on the first alone.
+            plain_json = json.dumps(value, ensure_ascii=False)[1:-1]
+            go = (plain_json.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+                  .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+            ascii_json = json.dumps(value)[1:-1]
+            forms = {form for base in (value, plain_json, go, ascii_json)
+                     for form in (base, base.replace("/", "\\/"), base.replace("/", "\\/", 1))}
+            needles.update(form for form in forms if form != value and len(form) > 8)
+    return sorted(needles, key=len, reverse=True)
+
+
+def _run_cli_needles(secret: str) -> list[str]:
+    """What run_cli scrubs a program's output of, longest first: every form the HTTP routes scrub
+    (_route_needles), and the secret's whole forms at any length (raw, JSON-escaped, URL-encoded and
+    base64), so a short secret is scrubbed too. Only base64's interior fragments keep the floor of 9
+    characters, below which they would match ordinary text."""
+    needles = set(_route_needles(secret))
+    value = secret.strip() if isinstance(secret, str) else ""
+    if value:
+        whole = {value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            form = encode(value.encode("utf-8")).decode("ascii")
+            whole.update((form, form.rstrip("=")))
+        needles.update(form for form in whole if form)
+    return sorted(needles, key=len, reverse=True)
 
 
 def _scrub(text: str, needles: list[str]) -> str:
+    """``text`` with every needle cut, then every base64 run whose decoded bytes hold one (_cut_encoded)."""
     for needle in needles:
         text = text.replace(needle, _REDACTED)
+    text = _cut_encoded(text, needles)
     return text
 
 
@@ -523,13 +750,12 @@ def run_cli(
     """
     err = _check_command_allowed(command, adapter_cfg, working_dir)
     if err:
-        return {"error": err, "exit_code": -1}
+        return tool_error("business", err, exit_code=-1)
     argv, launcher, err = _launch_argv(command, adapter_cfg, working_dir)
     if err:
-        return {"error": err, "exit_code": -1, "command": _redact_command(command)}
+        return tool_error("business", err, exit_code=-1, program=_program_name(command))
     if not os.path.isdir(working_dir):
-        return {"error": f"working_dir '{working_dir}' is not a directory", "exit_code": -1,
-                "command": _redact_command(command)}
+        return tool_error("validation", f"working_dir '{working_dir}' is not a directory", exit_code=-1, program=_program_name(command))
     # The report names the command the caller ran; when a pinned binary or a Node install
     # launched it, the report names that too, so a swap can't go unseen.
     shown = {"launcher": launcher} if launcher else {}
@@ -547,29 +773,23 @@ def run_cli(
     try:
         code, out, errb, timed_out = _run_bounded(argv, env, working_dir, timeout, stdin_bytes)
     except FileNotFoundError:
-        return {"error": f"Command not found: {command[0]}", "exit_code": -1,
-                "command": _redact_command(command), **shown}
+        return tool_error("validation", f"Command not found: {command[0]}", exit_code=-1, program=_program_name(command), **shown)
     except OSError as e:
-        return {"error": f"Failed to run command ({type(e).__name__})", "exit_code": -1,
-                "command": _redact_command(command), **shown}
+        return tool_error("internal", f"Failed to run command ({type(e).__name__})", exit_code=-1, program=_program_name(command), **shown)
 
     # Scrub before truncating, so a cut can't leave part of the secret unmatched.
-    needles = _secret_needles(secret)
+    needles = _run_cli_needles(secret)
     stdout = _scrub(out.decode("utf-8", errors="replace"), needles)
     stderr = _scrub(errb.decode("utf-8", errors="replace"), needles)
     stdout = stdout[-4000:] if len(stdout) > 4000 else stdout
     stderr = stderr[-2000:] if len(stderr) > 2000 else stderr
 
     if timed_out:
-        return {
-            "error": f"Command timed out after {timeout}s; it and the processes it started were killed",
-            "exit_code": -1,
-            "timed_out": True,
-            "stdout": stdout,
-            "stderr": stderr,
-            "command": _redact_command(command),
-            **shown,
-        }
+        return tool_error(
+            "transient", f"Command timed out after {timeout}s; it and the processes it started were killed",
+            retryable=False, exit_code=-1, timed_out=True, partial={"stdout": stdout, "stderr": stderr},
+            program=_program_name(command), **shown,
+        )
     return {
         "exit_code": code,
         "stdout": stdout,

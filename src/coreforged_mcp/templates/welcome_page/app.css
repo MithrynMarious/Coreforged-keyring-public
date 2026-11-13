@@ -1,4 +1,4 @@
-/* The CoreForged menu's look (Glasswright, UNBOXING-228 S-16), grown from S-05's welcome page: gold, the diamond
+/* The CoreForged menu's look: gold, the diamond
    ornament, a short celebration when a claim finishes. Everything stays inside the page's Content-Security-Policy: no
    inline style, no web font and nothing loaded from anywhere else. So the type is the system's own, the ornaments are
    CSS and inline SVG, and the four icons are data: images. Light and dark follow prefers-color-scheme. Every animation
@@ -16,7 +16,7 @@
   --muted: #6b665e; /* 5.3:1 on the ground */
   --line: #e7e2d8;
   --line-strong: #8c877e; /* field borders: 3.6:1 on white */
-  --gold: #c9a227; /* S-05's gold: fills and ornaments, never text on a light ground */
+  --gold: #c9a227; /* gold: fills and ornaments, never text on a light ground */
   --gold-hover: #dbb83a;
   --gold-strong: #a07f17; /* marks and borders that carry meaning: 3.8:1 on white */
   --gold-ink: #7f620a; /* gold text: 5.7:1 on white */

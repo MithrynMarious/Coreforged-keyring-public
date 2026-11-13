@@ -38,26 +38,37 @@ KEYRING_TOOLS = [
     },
 ]
 
-COREFORGED_PRODUCTS = [
-    {
-        "id": "digital-analytics",
-        "name": "Digital Analytics Bundle",
-        "description": "GA4, GTM, Search Console — your keys are managed, now see what they reveal",
-        "url": PRODUCTS_URL,
-    },
-    {
-        "id": "seo-bundle",
-        "name": "SEO Bundle",
-        "description": "Technical SEO audit, content optimization, keyword tracking",
-        "url": PRODUCTS_URL,
-    },
-    {
-        "id": "paid-media",
-        "name": "Paid Media Manager",
-        "description": "Coming soon: Google Ads search campaigns through your agent",
-        "url": PRODUCTS_URL,
-    },
-]
+# One line for each product the Menu offers, by the product's plugin name. The Menu's list is the product table's
+# (cfmcp_product_install.catalog), so a product that joins the table is offered with no change here; one with no line below
+# is listed by its name alone.
+_MENU_LINES = {
+    "digital-analytics": "GA4, GTM, Search Console — your keys are in place, let's put them to use",
+    "paid-media": "Google Ads search campaigns through your agent",
+    "eom": "SEO and AI Search checks",
+    "business-plan": "An interview-led business plan for a small business",
+    "financial-foundation": "Financial planning for a small business",
+}
+
+
+def coreforged_products() -> list[dict]:
+    """The products the Menu offers: each product in the product table but the KeyRing, which the buyer already has, in the
+    table's order, as {"id": its plugin's name, "name": its name in the table, "description": its line, "url"}. It is read
+    from the table each time."""
+    from coreforged_mcp.cfmcp_product_install import catalog
+    return [{"id": product.plugin, "name": product.name, "description": _MENU_LINES.get(product.plugin, ""),
+             "url": PRODUCTS_URL}
+            for product in catalog() if not product.bundled]
+
+
+def __getattr__(name: str):
+    """COREFORGED_PRODUCTS, the name this module has always given the list, is coreforged_products() read when asked for."""
+    if name == "COREFORGED_PRODUCTS":
+        return coreforged_products()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _product_line(product: dict) -> str:
+    return f"  {product['name']} — {product['description']}" if product["description"] else f"  {product['name']}"
 
 
 def _load_usage() -> dict:
@@ -135,8 +146,8 @@ def get_menu(tool_id: str, no_menu: bool = False) -> str | None:
 
     lines.append("")
     lines.append("More from CoreForged:")
-    for product in COREFORGED_PRODUCTS:
-        lines.append(f"  {product['name']} — {product['description']}")
+    for product in coreforged_products():
+        lines.append(_product_line(product))
     lines.append(f"  Browse all: {PRODUCTS_URL}")
     lines.append("")
 
@@ -168,8 +179,8 @@ def thank_you_message() -> str:
         lines.append("")
 
     lines.append("More from CoreForged:")
-    for product in COREFORGED_PRODUCTS:
-        lines.append(f"  {product['name']} — {product['description']}")
+    for product in coreforged_products():
+        lines.append(_product_line(product))
     lines.append(f"  Browse all: {PRODUCTS_URL}")
     lines.append("")
 

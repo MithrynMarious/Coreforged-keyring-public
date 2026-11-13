@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add a secret to the KeyRing and grant it to a caller (KEYRING-220 S-44, S-70, S-71).
+"""Add a secret to the KeyRing and grant it to a caller.
 
 The door for a machine's own key, such as a second machine's service-account key:
 
@@ -7,12 +7,12 @@ The door for a machine's own key, such as a second machine's service-account key
         --from-file /path/to/key.json --grant teammate
 
 A short value (a token, an account ID) is typed or pasted at a hidden prompt instead, in a
-terminal the person opened themselves (S-70):
+terminal the person opened themselves:
 
     python -m coreforged_mcp.plugins.keyring.intake add cf-gads-customer-id --prompt --grant pmm
 
 An OAuth refresh token comes from a consent in the browser and goes straight to the ring;
-nobody types it (S-71):
+nobody types it:
 
     python -m coreforged_mcp.plugins.keyring.intake oauth google-ads --grant pmm [--testing]
 
@@ -56,6 +56,7 @@ from cfkr_crypto import (  # noqa: E402
 from cfkr_keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cfkr_remove  # noqa: E402
+import cfkr_held_names as held_names  # noqa: E402
 import cli_adapters  # noqa: E402
 import cfkr_declarations as declarations  # noqa: E402
 import cfkr_oauth_loopback as oauth_loopback  # noqa: E402
@@ -120,8 +121,7 @@ def _store_refusal(path: str, e: Exception) -> IntakeError:
     if isinstance(e, StoreVersionError):
         return IntakeError(f"the store at '{path}' cannot be used: {e}.")
     return IntakeError(f"the store at '{path}' could not be decrypted ({type(e).__name__}); "
-                       "nothing was written. Check that ~/.coreforged/keyring/.master_key is "
-                       "the key that encrypted it.")
+                       "nothing was written. Its master key could not be loaded.")
 
 
 def _load_store(path: str) -> dict:
@@ -178,12 +178,21 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
+    import cfkr_control_signing as control_signing
+    try:
+        control_signing.check_before_write(path)  # a control file edited on disk is refused, never blessed
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+    with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+        f.write(data)
     os.replace(tmp, path)
+    try:
+        control_signing.record_write(path, data)  # the change a person just made reads back
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
 
 
 def _cli_services_for(name: str) -> list[str]:
@@ -249,7 +258,7 @@ def _grant_principal(caller: str) -> str:
     """The principal a grant to ``caller`` lands on, or IntakeError."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
-    principal = principal_for(caller, resolve_path("caller_aliases.json", _KEYRING_DIR))
+    principal = principal_for(caller, _aliases_path())
     if caller.lower() in _NOT_A_CALLER or principal.lower() in _NOT_A_CALLER or principal == "*":
         raise IntakeError(f"'{caller}' is not a caller you can grant to: a key goes to a named "
                           "caller, which the gateway is launched as (COREFORGED_CALLER).")
@@ -261,7 +270,7 @@ def _grant_principal(caller: str) -> str:
 def _google_ads():
     """adapters/cfkr_google_ads.py, loaded by its path under a name of its own, so another
     'adapters' package on sys.path can never stand in for the declarations. The loader is
-    cfkr_declarations.py's, shared with the CLI adapter registry (S-67)."""
+    cfkr_declarations.py's, shared with the CLI adapter registry."""
     return declarations.google_ads()
 
 
@@ -279,7 +288,7 @@ def _declaration(name: str):
     return decl
 
 
-# --- The hidden prompt (S-70) ----------------------------------------------------------------
+# --- The hidden prompt ----------------------------------------------------------------
 
 def _windows_console_input(fd: int) -> bool:
     """True when ``fd`` is a console input handle. On Windows os.isatty is true for every
@@ -328,10 +337,59 @@ def _require_terminal(what: str) -> None:
             "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
 
 
+def _console_answer(prompt: str) -> str | None:
+    """The line a person types at the console in answer to ``prompt``, or None when none could be had. It is read the
+    way a person at the console gives it, never from a pipe: stdin must be this process's own terminal
+    (_stdin_is_terminal), and what was typed before the prompt shows is dropped first
+    (cfmcp_terminal._dropped_before_asking), so a key pressed early, or written ahead by another program, can't answer
+    it. A console nobody sits at gives no line, so it can't pass. This is the seam tests supply, beside
+    _stdin_is_terminal."""
+    if not _stdin_is_terminal():
+        return None
+    from coreforged_mcp import cfmcp_terminal
+    if cfmcp_terminal._dropped_before_asking():
+        return None
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt, OSError):
+        print()
+        return None
+
+
+def _ask_typed(prompt: str, expected: str, nothing: str) -> None:
+    """One typed answer at the console, asked after the terminal check has passed and before anything is written or
+    signed: a terminal check alone can be passed by a console nobody sits at, a typed answer cannot. Raises IntakeError,
+    saying ``nothing`` was done, unless the person types ``expected``. No answer at all, Enter alone (stop) and any other
+    text are each refused."""
+    answer = _console_answer(prompt)
+    if answer is None:
+        raise IntakeError(f"no answer could be read at the console, so {nothing}. To go on, run the command again and "
+                          "type your answer when it asks.")
+    typed = answer.strip()
+    if not typed:
+        raise IntakeError(f"you stopped, so {nothing}.")
+    if typed != expected:
+        raise IntakeError(f"what you typed isn't '{expected}', so {nothing}. To go on, run the command again and type "
+                          "it exactly as shown.")
+
+
+def _show_typing() -> bool:
+    """Whether a key's value should be echoed as it is typed -- the opt-in via COREFORGED_SHOW_TYPING."""
+    return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _prompt_hidden(name: str, declared) -> str:
-    """One value from a hidden prompt. If the terminal cannot hide input, getpass warns and
-    would read with echo on; that warning is an error here, so nothing is read."""
+    """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
+    but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
+    hide input, getpass warns and would read with echo on; that warning is an error here."""
     what = declared.label if declared is not None else "the value"
+    if _show_typing():
+        _require_terminal(f"showing {what} as you type")
+        print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
+        try:
+            return input("  value (shown): ")
+        except (EOFError, KeyboardInterrupt):
+            raise IntakeError("cancelled; nothing was stored.") from None
     print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -399,11 +457,100 @@ def _commit(store_target: str, changes: dict, writes: list[tuple[str, dict]], en
         ledger.close()
         raise
     _ledger_write(ledger, entry)
+    _back_on_the_ring(changes)
+
+
+def _back_on_the_ring(changes: dict) -> None:
+    """The names just stored are on the ring, so they leave the record of the names it let go (cfkr_held_names). The key
+    is stored whatever happens here; a record that can't be updated keeps the name in it, which only makes putting it
+    back ask for a terminal again."""
+    try:
+        held_names.record_back(changes)
+    except held_names.HeldNamesRefused as e:
+        names = ", ".join(f"'{n}'" for n in changes)
+        print(f"warning: the key is stored. The next time {names} is changed, the KeyRing will ask you to type its "
+              f"name at a terminal, because its list of removed keys could not be updated: {e.why}", file=sys.stderr)
 
 
 # --- keyring add ----------------------------------------------------------------------------
 
+def _quoted(arg) -> str:
+    """``arg`` as it can stand in a command typed at PowerShell, cmd or a Unix shell: as it is when it holds only plain
+    characters, else in double quotes (a space, &, %, $, ^ or a quote would change what the shell runs)."""
+    text = str(arg)
+    return text if re.fullmatch(r"[A-Za-z0-9_@+=:,./\\-]+", text) else '"' + text.replace('"', '\\"') + '"'
+
+
+def _add_command(args) -> str:
+    """The `keyring add` command to run at a terminal: this one, as it was given, with the --service and --description
+    that were given."""
+    parts = ["coreforged-mcp keyring add", _quoted(getattr(args, "name", "NAME")), "--grant",
+             _quoted(getattr(args, "grant", None) or "CALLER")]
+    from_file = getattr(args, "from_file", None)
+    if getattr(args, "prompt", False):
+        parts.append("--prompt")
+    else:
+        parts += ["--from-file", _quoted(from_file) if from_file else "PATH"]
+    for flag, key in (("--service", "service"), ("--description", "description")):
+        value = getattr(args, key, None)
+        if value:
+            parts += [flag, _quoted(value)]
+    if getattr(args, "replace", False):
+        parts.append("--replace")
+    return " ".join(parts)
+
+
+def _names_let_go() -> frozenset:
+    """The names the ring held and let go of. A record that does not verify refuses, before anything else is read."""
+    try:
+        return held_names.removed()
+    except held_names.HeldNamesRefused as e:
+        raise IntakeError(str(e)) from None
+
+
+def _put_back_prompt(name: str) -> str:
+    return (f"'{name}' was on this ring before. To put it back, type its name, {name}, not the key itself, and press "
+            "Enter. To stop, press Enter alone: ")
+
+
+def _gate_a_replace(name: str, replace: bool, command: str) -> None:
+    """Writing a value over a key the ring holds, or over a name it held before, takes a person at a real terminal and one
+    typed answer there: the key's name. ``replace`` is --replace as it was given, so the gate needs neither the store, the
+    value file nor the records; the one thing it reads is the record of the names the ring let go (cfkr_held_names). A
+    refusal, at any step, reads nothing from the value's source and writes and signs nothing."""
+    put_back = name in _names_let_go()
+    if not (replace or put_back):
+        return
+    if put_back:
+        why = f"'{name}' was on this ring before and was removed, so putting it back"
+        aside = ""
+        ask = _put_back_prompt(name)
+    else:
+        why = "--replace writes over a key already on the ring, so it"
+        aside = f"If '{name}' is a new key, leave out --replace. "
+        ask = (f"--replace writes over a key already on the ring. To go on, type the key's name, {name}, not the key "
+               "itself, and press Enter. To stop, press Enter alone: ")
+    try:
+        _require_terminal(why)
+    except IntakeError:
+        raise IntakeError(f"{why} needs a person at a real terminal, and stdin here is not one (piped input, Git "
+                          "Bash's own window and agent shells all count as not one). Open PowerShell, cmd or macOS "
+                          f"Terminal yourself and run this there:\n    {command}\n{aside}Nothing was read or stored."
+                          ) from None
+    _ask_typed(ask, name, "nothing was read or stored")
+
+
+def _replace_needs_terminal(args) -> None:
+    """``add --replace`` swaps the value of a key already on the ring and leaves the grants it had, and putting back a
+    name the ring held before does the same to a key that was taken off: each takes a person at a real terminal, whatever
+    the value's source, and one typed answer there (_gate_a_replace). The flag and the record are what is checked, so this
+    runs before the store, the value file or the records are read. A new key from a file, added without --replace, needs
+    no terminal."""
+    _gate_a_replace(str(getattr(args, "name", "NAME")), bool(getattr(args, "replace", False)), _add_command(args))
+
+
 def cmd_add(args) -> int:
+    _replace_needs_terminal(args)
     _intake_open(args.name)
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
@@ -456,10 +603,16 @@ def cmd_add(args) -> int:
         except ValueError as e:
             raise IntakeError(f"{e} Nothing was stored.") from None
 
-    _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
-            {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
-             "service": service, "via": "prompt" if prompt else "file", "grant": principal},
-            seed=store_source)
+    # The records are read again under their lock, after the prompt: writing back the copies read before it could
+    # restore a grant or an entry that a removal took away while the person typed.
+    import cfkr_crypto as crypto
+    with crypto.records_lock():
+        manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
+        perms = _permissions_with(_read_json(perms_source), principal, name)
+        _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
+                {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
+                 "service": service, "via": "prompt" if prompt else "file", "grant": principal},
+                seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{name}' in the KeyRing store (encrypted): {store_target}")
     alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
@@ -468,13 +621,19 @@ def cmd_add(args) -> int:
         print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
+    if declarations.is_anthropic_name(name):
+        # Only the KeyRing's Anthropic proxy sends this key, so the proxy, not the gateway, is what to start.
+        if not prompt:
+            print(f"Delete the source file, which still holds the key: {os.path.abspath(from_file)}")
+        print("Then start the proxy, the one route that sends this key: coreforged-mcp keyring proxy anthropic")
+        return 0
     print(f"Restart the gateway so it reads the new key, launched with COREFORGED_CALLER={caller}.")
     if not prompt:
         print(f"Then delete the source file: {os.path.abspath(from_file)}")
     return 0
 
 
-# --- keyring oauth (S-71) -------------------------------------------------------------------
+# --- keyring oauth -------------------------------------------------------------------
 
 def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
     """The date the refresh token stops working, if known: 7 days under --testing, or
@@ -522,7 +681,8 @@ def cmd_oauth(args) -> int:
     client_decl = gads.declared(gads.OAUTH_CLIENT)
     token_decl = gads.declared(gads.REFRESH_TOKEN)
     store_source, store_target = _store_path()
-    raw_client = _load_store(store_source).get(gads.OAUTH_CLIENT)
+    on_ring = _load_store(store_source)
+    raw_client = on_ring.get(gads.OAUTH_CLIENT)
     if raw_client is None:
         raise IntakeError(f"'{gads.OAUTH_CLIENT}' is not on the KeyRing yet. Add the Desktop app "
                           f"client's JSON first: coreforged-mcp keyring add {gads.OAUTH_CLIENT} "
@@ -538,6 +698,15 @@ def cmd_oauth(args) -> int:
     perms_source, perms_target = _state_path("permissions.json")
     _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service, None, token_decl)
     _read_json(perms_source)
+    # The new token goes over the one the ring holds, or over a name it held before, and the consent in the browser asks
+    # nothing at the console: a terminal check alone can be passed by a console nobody sits at. So the token's name is
+    # typed here first, before the consent, as for `add --replace`.
+    put_back = gads.REFRESH_TOKEN not in on_ring and gads.REFRESH_TOKEN in _names_let_go()
+    if gads.REFRESH_TOKEN in on_ring or put_back:
+        _ask_typed(_put_back_prompt(gads.REFRESH_TOKEN) if put_back else
+                   (f"keyring oauth writes a new refresh token over the one on the ring. To go on, type its name, "
+                    f"{gads.REFRESH_TOKEN}, and press Enter. To stop, press Enter alone: "),
+                   gads.REFRESH_TOKEN, "nothing was stored")
 
     provider = oauth_loopback.Provider(
         name=args.provider, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
@@ -558,18 +727,20 @@ def cmd_oauth(args) -> int:
     # The consent took minutes; read the ring again right before writing it. The refresh token
     # is always replaced, never kept beside an older one: Google keeps 100 per account and
     # client, and the 101st silently invalidates the oldest.
-    secrets = _load_store(store_source)
-    replaced = gads.REFRESH_TOKEN in secrets
-    manifest = _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service,
-                              None, token_decl, via="oauth-loopback", expires=expires)
-    perms = _permissions_with(_read_json(perms_source), principal, gads.REFRESH_TOKEN)
-    entry = {"status": "replaced" if replaced else "added", "agent": "intake",
-             "secret": gads.REFRESH_TOKEN, "service": token_decl.service, "via": "oauth-loopback",
-             "grant": principal}
-    if expires:
-        entry["expires"] = expires
-    _commit(store_target, {gads.REFRESH_TOKEN: token},
-            [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
+    import cfkr_crypto as crypto
+    with crypto.records_lock():  # the records are read and written under their lock, as `keyring add` does
+        secrets = _load_store(store_source)
+        replaced = gads.REFRESH_TOKEN in secrets
+        manifest = _manifest_with(_read_json(manifest_source), gads.REFRESH_TOKEN, token_decl.service,
+                                  None, token_decl, via="oauth-loopback", expires=expires)
+        perms = _permissions_with(_read_json(perms_source), principal, gads.REFRESH_TOKEN)
+        entry = {"status": "replaced" if replaced else "added", "agent": "intake",
+                 "secret": gads.REFRESH_TOKEN, "service": token_decl.service, "via": "oauth-loopback",
+                 "grant": principal}
+        if expires:
+            entry["expires"] = expires
+        _commit(store_target, {gads.REFRESH_TOKEN: token},
+                [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
 
     print(f"{'replaced' if replaced else 'added'} '{gads.REFRESH_TOKEN}' in the KeyRing store "
           f"(encrypted): {store_target}")
@@ -589,7 +760,7 @@ def cmd_oauth(args) -> int:
     return 0
 
 
-# --- keyring remove (S-06) ------------------------------------------------------------------
+# --- keyring remove ------------------------------------------------------------------
 
 def cmd_remove(args) -> int:
     """Take one secret off the ring, named exactly. Not gated by cfkr_intake_gate: removing a key
@@ -603,6 +774,10 @@ def cmd_remove(args) -> int:
     except cfkr_remove.RemoveRefused as e:
         raise IntakeError(str(e)) from None
     name = done["secret"]
+    if done.get("record_finished"):  # a repeat run: the name was off the ring, and its record is now finished
+        print(f"'{name}' was already off the KeyRing. It is now on the KeyRing's list of removed keys: "
+              f"{held_names.path()}")
+        return 0
     if done["store"]:
         print(f"removed '{name}' from the KeyRing store (encrypted): {store}")
     else:
@@ -614,6 +789,13 @@ def cmd_remove(args) -> int:
     if done["callers_removed"]:
         noun = "caller" if len(done["callers_removed"]) == 1 else "callers"
         print(f"removed the {noun} left with no keys: {', '.join(done['callers_removed'])}")
+    if done.get("held_record_steps"):  # running the command again can't finish it: the list is put right first
+        print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because "
+              f"{done['held_record_steps']}{held_names.then_remove_again(name)}", file=sys.stderr)
+    elif done.get("held_record"):
+        print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because its "
+              f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command "
+              f"again:\n    coreforged-mcp keyring remove {name}", file=sys.stderr)
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)
@@ -622,6 +804,266 @@ def cmd_remove(args) -> int:
               f"still hold '{name}'; delete them to finish the removal.", file=sys.stderr)
     print("Restart the gateway so nothing it cached from this key survives.")
     return 0
+
+
+def _network_declarations(signed: list[str]) -> list[tuple[str, str]]:
+    """(adapter identity, what it does) for each name a just-signed adapter uses to point its CLI elsewhere: each
+    proxy, CA-bundle, host or endpoint value it pins in env_mapping, shown as it is signed, and each such name it
+    declares in inherit_env, which validate refuses."""
+    import cfkr_cli_bridge as cli_bridge
+    traffic = "It decides where that CLI's traffic goes, or which certificates it trusts."
+    host = "It decides which host or endpoint that CLI talks to."
+    found = []
+    for identity in signed:
+        if not identity.startswith("cli_adapters/"):
+            continue
+        try:
+            with open(os.path.join(cli_adapters.user_adapter_dir(), identity.split("/", 1)[1]),
+                      encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+            declared = cfg.get("inherit_env") or []
+            mapped = list(cfg.get("env_mapping") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        for n in declared if isinstance(declared, list) else []:
+            if cli_bridge.network_name(n) or cli_bridge.points_elsewhere(n):
+                found.append((identity, f"declares {n} in inherit_env, which the KeyRing refuses: a value from "
+                                        "its environment can be changed through the launch config. Pin the value "
+                                        "in env_mapping."))
+        values = cfg.get("env_mapping") if isinstance(cfg.get("env_mapping"), dict) else {}
+        for n in mapped:
+            why = traffic if cli_bridge.network_name(n) else host if cli_bridge.points_elsewhere(n) else None
+            if why:
+                found.append((identity, f"sets {n} to {_shown(values.get(n))} for its CLI. {why}"))
+    return found
+
+
+def _shown(value) -> str:
+    """A pinned value as sign-control shows it: whole, but a password in a URL's userinfo is starred."""
+    return re.sub(r"(//[^/:@\s]+):[^@/\s]*@", r"\1:***@", value) if isinstance(value, str) else repr(value)
+
+
+def _require_still_there(path: str, identity: str) -> None:
+    """Refuse (IntakeError) a control file the KeyRing signed that has changed or gone, as the server does when it reads
+    the same file. Read as it is on disk, an edit steers the command (a caller map sends a grant to another seat, a
+    caller file hides a caller), and putting the signed bytes back would make everything verify. Read as absent, a file
+    that has gone would be the built-in default (the caller file) or no map (the caller names), and the command would
+    write over what that dropped. A file the KeyRing never wrote, and a ring it never signed, read as they always did."""
+    import cfkr_control_signing as control_signing
+    try:
+        control_signing.verify(path, identity)
+        control_signing.require_present(path, identity)
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
+
+
+def _aliases_path() -> str:
+    """The caller map the KeyRing reads, once it is known not to have changed or gone since it was signed."""
+    path = resolve_path("caller_aliases.json", _KEYRING_DIR)
+    _require_still_there(path, "caller_aliases.json")
+    return path
+
+
+def _callers_doc() -> tuple[str, dict]:
+    """(path, {"default", "standing"}) of the KeyRing's caller file; no file means the default caller "default", unless
+    the KeyRing signed one that has changed or gone, which is refused."""
+    path = os.path.join(user_keyring_dir(), "callers.json")
+    _require_still_there(path, "callers.json")
+    doc = {"default": "default", "standing": [], "until": {}}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            doc.update({k: v for k, v in data.items() if k in doc})
+    except (OSError, ValueError):
+        pass
+    if not isinstance(doc["standing"], list):
+        doc["standing"] = []
+    if not isinstance(doc["until"], dict):
+        doc["until"] = {}
+    return path, doc
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+_DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+_MAX_FOR = datetime.timedelta(days=366)
+
+
+def _parse_duration(text) -> datetime.timedelta:
+    """A time like 8h, 30m, 2d or 1h30m, more than none and at most a year."""
+    match = _DURATION.fullmatch((text or "").strip().lower())
+    if not match or not any(match.groups()):
+        raise IntakeError(f"--for takes a time like 8h, 30m, 2d or 1h30m, not '{text}'; nothing was changed.")
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    span = datetime.timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+    if not datetime.timedelta(0) < span <= _MAX_FOR:
+        raise IntakeError(f"--for takes a time more than none and at most {_MAX_FOR.days} days; nothing was changed.")
+    return span
+
+
+def _left(until, now: datetime.datetime) -> str:
+    """How sign-control shows a standing caller's time: no limit, the time left, or when it ran out."""
+    if until is None:
+        return "no limit"
+    try:
+        end = datetime.datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return "a time limit that can't be read, so it counts as run out"
+    end = end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)
+    shown = end.strftime("%Y-%m-%d %H:%M UTC")
+    if now >= end:
+        return f"time ran out at {shown}"
+    minutes = int((end - now).total_seconds() // 60)
+    return f"{minutes // 60}h {minutes % 60}m left, until {shown}"
+
+
+def _caller_principal(name) -> str:
+    name = (name or "").strip()
+    if not name or any(c.isspace() for c in name):
+        raise IntakeError("name the caller exactly, as the launch configuration names it; nothing was changed.")
+    return principal_for(name, _aliases_path())
+
+
+def cmd_set_caller(args) -> int:
+    """Make a caller the KeyRing's default, at a real terminal only: the caller a launch may name without asking."""
+    _CALLER_ASKS["set-caller"](args)  # asks the typed answer here too, so no entry point skips it; once per command
+    _require_terminal("changing the KeyRing's default caller")
+    path, doc = _callers_doc()
+    doc["default"] = _caller_principal(args.name)
+    _write_json(path, doc)
+    print(f"The KeyRing's default caller is now '{doc['default']}'.")
+    return 0
+
+
+def cmd_allow_caller(args) -> int:
+    """Make a caller standing, at a real terminal only: a launch that names it gets its keys, for good or, with
+    --for, until a set time by the system clock."""
+    _CALLER_ASKS["allow-caller"](args)
+    _require_terminal("letting a launch use another caller's keys")
+    duration = getattr(args, "duration", None)
+    span = _parse_duration(duration) if duration is not None else None
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        doc["standing"].append(caller)
+    if span is None:
+        doc["until"].pop(caller, None)
+    else:
+        doc["until"][caller] = (_now() + span).isoformat(timespec="seconds")
+    _write_json(path, doc)
+    limit = _left(doc["until"][caller], _now()) if span is not None else "with no time limit"
+    print(f"'{caller}' is a standing caller ({limit}): a launch that names it gets its keys. "
+          f"End that sooner with: coreforged-mcp keyring revoke-caller {caller}")
+    return 0
+
+
+def cmd_revoke_caller(args) -> int:
+    """End a caller's standing yes, at a real terminal only."""
+    _CALLER_ASKS["revoke-caller"](args)
+    _require_terminal("stopping a launch from using another caller's keys")
+    path, doc = _callers_doc()
+    caller = _caller_principal(args.name)
+    if caller not in doc["standing"]:
+        print(f"'{caller}' is not a standing caller; nothing was changed.")
+        return 0
+    doc["standing"] = [c for c in doc["standing"] if c != caller]
+    doc["until"].pop(caller, None)
+    _write_json(path, doc)
+    print(f"'{caller}' is no longer a standing caller.")
+    return 0
+
+
+def cmd_sign_control(args) -> int:
+    """Sign (or re-sign) the KeyRing's own control files, at a real terminal only.
+
+    The grants, host bindings, caller map and CLI adapters are plain JSON the server re-reads on
+    every call; signing them lets the KeyRing refuse an edit made on disk. This is the one way to
+    bless an edit and the way back from a refusal, so it is gated to a person at a terminal: an
+    agent's shell cannot run it.
+    """
+    import cfkr_control_signing as control_signing
+    _require_terminal("re-signing the KeyRing control files")
+    # A list of removed keys that is gone is started again, empty, by the re-sign: the question says that it is gone, then
+    # what the re-sign does about it, before it asks.
+    forgets = ("The KeyRing's list of removed keys is missing. " + held_names.STARTS_EMPTY + " "
+               if held_names.is_lost() else "")
+    _ask_typed("Signing makes the KeyRing trust its control files exactly as they are now, whatever changed them. "
+               f"{forgets}Sign only right after a change you made yourself. To sign them, type sign and press Enter. To "
+               "stop, press Enter alone: ", "sign", "nothing was signed")
+    try:
+        signed = control_signing.resign(require_terminal=False)  # the terminal was just checked
+    except control_signing.ControlFileRefused as e:
+        raise IntakeError(str(e)) from None
+    if signed:
+        print("Signed the KeyRing control files:")
+        for identity in signed:
+            print(f"  {identity}")
+        for identity, what in _network_declarations(signed):
+            print(f"  Warning: {identity} {what}")
+        callers, now = _callers_doc()[1], _now()
+        print(f"Default caller: {callers['default']}. Standing callers: {', '.join(callers['standing']) or 'none'}.")
+        for caller in callers["standing"]:
+            print(f"  {caller}: {_left(callers['until'].get(caller), now)}")
+        print("Any later edit to one of these is refused until you re-sign it here.")
+    else:
+        print("No KeyRing control files are present to sign yet.")
+    return 0
+
+
+def _ask_about_a_caller(what: str, does):
+    """What a caller command asks before it touches the caller file: the terminal, as the command itself checks it, then
+    the caller's name typed at the console. ``does`` says what the command will do, for the question. It runs outside
+    the records' lock, which is never held across a prompt."""
+    def ask(args) -> None:
+        if getattr(args, "asked", False):  # asked already, outside the lock: a person is asked once per command
+            return
+        _require_terminal(what)
+        if getattr(args, "duration", None) is not None:
+            _parse_duration(args.duration)
+        _caller_principal(args.name)  # a name that can't be a caller is refused before anyone is asked about it
+        _callers_doc()  # and so is a caller file that has gone since it was signed
+        name = args.name.strip()
+        _ask_typed(f"Type the caller's name, {name}, and press Enter to {does(args)}. To stop, press Enter alone: ",
+                   name, "nothing was changed")
+        args.asked = True
+    return ask
+
+
+_CALLER_ASKS = {
+    "set-caller": _ask_about_a_caller("changing the KeyRing's default caller",
+                                      lambda a: "make it the KeyRing's default caller"),
+    "allow-caller": _ask_about_a_caller(
+        "letting a launch use another caller's keys",
+        lambda a: "let a launch that names it use its keys" + (f" for {a.duration}" if getattr(a, "duration", None)
+                                                              else " with no time limit")),
+    "revoke-caller": _ask_about_a_caller("stopping a launch from using another caller's keys",
+                                         lambda a: "no longer let a launch that names it use its keys"),
+}
+
+
+def _under_records_lock(func, ask=None):
+    """``func``, run while it holds the records' lock, so the caller file is read, changed and written by one writer
+    at a time. ``ask`` runs first, outside the lock (_ask_about_a_caller)."""
+    def run(args):
+        import cfkr_crypto as crypto
+        if ask is not None:
+            ask(args)
+        if not os.path.isdir(user_keyring_dir()):  # no caller file yet, and the lock would make the folder
+            return func(args)
+        with crypto.records_lock():
+            return func(args)
+    run.__doc__ = func.__doc__
+    return run
+
+
+# The caller commands as the command line runs them: asked first, then done under the records' lock. `coreforged-mcp
+# keyring set-caller` reaches these, as this module's own entry point does, so neither skips the typed answer.
+run_set_caller = _under_records_lock(cmd_set_caller, _CALLER_ASKS["set-caller"])
+run_allow_caller = _under_records_lock(cmd_allow_caller, _CALLER_ASKS["allow-caller"])
+run_revoke_caller = _under_records_lock(cmd_revoke_caller, _CALLER_ASKS["revoke-caller"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -655,6 +1097,17 @@ def main(argv: list[str] | None = None) -> int:
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
+    signc = sub.add_parser("sign-control",
+                           help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
+    signc.set_defaults(func=cmd_sign_control)
+    for command, func in (("set-caller", run_set_caller), ("allow-caller", run_allow_caller),
+                          ("revoke-caller", run_revoke_caller)):
+        caller_cmd = sub.add_parser(command, help=func.__doc__.splitlines()[0])
+        caller_cmd.add_argument("name")
+        if command == "allow-caller":
+            caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
+                                    help="keep the yes only this long, such as 8h, 30m or 2d")
+        caller_cmd.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

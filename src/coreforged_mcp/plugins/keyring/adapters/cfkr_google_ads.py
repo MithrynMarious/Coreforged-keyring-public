@@ -1,9 +1,9 @@
-"""Google Ads on the KeyRing: the four names, and where each one may go (KEYRING-220 S-70/S-71).
+"""Google Ads on the KeyRing: the four names, and where each one may go.
 
 Each name is declared here once, with its service label, the one host it may be sent to,
 where on that request it travels, and the check its value must pass before it is stored.
 Intake binds a name by this table, never by how the name is spelled: a name that is not
-listed here gets no Google Ads binding, whatever its prefix. S-72's google-ads route in
+listed here gets no Google Ads binding, whatever its prefix. The google-ads route in
 cfkr_server.py reads the same table, and puts each value only where its destination says.
 
 This module holds names, hosts and checks. It never reads, prints or sends a value, and a
@@ -22,7 +22,7 @@ SERVICE_OAUTH = "google-oauth"
 
 ADS_HOST = "googleads.googleapis.com"
 TOKEN_HOST = "oauth2.googleapis.com"
-# A google-ads request's endpoint is a path relative to this (S-72).
+# A google-ads request's endpoint is a path relative to this.
 ADS_BASE = f"https://{ADS_HOST}/"
 
 # The only Google Ads requests the KeyRing sends: (method, the path after the version), with the
@@ -36,7 +36,7 @@ ADS_READ_ONLY = frozenset({
 })
 ADS_VERSION = re.compile(r"v[0-9]+")
 
-# The OAuth installed-app flow (S-71). The client secret goes only to TOKEN_ENDPOINT, whose
+# The OAuth installed-app flow. The client secret goes only to TOKEN_ENDPOINT, whose
 # host must be the one the client is declared for (oauth_loopback refuses anything else).
 AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"

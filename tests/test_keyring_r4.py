@@ -53,7 +53,7 @@ def test_bare_plugin_layout_cli_and_server_agree(home):
     assert _same(srv.MANIFEST_PATH, cli.DEFAULT_MANIFEST)
 
 
-def test_consolidated_layout_bind_reaches_the_server(home):
+def test_consolidated_layout_bind_reaches_the_server(home, monkeypatch):
     user_dir = home / ".coreforged" / "keyring"
     user_dir.mkdir(parents=True)
     manifest = user_dir / "secret_manifest.json"
@@ -61,6 +61,9 @@ def test_consolidated_layout_bind_reaches_the_server(home):
     cli = _load("_kr_r4_cli_b", "cfkr_hostbind_cli.py")
     # Guard the write below: bind without --manifest must land in the temp user dir.
     assert _same(cli.DEFAULT_MANIFEST, manifest)
+    import cfkr_intake  # the module above put the keyring folder on the path
+    monkeypatch.setattr(cfkr_intake, "_stdin_is_terminal", lambda: True)  # the person at the console types the name
+    monkeypatch.setattr(cfkr_intake, "_console_answer", lambda prompt: "acme-tok", raising=False)
     assert cli.main(["bind", "acme-tok", "api.example.test", "--custom"]) == 0
     srv = _load("_kr_r4_srv_b", "cfkr_server.py")
     assert _same(srv.MANIFEST_PATH, manifest)

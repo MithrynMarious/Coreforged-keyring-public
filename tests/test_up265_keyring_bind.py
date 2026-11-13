@@ -54,7 +54,18 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(h))
     for var in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "KEYRING_SECRET_STORE"):
         monkeypatch.delenv(var, raising=False)
+    _a_person_answers(monkeypatch)
     return h
+
+
+def _a_person_answers(monkeypatch):
+    """The person at the console: a bind (or an unbind that clears the binding) asks for the key's name, and the stand-in
+    types the name the question asks for."""
+    if str(PLUGIN) not in sys.path:
+        sys.path.insert(0, str(PLUGIN))
+    import cfkr_intake
+    monkeypatch.setattr(cfkr_intake, "_stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(cfkr_intake, "_console_answer", lambda prompt: prompt.split("type the key's name, ", 1)[1].split(", and press Enter", 1)[0], raising=False)
 
 
 def _manifest(home, doc=PLAIN) -> Path:
@@ -83,6 +94,9 @@ def _bind(monkeypatch, *args) -> int:
 def test_the_command_binds_the_hosts_named_on_the_manifest_the_server_reads(home):
     manifest = _manifest(home)
     code = ("import sys; sys.argv = ['coreforged-mcp', '--quiet', *sys.argv[1:]]; "
+            "import os, coreforged_mcp; sys.path.insert(0, os.path.join(os.path.dirname(coreforged_mcp.__file__), "
+            "'plugins', 'keyring')); import cfkr_intake; cfkr_intake._stdin_is_terminal = lambda: True; "
+            "cfkr_intake._console_answer = lambda prompt: 'acme-tok'; "  # the person at the console types the name
             "from coreforged_mcp.cfmcp_cli import main; main()")
     ran = subprocess.run([sys.executable, "-c", code, "keyring", "bind", "acme-tok", "b.example.test", "a.example.test"],
                          capture_output=True, text=True, env=child_env(home, drop=("KEYRING_SECRET_STORE",)),

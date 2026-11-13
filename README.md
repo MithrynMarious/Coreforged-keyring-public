@@ -210,7 +210,7 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | `coreforged-mcp status` | Show discovered plugins and loadouts |
 | `coreforged-mcp init` | Add CoreforgedMCP to `.mcp.json` |
 | `coreforged-mcp install-plugin <path> [--key KEY]` | Install a plugin from a zip |
-| `coreforged-mcp claim <shard>` | Claim an identity shard from your activation page |
+| `coreforged-mcp claim <activation-code>` | Claim an Activation code from your activation page |
 | `coreforged-mcp scan [--dir DIR]` | Discover credentials in your filesystem |
 | `coreforged-mcp consolidate [--dir DIR]` | Scan and load credentials onto your KeyRing |
 | `coreforged-mcp allow-domain <domain>` | Add a domain to `allowed_domains.json`. No request reads that file, so the command changes nothing about where a secret can go |
@@ -223,8 +223,8 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | Plugin | Source | What It Does |
 |--------|--------|-------------|
 | **KeyRing** | [Free](https://coreforged.com/products/keyring) | Sovereign secrets: KeyRing's tools never put an API key in context |
-| Digital Analytics | [coreforged.com](https://coreforged.com) | GA4 + Search Console + PageSpeed |
-| SEO Bundle | [coreforged.com](https://coreforged.com) | Keyword research + SERP analysis |
+| Digital Analytics Manager | [coreforged.com](https://coreforged.com) | GA4 + Search Console + PageSpeed |
+| Engine Optimization Manager | [coreforged.com](https://coreforged.com) | SEO and AI Search checks |
 
 ## License
 

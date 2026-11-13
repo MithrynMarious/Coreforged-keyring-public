@@ -27,7 +27,7 @@ _REGISTRY_PATH = os.path.join(
 class VerifyMethod(Enum):
     DID = "did:key"
     AGENTMAIL = "agentmail"
-    LAUNCH = "launch"  # identity from the server's launch configuration (KEYRING-220 S-65)
+    LAUNCH = "launch"  # identity from the server's launch configuration
     UNVERIFIED = "unverified"
 
 
@@ -82,7 +82,7 @@ def _verify_agentmail(bearer_token: str, claimed_inbox: str) -> AgentIdentity | 
     """Verify agent identity via AgentMail inbox ownership."""
     import urllib.request
     import urllib.error
-    from cfkr_safe_http import safe_urlopen  # no-follow: the AM token never chases a redirect (S-65 r2)
+    from cfkr_safe_http import safe_urlopen  # no-follow: the AM token never chases a redirect
 
     url = "https://api.agentmail.to/inboxes"
     req = urllib.request.Request(url, headers={
@@ -123,13 +123,13 @@ def resolve_caller(
 ) -> AgentIdentity:
     """Resolve the calling agent's identity. DID preferred.
 
-    The S-28 self-bootstrap was removed (KEYRING-220 S-65 r2): it verified a
+    The self-bootstrap was removed: it verified a
     claimed inbox with the keyring's own AgentMail key, so a bare claim proved
     nothing. ``keyring_secrets`` is accepted and ignored for call-site
     compatibility; identity now comes from a real DID or a caller-supplied token,
     or from the server's launch configuration, never from a bare claim.
     """
-    _ = keyring_secrets  # deliberately unused; self-bootstrap removed (S-65 r2)
+    _ = keyring_secrets  # deliberately unused; self-bootstrap removed
     if did:
         result = _verify_did(did)
         if result:

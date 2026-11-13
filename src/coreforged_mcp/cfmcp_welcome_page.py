@@ -102,25 +102,35 @@ _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
 # --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
+# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
+# approved on 2026-11-01.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
-    "ready": "Welcome to CoreForged. Paste the shard from your email below. It stays on this computer.",
-    "wrong_shard": ("That doesn't look like your shard. It's 64 letters and numbers, in your CoreForged email. "
+    "ready": ("Welcome to CoreForged. Paste your Activation code (older emails call it your Identity Shard) from your "
+              "email below. It stays on this computer."),
+    "wrong_shard": ("That doesn't look like your Activation code. It's 64 letters and numbers, in your CoreForged email. "
                     "Please try again."),
-    "not_found": "Shard not found. Check your activation email for the correct shard.",
-    "revoked": "This shard has been revoked. Contact support@coreforged.com.",
+    "not_found": "Activation code not found. Check your activation email for the correct Activation code.",
+    "revoked": "This Activation code has been revoked. Contact support@coreforged.com.",
     "download_limit": ("This product has reached its download limit. Write to support@coreforged.com, and we'll "
                        "sort it out."),
     "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
+    # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
+    # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
+    # words stand in only for a refusal that came without one. Added on the product owner's word.
+    "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
+                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
+                    "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
-    "email_check": ("That email doesn't look like the one on your licence ({masked}). Check it and send again. If "
+    "email_check": ("That email doesn't look like the one on your license ({masked}). Check it and send again. If "
                     "it's right, send it as it is."),
-    "email_mismatch": "Your shard and that email don't match. Enter the email you bought with, then send again.",
-    "expired": ("This page has expired, to keep your shard safe. Go back to Claude and say: Open my CoreForged "
-                "welcome page."),
-    "too_many_tries": "That's too many tries for one page. Go back to Claude and ask for a new welcome page.",
+    "email_mismatch": "Your Activation code and that email don't match. Enter the email you bought with, then send again.",
+    "expired": ("This page has expired, to keep your Activation code safe. Go back to Claude and say: Open my CoreForged "
+                "menu."),
+    "too_many_tries": ("That's too many tries for one page. Go back to Claude and ask it to open your CoreForged "
+                       "menu again."),
     "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
     "done_no_product": "You're all set. Go back to Claude to carry on.",
     # Shown under the message, as notices, without ending the try.
@@ -130,16 +140,16 @@ WORDS: dict[str, str] = {
     "email_label": "The email you bought with",
     "email_hint": "CoreForged keeps it on this computer, encrypted, so you only enter it once.",
     "email_on_file": "Email on file: {masked}",
-    "no_email_on_file": "No email on file yet. You'll add it with your first shard.",
+    "no_email_on_file": "No email on file yet. You'll add it with your first Activation code.",
     "update_email": "Update email on file",
     "email_saved": "Saved. Email on file: {masked}",
     # The page's title, headings, labels and buttons, and what it says when its own server stops answering.
     "title": "CoreForged",
     "add_product": "Add a product",
-    "shard_label": "The shard from your email",
+    "shard_label": "The Activation code from your email",
     "send": "Send",
     "closes_at": "This page closes at {time}.",
-    "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged welcome page.",
+    "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged menu.",
     "your_products": "Your products",
     "no_products": "No products yet.",
     # How the products list says each product stands, by the status the gateway gives it. The CLI's list says
@@ -149,7 +159,7 @@ WORDS: dict[str, str] = {
     "product_installed": "Installed",
     "product_available": "Not in use",
     "product_failed": "Couldn't start",
-    "product_license_failed": "Licence not confirmed",
+    "product_license_failed": "License not confirmed",
     "product_blocked": "Not ready yet",
     "product_not_installed": "Not installed",
     # The email section's heading and its form's button.
@@ -167,7 +177,7 @@ WORDS: dict[str, str] = {
     "status_failed": "stopped here",
     "status_skipped": "not needed",
     # What the gateway's tool gives the agent to tell the buyer when it opens the page; {url} is the page's address.
-    "agent_line": ("Your CoreForged menu is open in your browser. To add a product, paste the shard from your email "
+    "agent_line": ("Your CoreForged menu is open in your browser. To add a product, paste the Activation code from your email "
                    "there. If you don't see the page, open this address: {url}"),
     "agent_line_email": ("Your CoreForged menu is open in your browser, at your email on file. If you don't see the "
                          "page, open this address: {url}"),
@@ -198,11 +208,15 @@ WORDS: dict[str, str] = {
     "product_undocked_for_now": ("Undocked, but CoreForged couldn't note that on this computer. It docks again only "
                                  "when a task needs it."),
     "product_not_docked": "It isn't docked.",
-    "product_not_claimed": ("Its licence isn't claimed on this computer yet. Add it above with the shard from your "
+    "product_not_claimed": ("Its license isn't claimed on this computer yet. Add it above with the Activation code from your "
                             "email."),
     "product_dock_failed": "CoreForged couldn't dock it. Ask Claude for CoreForged's status to see why.",
     "product_undock_failed": "CoreForged couldn't undock it. Please try again in a moment.",
     "product_busy": "CoreForged is busy with another change. Please try again in a moment.",
+    "confirm_in_terminal": "A terminal window opened. Type y there to confirm; nothing changes until you do.",
+    "run_in_terminal": "To confirm, open a terminal yourself and run:",
+    "waiting_for_terminal": "Waiting for your y in the terminal window. The dock finishes by itself once you type it.",
+    "terminal_wait_over": "No yes came from the terminal within 10 minutes. Press Dock to try again.",
     # Under the products list wherever it offers Dock and Undock (the gateway's page, until it ends): Claude Desktop
     # asks once for each of a product's tools, the first time Claude uses it.
     "desktop_asks_once": ("In Claude Desktop, the first use of each of a product's tools asks you once. Always "
@@ -214,10 +228,17 @@ WORDS: dict[str, str] = {
     "standing_switch": "Claude may dock this when a task needs it",
     "standing_on_menu": "On since {since}, set on this menu.",
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
+    "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    "standing_off": "Off: Claude asks for your yes before it docks this.",
+    "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
+    "standing_retired": ("CoreForged couldn't change the file, so the standing yes's signature was retired: each product "
+                         "needs a new yes."),
+    "standing_newer_retired": ("A newer CoreForged wrote the file, so the standing yes's signature was retired: each "
+                               "product needs a new yes. Update CoreForged."),
+    "standing_not_spent": ("CoreForged couldn't spend the yes for this one dock, so it can still count: turn its standing "
+                           "yes off here."),
     # When the ledger couldn't record a change (no_ledger), so it wasn't made: trying again alone won't help.
     "standing_no_ledger": ("CoreForged couldn't record this change, so it didn't make it. Restart Claude, then "
                            "try again."),
@@ -230,7 +251,7 @@ STEP_IDS = ("identity", "download", "guides", "tools", "next")
 STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
 RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
 PIPELINE_STOPS = ("wrong_shard", "not_found", "revoked", "download_limit", "network_error", "server_error",
-                  "email_needed", "email_check", "email_mismatch")
+                  "email_needed", "email_check", "email_mismatch", "kit_refused")
 STATES = ("ready", *RUNNING, "done", *PIPELINE_STOPS, "wrong_email", "expired", "too_many_tries")
 EMAIL_ANSWERS = ("saved", "email_check", "not_saved", "server_error")
 
@@ -246,12 +267,13 @@ _NO_EMAIL = {"present": False, "masked": None, "can_store": False}
 _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": str, "source": str, "owned": bool}
 _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
+_GATE_ROUTE = "/gate"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
-# A standing yes's since, in UTC to the second, and its by, the menu's switch or Claude's dialog, as cfmcp_docked keeps
-# them: the only shapes the page passes on.
+# A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
+# given before this version, the menu's old switch or Claude's old dialog. The only shapes the page passes on.
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
-_STANDING_BY = ("menu", "elicitation")
+_STANDING_BY = ("menu", "elicitation", "terminal")
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
@@ -311,15 +333,19 @@ class Steps:
             raise ValueError("notice takes a key of WORDS")
         self._page._notice(self._number, key)
 
-    def fail(self, state: str, masked_email: str | None = None) -> None:
+    def fail(self, state: str, masked_email: str | None = None, refusal: str | None = None) -> None:
         """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
         refused the address. wrong_shard, not_found and email_mismatch each take a try. ``masked_email``, an
-        already-masked form and never the email itself, fills {masked}; email_check needs it."""
+        already-masked form and never the email itself, fills {masked}; email_check needs it. ``refusal`` is the
+        sentence kit_refused shows in place of its own words (cfmcp_kit_signature.menu_refusal), and only it takes one."""
         if state not in _FAILS or not (masked_email is None or isinstance(masked_email, str)):
             raise ValueError("fail takes a stop state and a masked email or None")
+        if refusal is not None and (state != "kit_refused" or not isinstance(refusal, str) or not refusal.strip()
+                                    or len(refusal) > 1000 or not refusal.isprintable()):
+            raise ValueError("only kit_refused takes a refusal, as one short line of printable text")
         if masked_email is None and "{masked}" in WORDS[state]:
             raise ValueError(f"{state} needs the masked email")
-        self._page._fail(self._number, state, masked_email)
+        self._page._fail(self._number, state, masked_email, refusal)
 
     def finish(self, product_name: str | None = None) -> None:
         """End the try in done. ``product_name`` fills the done sentence's {product}."""
@@ -457,6 +483,137 @@ def _dock_outcome(name: str, answer: object) -> dict:
     return _dock_answer(name, None, "server_error", False)
 
 
+# The two kits whose page script once sent no product. A payload that names none is still taken for their gates' and
+# questions' names, and for no other kit's: every kit the line makes names its sign-off gate sign_off, so which copies load
+# would decide whose it was.
+_KITS_THAT_SENT_NO_PRODUCT = ("digital-analytics", "paid-media")
+
+
+def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | None:
+    """The gate this name stands for in one kit's journey and the journey file its step is recorded in, or None. The
+    kits are the ones the page serves: the table's kits whose journey declares GATES, found where the buyer has them,
+    docked in this gateway, else installed in their home, else in the source tree (cfmcp_gate.gate_kits). Which file the
+    verdict lands in is the gateway's to say, and it is the file the product's own advance() reads.
+
+    The payload names the kit by its plugin's name, as the confirm for all does, because two kits can declare one name
+    (every kit the line makes names its sign-off sign_off), and a name alone can't say whose it is. A plugin that isn't
+    a served kit, or a name that kit doesn't declare, is None.
+
+    An old payload that names no kit (``plugin`` None) is taken only for Digital Analytics' and Paid Media's names, the
+    two kits whose page script once sent none, and only when exactly one of them declares the name; it is None
+    otherwise. It then lands in that kit's journey, never another's. DAM and Paid Media share no name, so theirs are
+    found as they were."""
+    from coreforged_mcp.cfmcp_gate import gate_kit, gate_kits
+
+    def declared(journey) -> tuple[object, str] | None:
+        gate = journey.GATES.get(gate_name)
+        if gate is None:  # discovery's questions answer here as gates do
+            questions = getattr(journey, "QUESTIONS", None)
+            gate = questions.get(gate_name) if isinstance(questions, dict) else None
+        return (gate, journey.JOURNEY_PATH) if gate is not None else None
+
+    if plugin is not None:
+        kit = gate_kit(plugin)
+        return declared(kit[1]) if kit is not None and kit[0].plugin == plugin else None
+    owners = [owner for owner in (declared(journey) for product, journey in gate_kits()
+                                  if product.plugin in _KITS_THAT_SENT_NO_PRODUCT) if owner is not None]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
+    """The page's answer to one confirm for all: {"gate": "reopened", "product": <plugin>,
+    "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
+    journey file where the buyer has it, as for a gate. The answer goes to confirm_reopened with the page as its
+    source."""
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    kit = gate_kit(plugin)
+    if kit is None or kit[0].plugin != plugin:  # a served kit, by its plugin's name
+        return 400, {"error": "bad_request"}
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import confirm_reopened
+    journey = kit[1]
+    try:
+        result = asyncio.run(confirm_reopened(None, journey.JOURNEY_PATH, journey.GATES,
+                                              getattr(journey, "STEP_LABELS", None), page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
+def _early_sign_off(plugin: object, gate_name: str) -> str | None:
+    """The words for an owner's answer to a kit's sign-off that can't count yet, or None. The page asks the kit's journey what
+    the sign-off still waits on (the sign_off_waits_on it stamps), as the journey decides whether a yes counts: only one given
+    after that work is done does. With work left the answer came early and is recorded nowhere, so the owner is asked once,
+    when it counts. None for a gate that isn't the kit's sign-off, for a journey that stamps no such function (every kit but
+    the line's), and for a sign-off with nothing left. A journey that can't say raises, and the caller records nothing."""
+    from coreforged_mcp.cfmcp_gate import gate_kit
+    kit = gate_kit(plugin)
+    journey = kit[1] if kit is not None and kit[0].plugin == plugin else None
+    waits_on = getattr(journey, "sign_off_waits_on", None)
+    if not callable(waits_on) or gate_name != getattr(journey, "SIGN_OFF_GATE", None):
+        return None
+    left = waits_on()
+    if not left:
+        return None
+    labels = getattr(journey, "STEPS", None)
+    labels = labels if isinstance(labels, dict) else {}
+    todo = "; ".join(f"step {step} ({labels[step]})" if step in labels else f"step {step}" for step in left)
+    return (f"That came early, so your answer was not recorded. Still to do: {todo}. You will be asked again once that is "
+            "done.")
+
+
+def _gate_answer(payload: dict | None) -> tuple[int, dict]:
+    """POST /<token>/gate: the buyer's answer to a gate question from the page.
+
+    The payload is {"gate": str, "product": <plugin>, "answer": str}. A "path" is accepted and ignored: the gateway picks
+    the gate from its product and name, the journey file from the gate, and the path from the journey
+    (resolve_page_path). A product that isn't a served kit, or a gate that kit doesn't declare, is a bad_request. The
+    old payload without a "product" is taken only for a name exactly one served kit declares (_gate_owner). The answer
+    goes to answer_from_buyer, the one place a gate's answer is read and its verdict recorded, with the page as its
+    source; only this route hands it a typed answer, and no tool can. The page cards themselves come later.
+
+    A kit's sign-off answer that can't count yet (the journey's sign_off_waits_on lists work still open) is answered
+    200 "refuse" with what is left and recorded nowhere, so the owner is asked once, when the yes counts
+    (_early_sign_off).
+    """
+    if payload is None:
+        return 400, {"error": "bad_request"}
+    gate_name = payload.get("gate")
+    path_name = payload.get("path", "default")  # accepted for the old payload; never used
+    answer = payload.get("answer")
+    if not isinstance(gate_name, str) or not isinstance(path_name, str):
+        return 400, {"error": "bad_request"}
+    if not isinstance(answer, str) or not answer.strip():
+        return 400, {"error": "bad_request"}
+    from coreforged_mcp.cfmcp_gate import REOPENED
+    if gate_name == REOPENED:
+        return _confirm_answer(payload.get("product"), answer)
+    if "product" in payload and not isinstance(payload["product"], str):  # one that tried to name a kit never falls back
+        return 400, {"error": "bad_request"}
+    owner = _gate_owner(gate_name, payload.get("product"))
+    if owner is None:
+        return 400, {"error": "bad_request"}
+    gate, journey_path = owner
+    import asyncio
+    from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, read_journey, resolve_page_path,
+                                           waiting_on_question)
+    try:
+        state = read_journey(journey_path)
+        waiting = waiting_on_question(gate, state)
+        if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
+            return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
+                         "asking": waiting["asking"]}
+        early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere
+        if early is not None:
+            return 200, {"verdict": "refuse", "assumption": early, "source": None}
+        path = resolve_page_path(gate, state)
+        result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
 def _standing_fields(payload: dict | None) -> tuple[str, bool] | None:
     """The name and the state a switch asks for, from a body that is exactly {"name": <str>, "on": <true or false>},
     else None."""
@@ -545,6 +702,8 @@ class _Page:
         self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
         self._notices: list[str] = []
         self._masked: str | None = None
+        # The sentence kit_refused shows, from the claim that ended in it. Not _refusal: that is the page's own method.
+        self._kit_refusal: str | None = None
         self._try = 0
         self._try_open = False
         self._claim_email: str | None = None
@@ -564,7 +723,7 @@ class _Page:
         threading.Thread(target=self._server.serve_forever, args=(_SERVE_POLL_S,), name="coreforged-welcome-page",
                          daemon=True).start()
         threading.Thread(target=self._watch, name="coreforged-welcome-page-timer", daemon=True).start()
-        log.info("The welcome page started on %s:%d. It stops by %s at the latest.", LOOPBACK, self.port,
+        log.info("The CoreForged menu started on %s:%d. It stops by %s at the latest.", LOOPBACK, self.port,
                  _iso(self._expires))
 
     def route(self, path: str) -> str | None:
@@ -649,7 +808,7 @@ class _Page:
                 return refusal
             self._steps = dict.fromkeys(STEP_IDS, "pending")
             self._notes = dict.fromkeys(STEP_IDS)
-            self._notices, self._masked, self.product = [], None, None
+            self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
             shard = _shard(raw_shard)
             if shard is None:
                 self._stop_in("wrong_shard")
@@ -766,7 +925,7 @@ class _Page:
             self._end_try()
             self._changed.notify_all()
             # Logged under the lock, so no caller can find the page gone before the line that says so is written.
-            log.info("The welcome page stopped (%s).", reason)
+            log.info("The CoreForged menu stopped (%s).", reason)
         self._server.shutdown()
         self._server.server_close()
 
@@ -790,7 +949,7 @@ class _Page:
             if self._is_open(number) and key not in self._notices:
                 self._notices.append(key)
 
-    def _fail(self, number: int, state: str, masked: str | None) -> None:
+    def _fail(self, number: int, state: str, masked: str | None, refusal: str | None = None) -> None:
         with self._lock:
             if not self._is_open(number):
                 return
@@ -798,6 +957,7 @@ class _Page:
                 raise ValueError("the masked email is the email itself")
             self._end_try()
             self._masked = masked
+            self._kit_refusal = refusal
             self._stop_in(state)
 
     def _finish(self, number: int, product: str | None) -> None:
@@ -894,6 +1054,8 @@ class _Page:
             return ""
         if self.state == "done":
             return _fill(WORDS["done"], product=self.product) if self.product else WORDS["done_no_product"]
+        if self.state == "kit_refused" and self._kit_refusal:
+            return self._kit_refusal
         return _fill(WORDS[self.state], masked=self._masked)
 
 
@@ -967,7 +1129,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status(self.headers.get_all(TAB_HEADER) == ["1"]))
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -992,6 +1154,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if route == _STANDING_ROUTE:
             switch = _standing_fields(payload)
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
+        if route == _GATE_ROUTE:
+            return self._json(*_gate_answer(payload))
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 

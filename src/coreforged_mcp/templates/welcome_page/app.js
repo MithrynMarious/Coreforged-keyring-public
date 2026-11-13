@@ -358,7 +358,8 @@
   function standingSaid(row) {
     if (!row.on) return WORDS.standing_off;
     const when = Date.parse(row.since);
-    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog" : null;
+    const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog"
+      : row.by === "terminal" ? "standing_on_terminal" : null;
     if (!Number.isFinite(when) || how === null) return WORDS.standing_on;
     const shown = new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
     return WORDS[how].replace("{since}", shown);
@@ -395,14 +396,23 @@
     }
   }
 
+  // The yes is typed in a terminal: the one the page asked the computer to open, or, with none, the command to run.
+  function confirmWords(answer) {
+    if (answer.opened === true) return WORDS.confirm_in_terminal;
+    return WORDS.run_in_terminal + " " + (typeof answer.command === "string" ? answer.command : "");
+  }
+
   // What the line under a switch says after a click, and whether that is a failure: nothing once the server has done
   // it, else why not.
   function switchOutcome(answer) {
     if (answer.code === null) return ["", false];
+    if (answer.code === "confirm_in_terminal") return [confirmWords(answer), false];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
     if (answer.code === "busy") return [WORDS.product_busy, true];
     if (answer.code === "newer") return [WORDS.standing_newer, true];
     if (answer.code === "no_ledger") return [WORDS.standing_no_ledger, true];
+    if (answer.code === "retired") return [WORDS.standing_retired, true];
+    if (answer.code === "newer_retired") return [WORDS.standing_newer_retired, true];
     return [WORDS.standing_not_changed, true];
   }
 
@@ -450,7 +460,28 @@
     } else {
       if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
       tell(row, ...outcome(answer, undocking));
+      if (!undocking && WAITING_CODES.includes(answer.code)) waitForTheTerminal(row, Date.now() + WAIT_MS);
     }
+  }
+
+  // After the person's y in the terminal the Dock opened, the pending Dock finishes by itself: the page presses Dock
+  // again every few seconds, which opens no second terminal, until the dock is done or the yes's ten minutes are up.
+  const WAITING_CODES = ["confirm_in_terminal", "waiting_for_terminal"];
+  const WAIT_MS = 10 * 60 * 1000;
+  const WAIT_STEP_MS = 3000;
+  function waitForTheTerminal(row, deadline) {
+    setTimeout(async () => {
+      if (row.busy || pageEnded()) return;
+      if (Date.now() >= deadline) {
+        tell(row, WORDS.terminal_wait_over, "failed");
+        return;
+      }
+      const answer = await post("/dock", { name: row.product.name }, [200, 409, 410]);
+      if (answer === null || answer.error) return;
+      if (typeof answer.docked === "boolean") showDocked(row, answer.docked);
+      if (WAITING_CODES.includes(answer.code)) waitForTheTerminal(row, deadline);
+      else tell(row, ...outcome(answer, false));
+    }, WAIT_STEP_MS);
   }
 
   function showDocked(row, docked) {
@@ -465,6 +496,12 @@
   // needs (said in the restart notice's words, an instruction rather than news), or neither. A product docked already,
   // as by the agent since the list was shown, reads as docked; one the agent was docking or undocking, as busy.
   function outcome(answer, undocking) {
+    if (typeof answer.standing_yes === "string") {  // the one-dock yes's spend ended every standing yes
+      const [said] = outcome({ ...answer, standing_yes: undefined }, undocking);
+      if (answer.standing_yes_stage === "newer") return [`${said} ${WORDS.standing_newer_retired}`, "failed"];
+      if (answer.standing_yes_stage === "not_spent") return [`${said} ${WORDS.standing_not_spent}`, "failed"];
+      return [`${said} ${WORDS.standing_retired}`, "failed"];
+    }
     if (answer.restart_needed === true) return [WORDS.restart, "restart"];
     if (answer.code === null || answer.code === "already_docked") {
       return [WORDS[undocking ? "product_undocked_now" : "product_docked_now"], null];
@@ -472,6 +509,8 @@
     if (answer.code === "docked_list_not_written") {
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
+    if (answer.code === "confirm_in_terminal") return [confirmWords(answer), null];
+    if (answer.code === "waiting_for_terminal") return [WORDS.waiting_for_terminal, null];
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, "failed"];
     if (answer.code === "busy") return [WORDS.product_busy, "failed"];

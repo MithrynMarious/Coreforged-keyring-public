@@ -12,9 +12,9 @@ import pytest
 from guide_cli_fixtures import SHARD, load_gateway, per_section, put, run, whole_file
 
 GUIDE = b"# Made-up KeyRing guide\n\nStep one.\nStep two.\n"
-LAST_ADVICE_LINE = "  Then run: coreforged-mcp claim YOUR_SHARD\n\n"
+LAST_ADVICE_LINE = "  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n\n"
 ZIP_LINES = ("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, or name the .zip after --path:\n"
-             "    coreforged-mcp claim YOUR_SHARD --path PATH_TO_THE_ZIP\n")
+             "    coreforged-mcp claim YOUR_ACTIVATION_CODE --path PATH_TO_THE_ZIP\n")
 
 
 @pytest.fixture

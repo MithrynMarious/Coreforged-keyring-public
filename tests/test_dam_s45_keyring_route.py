@@ -343,21 +343,21 @@ def test_a_dam_name_needs_its_grant(srv, google, ring, monkeypatch, name, servic
         r = _ga4(srv)
     else:
         r = _gsc(srv, name=name)
-    assert r == {"error": f"Agent 'dam' does not have permission to access '{name}'."}
+    assert r == {"error": f"Agent 'dam' does not have permission to access '{name}'.", "errorCategory": "permission", "isRetryable": False}
     assert google.calls == []
     assert _denials(ring)[-1]["reason"] == "permission_denied"
 
 
 def test_a_missing_dam_name_is_named_exactly(srv, google, ring):
     ring.write(store={k: v for k, v in STORE.items() if k != GSC_NAME})
-    assert _gsc(srv) == {"error": f"Secret '{GSC_NAME}' not found in store."}
+    assert _gsc(srv) == {"error": f"Secret '{GSC_NAME}' not found in store.", "errorCategory": "validation", "isRetryable": False}
     assert google.calls == []
 
 
 def test_dam_cannot_reach_another_products_names(srv, google, ring, monkeypatch):
     # Paid Media's refresh token is granted to pmm, not dam: the Ads route refuses dam.
     r = _call(srv, "google-ads", ADS_REFRESH, "GET", "v25/customers:listAccessibleCustomers")
-    assert r == {"error": f"Agent 'dam' does not have permission to access '{ADS_REFRESH}'."}
+    assert r == {"error": f"Agent 'dam' does not have permission to access '{ADS_REFRESH}'.", "errorCategory": "permission", "isRetryable": False}
     # Even granted to dam (one caller for both products), a DAM service never carries it: it
     # isn't one of DAM's names, so it falls to the generic path, which refuses a Google Ads name.
     ring.write(grants={"dam": [*DAM_NAMES, ADS_REFRESH]})
@@ -433,7 +433,7 @@ def test_one_ledger_line_per_call_with_the_shape_and_no_value(srv, google, ring)
 def test_no_ledger_no_request(srv, google, ring, monkeypatch):
     monkeypatch.setattr(srv, "_open_ledger", lambda: None)
     for r in (_ga4(srv), _psi(srv)):
-        assert r == {"error": "The checkout ledger could not be written, so nothing was sent."}
+        assert r == {"error": "The checkout ledger could not be written, so nothing was sent.", "errorCategory": "transient", "isRetryable": True}
     assert google.calls == []
 
 

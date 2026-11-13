@@ -27,6 +27,8 @@ import re
 
 import cfkr_crypto as crypto
 from cfkr_keyring_paths import user_keyring_dir
+import cfkr_control_signing as control_signing  # sign what remove writes
+import cfkr_held_names as held_names  # the names the ring lets go of: putting one back takes a terminal
 
 # A secret name has no whitespace, control characters or wildcards. Anything with one is refused
 # outright, so a pattern typed by mistake or sent by a caller is never read as one.
@@ -39,13 +41,24 @@ _RESERVED = frozenset({"default", "_default", "admin", "_admin"})
 
 
 class RemoveRefused(Exception):
-    """The removal was refused, or stopped part-way. Its message says which and never carries a value."""
+    """The removal was refused, or stopped part-way. Its message says which and never carries a value, and its
+    category says what a caller can do next: validation, transient, business or internal."""
+
+    def __init__(self, message: str, category: str = "internal", reply: str | None = None):
+        super().__init__(message)
+        self.category = category
+        self.reply = reply or message  # the words for the AI's tool, with no path that names the buyer's account
 
 
 class RemoveIncomplete(RemoveRefused):
     """The removal stopped part-way: something is already off the ring and a later step failed. What
     was taken off is in the checkout ledger as a 'partial' line, so a caller writes no line of its own;
-    the message says what is left, and says so when the ledger could not be written either."""
+    the message says what is left, and says so when the ledger could not be written either. The same call
+    finishes it, so it is transient, and ``partial`` names what is already off the ring, never a value."""
+
+    def __init__(self, message: str, partial: dict | None = None):
+        super().__init__(message, "transient")
+        self.partial = partial or {}
 
 
 def is_exact_name(name) -> bool:
@@ -105,8 +118,7 @@ def _unusable(e: Exception) -> RemoveRefused:
         return RemoveRefused(f"the KeyRing store cannot be used: {e}.")
     if isinstance(e, crypto.StoreDecryptError):
         return RemoveRefused(f"the KeyRing store could not be decrypted ({type(e).__name__}); nothing was "
-                             "removed. Check that ~/.coreforged/keyring/.master_key is the key that "
-                             "encrypted it.")
+                             "removed. Its master key could not be loaded.")
     return RemoveRefused(f"the KeyRing store could not be read ({type(e).__name__}); nothing was removed.")
 
 
@@ -130,13 +142,14 @@ def _remove_from_store(path: str, name: str) -> None:
     try:
         crypto.update_store(path, remove=[name])
     except crypto.StoreWriteRefused as e:
-        raise RemoveRefused(f"{e}.") from None
+        raise RemoveRefused(f"{e}.", "transient") from None
     except crypto.StoreDecryptError as e:
         raise _unusable(e) from None
     except OSError as e:
         # A replace still refused after update_store's retries (on Windows a program that has the store open holds
         # it), or a folder that can't be written. `keyring add`, claim and consolidate say the same, in the same words.
-        raise RemoveRefused(crypto.not_written_message(path, e)) from None
+        raise RemoveRefused(crypto.not_written_message(path, e), "transient",
+                            crypto.not_written_message(os.path.basename(path), e)) from None
 
 
 def _read_json(path: str) -> dict:
@@ -154,12 +167,14 @@ def _read_json(path: str) -> dict:
 
 
 def _write_json(path: str, doc: dict) -> None:
+    control_signing.check_before_write(path)  # a control file edited on disk is refused, never blessed
     tmp = path + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(doc, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").replace("\n", os.linesep).encode("utf-8")
+        with open(tmp, "wb") as f:  # the text file's bytes, and the only bytes signed
+            f.write(data)
         crypto._replace(tmp, path)
+        control_signing.record_write(path, data)  # the change a person just made reads back
     except BaseException:
         try:
             os.remove(tmp)
@@ -246,7 +261,7 @@ def _open_ledger(path: str):
         return open(path, "a", encoding="utf-8")
     except OSError as e:
         raise RemoveRefused(f"the checkout ledger could not be opened ({type(e).__name__}), so nothing "
-                            "was removed.") from None
+                            "was removed.", "transient") from None
 
 
 def _ledger_write(handle, entry: dict) -> bool:
@@ -288,20 +303,95 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
     nothing in any of those. For a removal that stopped part-way it raises RemoveIncomplete: the
     message says what is left, running the same removal again finishes it, and the ledger already
     holds a 'partial' line with what was taken off (the message says so when that line could not be written).
+    The whole removal holds the records' lock (crypto.records_lock), so no other writer restores what it takes off.
     """
+    # A removal that would be refused is refused before the lock, which makes the user's keyring folder; the checks
+    # run again under the lock.
     if not is_exact_name(name):
         raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
-                            "patterns are never accepted; nothing was removed.")
+                            "patterns are never accepted; nothing was removed.", "validation")
     record = license_record_refusal(name, store)
     if record:
-        raise RemoveRefused(record)
+        raise RemoveRefused(record, "business")
+    if not (_in_store(store, name) or _take_entry(_read_json(manifest), name)[0]
+            or _drop_grants(_read_json(permissions), name)):
+        return _finish_the_record(name, ledger)  # a name already off the ring: refused, unless its record is unfinished
+    with crypto.records_lock():
+        return _remove_secret_held(name, store=store, manifest=manifest, permissions=permissions, ledger=ledger,
+                                   agent=agent, via=via)
+
+
+def _ledger_shows_a_removal(ledger: str, name: str) -> bool:
+    """Whether the checkout ledger holds a line saying ``name`` was taken off the ring, in full or part-way. A name
+    typed wrong, or one the ring never held, has no such line."""
+    try:
+        with open(ledger, encoding="utf-8") as f:
+            for line in f:
+                if name not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("secret") == name and row.get("status") in ("removed", "partial"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _finish_the_record(name: str, ledger: str) -> dict:
+    """``name`` is not on the ring. When the ledger shows the ring took it off and the KeyRing's list of removed keys
+    does not hold it, the first removal could not write the list: this run writes it, and putting the name back then
+    takes a terminal. Any other name is refused as before, and so is a name the list already holds."""
+    not_there = RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
+    if not _ledger_shows_a_removal(ledger, name):
+        raise not_there
+    try:
+        if name in held_names.removed():
+            raise not_there
+        held_names.record_removed(name)
+    except held_names.HeldNamesRefused as e:
+        if not e.again:  # running it again can't finish this: the list has to be put right first, and its message says how
+            raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys can't be "
+                                f"updated yet: {e}{held_names.then_remove_again(name)}", "business") from None
+        raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys could not be "
+                            f"updated: {e.why}\nTo finish, run the same command again:\n"
+                            f"    coreforged-mcp keyring remove {name}", "transient") from None
+    return {"secret": name, "store": False, "manifest_entry": False, "grants": [], "callers_removed": [],
+            "ledgered": True, "backups": None, "record_finished": True}
+
+
+def _remove_secret_held(name: str, *, store: str, manifest: str, permissions: str, ledger: str,
+                        agent: str, via: str) -> dict:
+    """remove_secret's work, done while it holds the records' lock."""
+    if not is_exact_name(name):
+        raise RemoveRefused("name the secret exactly: a secret name has no spaces or wildcards, and "
+                            "patterns are never accepted; nothing was removed.", "validation")
+    record = license_record_refusal(name, store)
+    if record:
+        raise RemoveRefused(record, "business")
     in_store = _in_store(store, name)
     listed, entry = _take_entry(_read_json(manifest), name)
     granted = bool(_drop_grants(_read_json(permissions), name))
     if not (in_store or listed or granted):
-        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.")
+        raise RemoveRefused(f"'{name}' is not on the KeyRing; nothing was removed.", "validation")
+    for path in (manifest, permissions):  # refuse before anything is taken off, never part-way
+        try:
+            control_signing.check_before_write(path)
+        except control_signing.ControlFileRefused as e:
+            raise RemoveRefused(f"nothing was removed: {e}") from None
 
     handle = _open_ledger(ledger)
+    # The name goes in the record of names the ring let go before anything is taken off, so a removal that stops
+    # part-way is recorded too. A record that can't be updated never stops a removal, which lowers exposure; the
+    # caller is told, since putting the name back would then ask for no terminal.
+    held_record = held_steps = None
+    try:
+        held_names.record_removed(name)
+    except held_names.HeldNamesRefused as e:
+        held_record = e.why
+        held_steps = None if e.again else str(e)  # what running the command again can't mend, and how to mend it
     removed_store = had_entry = False  # what is actually off the ring so far
     principals: list[str] = []
     callers: list[str] = []
@@ -312,13 +402,16 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
         try:
             had_entry, service = _remove_entry(manifest, name)
             principals, callers = _remove_grants(permissions, name)
-        except (OSError, RemoveRefused) as e:
+        except (OSError, RemoveRefused, control_signing.ControlFileRefused) as e:
             first = "its value is out of the store, but " if in_store else ""
-            why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
-            message = (f"{first}its manifest entry or its grants could not be updated "
-                       f"({why}); run the same command again to finish.")
+            if isinstance(e, control_signing.ControlFileRefused):  # a file changed on disk after the check
+                message = f"{first}{e}, then run this removal again to finish."
+            else:
+                why = type(e).__name__ if isinstance(e, OSError) else "unreadable"
+                message = (f"{first}its manifest entry or its grants could not be updated "
+                           f"({why}); run the same command again to finish.")
             if not (removed_store or had_entry):
-                raise RemoveRefused(message) from None
+                raise RemoveRefused(message, "transient") from None
             # Part of it is gone and part is not: the ledger says exactly that, not "denied" and not "removed".
             left = [part for part, there in (("manifest", listed and not had_entry), ("grants", granted)) if there]
             ledgered = _ledger_write(handle, {
@@ -329,12 +422,18 @@ def remove_secret(name: str, *, store: str, manifest: str, permissions: str, led
                 # removal is done and nothing records it, so the caller is told, as a finished removal's is.
                 message += (" The checkout ledger could not be written either, so what is already gone is not "
                             "recorded there.")
-            raise RemoveIncomplete(message) from None
+            raise RemoveIncomplete(message, {"value_removed": removed_store, "manifest_entry_removed": had_entry,
+                                             "grants_removed": principals, "left": left}) from None
     except BaseException:
         handle.close()
         raise
     ledgered = _ledger_write(handle, {
         "status": "removed", "agent": agent, "secret": name, "service": service, "via": via,
         "store": in_store, "manifest": had_entry, "grants": principals})
-    return {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
+    done = {"secret": name, "store": in_store, "manifest_entry": had_entry, "grants": principals,
             "callers_removed": callers, "ledgered": ledgered, "backups": _rotation_copies()}
+    if held_record:
+        done["held_record"] = held_record  # only when the record could not be updated
+        if held_steps:
+            done["held_record_steps"] = held_steps  # and only when running the command again would not finish it
+    return done

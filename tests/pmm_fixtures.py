@@ -34,6 +34,7 @@ PMM_TOOLS = {
     "pmm_journey_status",
     "pmm_journey_discover",
     "pmm_journey_advance",
+    "pmm_gate_check",
 }
 
 # Fabricated, never-real values. If one of these strings appears in any tool
@@ -203,10 +204,18 @@ class ImportSnapshot:
     def __exit__(self, *exc):
         for name in list(sys.modules):
             if name not in self.modules:
-                sys.modules.pop(name, None)
+                gone = sys.modules.pop(name, None)
+                parent, _, child = name.rpartition(".")
+                owner = sys.modules.get(parent) if name.startswith("coreforged_mcp.") else None
+                if owner is not None and gone is not None and getattr(owner, child, None) is gone:
+                    delattr(owner, child)  # else `from coreforged_mcp import x` keeps the copy just dropped
         for name, mod in self.modules.items():
             if sys.modules.get(name) is not mod:
                 sys.modules[name] = mod
+            parent, _, child = name.rpartition(".")
+            owner = sys.modules.get(parent) if name.startswith("coreforged_mcp.") else None
+            if owner is not None and mod is not None and getattr(owner, child, None) is not mod:
+                setattr(owner, child, mod)  # the package's attribute follows sys.modules back, too
         sys.path[:] = self.path
         return False
 

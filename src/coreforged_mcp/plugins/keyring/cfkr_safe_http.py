@@ -1,4 +1,4 @@
-"""One outbound HTTP door for credentialed keyring calls (KEYRING-220 S-65 r2).
+"""One outbound HTTP door for credentialed keyring calls.
 
 The credential rides on the request's Authorization header. Python's default
 redirect handler re-sends those headers to a 3xx target on any host, so a redirect

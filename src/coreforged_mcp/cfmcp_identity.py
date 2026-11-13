@@ -115,6 +115,21 @@ def _read_identity_file(strict: bool = False, write_back: bool = True) -> dict:
     return migrated
 
 
+def identity_file_fault() -> BaseException | None:
+    """Why identity.json can't be read or decoded, or None when it reads or there is none. Status asks it, so an
+    unreadable file shows as a failure, never as no claim, while display and decode go on reading it as empty."""
+    try:
+        with open(IDENTITY_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError as e:  # only nothing at the path is no file: a folder or a link to nothing is a fault
+        return e if os.path.lexists(IDENTITY_FILE) else None
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return e
+    if not isinstance(data, dict) or not isinstance(data.get("products", {}), dict):  # [], null, or products: 5
+        return ValueError("identity.json holds JSON that isn't a claims file")
+    return None
+
+
 def _write_identity_file(data: dict):
     """Write identity.json in one swap, so a failed write leaves the old file whole.
 
@@ -230,7 +245,7 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
                 err = body.get("error", "shard_not_found")
             except Exception:
                 err = "shard_not_found"
-            raise ValueError(f"This shard is not recognized ({err}).")
+            raise ValueError(f"This Activation code is not recognized ({err}).")
         raise ValueError(f"Verification failed (HTTP {e.code}).")
     except urllib.error.URLError as e:
         raise ValueError(f"Could not reach verification server: {e.reason}")
@@ -239,7 +254,7 @@ def verify_shard(shard: str, timeout: float = 15.0) -> dict:
 
     if not body.get("valid"):
         raise ValueError(
-            body.get("error", "This shard is not recognized.")
+            body.get("error", "This Activation code is not recognized.")
         )
 
     return body
@@ -345,7 +360,7 @@ def _remove_shard_from_keyring(product: str | None = None):
         raise _unclaim_refusal(e) from e
 
     # The names this removal chooses, from what the read above found. The write hands the writer those names
-    # and nothing else, so a key another KeyRing writer added or renewed since the read is kept (S-06, L-2).
+    # and nothing else, so a key another KeyRing writer added or renewed since the read is kept.
     names = set()
     if product:
         names.update(key for key in (f"identity-shard-{product}", f"identity-product-{product}") if key in secrets)
@@ -469,6 +484,10 @@ _PRODUCT_DISPLAY = {
     "coreforgedmcp-paid-media": "Paid Media Manager",
     "engine-optimization-manager": "Engine Optimization Manager",
     "coreforgedmcp-eom": "Engine Optimization Manager",
+    "business-plan-builder": "Business Plan Builder",
+    "coreforgedmcp-business-plan": "Business Plan Builder",
+    "financial-foundation": "Financial Foundation",
+    "coreforgedmcp-financial-foundation": "Financial Foundation",
 }
 
 
@@ -480,7 +499,7 @@ def _friendly_product(slug: str) -> str:
 def format_identity_line(identity: dict | None) -> str:
     """One-line identity summary for status display."""
     if identity is None:
-        return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
+        return "Not registered (run 'coreforged-mcp claim <activation-code>' to register)"
     email = identity.get("email_masked", "unknown")
     product = _friendly_product(identity.get("product", "unknown"))
     return f"Registered to: {email} — {product}"
@@ -495,7 +514,7 @@ def format_all_identities_line() -> str:
             raise
         return f"could not be read: {e}"
     if not products:
-        return "Not registered (run 'coreforged-mcp claim <shard>' to register)"
+        return "Not registered (run 'coreforged-mcp claim <activation-code>' to register)"
     lines = []
     for slug, entry in products.items():
         email = entry.get("email_masked", "unknown")

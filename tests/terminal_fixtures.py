@@ -8,6 +8,7 @@ Everything runs under a scratch home, and every key, token and store in it is ma
 src/ and nothing of the developer's environment that a test does not name (checkout_fixtures.child_env).
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -95,13 +96,30 @@ def install_probe(home: Path) -> None:
 # changes from one process to the next, so two runs of the one route would differ without it and a comparison would say nothing.
 HASH_SEED = "0"
 
+# The tests' own sitecustomize.py, and nothing else: a child this module or test_s21_catalog starts gets it first on
+# its PYTHONPATH while the shared fixture (conftest.py) has the release pin empty in the test's own process.
+PIN_EMPTIED = Path(__file__).resolve().parent / "pin_emptied"
+
+
+def pin_emptied(env: dict) -> dict:
+    """``env`` for a child that reads the release pin as this test's process does. Under the shared fixture the pin is
+    empty here, and tests/pin_emptied then goes first on the child's PYTHONPATH: its sitecustomize.py empties the
+    child's pin once the child imports the kit check. A test marked release_pin, or one that pins a key of its own,
+    has a pin here, and its child keeps the pin as committed. child_env itself is left as it is."""
+    from coreforged_mcp import cfmcp_kit_signature as kit
+    if kit.RELEASE_PUBLIC_KEY:
+        return env
+    env = dict(env)
+    env["PYTHONPATH"] = os.pathsep.join([str(PIN_EMPTIED)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    return env
+
 
 def run_cli(home: Path, project: Path, *args: str, drop=(), **env) -> subprocess.CompletedProcess:
     """`coreforged-mcp <args>` run in ``project`` as a child, with ``env`` added to the child's environment."""
     return subprocess.run(
         [sys.executable, "-m", "coreforged_mcp.cfmcp_cli", *args], cwd=str(project), capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=240,
-        env=child_env(home, drop=drop, PYTHONIOENCODING="utf-8", PYTHONHASHSEED=HASH_SEED, **env))
+        env=pin_emptied(child_env(home, drop=drop, PYTHONIOENCODING="utf-8", PYTHONHASHSEED=HASH_SEED, **env)))
 
 
 def entry_env_of(project: Path) -> dict:
@@ -127,8 +145,8 @@ def _over_mcp(home: Path, project: Path, work):
     # The entry's command is the coreforged-mcp console script, and this checkout's module stands in for it.
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "coreforged_mcp.cfmcp_cli", *entry_args_of(project)], cwd=str(project),
-        env={**entry_env_of(project), "PYTHONPATH": str(SRC), "PYTHONHASHSEED": HASH_SEED, "HOME": str(home),
-             "USERPROFILE": str(home)})
+        env=pin_emptied({**entry_env_of(project), "PYTHONPATH": str(SRC), "PYTHONHASHSEED": HASH_SEED,
+                         "HOME": str(home), "USERPROFILE": str(home)}))
 
     async def go():
         with open(home / "mcp-route.err", "w", encoding="utf-8") as errlog:

@@ -369,7 +369,7 @@ def test_init_gives_up_with_the_banners_two_paths_and_desktops_half_ends_as_init
 
 # --- the words --------------------------------------------------------------------------------------------------------
 
-def test_the_question_and_its_two_lines_are_named_constants_beside_inits_others_each_marked_draft():
+def test_the_question_and_its_two_lines_are_named_constants_beside_inits_others_each_under_a_comment_with_no_draft_mark():
     source = Path(cli.__file__).read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
     names = ("INIT_WHICH_APP", "INIT_WHICH_APP_AGAIN", "INIT_WHICH_APP_GAVE_UP")
     at = {name: next(n for n, line in enumerate(source) if line.startswith(name + " = ")) for name in names}
@@ -377,8 +377,7 @@ def test_the_question_and_its_two_lines_are_named_constants_beside_inits_others_
     assert reload_at < at[names[0]] < at[names[1]] < at[names[2]] < reload_at + 20, "beside init's other lines"
     for name in names:
         above = source[at[name] - 1]
-        if not above.startswith("# DRAFT"):  # a comment of two lines
-            above = source[at[name] - 2]
-        assert above.startswith("# DRAFT"), name
+        assert above.startswith("# "), name  # a comment of one line or two
+        assert "DRAFT" not in above + source[at[name] - 2], name
     assert cli.INIT_WHICH_APP == ("Set up the gateway for which app? 1. Claude Code (this project), 2. Claude Desktop, "
                                   "3. Both [1]: ")

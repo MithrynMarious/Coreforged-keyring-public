@@ -78,8 +78,8 @@ def no_identity_json(gateway):
 
 def refusal(product, claimed):
     """Everything decode writes on stderr for a --product that is not claimed here, word for word."""
-    return (f"Error: no shard for '{product}' is claimed on this machine (claimed here: {claimed}). "
-            "Run 'coreforged-mcp claim <shard>' first, or pass --shard with --product.\n")
+    return (f"Error: no Activation code for '{product}' is claimed on this machine (claimed here: {claimed}). "
+            "Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.\n")
 
 
 def folder_hint(folder, claimed, plugin=None):
@@ -87,7 +87,7 @@ def folder_hint(folder, claimed, plugin=None):
     plugin.json line is there only when the folder has a plugin.json with a name."""
     named = f"  The folder's plugin.json names it '{plugin}'.\n" if plugin else ""
     return (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
-            "Run 'coreforged-mcp claim <shard>' for the product this folder holds, or pass --shard with --product.\n"
+            "Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with --product.\n"
             f"{named}  Products claimed on this machine: {claimed}\n")
 
 
@@ -189,7 +189,7 @@ def test_a_named_product_with_nothing_claimed_still_gets_no_identity_found_first
     path = guide(gateway, tmp_path / "never.gbk", NEVER)
     before = path.read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--product", NEVER)
-    assert (code, out, err) == (1, "No identity found. Run 'coreforged-mcp claim <shard>' first,\n"
+    assert (code, out, err) == (1, "No identity found. Run 'coreforged-mcp claim <activation-code>' first,\n"
                                    "or pass --shard and --product explicitly.\n", "")
     assert path.read_bytes() == before
 
@@ -519,7 +519,7 @@ def test_claim_skips_a_guide_no_claimed_product_opens_without_a_warning(gateway,
     put(gateway.home / ".coreforged" / "guides" / "never.gbk", before)
     code, out, err = run(gateway, monkeypatch, capsys, "claim", K_SHARD, "--path", str(folder))
     assert code == 0 and "WARNING" not in err, out + err
-    assert out.strip().endswith("Skipped 2 file(s) that didn't match this shard/product: never.gbk, GUIDE.md")
+    assert out.strip().endswith("Skipped 2 file(s) that didn't match this Activation code/product: never.gbk, GUIDE.md")
     assert (folder / "GUIDE.md").read_bytes() == before
     assert (gateway.home / ".coreforged" / "guides" / "never.gbk").read_bytes() == before
 
@@ -535,4 +535,4 @@ def test_claim_decrypts_a_mixed_folder_file_by_file(gateway, monkeypatch, capsys
     assert (folder / "GUIDE.md").read_bytes() == TEXT[KEYRING] and (folder / JOURNEY).read_bytes() == TEXT[DAM]
     assert (folder / "journey" / "02-never.md").read_bytes() == never
     assert out.strip().endswith(
-        f"Skipped 1 file(s) that didn't match this shard/product: {os.path.normpath('journey/02-never.md')}")
+        f"Skipped 1 file(s) that didn't match this Activation code/product: {os.path.normpath('journey/02-never.md')}")

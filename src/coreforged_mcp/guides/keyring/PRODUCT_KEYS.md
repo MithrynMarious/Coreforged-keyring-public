@@ -3,8 +3,8 @@
 Several CoreForged products can run in one gateway. Each of them uses only the keys granted to it. This page sets out
 how the gateway and the KeyRing keep the products' keys apart, and where that stops.
 
-The KeyRing grants each key to a name, its principal. A product's keys are granted to the product's principal, as in
-`coreforged-mcp keyring add <name> --grant dam`.
+The KeyRing grants each key to a name, its principal: the name a product's tools run under. A product's keys are granted
+to the product's principal, as in `coreforged-mcp keyring add <name> --grant dam`.
 
 ## The rules
 
@@ -73,24 +73,41 @@ The KeyRing grants each key to a name, its principal. A product's keys are grant
 
 <!-- The wording of this section was approved on 2026-10-19. -->
 
-A product docks only on your yes: you press Dock beside it on your CoreForged menu, you say yes in the dialog Claude
-Code shows when your agent asks, you answer y when `coreforged-mcp call` asks at your terminal, or you have given that
-product a standing yes, which lets your agent dock it when a task needs it. A standing yes is the product's switch on
-the menu, "Claude may dock this when a task needs it", which "Don't ask again for this product" in the dialog also turns
-on. Each switch is for one product, and it starts off when you claim the product. The menu shows since when it has been
-on and how it was turned on, and you can turn it off there at any time. Each change to it writes a line in the checkout
-ledger naming the product and how it was set (`standing_yes_on` or `standing_yes_off`, by `menu` or by `elicitation`),
-and each dock's line says which yes it docked on (`consent`). CoreForged writes the `standing_yes_on` line before it
-turns a switch on, and leaves the switch off when it can't write the line, so a switch that is on with no such line
-behind it was set by something other than the menu or the dialog: turn it off.
+A product docks only on your yes, and you give a new yes by typing y at a terminal. For one dock, you press Dock beside
+the product on your CoreForged menu, which opens a terminal window where you type y (or, when it can't open one, shows
+you the command to run), and the menu finishes the dock once you do. You can also run `coreforged-mcp dock <product>`
+yourself, which lets your agent dock that product once, within the next ten minutes, or answer y when `coreforged-mcp
+call` asks at your terminal whether to dock the product for this run, which docks it for that one call. For more than
+one dock, you give the product a standing yes, which lets your agent dock it whenever a task needs it. You turn on its
+switch on the menu, "Claude may dock this when a task needs it", which opens a terminal window where you type y, and
+that yes has no time limit. Or you run `coreforged-mcp dock-allow <product>`, adding `--for` and a time of up to a year,
+such as `--for 8h`, if you want it to end. You take a standing yes back with one press of the switch, or with
+`coreforged-mcp dock-revoke <product>` at a terminal. Your agent's app no longer asks you for a yes, and allowing a
+CoreForged tool in the app doesn't give one. A standing yes given in an earlier version, on the menu's old switch or in
+the old dialog, doesn't count until you keep it: run `coreforged-mcp dock-keep` at a terminal to keep it, or
+`coreforged-mcp dock-clear` to clear it. Until you do, CoreForged's status lists it.
+
+Each switch is for one product, and it starts off when you claim the product. The menu shows since when it has been on
+and how it was turned on: typed in a terminal, or, for a yes from an earlier version that you kept, on this menu or when
+Claude asked you. Each yes you give with `dock` or `dock-allow`, and each one taken back, writes a line in the checkout
+ledger naming the product and how (`standing_yes_on` or `standing_yes_off`, by `terminal`, by `terminal-once` for a yes
+for one dock, or by `menu`, and by `elicitation` for a yes the old dialog gave), and each dock's line says which yes it
+docked on (`consent`). CoreForged writes the `standing_yes_on` line before it gives a yes, and gives none when it can't
+write the line, so a switch that is on with no such line behind it was set by something other than CoreForged: turn it
+off.
 
 What the yes holds against, and what it doesn't:
 - It holds against an agent limited to MCP tools. No tool gives the yes, and nothing an agent passes counts as one.
-- Three kinds of agent can turn a switch on and press Dock as if they were you: one that drives your browser, one that
-  sends HTTP requests to the menu with its address, and one that writes files in `~/.coreforged`. An agent with a
-  shell, the browser or the computer can be any of them.
-- In Claude Code, an Elicitation hook of your own can answer the dialog for you.
-- An agent with a shell can answer y for you when `coreforged-mcp call` asks, through a pseudo-terminal.
+- An agent that drives your browser, or sends HTTP requests to the menu with its address, can press Dock or turn a
+  switch on as if it were you. That only opens a terminal window, and nothing is given until y is typed there, though
+  an agent that drives your computer can type it. Writing the yes's file in `~/.coreforged` gives no yes, since a yes
+  counts only as the KeyRing signed it, but code that runs as you can read the KeyRing's files, as 9 above says. An
+  agent with a shell, the browser or the computer can be any of them.
+- It holds against a hook in your agent's app. The app asks nothing for a dock, so nothing a hook answers counts as
+  your yes.
+- An agent with a shell can answer y for you at any terminal that asks for your yes, `coreforged-mcp call`, `dock` and
+  `dock-allow` included, by running the command in a pseudo-terminal and typing after the question shows. What was
+  typed before the question shows is dropped, so it can't answer.
 
 The yes decides what docks. It isn't a sandbox: it doesn't contain an agent that runs with your own access to this
 computer.
