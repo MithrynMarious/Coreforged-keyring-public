@@ -315,7 +315,7 @@ INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to loa
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
 # DRAFT: his yes
 INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
-                      "place Claude Desktop keeps its config, and left {others} as it is.")
+                      "place Claude Desktop keeps its config, and left {others} {as_is}.")
 # No full path to coreforged-mcp could be found, so nothing was written. Said on stderr.
 # DRAFT: his yes
 INIT_DESKTOP_NO_LAUNCHER = ("Init wrote nothing for Claude Desktop: it couldn't find where coreforged-mcp is "
@@ -325,8 +325,9 @@ INIT_DESKTOP_NO_LAUNCHER = ("Init wrote nothing for Claude Desktop: it couldn't 
 # folder; the entry is printed after, as _left_as_it_is prints it.
 # DRAFT: his yes
 INIT_DESKTOP_ONLY_MARKERS = ("{path} holds only a .user-data-left marker, which Claude Desktop leaves where it has "
-                             "moved its data out, so it reads no config there and init wrote nothing. Add this inside "
-                             "the \"{key}\" object of the claude_desktop_config.json that Claude Desktop reads:")
+                             "moved its data out, so it reads no config there and init wrote nothing. To open the file "
+                             "Claude Desktop reads, go to its Settings, then Developer, then Edit Config. Add this "
+                             "inside the \"{key}\" object of that file:")
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
 
@@ -385,7 +386,7 @@ INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as i
 # name, which init used to write (UNBOXING-228 S-33). {command} is the absolute one.
 # DRAFT: his yes
 INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
-                              "Desktop may not find, so init changed its command to {command}.")
+                              "Desktop may not find, so init changed its command to {command}{words}.")
 # A bare entry whose args aren't a list, where the only command init has is this Python with -m, which needs a
 # list to go in front of (UNBOXING-228 G-8). No approved line fits: this one is built from the "so init left it as it is"
 # lines and item 90's Settings path, and waits for Harbinger and his yes.
@@ -393,7 +394,13 @@ INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged
 INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which Claude "
                                 "Desktop may not find, and its \"args\" isn't a list, so init left it as it is. To open "
                                 "the file Claude Desktop reads, go to its Settings, then Developer, then Edit Config. "
-                                "Replace the coreforged entry in that file's \"{key}\" object with:")
+                                "In that file's \"{key}\" object, change that entry's \"command\" and \"args\" to these, "
+                                "and keep its \"env\" block as it is:")
+# A file init would rewrite holds a number such as 1e400, which JSON can't write back: it would become Infinity, which
+# Claude Desktop's parser refuses. The file is left exactly as it was, and nothing is written, not even a copy of it.
+# DRAFT: his yes
+INIT_NUMBER_TOO_BIG = ("{path} holds a number that is too large to write back, so init left the file exactly as it was. "
+                       "Change that number, then run the same command again.")
 
 
 class _CannotMerge(Exception):
@@ -402,6 +409,11 @@ class _CannotMerge(Exception):
 
 class _ArgsNotAList(_CannotMerge):
     """A bare coreforged entry's args aren't a list, so the words the fallback puts before them have nowhere to go."""
+
+
+class _NumberTooBig(_CannotMerge):
+    """The file holds a number JSON can't write back (1e400 reads as infinity, which JSON has no word for), so rewriting
+    the file would damage it."""
 
 
 def _client_config_path(client: str) -> str:
@@ -629,14 +641,16 @@ def _says_which_file(client: str) -> None:
     if client == "claude-desktop" and sys.platform == "win32":
         chosen, passed_over = _desktop_pick()
         if chosen and passed_over:
-            print(INIT_DESKTOP_CHOSE.format(chosen=chosen, others=" and ".join(passed_over)))
+            print(INIT_DESKTOP_CHOSE.format(chosen=chosen, others=" and ".join(passed_over),
+                                            as_is="as it is" if len(passed_over) == 1 else "as they are"))
 
 
 def _bare_launcher(command) -> bool:
     """True when ``command`` is the bare name init used to write for Claude Desktop: coreforged-mcp, with no folder in
-    front of it, and with or without .exe. Any other relative command, such as uvx, is the buyer's own."""
+    front of it, and with .exe or without. Any other relative command is the buyer's own: uvx, and a wrapper such as
+    coreforged-mcp.cmd, which init never wrote and must not replace."""
     return (isinstance(command, str) and os.path.basename(command) == command
-            and os.path.splitext(command)[0].lower() == "coreforged-mcp")
+            and command.lower() in ("coreforged-mcp", "coreforged-mcp.exe"))
 
 
 def _with_absolute_command(text: str, entry: dict) -> str | None:
@@ -663,9 +677,14 @@ def _with_absolute_command(text: str, entry: dict) -> str | None:
 
 def _dumped(data: dict, text: str) -> str:
     """``data`` as the JSON file ``text`` is: the rest of the file reads as it did, with its indent, its characters as
-    themselves, its final newline and its line endings. A lone surrogate stays an escape, as UTF-8 can't hold one."""
+    themselves, its final newline and its line endings. A lone surrogate stays an escape, as UTF-8 can't hold one.
+    Raises _NumberTooBig for a number JSON can't write back."""
     newline = "\r\n" if "\r\n" in text else "\n"
-    dumped = json.dumps(data, indent=_indent_of(text), ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+    try:
+        dumped = json.dumps(data, indent=_indent_of(text), ensure_ascii=False, allow_nan=False)
+    except ValueError:  # a number such as 1e400 reads as infinity, and written back it would be Infinity, which Desktop refuses
+        raise _NumberTooBig from None
+    dumped += "\n" if text.endswith("\n") else ""
     dumped = "".join(json.dumps(c)[1:-1] if 0xD800 <= ord(c) <= 0xDFFF else c for c in dumped)
     return dumped.replace("\n", newline)
 
@@ -783,6 +802,13 @@ def _discard(*paths: str | None) -> None:
                 os.remove(path)
 
 
+def _number_too_big(path: str) -> int:
+    """init's answer for a JSON file that holds a number it can't write back (_NumberTooBig): the file is left exactly as
+    it was, and nothing is written, not even a copy of it. Returns the exit status."""
+    print(INIT_NUMBER_TOO_BIG.format(path=path), file=sys.stderr)
+    return 1
+
+
 def _left_as_it_is(client: str, path: str, entry: dict, why: str, why_toml: str) -> int:
     """init's answer for a client's file it left as it is: why, then the entry for the buyer to add. Returns the exit
     status."""
@@ -843,6 +869,8 @@ def _init_client(client: str, args) -> int:
         text = None
     try:
         merged = _merged(client, text, entry)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         if unopened:
             return _left_as_it_is(client, path, entry, INIT_NOT_OPENED, INIT_NOT_OPENED_TOML)
@@ -857,6 +885,8 @@ def _init_client(client: str, args) -> int:
                 fixed = _with_absolute_command(text, entry)
             except _ArgsNotAList:  # the fallback's words need a list to go in front of: say so, and where to fix it
                 return _left_as_it_is(client, path, entry, INIT_DESKTOP_ARGS_NOT_A_LIST, INIT_DESKTOP_ARGS_NOT_A_LIST)
+            except _NumberTooBig:
+                return _number_too_big(path)
             except _CannotMerge:
                 fixed = None  # an entry init can't edit safely stays as it is
             if fixed is not None:
@@ -864,7 +894,9 @@ def _init_client(client: str, args) -> int:
                     backup = _write_with_backup(path, fixed, bom=bom, client=client)
                 except OSError:  # such as a read-only file, which Windows won't replace
                     return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
-                print(INIT_DESKTOP_COMMAND_FIXED.format(path=path, command=entry["command"]))
+                before = entry["args"][:-1]  # what init put in front of "run": -P -m and the module, when it fell back to them
+                words = f" and put {' '.join(before)} in front of its args" if before else ""
+                print(INIT_DESKTOP_COMMAND_FIXED.format(path=path, command=entry["command"], words=words))
                 if backup:
                     print(INIT_BACKUP.format(path=backup))
                 _says_which_file(client)
