@@ -137,7 +137,9 @@ def test_dock_clear_clears_the_held_yeses(fresh, capsys):
     _plant()
     fresh.adopt_if_fresh()
     _command("dock-clear")
-    assert docked.held_standing() == {} and docked.read_standing()[0] == [] and not _standing().exists()
+    assert docked.held_standing() == {} and docked.read_standing()[0] == []
+    assert _standing().exists(), "S-34: the file stays, with every product off in it"
+    assert docked.read_off() == (set(docked._products()[0]), None), "signed, every product off, as a damaged file reads"
     assert "Cleared:" in capsys.readouterr().out
 
 

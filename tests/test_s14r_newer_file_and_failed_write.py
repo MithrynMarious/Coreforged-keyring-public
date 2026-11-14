@@ -93,15 +93,15 @@ def test_a_write_that_fails_after_the_read_has_the_signature_retired(revoke, sig
 def test_a_clear_whose_removal_fails_after_the_read_has_already_retired_the_signature(signed_yes, monkeypatch):
     path, old = signed_yes
     path.write_bytes(_held(old))
-    real, failed = os.remove, []
+    real, failed = docked._replace, []
 
-    def remove(where, *args, **kwargs):
-        if not failed and _same(where, path):
+    def replace(source, target):  # S-34: the clear writes the file again with every product off, so its swap fails where the removal did
+        if not failed and _same(target, path):
             failed.append(True)
-            raise OSError(errno.EIO, "an I/O error", str(where))
-        return real(where, *args, **kwargs)
+            raise OSError(errno.EIO, "an I/O error", str(target))
+        return real(source, target)
 
-    monkeypatch.setattr(docked.os, "remove", remove)
+    monkeypatch.setattr(docked, "_replace", replace)
     with pytest.raises(OSError):
         docked.clear_held()
     assert failed
@@ -165,10 +165,10 @@ LINES = {  # the error a revoke raised after its retire, and the line dock-revok
 def test_dock_revoke_says_the_signature_was_retired_and_what_to_do(stage, signed_yes, monkeypatch, capsys):
     error, line = LINES[stage]
 
-    def disallow(name, by):
+    def turn_off(name, by, **_):  # S-34: dock-revoke writes an off through turn_off, whatever the claims say
         raise error()
 
-    monkeypatch.setattr(docked, "disallow", disallow)
+    monkeypatch.setattr(docked, "turn_off", turn_off)
     monkeypatch.setattr(request, "_load_the_ledger", lambda: None)
     assert request.ask_and_write("dock-revoke", PRODUCT, None, at_a_terminal=lambda: True, read=lambda prompt: "y") == 1
     said = capsys.readouterr()
