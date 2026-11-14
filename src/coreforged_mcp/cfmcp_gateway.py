@@ -3548,9 +3548,10 @@ async def _claim_what_the_keyring_holds(name: str) -> dict:
 @gateway.tool(annotations=_DOCKING)
 async def coreforged_claim(ctx: Context, name: str) -> dict:
     """Claim one of the buyer's products, by its name, with the Activation code the KeyRing already holds for it. The
-    gateway reads and checks the code itself, so you pass none and never see one. A claimed product the user hasn't
-    turned off docks with no question, as a claim in their CoreForged menu leaves it. This never turns on a product the user
-    turned off in their CoreForged menu: that switch is theirs, and the answer says so.
+    gateway reads and checks the code itself, so you pass none and never see one. The claim is only recorded and
+    it docks nothing. A later coreforged_dock of a claimed product the user hasn't turned off needs no question to the
+    user, as after a claim in their CoreForged menu. This never turns on a product the user turned off in their CoreForged
+    menu: that switch is theirs, and the answer says so.
 
     Returns name, claimed (whether it is claimed now), code (null once claimed, else why not: no_activation_code,
     not_recognized, could_not_verify, claims_unreadable, busy, keyring or unknown_product) and, with a refusal, a note: what
