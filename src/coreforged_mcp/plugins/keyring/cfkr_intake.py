@@ -263,6 +263,25 @@ def _intake_open(name: str) -> None:
         raise IntakeError(f"{refusal} Nothing was read or stored.")
 
 
+def _manifest_names(doc: dict) -> set:
+    """The secret names a manifest lists: its 'secrets' entry is a map keyed by name, or a list of entries that each
+    carry a 'name' (_manifest_with reads and writes either)."""
+    secrets = doc.get("secrets")
+    if isinstance(secrets, dict):
+        return {name for name in secrets if isinstance(name, str)}
+    if isinstance(secrets, list):
+        return {e["name"] for e in secrets if isinstance(e, dict) and isinstance(e.get("name"), str)}
+    return set()
+
+
+def _names_on_the_ring() -> set:
+    """Every secret name the ring holds: those in the store and those the manifest lists. Names only, never a value. A
+    store or a manifest that can't be read is refused, as it is everywhere else in this file."""
+    names = set(_load_store(_store_path()[0]))
+    names |= _manifest_names(_read_json(_state_path("secret_manifest.json")[0]))
+    return names
+
+
 def _same_name(a, b) -> bool:
     """Whether ``a`` and ``b`` are one name: as written, or differing only in case or in the space around them."""
     return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
@@ -270,8 +289,9 @@ def _same_name(a, b) -> bool:
 
 def _grant_principal(caller: str, secret: str | None = None) -> str:
     """The principal a grant to ``caller`` lands on, or IntakeError. ``secret`` is the secret the grant is for: a caller
-    that is its own name, given as that or mapped to it, is refused. A name pasted where the caller belongs would
-    otherwise make a caller of the key's name, and the restart line that follows would name it."""
+    that is its own name, or the name of any secret on the ring (in the store or the manifest), is refused, given as
+    that or mapped to it. A name pasted where the caller belongs would otherwise make a caller of a key's name, and
+    the restart line that follows would name it."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
     principal = principal_for(caller, _aliases_path())
@@ -289,6 +309,20 @@ def _grant_principal(caller: str, secret: str | None = None) -> str:
             f"the launch name '{caller}' maps to '{principal}', which is the secret's own name, so it is not a caller "
             "you can grant to: a key goes to the named caller the gateway is launched as (COREFORGED_CALLER). Nothing "
             "was stored.")
+    if secret is None:
+        return principal
+    names = _names_on_the_ring()  # the secret being added may be new, and its own name was refused above
+    if any(_same_name(caller, name) for name in names):
+        raise IntakeError(
+            # DRAFT: his yes
+            f"'{caller}' is the name of a secret on the KeyRing, so it is not a caller you can grant to: a key goes to "
+            "the named caller the gateway is launched as (COREFORGED_CALLER), not to a key's name. Nothing was stored.")
+    if any(_same_name(principal, name) for name in names):
+        raise IntakeError(
+            # DRAFT: his yes
+            f"the launch name '{caller}' maps to '{principal}', which is the name of a secret on the KeyRing, so it is "
+            "not a caller you can grant to: a key goes to the named caller the gateway is launched as "
+            "(COREFORGED_CALLER). Nothing was stored.")
     return principal
 
 
