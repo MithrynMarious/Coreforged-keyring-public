@@ -288,19 +288,14 @@ def _resolve_plugins(registry: dict) -> list[str]:
     return keyring + on_claim
 
 
-def _claimed_and_switched_on(registry: dict) -> list[str]:
-    """The products a start docks when it names no loadout (S-34): every claim counts, so each product in the product
-    table, in its order, that a licence claimed here is for, installed as the buyer's own copy and not proxied
-    (_not_from_the_list), unless the buyer's switch turned it off (cfmcp_docked.read_off). Only the gateway a client
-    connects to docks them: the terminal's one-shot route (coreforged_mcp._route "cli") docks what its tool needs. A
-    start with no product of the buyer's installed reads no claims, and a standing file that can't be used whole docks
-    none, since an off may be in it. Never raises: whatever is wrong leaves the KeyRing alone."""
+def _claimed_not_off(registry: dict) -> list[str]:
+    """Each product in the product table, in its order, that a licence claimed here is for, installed as the buyer's own
+    copy and not proxied (_not_from_the_list), unless the buyer's switch turned it off (cfmcp_docked.read_off): every
+    claim counts as the buyer's yes (S-34). A start with no product of the buyer's installed reads no claims, and a
+    standing file that can't be used whole gives none, since an off may be in it. Never raises."""
     try:
-        import coreforged_mcp
         from coreforged_mcp.cfmcp_docked import read_off
         from coreforged_mcp.cfmcp_product_install import _PRODUCTS
-        if coreforged_mcp._route != "mcp":
-            return []
         plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
         installed = [name for name in plugins
                      if registry.get(name, {}).get("_source") == "user" and registry[name].get("type") != "proxy"]
@@ -308,15 +303,22 @@ def _claimed_and_switched_on(registry: dict) -> list[str]:
             return []
         off, problem = read_off()
         if problem:
-            log.warning("The standing file can't be used (%s), so no claimed product docks at start", problem)
+            log.warning("The standing file can't be used (%s), so no claimed product counts as switched on", problem)
             return []
         claimed = _claimed_plugins()
         if not claimed:
             return []
         return [name for name in installed if name not in off and _not_from_the_list(name, registry, claimed) is None]
-    except Exception as error:  # a start never fails for this
-        log.warning("The products claimed here weren't docked at start (%s)", type(error).__name__)
+    except Exception as error:
+        log.warning("The products claimed here weren't counted (%s)", type(error).__name__)
         return []
+
+
+def _claimed_and_switched_on(registry: dict) -> list[str]:
+    """The products a start docks when it names no loadout (S-34): _claimed_not_off. Only the gateway a client connects to
+    docks them: the terminal's one-shot route (coreforged_mcp._route "cli") docks what its tool needs."""
+    import coreforged_mcp
+    return _claimed_not_off(registry) if coreforged_mcp._route == "mcp" else []
 
 
 def _claims_unreadable(error: BaseException) -> None:
@@ -2143,13 +2145,14 @@ def _docked_list(registry: dict) -> dict:
 
 
 def _standing_yes(wait: float | None = None) -> list[str]:
-    """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing). A file that can't be used
-    whole is no standing yes, and the log says why, by its code."""
+    """The products the user's standing yes covers, read afresh (cfmcp_docked.read_standing), and, the claim being the
+    buyer's yes (S-34), each product that is claimed, installed, not proxied and not switched off (_claimed_not_off). A
+    file that can't be used whole is no standing yes and turns every product off, and the log says why, by its code."""
     from coreforged_mcp.cfmcp_docked import read_standing
     names, problem = read_standing() if wait is None else read_standing(wait)
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
-    return names
+    return [*names, *(name for name in _claimed_not_off(_discover_plugins()) if name not in names)]
 
 
 # What status says while standing yeses are held (cfmcp_docked.held_standing).
