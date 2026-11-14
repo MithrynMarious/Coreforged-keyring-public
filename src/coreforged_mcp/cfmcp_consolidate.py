@@ -938,5 +938,6 @@ def cmd_consolidate(args):
                   "back. To put it back, run this yourself in PowerShell, cmd or macOS Terminal:\n"
                   f"      coreforged-mcp keyring add {name} --prompt --grant CALLER")
     print()
-    print(f"  Your KeyRing is loaded. Restart CoreforgedMCP to use the new secrets.")
+    print("  Your KeyRing is loaded. Restart the program you use to access your AI, so CoreForged uses the new "
+          "secrets.")
     print()

@@ -6,7 +6,7 @@ call it with the customer's shard to read the encrypted AI-Assisted sections.
 
 Usage:
     python cfmcp_guidebook_decode.py <file.guidebook> <activation-code> <product_slug>
-    python cfmcp_guidebook_decode.py <file.guidebook> --auto  # reads the Activation code from ~/.coreforged/identity.json
+    python cfmcp_guidebook_decode.py <file.guidebook> --auto  # reads the Activation code from your KeyRing
 
 Output goes to stdout (cleartext is never written to disk). The agent reads it, walks the
 customer through setup, and the cleartext disappears when the conversation ends.
@@ -698,7 +698,7 @@ def no_guidebooks_message() -> str:
         "\n  Download your encoded guidebook from https://coreforged.com/download"
         "\n  using your Activation code, then place the .gbk file in:"
         f"\n    {GUIDES_DIR}"
-        "\n  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n"
+        "\n  Then run: coreforged-mcp claim\n"
     )
 
 
@@ -957,8 +957,8 @@ def _guide_candidates(root_dir: str) -> list[tuple[str, str]]:
         if entries_visited > _MAX_SCAN_ENTRIES:
             raise ScanRefused(
                 f"'{root_dir}' has more than {_MAX_SCAN_ENTRIES} entries under it — "
-                f"refusing to keep scanning, and nothing was changed. Pass --path "
-                f"pointing at the unzipped product folder instead of a larger directory."
+                f"refusing to keep scanning, and nothing was changed. Unzip the kit into a folder of its own and "
+                f"run `coreforged-mcp decode .` inside it."
             )
 
         for fname in sorted(filenames):
@@ -983,8 +983,8 @@ def _decode_dir_in_place(root_dir: str, shard: str, product_slug: str,
     if _is_unsafe_scan_root(root_dir):
         raise ScanRefused(
             f"'{root_dir}' is your home folder or a drive root, which is too broad "
-            f"to scan, so nothing was changed. Run claim from inside the unzipped "
-            f"product folder, or pass --path with that folder's path."
+            f"to scan, so nothing was changed. Unzip the kit into a folder of its own and run "
+            f"`coreforged-mcp decode .` inside it."
         )
 
     results = []
@@ -1135,7 +1135,7 @@ def main():
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Read the Activation code from ~/.coreforged/identity.json",
+        help="Read the Activation code from your KeyRing",
     )
     parser.add_argument(
         "--section",
@@ -1153,7 +1153,7 @@ def main():
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not choices:
             print(
-                "ERROR: no identity found. Run 'coreforged-mcp claim <activation-code>' first.",
+                "ERROR: no identity found. Run 'coreforged-mcp claim' first.",
                 file=sys.stderr,
             )
             sys.exit(1)

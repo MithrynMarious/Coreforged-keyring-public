@@ -78,7 +78,8 @@ def intake_refusal() -> str | None:
     if found is None:
         return None
     return (f"{_blocks_sentence(*found)} {_DOWNLOAD} "
-            "Install it with coreforged-mcp install-plugin <the .zip>, restart Claude, then "
+            "Install it with coreforged-mcp install-plugin <the .zip>, restart the program you use to access "
+            "your AI, then "
             f"run this again. {_KEEPS_WORKING}")
 
 

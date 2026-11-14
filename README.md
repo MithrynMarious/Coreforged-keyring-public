@@ -16,7 +16,7 @@ pip install coreforged-mcp
 coreforged-mcp init
 ```
 
-This adds CoreforgedMCP to your `.mcp.json`. Restart Claude Code — you're running.
+This adds CoreforgedMCP to your `.mcp.json`. Restart the program you use to access your AI — you're running.
 
 ## What You Get
 
@@ -133,7 +133,7 @@ docks, when the gateway starts, the installed products it names (`analytics` nam
 coreforged-mcp install-plugin analytics-bundle.zip --key YOUR_LICENSE_KEY
 ```
 
-Plugins install to `~/.coreforged/plugins/`. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks; any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it, after you restart Claude.
+Plugins install to `~/.coreforged/plugins/`. A product you own docks when a task needs it, from your CoreForged menu or when your agent asks; any other plugin docks when `COREFORGED_PLUGINS` or a loadout names it, after you restart the program you use to access your AI.
 
 ### From a directory
 
@@ -210,7 +210,7 @@ A template plugin is included at `src/coreforged_mcp/plugins/_template/`.
 | `coreforged-mcp status` | Show discovered plugins and loadouts |
 | `coreforged-mcp init` | Add CoreforgedMCP to `.mcp.json` |
 | `coreforged-mcp install-plugin <path> [--key KEY]` | Install a plugin from a zip |
-| `coreforged-mcp claim <activation-code>` | Claim an Activation code from your activation page |
+| `coreforged-mcp claim` | Claim an Activation code from your activation page |
 | `coreforged-mcp scan [--dir DIR]` | Discover credentials in your filesystem |
 | `coreforged-mcp consolidate [--dir DIR]` | Scan and load credentials onto your KeyRing |
 | `coreforged-mcp allow-domain <domain>` | Add a domain to `allowed_domains.json`. No request reads that file, so the command changes nothing about where a secret can go |
