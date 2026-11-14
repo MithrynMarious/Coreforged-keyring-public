@@ -271,7 +271,7 @@ def _same_name(a, b) -> bool:
 def _grant_principal(caller: str, secret: str | None = None) -> str:
     """The principal a grant to ``caller`` lands on, or IntakeError. ``secret`` is the secret the grant is for: a caller
     that is its own name, given as that or mapped to it, is refused. A name pasted where the caller belongs would
-    otherwise make a caller of the key's name, and the restart line that follows would name it (walkie 339)."""
+    otherwise make a caller of the key's name, and the restart line that follows would name it."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
     principal = principal_for(caller, _aliases_path())
