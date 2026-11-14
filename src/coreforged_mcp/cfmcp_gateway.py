@@ -3047,12 +3047,8 @@ _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, wit
 def _off_via(plugin_name: str) -> str:
     """"terminal" when the buyer's off for the product came from `coreforged-mcp dock-revoke`, else "menu" (the menu's Off,
     and any off whose file can't be read). Never raises."""
-    try:
-        from coreforged_mcp import cfmcp_docked
-        records, problem = cfmcp_docked.read_off_records(0.5)
-    except Exception:
-        return "menu"
-    return "terminal" if problem is None and records.get(plugin_name, {}).get("via") == "terminal" else "menu"
+    from coreforged_mcp import cfmcp_docked
+    return cfmcp_docked.off_via(plugin_name)
 
 
 def _turned_off_note(plugin_name: str) -> str:
@@ -3248,7 +3244,10 @@ def _dock_from_the_menu(plugin_name: str) -> dict:
     said = None
     if once and answer["code"] not in ("busy", "no_session", "timeout"):
         said = _spend_the_yes_for_one_dock(plugin_name)
-    reply = {"docked": _docked_now(plugin_name), "code": answer["code"], "restart_needed": False}
+    code = answer["code"]
+    if code == "turned_off" and _off_via(plugin_name) == "terminal":  # the page's words say where the off came from (S-34)
+        code = "turned_off_terminal"
+    reply = {"docked": _docked_now(plugin_name), "code": code, "restart_needed": False}
     if said:  # the spend ended every standing yes, so the page says why, in the words its stage picks
         reply["standing_yes"] = str(said)
         if getattr(said, "stage", None):

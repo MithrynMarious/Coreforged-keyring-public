@@ -631,6 +631,17 @@ def read_off_kinds(wait: float | None = None) -> tuple[dict[str, str], str | Non
     return {name: ("unchecked" if record.get("unchecked") is True else "switch") for name, record in records.items()}, problem
 
 
+def off_via(plugin_name: str, wait: float | None = 0.5) -> str:
+    """Where the buyer's off for ``plugin_name`` came from: "terminal" for one `dock-revoke` typed, else "menu" (the menu's
+    Off, and an off whose file can't be read). The words a page and a note say it in follow it. Never raises."""
+    try:
+        records, problem = read_off_records(wait)
+    except Exception:
+        return "menu"
+    record = records.get(plugin_name)
+    return "terminal" if problem is None and isinstance(record, dict) and record.get("via") == "terminal" else "menu"
+
+
 def turn_off(name: str, by: str, *, over_held: bool = False) -> bool:
     """The buyer's switch turning ``name``'s standing yes off, a product's plugin name: its record becomes an off record
     (OFF), so a start doesn't dock it and the agent asks. It only takes power away, so any caller may, and its line in the

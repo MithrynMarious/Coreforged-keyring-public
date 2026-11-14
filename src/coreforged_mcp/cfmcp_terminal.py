@@ -101,6 +101,8 @@ NOT_AN_OBJECT = "The arguments must be one JSON object."
 # yes, and of the sentence they end with, was approved on 2026-10-19. An
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
+# S-34. DRAFT wording: the line a person at `tools` or `call` reads when a product they turned off isn't docked.
+TURNED_OFF_LINE = "{product} is turned off, so it isn't docked. It turns back on in your CoreForged menu."
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
 # The question when a proxied plugin's manifest names variables to pass through
 # that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
@@ -577,6 +579,8 @@ def dock_ready(project: Project, tool: str | None = None) -> list[str]:
                 answer = await gateway_module.dock_for_the_terminal(name, ask)
                 if answer.get("code") == "needs_your_yes":
                     waiting.append(name)
+                elif answer.get("code") == "turned_off":  # S-34: the person at the terminal is told why nothing docked
+                    print(TURNED_OFF_LINE.format(product=gateway_module._product_name(name)), file=sys.stderr)
 
         asyncio.run(dock_each())
     return waiting

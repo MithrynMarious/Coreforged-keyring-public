@@ -520,6 +520,7 @@
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
     if (answer.code === "turned_off") return [WORDS.product_turned_off, "failed"];
+    if (answer.code === "turned_off_terminal") return [WORDS.product_turned_off_terminal, "failed"];
     if (answer.code === "confirm_in_terminal") return [confirmWords(answer), null];
     if (answer.code === "waiting_for_terminal") return [WORDS.waiting_for_terminal, null];
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];
