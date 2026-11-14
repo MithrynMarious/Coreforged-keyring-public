@@ -2109,13 +2109,13 @@ def _standing_yes_for_page() -> dict:
     no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
     line behind it is a yes written past the gateway, so the page says the switch is on the menu Claude opens
     (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
-    from coreforged_mcp.cfmcp_docked import read_off_kinds, read_standing_records
+    from coreforged_mcp.cfmcp_docked import read_off, read_off_kinds, read_standing_records
     from coreforged_mcp.cfmcp_identity import claimed_plugins
     from coreforged_mcp.cfmcp_product_install import catalog
     claimed = claimed_plugins() or set()
     records, problem = read_standing_records()
-    kinds, trouble = read_off_kinds()
-    turned_off = set(kinds)
+    turned_off, trouble = read_off()
+    kinds = read_off_kinds()[0]
     off = {"on": False, "since": None, "by": None}
     counted = {"on": True, "since": None, "by": "claim"}  # every claim counts (S-34)
     def state(plugin):
