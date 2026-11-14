@@ -22,11 +22,11 @@ refused for an out-of-date DAM:
 
     python -m coreforged_mcp.plugins.keyring.intake remove cf-gads-customer-id
 
-A grant leaves one caller only by name too: `ungrant` takes one secret's grant from one caller, and the secret, its
+A grant leaves one caller only by name too: `revoke-grant` takes one secret's grant from one caller, and the secret, its
 manifest entry and every other grant stay as they were. Like `remove` it lowers exposure, so it is never refused for an
 out-of-date DAM, and it takes back a grant `add` now refuses (one named after its own secret) as well as any other:
 
-    python -m coreforged_mcp.plugins.keyring.intake ungrant cf-gads-customer-id --grant pmm
+    python -m coreforged_mcp.plugins.keyring.intake revoke-grant cf-gads-customer-id --grant pmm
 
 `add` refuses a value that is the secret's own name, and a grant to a caller of that name (`oauth` refuses the grant too):
 a name pasted where the key or the caller belongs. Neither is stored, and no line it prints holds the value.
@@ -845,7 +845,7 @@ def cmd_remove(args) -> int:
     return 0
 
 
-# --- keyring ungrant -----------------------------------------------------------------
+# --- keyring revoke-grant ------------------------------------------------------------
 
 def _grant_held(doc: dict, principal: str, name: str) -> bool:
     grants = doc.get(principal)
@@ -858,7 +858,7 @@ def _no_grant_to_take_back(principal: str, name: str, alias: str) -> int:
     return 0
 
 
-def cmd_ungrant(args) -> int:
+def cmd_revoke_grant(args) -> int:
     """Take back one grant: the secret ``args.name`` leaves the grants of the caller ``args.grant``. Nothing else changes.
     The secret's value, its manifest entry, every other grant of it and the caller's other keys stay as they were.
 
@@ -890,7 +890,7 @@ def cmd_ungrant(args) -> int:
         except BaseException:
             handle.close()
             raise
-    _ledger_write(handle, {"status": "ungranted", "agent": "intake", "secret": name, "via": "cli", "grant": principal})
+    _ledger_write(handle, {"status": "grant_revoked", "agent": "intake", "secret": name, "via": "cli", "grant": principal})
     # DRAFT: his yes
     print(f"took back the grant of '{name}' from '{principal}'{alias}")
     if dropped:
@@ -1192,12 +1192,12 @@ def main(argv: list[str] | None = None) -> int:
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
     # DRAFT: his yes
-    ungrant = sub.add_parser("ungrant", help="take back one secret's grant from one caller; the secret stays")
+    revoke_grant = sub.add_parser("revoke-grant", help="take back one secret's grant from one caller; the secret stays")
     # DRAFT: his yes
-    ungrant.add_argument("name", help="the exact name of the secret whose grant is taken back")
+    revoke_grant.add_argument("name", help="the exact name of the secret whose grant is taken back")
     # DRAFT: his yes
-    ungrant.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that loses its grant of it")
-    ungrant.set_defaults(func=cmd_ungrant)
+    revoke_grant.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that loses its grant of it")
+    revoke_grant.set_defaults(func=cmd_revoke_grant)
     signc = sub.add_parser("sign-control",
                            help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
     signc.set_defaults(func=cmd_sign_control)

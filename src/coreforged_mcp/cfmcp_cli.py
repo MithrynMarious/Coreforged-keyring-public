@@ -2254,15 +2254,15 @@ KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name n
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `ungrant`, `bind`, `unbind` and `proxy`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `revoke-grant`, `bind`, `unbind` and `proxy`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
         _cmd_keyring_oauth(args)
     elif args.keyring_command == "remove":
         _cmd_keyring_remove(args)
-    elif args.keyring_command == "ungrant":
-        _cmd_keyring_ungrant(args)
+    elif args.keyring_command == "revoke-grant":
+        _cmd_keyring_revoke_grant(args)
     elif args.keyring_command == "bind":
         _cmd_keyring_bind(args)
     elif args.keyring_command == "unbind":
@@ -2315,14 +2315,14 @@ def _cmd_keyring_remove(args):
     _run_intake("cmd_remove", argparse.Namespace(name=args.name))
 
 
-def _cmd_keyring_ungrant(args):
+def _cmd_keyring_revoke_grant(args):
     """Take back one secret's grant from one caller, naming both exactly.
 
-    Delegates to plugins/keyring/cfkr_intake.py's cmd_ungrant, as `keyring add` delegates to cmd_add. The secret, its
+    Delegates to plugins/keyring/cfkr_intake.py's cmd_revoke_grant, as `keyring add` delegates to cmd_add. The secret, its
     manifest entry and every other grant stay as they were; like `remove` it lowers exposure, so it is never refused
     for an out-of-date DAM.
     """
-    _run_intake("cmd_ungrant", argparse.Namespace(name=args.name, grant=args.grant))
+    _run_intake("cmd_revoke_grant", argparse.Namespace(name=args.name, grant=args.grant))
 
 
 def _cmd_keyring_sign_control(args):
@@ -3163,16 +3163,16 @@ def main():
     )
     keyring_remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     # DRAFT: his yes
-    keyring_ungrant = keyring_sub.add_parser(
-        "ungrant",
+    keyring_revoke_grant = keyring_sub.add_parser(
+        "revoke-grant",
         # DRAFT: his yes
         help="Take back one secret's grant from one caller; the secret and its other grants stay as they are",
     )
     # DRAFT: his yes
-    keyring_ungrant.add_argument("name", help="the exact name of the secret whose grant is taken back")
+    keyring_revoke_grant.add_argument("name", help="the exact name of the secret whose grant is taken back")
     # DRAFT: his yes
-    keyring_ungrant.add_argument("--grant", required=True,
-                                 help="the caller (COREFORGED_CALLER) that loses its grant of it")
+    keyring_revoke_grant.add_argument("--grant", required=True,
+                                      help="the caller (COREFORGED_CALLER) that loses its grant of it")
     keyring_bind = keyring_sub.add_parser("bind", help=KEYRING_BIND_HELP, description=KEYRING_BIND_HELP)
     keyring_bind.add_argument("secret", metavar="SECRET")
     keyring_bind.add_argument("hosts", nargs="+", metavar="HOST")
