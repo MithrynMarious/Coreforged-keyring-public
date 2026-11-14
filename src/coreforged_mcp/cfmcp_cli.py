@@ -1727,7 +1727,8 @@ def cmd_install_plugin(args):
     from coreforged_mcp import cfmcp_kit_signature as _kit_signature
     if _kit_signature.is_kit(plugin_name):  # S-35: the guide in the folder the buyer unzipped opens with their claim
         from coreforged_mcp import cfmcp_kit_guides
-        cfmcp_kit_guides.after_install(args.path, plugin_name, dest)
+        for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(args.path, plugin_name, dest)):
+            print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told (DRAFT words)
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
@@ -1872,6 +1873,12 @@ def cmd_claim(args):
             print(f"  {_friendly_product(slug)}")
     if identity.get("capabilities"):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
+
+    # S-35: the claim at the command line takes the guide step the menu's claim takes: the guide in the folder the buyer
+    # unzipped the kit into opens with this claim, and a guide that stays sealed is said so (DRAFT words).
+    from coreforged_mcp import cfmcp_kit_guides
+    for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.open_after_claim(identity["product"])):
+        print(line)
 
     from coreforged_mcp.cfmcp_guidebook_decode import (
         GUIDES_DIR, deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, records_of, ScanRefused)
