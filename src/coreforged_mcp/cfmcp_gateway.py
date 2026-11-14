@@ -3510,11 +3510,15 @@ _CLAIM_NOT_RECOGNIZED = ("The Activation code the KeyRing holds for {product} wa
 _CLAIM_COULD_NOT_VERIFY = ("The Activation code for {product} couldn't be checked just now, so nothing was claimed. Try "
                            "again later, or the user writes to corporate@coreforged.com.")
 # DRAFT: his yes
-_CLAIM_UNREADABLE = ("The claims of Activation codes on this computer couldn't be read just now, so nothing was claimed "
-                     "for {product}. The user writes to corporate@coreforged.com.")
+_CLAIM_UNREADABLE = ("The claims of Activation codes on this computer couldn't be read or written just now, so nothing was "
+                     "claimed for {product}. The user writes to corporate@coreforged.com.")
 # DRAFT: his yes
-_CLAIM_BUSY = ("Another claim of an Activation code is running, so nothing was claimed for {product}. Try again in a "
-               "moment, or the user writes to corporate@coreforged.com.")
+_CLAIM_BUSY = ("Your Activation codes are being changed just now (a claim, an unclaim, or the move of a code onto the "
+               "KeyRing), so nothing was claimed for {product}. Try again in a moment, or the user writes to "
+               "corporate@coreforged.com.")
+# DRAFT: his yes
+_REDOCK_LEFT_UNDOCKED = ("{product} was undocked, and docking it again failed ({code}), so it stays undocked. "
+                         "coreforged_dock tries again. If that fails too, the user writes to corporate@coreforged.com.")
 _CLAIM_NOTES = {"no_activation_code": _CLAIM_NO_CODE, "not_recognized": _CLAIM_NOT_RECOGNIZED,
                 "could_not_verify": _CLAIM_COULD_NOT_VERIFY, "claims_unreadable": _CLAIM_UNREADABLE, "busy": _CLAIM_BUSY}
 
@@ -3558,15 +3562,20 @@ async def coreforged_claim(ctx: Context, name: str) -> dict:
 # DRAFT: his yes
 @gateway.tool(annotations=_DOCKING)
 async def coreforged_redock(ctx: Context, name: str) -> dict:
-    """Undock one of the buyer's products and dock it again, by its name, so its tools come back fresh. It goes on only
-    when the dock that follows can: a product the user turned off in their CoreForged menu, or one whose yes isn't there,
-    stays exactly as it is, and the answer says why, as coreforged_dock's does. A product that isn't docked is docked.
+    """Undock one of the buyer's products and dock it again, by its name, so its tools come back fresh. It undocks only
+    when it can tell beforehand that the dock can follow: a product the user turned off in their CoreForged menu, one whose
+    yes isn't there, or one that another dock or undock is working on, stays exactly as it is, and the answer says why, as
+    coreforged_dock's does. What it can't tell beforehand can still fail after the undock (the product wouldn't load,
+    another dock came in, or the user turned it off in between). The product then stays undocked, and the answer says so,
+    with left_undocked true, the code and a note. coreforged_dock tries again. A product that isn't docked is docked.
 
     Returns name, docked (whether it is docked now), code (null once it is docked, else why not, as coreforged_dock gives
-    it) and tools (its tools' names once it is docked), with a note for the codes that come with one."""
+    it), tools (its tools' names once it is docked), left_undocked (true only when this call undocked it and the dock then
+    failed) and a note for the codes that come with one."""
     refusal = _product_refusal(name)
     if refusal is not None:  # the KeyRing's name or none a product has: nothing of the name comes back
         return {"name": None, "docked": None, "code": refusal, "tools": []}
+    undocked_here = False
     if _docked_now(name):
         if await asyncio.to_thread(_why_off, name):  # the buyer's off: Claude leaves it alone
             return _the_agents_answer(name, {"docked": True, "code": "turned_off"})
@@ -3576,10 +3585,15 @@ async def coreforged_redock(ctx: Context, name: str) -> dict:
             if held == _NO_STANDING_YES:
                 refused.update(code="needs_your_yes", why="cannot_ask")
             return _the_agents_answer(name, refused)
-        undone = await _undock_by_name(name, ctx.session, "agent")
+        undone = await _undock_by_name(name, ctx.session, "agent")  # answers busy at once while another dock or undock runs
         if undone["reason"] not in (None, "not_docked"):
             return _the_agents_answer(name, {"docked": _docked_now(name), "code": undone["reason"]})
-    return _the_agents_answer(name, await _dock_by_name(name, ctx.session, "agent", ask=None))
+        undocked_here = undone["reason"] is None
+    answer = _the_agents_answer(name, await _dock_by_name(name, ctx.session, "agent", ask=None))
+    if undocked_here and answer.get("docked") is False:  # this call took it out of the tool list and couldn't put it back
+        answer["left_undocked"] = True
+        answer.setdefault("note", _REDOCK_LEFT_UNDOCKED.format(product=_product_name(name), code=answer["code"]))
+    return answer
 
 
 # `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway
