@@ -281,6 +281,10 @@ _SERVERS_KEY = {"vscode": "servers", "zed": "context_servers"}  # the others use
 _MACHINE_WIDE = ("claude-desktop", "codex")
 _CLIENT_NAMES = {"claude-code": "Claude Code", "cursor": "Cursor", "vscode": "VS Code", "codex": "Codex"}
 _STORE_PACKAGE = "Claude_pzs8sxrjxfjjc"  # the Microsoft Store build of Claude Desktop
+_DESKTOP_CONFIG = "claude_desktop_config.json"
+# Desktop leaves a file named this, plus a suffix, in a folder it has moved its data out of.
+_MARKER = ".user-data-left."
+_CLI_MODULE = "coreforged_mcp.cfmcp_cli"  # the package has no __main__.py, so this is the module `python -m` runs
 
 # --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
 INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
@@ -307,6 +311,23 @@ INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
 INIT_RELOAD = "Restart {name} to load the gateway."
 INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
+# --- init --client claude-desktop's own lines, drafts until the wording pass (UNBOXING-228 S-33). --
+# After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
+# DRAFT: his yes
+INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
+                      "place Claude Desktop keeps its config, and left {others} {as_is}.")
+# No full path to coreforged-mcp could be found, so nothing was written. Said on stderr.
+# DRAFT: his yes
+INIT_DESKTOP_NO_LAUNCHER = ("Init wrote nothing for Claude Desktop: it couldn't find where coreforged-mcp is "
+                            "installed, and Claude Desktop needs its full path. Install coreforged-mcp, then run "
+                            "coreforged-mcp init --client claude-desktop again.")
+# The only folder left holds just the marker Desktop leaves where it has moved its data out. {path} is that
+# folder; the entry is printed after, as _left_as_it_is prints it.
+# DRAFT: his yes
+INIT_DESKTOP_ONLY_MARKERS = ("{path} holds only a .user-data-left marker, which Claude Desktop leaves where it has "
+                             "moved its data out, so it reads no config there and init wrote nothing. To open the file "
+                             "Claude Desktop reads, go to its Settings, then Developer, then Edit Config. Add this "
+                             "inside the \"{key}\" object of that file:")
 INIT_RELOAD_ZED = ("Zed starts this project's servers once you trust its folder: if the title bar shows Restricted "
                    "Mode, click it.")
 
@@ -361,10 +382,38 @@ INIT_LOADOUT_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit
                           "is. Add these lines to the entry's env yourself:")
 INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add "
                             "these lines to the coreforged entry's env:")
+# --- init --client claude-desktop where the file already has a coreforged entry that starts coreforged-mcp by its bare
+# name, which init used to write (UNBOXING-228 S-33). {command} is the absolute one.
+# DRAFT: his yes
+INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
+                              "Desktop may not find, so init changed its command to {command}{words}.")
+# A bare entry whose args aren't a list, where the only command init has is this Python with -m, which needs a
+# list to go in front of (UNBOXING-228 G-8). No approved line fits: this one is built from the "so init left it as it is"
+# lines and item 90's Settings path, and waits for Harbinger and his yes.
+# DRAFT: his yes
+INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which Claude "
+                                "Desktop may not find, and its \"args\" isn't a list, so init left it as it is. To open "
+                                "the file Claude Desktop reads, go to its Settings, then Developer, then Edit Config. "
+                                "In that file's \"{key}\" object, change that entry's \"command\" and \"args\" to these, "
+                                "and keep its \"env\" block as it is:")
+# A file init would rewrite holds a number such as 1e400, which JSON can't write back: it would become Infinity, which
+# Claude Desktop's parser refuses. The file is left exactly as it was, and nothing is written, not even a copy of it.
+# DRAFT: his yes
+INIT_NUMBER_TOO_BIG = ("{path} holds a number that is too large to write back, so init left the file exactly as it was. "
+                       "Change that number, then run the same command again.")
 
 
 class _CannotMerge(Exception):
     """The client's file can't be merged into safely, so it's left as it is."""
+
+
+class _ArgsNotAList(_CannotMerge):
+    """A bare coreforged entry's args aren't a list, so the words the fallback puts before them have nowhere to go."""
+
+
+class _NumberTooBig(_CannotMerge):
+    """The file holds a number JSON can't write back (1e400 reads as infinity, which JSON has no word for), so rewriting
+    the file would damage it."""
 
 
 def _client_config_path(client: str) -> str:
@@ -386,17 +435,62 @@ def _leaves_the_project(path: str) -> bool:
         return True
 
 
+def _only_markers(folder: str) -> bool:
+    """True when ``folder`` holds `.user-data-left.*` markers and nothing else: Claude Desktop leaves one where it has
+    moved its data out, so it reads no config there. A folder that isn't there, or is empty, does not."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    return bool(names) and all(name.lower().startswith(_MARKER) for name in names)
+
+
+def _folder_named(parent: str, name: str) -> str | None:
+    """The folder in ``parent`` called ``name`` without regard to case, as it is written on disk (walk 219 showed
+    claude_pzs8sxrjxfjjc under Claude-Data and Claude_pzs8sxrjxfjjc under Packages), or None."""
+    try:
+        with os.scandir(parent) as entries:
+            return next((entry.path for entry in entries
+                         if entry.name.lower() == name.lower() and entry.is_dir()), None)
+    except OSError:
+        return None
+
+
+def _windows_desktop_folders() -> list[tuple[str, str]]:
+    """The folders a Windows Claude Desktop may keep its config in, as (layout, folder), in the order init tries them:
+    %LOCALAPPDATA%\\Claude-Data\\<package> (the Store build on walk 219), the Store package's
+    LocalCache\\Roaming\\Claude, then the classic %APPDATA%\\Claude. The first two are listed where they exist. The last
+    is the last resort, and is listed even where it isn't, since init makes it."""
+    roaming = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    folders = []
+    data = _folder_named(os.path.join(local, "Claude-Data"), _STORE_PACKAGE)
+    if data:
+        folders.append(("claude-data", data))
+    package = _folder_named(os.path.join(local, "Packages"), _STORE_PACKAGE)
+    store = package and os.path.join(package, "LocalCache", "Roaming", "Claude")
+    if store and os.path.isdir(store):
+        folders.append(("store", store))
+    return folders + [("classic", os.path.join(roaming, "Claude"))]
+
+
+def _desktop_pick() -> tuple[str | None, list[str]]:
+    """Windows: (the config file the installed Claude Desktop reads, the config files init passed over). The file is the
+    first folder's in _windows_desktop_folders that doesn't hold only markers, so a Store folder Desktop has left is
+    never chosen. It is None when no folder qualifies, which only the classic one, holding only markers, can leave. The
+    files passed over are the other folders' configs that exist."""
+    configs = [os.path.join(folder, _DESKTOP_CONFIG) for _, folder in _windows_desktop_folders()]
+    for config in configs:
+        if not _only_markers(os.path.dirname(config)):
+            return config, [other for other in configs if other != config and os.path.isfile(other)]
+    return None, []
+
+
 def _claude_desktop_config() -> str:
-    """Claude Desktop's config file. On Windows the Microsoft Store build keeps its app data in its package's folder,
-    which is used when the usual file is missing and that folder exists."""
+    """Claude Desktop's config file: on Windows the one the installed Desktop reads (_desktop_pick), the classic path
+    where none can be chosen; elsewhere the one in its usual place."""
     if sys.platform == "win32":
-        roaming = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-        usual = os.path.join(roaming, "Claude", "claude_desktop_config.json")
-        local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        store = os.path.join(local, "Packages", _STORE_PACKAGE, "LocalCache", "Roaming", "Claude")
-        if not os.path.isfile(usual) and os.path.isdir(store):
-            return os.path.join(store, "claude_desktop_config.json")
-        return usual
+        return _desktop_pick()[0] or os.path.join(_windows_desktop_folders()[-1][1], _DESKTOP_CONFIG)
     if sys.platform == "darwin":
         return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude",
                             "claude_desktop_config.json")
@@ -404,22 +498,98 @@ def _claude_desktop_config() -> str:
     return os.path.join(config, "Claude", "claude_desktop_config.json")
 
 
-def _client_command(client: str) -> str:
-    """coreforged-mcp, by its absolute path for Claude Desktop: an app may not have the folder it's in on its PATH. The
-    path is the launcher that's running when it is one (such as the one pipx installs, which an upgrade keeps), else the
-    one PATH finds."""
+class _NoLauncher(Exception):
+    """Claude Desktop's entry has no absolute command to carry, so init writes none."""
+
+
+def _runs_as_a_module() -> bool:
+    """True when ``python -m coreforged_mcp.cfmcp_cli`` starts this CLI for an app that sets no PYTHONPATH: this Python
+    is a file on disk and has coreforged-mcp installed, not only a checkout on sys.path. The package has no __main__.py,
+    so ``-m coreforged_mcp`` can't run it; this module ends in a __main__ guard, which is what `-m` runs."""
+    if not (sys.executable and os.path.isfile(sys.executable)):
+        return False
+    from importlib import metadata
+    try:
+        metadata.distribution("coreforged-mcp")
+    except metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _own_scripts_folders() -> list[str]:
+    """The folders this Python's installs put a launcher in: the default scheme's scripts folder (a virtual environment's
+    own, inside one), then the user scheme's, where `pip install --user` puts it."""
+    import sysconfig
+    folders: list[str] = []
+    for scheme in (sysconfig.get_default_scheme(), sysconfig.get_preferred_scheme("user")):
+        try:
+            folder = sysconfig.get_path("scripts", scheme)
+        except (KeyError, ValueError):  # a scheme this Python doesn't have
+            continue
+        if folder and folder not in folders:
+            folders.append(folder)
+    return folders
+
+
+_LAUNCHER_FILE = "coreforged-mcp.exe" if sys.platform == "win32" else "coreforged-mcp"
+
+
+def _launcher_in(folder: str) -> str | None:
+    """The coreforged-mcp launcher in ``folder``, looked for by its own file name there and nowhere else. shutil.which
+    isn't asked to search: on Windows it looks in the working directory first even when it is given a path, so a
+    launcher planted there would decide which command Claude Desktop starts every time."""
+    found = os.path.join(folder, _LAUNCHER_FILE)
+    return os.path.abspath(found) if os.path.isfile(found) and os.access(found, os.X_OK) else None
+
+
+def _is_working_directory(folder: str) -> bool:
+    """Whether ``folder`` is the working directory, by what it is and not by how it is spelled: a junction to it, its
+    8.3 short name, a subst drive and an extended-length path all are (os.path.samefile)."""
+    try:
+        return os.path.samefile(folder, os.getcwd())
+    except OSError:  # a folder that isn't there, or no working directory to match it against
+        return False
+
+
+def _safe_path_flags(version_info=None) -> list:
+    """The option that keeps the working directory off sys.path when ``python -m`` starts the CLI: -P, which Python 3.11
+    added. Python 3.10, which the package still supports, has no such option (it refuses to start with one, and ignores
+    PYTHONSAFEPATH), so its entry stays as it was. -I would also drop the user site-packages, where `pip install --user`
+    puts the package."""
+    return ["-P"] if tuple((version_info or sys.version_info)[:2]) >= (3, 11) else []
+
+
+def _client_launch(client: str) -> tuple[str, list]:
+    """What a client's entry runs, as (the command, the words before ``run``). For Claude Desktop the command is always
+    an absolute path, since an app may not have the folder coreforged-mcp is in on its PATH, and never the bare name:
+    the launcher that's running when it is one (such as the one pipx installs, which an upgrade keeps), else the one in
+    this Python's own scripts folders (_own_scripts_folders), else the one in the first absolute PATH entry that has it
+    and isn't the working directory (_launcher_in looks in each folder for the launcher's own file name), else this
+    Python started with ``-m`` (and ``-P`` from Python 3.11: _safe_path_flags) where it has the package installed
+    (_runs_as_a_module). Raises _NoLauncher for Claude Desktop where none of the four is there."""
     if client != "claude-desktop":
-        return "coreforged-mcp"
-    import shutil
+        return "coreforged-mcp", []
     running = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
     if os.path.splitext(os.path.basename(running))[0].lower() == "coreforged-mcp" and os.path.isfile(running):
-        return running
-    found = shutil.which("coreforged-mcp")
-    return os.path.abspath(found) if found else "coreforged-mcp"
+        return running, []
+    for folder in _own_scripts_folders():  # this Python's own install, which a planted file isn't in
+        found = _launcher_in(folder)
+        if found:
+            return found, []
+    for entry in os.get_exec_path():  # PATH in order: absolute entries only, and never the working directory
+        entry = entry.strip('"')
+        if os.path.isabs(entry) and not _is_working_directory(entry):
+            found = _launcher_in(entry)
+            if found:
+                return found, []
+    if _runs_as_a_module():
+        return os.path.abspath(sys.executable), [*_safe_path_flags(), "-m", _CLI_MODULE]
+    raise _NoLauncher
 
 
 def _client_entry(client: str, env: dict) -> dict:
-    entry = {"command": _client_command(client), "args": ["run"]}
+    command, before = _client_launch(client)
+    entry = {"command": command, "args": [*before, "run"]}
     if env:
         entry["env"] = env
     return {"type": "stdio", **entry} if client == "vscode" else entry
@@ -465,11 +635,56 @@ def _merged(client: str, text: str | None, entry: dict) -> str | None:
     return _dumped(data, text)
 
 
+def _says_which_file(client: str) -> None:
+    """After init changes Claude Desktop's file on Windows: the line saying which file it chose, when it passed over a
+    config in another of Desktop's folders (INIT_DESKTOP_CHOSE)."""
+    if client == "claude-desktop" and sys.platform == "win32":
+        chosen, passed_over = _desktop_pick()
+        if chosen and passed_over:
+            print(INIT_DESKTOP_CHOSE.format(chosen=chosen, others=" and ".join(passed_over),
+                                            as_is="as it is" if len(passed_over) == 1 else "as they are"))
+
+
+def _bare_launcher(command) -> bool:
+    """True when ``command`` is the bare name init used to write for Claude Desktop: coreforged-mcp, with no folder in
+    front of it, and with .exe or without. Any other relative command is the buyer's own: uvx, and a wrapper such as
+    coreforged-mcp.cmd, which init never wrote and must not replace."""
+    return (isinstance(command, str) and os.path.basename(command) == command
+            and command.lower() in ("coreforged-mcp", "coreforged-mcp.exe"))
+
+
+def _with_absolute_command(text: str, entry: dict) -> str | None:
+    """Claude Desktop's file ``text`` with the command of its existing coreforged entry made the absolute one ``entry``
+    (what init would write) has, or None when that entry doesn't start coreforged-mcp by its bare name. The words
+    ``entry`` puts before ``run``, the -P and -m of the fallback, go in front of the existing args, and the rest of the
+    entry stays. Raises _CannotMerge for a file or an entry it can't edit safely."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise _CannotMerge from None
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    existing = servers.get("coreforged") if isinstance(servers, dict) else None
+    if not isinstance(existing, dict) or not _bare_launcher(existing.get("command")):
+        return None
+    before = entry["args"][:-1]  # the words before "run"
+    if before:
+        if not isinstance(existing.get("args"), list):
+            raise _ArgsNotAList
+        existing["args"] = [*before, *existing["args"]]
+    existing["command"] = entry["command"]
+    return _dumped(data, text)
+
+
 def _dumped(data: dict, text: str) -> str:
     """``data`` as the JSON file ``text`` is: the rest of the file reads as it did, with its indent, its characters as
-    themselves, its final newline and its line endings. A lone surrogate stays an escape, as UTF-8 can't hold one."""
+    themselves, its final newline and its line endings. A lone surrogate stays an escape, as UTF-8 can't hold one.
+    Raises _NumberTooBig for a number JSON can't write back."""
     newline = "\r\n" if "\r\n" in text else "\n"
-    dumped = json.dumps(data, indent=_indent_of(text), ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+    try:
+        dumped = json.dumps(data, indent=_indent_of(text), ensure_ascii=False, allow_nan=False)
+    except ValueError:  # a number such as 1e400 reads as infinity, and written back it would be Infinity, which Desktop refuses
+        raise _NumberTooBig from None
+    dumped += "\n" if text.endswith("\n") else ""
     dumped = "".join(json.dumps(c)[1:-1] if 0xD800 <= ord(c) <= 0xDFFF else c for c in dumped)
     return dumped.replace("\n", newline)
 
@@ -587,6 +802,23 @@ def _discard(*paths: str | None) -> None:
                 os.remove(path)
 
 
+def _number_too_big(path: str) -> int:
+    """init's answer for a JSON file that holds a number it can't write back (_NumberTooBig): the file is left exactly as
+    it was, and nothing is written, not even a copy of it. Returns the exit status."""
+    print(INIT_NUMBER_TOO_BIG.format(path=path), file=sys.stderr)
+    return 1
+
+
+def _args_not_a_list(path: str, entry: dict) -> int:
+    """init's answer for a bare Desktop entry whose args aren't a list, where the launcher is this Python with -m: the line,
+    and then only the "command" and "args" it says to change, as lines of an object. A buyer who pastes them over those two
+    keys keeps the rest of the entry, its env included, and nothing of the file is printed. Returns the exit status."""
+    print(INIT_DESKTOP_ARGS_NOT_A_LIST.format(path=path, key=_SERVERS_KEY.get("claude-desktop", "mcpServers")))
+    lines = json.dumps({"command": entry["command"], "args": entry["args"]}, indent=2).splitlines()[1:-1]
+    print("\n".join(line[2:] for line in lines))
+    return 1
+
+
 def _left_as_it_is(client: str, path: str, entry: dict, why: str, why_toml: str) -> int:
     """init's answer for a client's file it left as it is: why, then the entry for the buyer to add. Returns the exit
     status."""
@@ -613,8 +845,16 @@ def _init_client(client: str, args) -> int:
             env["COREFORGED_CALLER"] = caller
     if named:
         env["COREFORGED_CALLER"] = named
-    entry = _client_entry(client, env)
+    try:
+        entry = _client_entry(client, env)
+    except _NoLauncher:
+        print(INIT_DESKTOP_NO_LAUNCHER, file=sys.stderr)
+        return 1
     path = _client_config_path(client)
+    if client == "claude-desktop" and sys.platform == "win32":
+        if _desktop_pick()[0] is None:  # the only folder left holds just markers, so a file there would not be read
+            return _left_as_it_is(client, os.path.dirname(path), entry, INIT_DESKTOP_ONLY_MARKERS,
+                                  INIT_DESKTOP_ONLY_MARKERS)
     if getattr(args, "print_only", False):
         status = _print_existing(client, path, named) if named else None
         if status is not None:
@@ -639,6 +879,8 @@ def _init_client(client: str, args) -> int:
         text = None
     try:
         merged = _merged(client, text, entry)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         if unopened:
             return _left_as_it_is(client, path, entry, INIT_NOT_OPENED, INIT_NOT_OPENED_TOML)
@@ -648,6 +890,28 @@ def _init_client(client: str, args) -> int:
             return _caller_into_existing(client, path, text, bom, named)
         if loadout:
             return _loadout_into_existing(client, path, text, bom, loadout)
+        if client == "claude-desktop":  # --caller and --loadout change only what they name; a plain init may repair this
+            try:
+                fixed = _with_absolute_command(text, entry)
+            except _ArgsNotAList:  # the fallback's words need a list to go in front of: say so, and where to fix it
+                return _args_not_a_list(path, entry)
+            except _NumberTooBig:
+                return _number_too_big(path)
+            except _CannotMerge:
+                fixed = None  # an entry init can't edit safely stays as it is
+            if fixed is not None:
+                try:
+                    backup = _write_with_backup(path, fixed, bom=bom, client=client)
+                except OSError:  # such as a read-only file, which Windows won't replace
+                    return _left_as_it_is(client, path, entry, INIT_NOT_WRITTEN, INIT_NOT_WRITTEN_TOML)
+                before = entry["args"][:-1]  # what init put in front of "run": -P -m and the module, when it fell back to them
+                words = f" and put {' '.join(before)} in front of its args" if before else ""
+                print(INIT_DESKTOP_COMMAND_FIXED.format(path=path, command=entry["command"], words=words))
+                if backup:
+                    print(INIT_BACKUP.format(path=backup))
+                _says_which_file(client)
+                _say_reload(client)
+                return 0
         print(f"CoreforgedMCP already configured in {path}")
         return 0
     try:
@@ -657,6 +921,7 @@ def _init_client(client: str, args) -> int:
     print(f"Added CoreforgedMCP to {path}")
     if backup:
         print(INIT_BACKUP.format(path=backup))
+    _says_which_file(client)
     if loadout:
         print(f"Loadout set to '{loadout}' (COREFORGED_LOADOUT).")
     if named:
@@ -874,6 +1139,8 @@ def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout
         return 0
     try:
         done = _with_env(client, text, values)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         done = None
     if done is None:
@@ -888,6 +1155,7 @@ def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout
     print(INIT_LOADOUT_ADDED.format(loadout=loadout, path=path))
     if backup:
         print(INIT_BACKUP.format(path=backup))
+    _says_which_file(client)
     if caller:
         print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
     _say_reload(client)
@@ -923,6 +1191,8 @@ def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: 
     Returns the exit status."""
     try:
         done = _with_caller(client, text, caller)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         done = None
     if done is None:
@@ -942,6 +1212,7 @@ def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: 
     print((INIT_CALLER_CHANGED if was else INIT_CALLER_ADDED).format(path=path, caller=caller, was=was))
     if backup:
         print(INIT_BACKUP.format(path=backup))
+    _says_which_file(client)
     _say_reload(client)
     return 0
 
