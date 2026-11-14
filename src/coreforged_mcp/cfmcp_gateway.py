@@ -3094,11 +3094,8 @@ _WATCH_EVERY = 2.0  # seconds between looks at the standing file's stamp
 
 def _the_switch_stamp() -> tuple[int, int] | None:
     """The standing file's modified time and size, or None when it isn't there: what _watch_the_switch compares."""
-    try:
-        found = os.stat(os.path.join(os.path.expanduser("~"), ".coreforged", "agent_dock.json"))
-    except OSError:
-        return None
-    return found.st_mtime_ns, found.st_size
+    from coreforged_mcp.cfmcp_docked import standing_stamp
+    return standing_stamp()
 
 
 async def _watch_the_switch() -> None:

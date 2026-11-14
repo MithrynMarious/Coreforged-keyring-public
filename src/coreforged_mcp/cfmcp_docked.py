@@ -928,6 +928,16 @@ def _path(file_name: str = FILE_NAME) -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", file_name)
 
 
+def standing_stamp() -> tuple[int, int] | None:
+    """The standing yes's modified time and size, or None when the file isn't there: what the gateway's watch of the
+    buyer's switch compares (cfmcp_gateway._watch_the_switch). It reads nothing of the file."""
+    try:
+        found = os.stat(_path(STANDING_FILE))
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
 def _form(path: str) -> tuple[int, str, type]:
     """The version the file at ``path`` is written at, the key that holds its entries and what holds them, a list or
     an object, by its name (_FORMS)."""
