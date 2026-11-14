@@ -1923,11 +1923,13 @@ def _wrap_with_menu(fn, tool_name: str):
 def _load_identity():
     """Log the first licence claimed here at startup. coreforged_status reads the claims afresh at each call
     (_identities), so this keeps nothing. A code an older claim left in identity.json moves onto the KeyRing first (S-40):
-    it never raises, and when the store can't take it the code stays in the file and the next start tries again."""
+    it never raises, and when the store can't take it the code stays in the file and the next start tries again. The line
+    comes from identity.json alone (first_claim), so a start with no code in the file reads no code, and the KeyRing's store
+    is opened only to move one. (Which products are claimed, for the docks of a start, is _claimed_not_off's read.)"""
     try:
-        from coreforged_mcp.cfmcp_identity import load_identity, migrate_codes_to_keyring, _friendly_product
+        from coreforged_mcp.cfmcp_identity import first_claim, migrate_codes_to_keyring, _friendly_product
         migrate_codes_to_keyring()
-        identity = load_identity()
+        identity = first_claim()
         if identity:
             log.info("Identity: %s — %s",
                      identity.get("email_masked", "?"),

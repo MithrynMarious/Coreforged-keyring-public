@@ -247,6 +247,18 @@ def _identities_with_codes(write_back: bool) -> dict[str, dict]:
     return products
 
 
+def first_claim() -> dict | None:
+    """The first product claimed here as identity.json records it: its slug as 'product', and what isn't secret (the masked
+    email, the time, the capabilities), or None. It reads the file and nothing of the KeyRing, and leaves out a code the file
+    still holds, so a start that logs the claim (the gateway's _load_identity) reads and decrypts no code (S-40). A legacy
+    flat file is migrated to the products layout, as load_identity always did."""
+    products = _read_identity_file().get("products")
+    for slug, entry in (products.items() if isinstance(products, dict) else ()):
+        if isinstance(entry, dict):
+            return {**{key: value for key, value in entry.items() if key != "shard"}, "product": slug}
+    return None
+
+
 def _store_codes_on_keyring(codes: dict[str, str]) -> None:
     """Write each of ``codes`` ({slug: code}) to the KeyRing's store in one update, under the per-product names only. The
     writer re-reads the store under its lock and changes nothing else. Raises what the store raises."""
