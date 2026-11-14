@@ -26,12 +26,12 @@ switch ("menu") or in the client's old dialog ("elicitation"), which count once 
 read_standing (the names) and read_standing_records (with since and by) read it afresh each time, and only
 allow_at_a_terminal, allow and disallow write it, each with a line in the KeyRing's ledger: the same lock, temporary
 file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows kept, a newer gateway's
-file never written over (_FORMS says which file is which and how its entries are held). A claim never writes it, so a
-product claimed later starts with no yes. allow refuses a product's own code (_a_products_own_call), so no product gives
+file never written over (_FORMS says which file is which and how its entries are held). A claim writes its product's, by "claim": the claim is the
+buyer's yes (S-34), so a start docks the product. allow refuses a product's own code (_a_products_own_call), so no product gives
 itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
 yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
-# debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
+# debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
 import contextlib
 import datetime
 import hmac
@@ -67,7 +67,8 @@ _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, 
 # before this version, by the menu's old switch or a "from now on" in the client's old dialog, and they count once the
 # buyer keeps them (keep_held). "terminal" and "terminal-once": a yes the person typed at a real console
 # (cfmcp_dock_request), standing or for one dock. A record may carry "until", the time it ends by the system clock.
-STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once")
+# "claim": the yes a claim in the menu gives its product (cfmcp_product_pipeline._keep_the_yes), the buyer's own.
+STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once", "claim")
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
 _PRODUCT_PACKAGE = "_coreforged_product_"

@@ -338,8 +338,9 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     Claude docks it when a task needs it."""
     steps.step("tools", "running")
     _go_on(steps, "docked.json")
-    # debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
+    # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
     docked.add_docked(product.plugin)
+    _keep_the_yes(product)
     _go_on(steps, "dock")
     answer = _NO_DOCK if dock is None else dock(product.plugin)
     if answer.get("restart_needed"):
@@ -350,6 +351,18 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
         steps.step("tools", "failed", "tools_failed")
         return
     steps.step("tools", "done")
+
+
+def _keep_the_yes(product: products.Product) -> None:
+    """The claim is the buyer's standing yes for ``product`` (S-34): the agent docks it with no question, and every
+    start docks it, until the buyer turns its switch off in the menu. It is written as the switch writes one
+    (cfmcp_docked.allow, by "claim"), the ledger's line first. A claim stands whether or not its yes could be kept, as
+    one run where no KeyRing is docked to keep the line can't keep it: the product then docks when a task needs it, on
+    the yes the buyer gives. The log names the code and nothing else."""
+    try:
+        docked.allow(product.plugin, "claim")
+    except Exception as error:  # the claim is done: its yes is never worth failing it for
+        log.warning("The claim of %s kept no standing yes: %s", product.plugin, _kind(error))
 
 
 def _go_on(steps: Steps, step: str) -> None:

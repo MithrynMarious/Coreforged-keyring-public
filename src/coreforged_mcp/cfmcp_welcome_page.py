@@ -273,7 +273,7 @@ _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: ne
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
 # given before this version, the menu's old switch or Claude's old dialog. The only shapes the page passes on.
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
-_STANDING_BY = ("menu", "elicitation", "terminal")
+_STANDING_BY = ("menu", "elicitation", "terminal", "claim")  # "claim": the yes a claim in the menu gives
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")

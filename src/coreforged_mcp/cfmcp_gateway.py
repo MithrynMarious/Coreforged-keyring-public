@@ -138,6 +138,8 @@ _loadouts: dict = {}
 # List mode: set by _resolve_plugins when neither COREFORGED_PLUGINS nor a loadout that is installed names what to dock,
 # so only the KeyRing docks at start and each product docks when a task needs it.
 _list_mode = False
+# Also set by _resolve_plugins in list mode: the products it docks on the buyer's claim (_claimed_and_switched_on).
+_docked_on_claim: list[str] = []
 # Also set by _resolve_plugins: each product a loadout or COREFORGED_PLUGINS named that has no copy here, by plugin,
 # with its coreforged_status entry. The wheel carries the KeyRing alone, so a product docks from the buyer's own
 # install or not at all (_note_not_installed, _not_installed_now).
@@ -243,8 +245,8 @@ def _resolve_plugins(registry: dict) -> list[str]:
     """Determine which plugins to load.
 
     Priority: COREFORGED_PLUGINS (explicit) > COREFORGED_LOADOUT (profile) > the KeyRing alone. With neither named, the
-    gateway is in list mode (_list_mode): it docks the KeyRing and nothing else, and never reads docked.json, because
-    each product docks when a task needs it. A loadout that is named but isn't installed, as `full` isn't since it
+    gateway is in list mode (_list_mode): it docks the KeyRing and each product the buyer has claimed, installed and left
+    switched on (_claimed_and_switched_on), never reads docked.json, and docks the rest when a task needs them. A loadout that is named but isn't installed, as `full` isn't since it
     retired, starts list mode too (_loadout_not_found).
     """
     global _active_loadout, _list_mode, _loadout_not_found, _plugin_list
@@ -252,6 +254,7 @@ def _resolve_plugins(registry: dict) -> list[str]:
     _active_loadout, _loadout_not_found, _plugin_list = None, None, None
     _list_mode = False
     _not_installed.clear()
+    _docked_on_claim.clear()
     explicit = os.environ.get("COREFORGED_PLUGINS", "").strip()
     if explicit:
         requested = [p.strip() for p in explicit.split(",") if p.strip()]
@@ -274,8 +277,38 @@ def _resolve_plugins(registry: dict) -> list[str]:
         _loadout_not_found = loadout_name
 
     _list_mode = True
-    log.info("No loadout named: docking the KeyRing alone; each product docks when a task needs it")
-    return [_KEYRING] if _KEYRING in registry else []
+    keyring = [_KEYRING] if _KEYRING in registry else []
+    on_claim = _claimed_and_switched_on(registry) if keyring else []
+    _docked_on_claim[:] = on_claim
+    if on_claim:
+        log.info("No loadout named: docking the KeyRing and the products claimed here that the buyer's standing yes "
+                 "covers (%s); the rest dock when a task needs them", ", ".join(on_claim))
+    else:
+        log.info("No loadout named: docking the KeyRing alone; each product docks when a task needs it")
+    return keyring + on_claim
+
+
+def _claimed_and_switched_on(registry: dict) -> list[str]:
+    """The products a start that names no loadout docks, because the claim is the buyer's yes (S-34): each product in
+    the product table, in its order, whose standing yes is on (a yes for one dock isn't one: _a_standing_record), that a
+    licence claimed here is for, and that is installed as the buyer's own copy and not proxied (_not_from_the_list).
+    The standing yes is read first and the claims only when it covers a product, so a start with no yes reads no
+    claims. Never raises: whatever is wrong leaves the KeyRing alone, and the agent's dock asks."""
+    try:
+        from coreforged_mcp.cfmcp_docked import read_standing_records
+        from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+        records, problem = read_standing_records()
+        if problem:
+            log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
+        on = {name for name, record in records.items() if _a_standing_record(record) is not None}
+        claimed = _claimed_plugins() if on else None
+        if not claimed:
+            return []
+        plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
+        return [name for name in plugins if name in on and _not_from_the_list(name, registry, claimed) is None]
+    except Exception as error:  # a start never fails for this
+        log.warning("The products claimed here weren't docked at start (%s)", type(error).__name__)
+        return []
 
 
 def _claims_unreadable(error: BaseException) -> None:
@@ -2067,6 +2100,15 @@ def _identities() -> list[dict] | None:
 # isn't installed.
 _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
+# What they say instead after a start that docked a product on its claim (DRAFT, for his yes: S-34).
+_ON_CLAIM = ("The KeyRing docks at start, and so does each product you've claimed and left switched on in your menu. "
+             "The rest dock when a task needs them.")
+
+
+def _on_demand() -> str:
+    """_ON_CLAIM when this start docked a product on its claim (_claimed_and_switched_on), else _ON_DEMAND."""
+    docked_now = any(_plugin_status.get(name, {}).get("status") == "docked" for name in _docked_on_claim)
+    return _ON_CLAIM if docked_now else _ON_DEMAND
 
 
 def _ready_to_dock(registry: dict) -> list[str]:
@@ -2086,7 +2128,7 @@ def _docked_list(registry: dict) -> dict:
     loadout and says the gateway started with none instead."""
     found = {"ready_to_dock": _ready_to_dock(registry)}
     if _loadout_not_found is not None:
-        found.update(loadout_not_found=_loadout_not_found, note=_LOADOUT_NOT_FOUND)
+        found.update(loadout_not_found=_loadout_not_found, note=_LOADOUT_NOT_FOUND.replace(_ON_DEMAND, _on_demand()))
     return found
 
 
@@ -2203,7 +2245,8 @@ def coreforged_loadout_info() -> dict:
         # What loadout info says in list mode.
         return {
             "loadout": None,
-            "message": _LOADOUT_NOT_FOUND if _loadout_not_found is not None else "No loadout active. " + _ON_DEMAND,
+            "message": (_LOADOUT_NOT_FOUND.replace(_ON_DEMAND, _on_demand()) if _loadout_not_found is not None
+                        else "No loadout active. " + _on_demand()),
             "docked_list": _docked_list(_discover_plugins()),
             "available_loadouts": available,
         }
@@ -2349,7 +2392,7 @@ def _standing_yes_for_page() -> dict:
     """What the page shows of the user's standing yes, asked each time it lists
     its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
     name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
-    A product claimed later starts off: no claim gives it. A file that can't be used whole shows each yes off, as the
+    A claim gives it (by "claim"), and a switch turned off stays off. A file that can't be used whole shows each yes off, as the
     agent's dock reads it then (_standing_yes), and claims that can't be read show none."""
     from coreforged_mcp.cfmcp_docked import read_standing_records
     from coreforged_mcp.cfmcp_product_install import catalog
@@ -2723,7 +2766,7 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
         code = result["reason"]
         if result["docked"]:  # by this call or before it: either way, the list names it
             try:
-                # debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
+                # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
                 await asyncio.to_thread(add_docked, plugin_name)
             except (ValueError, DockedListRefused, OSError) as e:
                 log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
@@ -2925,7 +2968,7 @@ async def _undock_on_the_loop(name: str, session, by: str = "menu") -> dict:
                 log.warning("  %s: its process didn't stop (%s)", name, type(e).__name__)
         reason = None
         try:
-            # debt: no longer read at start (docking is on demand) | revisit: when a product uninstalls after its job and leaves its skills behind
+            # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
             await asyncio.to_thread(remove_docked, name)
         except (ValueError, DockedListRefused, OSError) as e:
             log.warning("  %s: undocked, but docked.json wasn't written (%s)", name, type(e).__name__)
