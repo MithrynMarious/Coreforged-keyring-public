@@ -38,6 +38,13 @@ CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while 
 CHANGED_NOTHING_HELD = ("error: another program changed or removed the standing yes while your change was being "
                         "written, so it wasn't signed and nothing in it counts; no standing yes counts now. Run "
                         "this again.")
+# S-34. DRAFT wording: what `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
+# yeses it went over.
+TURNED_OFF_FIRST = ("error: {name} is turned off, so a yes for one dock can't turn it back on. Turn it on in your "
+                    "CoreForged menu ({plugin}), then run this again if you still want it. Nothing was changed.")
+REVOKED_HELD = ("The file that keeps these switches couldn't be checked, so its held yeses ({products}) are cleared, and "
+                "every other product stays off until you turn it on in your CoreForged menu. Run `coreforged-mcp "
+                "dock-allow <product>` to give a yes again.")
 HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "
               "dock-keep`, or clear them with `coreforged-mcp dock-clear`, then run this again. Nothing was changed.")
 
@@ -121,6 +128,11 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     if name is None:
         print(f"error: '{plugin}' isn't a product's name. Nothing was changed.", file=sys.stderr)
         return 1
+    if kind == "dock":  # S-34: a yes for one dock never turns on what the buyer turned off; the menu's On does
+        off, trouble = docked.read_off_kinds()
+        if trouble is None and off.get(plugin) == "switch":
+            print(TURNED_OFF_FIRST.format(name=name, plugin=plugin), file=sys.stderr)
+            return 1
     until = None
     if kind == "dock":
         until = _now() + ONCE_FOR
@@ -145,14 +157,11 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
         print("Nothing was changed.")
         return 1
     _load_the_ledger()
+    went_over = {}
     try:
         if kind == "dock-revoke":
-            try:
-                docked.turn_off(plugin, by="terminal")  # S-34: an off is written whatever the claims say; a start docks nothing of it
-            except docked.StandingYesRefused as refused:
-                if refused.code != "held":
-                    raise
-                docked.disallow(plugin, by="terminal")  # S-14o: held yeses don't count, so the revoke retires the signature and writes every product off
+            went_over = docked.held_standing()  # the held yeses the rewrite clears: they never counted, and the buyer is told
+            docked.turn_off(plugin, by="terminal", over_held=True)  # S-34: the named product gets the buyer's own off whatever the file holds, so the watch undocks it
         else:
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)
@@ -171,4 +180,6 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
               file=sys.stderr)
         return 1
     print("Done." if kind == "dock-revoke" else "Done: the agent's next dock of it goes ahead.")
+    if kind == "dock-revoke" and went_over:
+        print(REVOKED_HELD.format(products=", ".join(product_name(held) or held for held in went_over)))
     return 0
