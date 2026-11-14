@@ -209,7 +209,7 @@ def load_identity(product: str | None = None) -> dict | None:
     Returns None if no identity is registered. The code is read through read_codes and is in the dict as 'shard',
     in memory only: it is never written back to identity.json.
     """
-    products = load_all_identities()
+    products = _identities_with_codes(True)  # not load_all_identities: a start reads no claims through that one
     if not products:
         return None
 
@@ -230,6 +230,11 @@ def load_all_identities(write_back: bool = True) -> dict[str, dict]:
     As an unreadable file reads as empty, products that aren't an object read as none, and an entry that isn't an object
     gives way to the code the KeyRing holds for that product, so a hand-edited file can't end decode in a traceback.
     Each entry carries its code as 'shard', put there from read_codes and kept in memory only (S-40)."""
+    return _identities_with_codes(write_back)
+
+
+def _identities_with_codes(write_back: bool) -> dict[str, dict]:
+    """load_all_identities's answer, which load_identity shares without going through that name."""
     file_data = _read_identity_file(write_back=write_back)
     products = file_data.get("products")
     products = dict(products) if isinstance(products, dict) else {}
