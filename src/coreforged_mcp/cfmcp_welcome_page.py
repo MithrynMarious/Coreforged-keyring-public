@@ -14,9 +14,9 @@ The server:
   well as a press: one without it, or with a wrong one, answers 403 and changes nothing. A second visit with the spent
   address, or to the page with no cookie, gets a short page that says to open the menu again (SPENT_ADDRESS). A browser
   launched again is given an address of its own, which no reply holds. When no browser took the launch and the reply's
-  address is spent, or the last launch's address is still unspent after OPENING_S (it never arrived), the reply carries
-  an unspent one, the buyer's way back in. The addresses replies hold die when the browser first arrives by one made for a
-  launch. Each spend mints a new cookie value, and
+  address is spent, or the last launch's address is still unspent after OPENING_S (it never arrived) while no tab is
+  open, the reply carries an unspent one, the buyer's way back in. The addresses replies hold die when the browser first
+  arrives by one made for a launch. Each spend mints a new cookie value, and
   the old one stops working. A new page gets a new
   token, a new port and a new cookie. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an
   address on another host, so the page is never served there.
@@ -870,14 +870,17 @@ class _Page:
 
     def reply_address(self, took: bool) -> str:
         """The address a reply carries. The page's own, as before, while the browser has the menu open or will spend it
-        (``took``). When no browser took the launch, or the last launch's address is still unspent after OPENING_S (webbrowser
-        says a launch started, not that the buyer's browser arrived), and the address the replies carry is spent, an unspent
-        one instead, the buyer's way back in, and the same one again until it is spent, so calls mint no more. An address that
-        has gone into a reply is never launched later."""
+        (``took``). When no browser took the launch, or the last launch's address is still unspent after OPENING_S and no tab is
+        open (webbrowser says a launch started, not that the buyer's browser arrived), and the address the replies carry is
+        spent, an unspent one instead, the buyer's way back in, and the same one again until it is spent, so calls mint no more.
+        While a tab is open a reply carries no new address: whoever holds the reply could spend it, rotate the cookie and push
+        that tab out. An address that has gone into a reply is never launched later."""
         with self._lock:
             held = self._addresses.get(self._reply_address)
             private = self._addresses.get(self._private_address)
-            lost = private is not None and not private[0] and _clock() - self._private_at > OPENING_S
+            now = _clock()
+            tab_open = self._asked_at is not None and now - self._asked_at <= TAB_OPEN_S  # find_a_tab's own test of an open tab
+            lost = private is not None and not private[0] and now - self._private_at > OPENING_S and not tab_open
             if held is None or ((not took or lost) and held[0]):
                 self._reply_address = self._mint()
             self._addresses[self._reply_address][1] = True
