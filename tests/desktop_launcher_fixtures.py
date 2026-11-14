@@ -16,10 +16,27 @@ checkout's src/ first.
 import os
 import shutil
 import sys
+import sysconfig
 
 import pytest
 
 _NAMES = ("coreforged-mcp", "coreforged-mcp.exe")
+
+
+def pin_scripts_folders(monkeypatch, folder: str) -> None:
+    """Make this Python's scripts folders, which init looks in before PATH (cfmcp_cli._own_scripts_folders reads them from
+    sysconfig), the one ``folder``, which holds no launcher: a machine that has coreforged-mcp installed then behaves as one
+    that has not, and init finds the stand-in on PATH. Every copy of the module sees it, and sysconfig answers as it did for
+    anything else."""
+    real = sysconfig.get_path
+    ours = {sysconfig.get_default_scheme(), sysconfig.get_preferred_scheme("user")}
+
+    def get_path(name, scheme=None, vars=None, expand=True):
+        if name == "scripts" and vars is None and expand and (scheme is None or scheme in ours):
+            return folder
+        return real(name, vars=vars, expand=expand) if scheme is None else real(name, scheme, vars, expand)
+
+    monkeypatch.setattr(sysconfig, "get_path", get_path)
 
 
 @pytest.fixture(scope="session")
@@ -46,3 +63,4 @@ def _the_launcher_every_test_sees_is_a_stand_in(_stand_in_launcher, monkeypatch)
 
     monkeypatch.setattr(shutil, "which", which)
     monkeypatch.setenv("PATH", os.path.dirname(_stand_in_launcher) + os.pathsep + os.environ.get("PATH", ""))
+    pin_scripts_folders(monkeypatch, os.path.join(os.path.dirname(_stand_in_launcher), "no-scripts-folder-here"))
