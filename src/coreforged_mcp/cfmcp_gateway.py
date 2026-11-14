@@ -2854,7 +2854,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
     Answers {"docked", "code"}: docked is whether the product is docked once this answers, and code is None once it
     docked, else the gate's code (keyring, unknown_product, claims_unreadable, not_claimed, not_installed, proxied),
     busy, dock_installed_product's reason, docked_list_not_written when it is docked but docked.json couldn't be
-    written, which nothing reads at start, or, for the agent, needs_your_yes, with "why" as _the_agents_dock gives it.
+    written, which nothing reads at start, turned_off when the buyer turned the product off (refused for every caller, the agent, the terminal and the menu's Dock
+    alike, with no yes asked for), or, for the agent, needs_your_yes, with "why" as _the_agents_dock gives it.
     Never a path or an exception's text."""
     from coreforged_mcp.cfmcp_docked import DockedListRefused, add_docked
 
