@@ -1346,6 +1346,9 @@ HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signat
              "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
              "these products with no question, or anything else to leave them held: ")
 HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
+# S-34. DRAFT wording: said before dock-keep asks, so the buyer sees what will be on once they agree.
+HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
+                "CoreForged menu, because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
@@ -1382,6 +1385,9 @@ def cmd_dock_held(args):
     if not_dropped:
         print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
         sys.exit(1)
+    if keep:
+        on = [product_name(plugin) or plugin for plugin, record in held.items() if record.get("by") != "terminal-once"]
+        print(HELD_KEEP_ON.format(on=", ".join(on) or "none"))
     if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")
         return
@@ -2103,16 +2109,23 @@ def _standing_yes_for_page() -> dict:
     no switch: no KeyRing is docked in this process to write a ledger line for a change, and a standing yes with no
     line behind it is a yes written past the gateway, so the page says the switch is on the menu Claude opens
     (cfmcp_gateway._switch_from_the_menu). Claims that can't be read show none."""
-    from coreforged_mcp.cfmcp_docked import read_off, read_standing_records
+    from coreforged_mcp.cfmcp_docked import read_off_kinds, read_standing_records
     from coreforged_mcp.cfmcp_identity import claimed_plugins
     from coreforged_mcp.cfmcp_product_install import catalog
     claimed = claimed_plugins() or set()
     records, problem = read_standing_records()
-    turned_off, trouble = read_off()
+    kinds, trouble = read_off_kinds()
+    turned_off = set(kinds)
     off = {"on": False, "since": None, "by": None}
     counted = {"on": True, "since": None, "by": "claim"}  # every claim counts (S-34)
-    return {product.plugin: ({"on": True, **records[product.plugin]} if product.plugin in records
-                             else dict(off) if product.plugin in turned_off or problem or trouble else dict(counted))
+    def state(plugin):
+        if plugin in records:
+            return {"on": True, **records[plugin]}
+        if plugin in turned_off or problem or trouble:  # why it is off, as the gateway's page says it (S-34)
+            return {**off, "why": "unchecked" if (problem or trouble or kinds.get(plugin) == "unchecked") else "switch"}
+        return dict(counted)
+
+    return {product.plugin: state(product.plugin)
             for product in catalog() if not product.bundled and product.plugin in claimed}
 
 

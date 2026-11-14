@@ -235,11 +235,11 @@ def _carried_in(data: dict) -> dict[str, dict]:
         if name not in holds:
             continue
         if _an_off(record):
-            found[name] = {"since": record["since"], "by": OFF, **({"unchecked": True} if record.get("unchecked") else {})}
+            found[name] = {"since": record["since"], "by": OFF, **_off_marks(record)}
         elif _a_record(record) and not _ran_out(record.get("until")):
             found[name] = {"since": record["since"], "by": record["by"],
                            **({"until": record["until"]} if record.get("until") else {}),
-                           **({"was_off": True} if record.get("was_off") is True else {})}
+                           **({"was_off": True, **_off_marks(record)} if record.get("was_off") is True else {})}
     return found
 
 
@@ -281,6 +281,8 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
             if not held or held != shown:
                 raise StandingYesRefused("nothing_held" if not held else "changed")
             try:
+                carried = {**{name: _off_record(unchecked=True) for name in sorted(_products()[0]) if name not in carried},
+                           **carried}  # S-34: a product the file has no record of stays off, since an off may have been taken out
                 _write(path, carried, generation)  # the offs and once-marks too: they are the buyer's own switch (S-34)
             except DockedListRefused as refused:  # swapped after the replace: what was signed isn't on disk
                 raise StandingYesRefused("swapped" if refused.code == "changed" else refused.code) from None
@@ -311,11 +313,13 @@ def clear_held() -> list[str]:
             if retire:
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
-                switch = {name: {"since": record["since"], "by": OFF, **({"unchecked": True} if record.get("unchecked") else {})}
+                switch = {name: {"since": record["since"], "by": OFF, **_off_marks(record)}
                           for name, record in carried.items()
                           if record["by"] == OFF or record.get("was_off")}  # the buyer's offs stand under a clear (S-34)
                 try:
                     if switch:
+                        switch = {**{name: _off_record(unchecked=True) for name in sorted(_products()[0]) if name not in switch},
+                                  **switch}  # S-34: no record of an off is no record that none was taken out
                         if not _signing_ready():
                             raise DockedListRefused("not_signed")
                         _write(path, switch, _retire_generation())  # written again with only the offs, and signed
@@ -546,6 +550,15 @@ def _off_record(unchecked: bool = False) -> dict:
             **({"unchecked": True} if unchecked else {})}
 
 
+def _off_marks(record) -> dict:
+    """The marks an off record carries beyond being off: "unchecked" (a writer made it when the file couldn't be used
+    whole) and "via" "terminal" (the buyer typed it with dock-revoke). A yes for one dock given over the off keeps them
+    (S-34), and the spend, a keep and a clear put the same kind back, so a yes never turns an unchecked off into the
+    buyer's own switch, and the agent's refusal says where the off came from."""
+    return {**({"unchecked": True} if record.get("unchecked") is True else {}),
+            **({"via": "terminal"} if record.get("via") == "terminal" else {})}
+
+
 def _all_off() -> dict[str, dict]:
     """The standing yes as read_off answers for a file it can't use: every product off, each with an off record. A writer
     that finds such a file starts from this (_kept), so acting on one product never changes another's on or off: the next
@@ -585,8 +598,8 @@ def read_off(wait: float | None = None) -> tuple[set[str], str | None]:
     return set(kinds), problem
 
 
-def read_off_kinds(wait: float | None = None) -> tuple[dict[str, str], str | None]:
-    """read_off with why each product is off, as {plugin name: kind}: "switch" for an off the buyer's switch wrote
+def read_off_records(wait: float | None = None) -> tuple[dict[str, dict], str | None]:
+    """The record of each product turned off, as {plugin name: record} and None, or none and the code read_off gives (S-34); read_off_kinds words them: "switch" for an off the buyer's switch wrote
     (turn_off), "unchecked" for one a writer made when the file couldn't be used whole (_all_off). Only a "switch" off
     refuses the agent's dock (S-34); the menu words each kind its own way. Never raises."""
     path = _path(STANDING_FILE)
@@ -607,11 +620,19 @@ def read_off_kinds(wait: float | None = None) -> tuple[dict[str, str], str | Non
         return {}, "unreadable"
     holds = _products()[0]
     entries = data[_FORMS[STANDING_FILE][1]]
-    return {name: ("unchecked" if isinstance(record, dict) and record.get("unchecked") is True else "switch")
-            for name, record in list(entries.items())[:MAX_ENTRIES] if name in holds and _turned_off(record)}, None
+    return {name: record for name, record in list(entries.items())[:MAX_ENTRIES]
+            if name in holds and _turned_off(record)}, None
 
 
-def turn_off(name: str, by: str) -> bool:
+def read_off_kinds(wait: float | None = None) -> tuple[dict[str, str], str | None]:
+    """read_off with why each product is off, as {plugin name: kind}: "switch" for an off the buyer's switch wrote
+    (turn_off), "unchecked" for one a writer made when the file couldn't be used whole (_all_off). Only a "switch" off
+    refuses the agent's dock (S-34); the menu words each kind its own way. Never raises."""
+    records, problem = read_off_records(wait)
+    return {name: ("unchecked" if record.get("unchecked") is True else "switch") for name, record in records.items()}, problem
+
+
+def turn_off(name: str, by: str, *, over_held: bool = False) -> bool:
     """The buyer's switch turning ``name``'s standing yes off, a product's plugin name: its record becomes an off record
     (OFF), so a start doesn't dock it and the agent asks. It only takes power away, so any caller may, and its line in the
     ledger (standing_yes_off, by ``by``) comes after the write and is no condition of it, as disallow's does. A write
@@ -633,7 +654,8 @@ def turn_off(name: str, by: str) -> bool:
                 _retired(STANDING_FILE, error, "newer" if isinstance(error, DockedListRefused) else "read")
                 raise
             if _held_in(path):
-                raise DockedListRefused("held")  # a new record would throw the held yeses away before they are kept
+                if not over_held:  # only the terminal's dock-revoke goes over them: they never counted, and the rewrite signs none
+                    raise DockedListRefused("held")  # a new record would throw the held yeses away before they are kept
             if name not in kept and len(kept) >= MAX_ENTRIES:
                 raise DockedListRefused("full")
             if (_an_off(kept.get(name)) and not kept[name].get("unchecked")
@@ -643,7 +665,7 @@ def turn_off(name: str, by: str) -> bool:
             if getattr(_READ, "failed_closed", False) and os.path.lexists(path):
                 _retire_standing()  # S-14o: a file there that doesn't verify has its signature retired first, so no copy of it signed before counts again
                 generation = _retire_generation()
-            records = {**kept, name: {"since": since, "by": OFF}}
+            records = {**kept, name: {"since": since, "by": OFF, **({"via": by} if by == "terminal" else {})}}
             try:
                 try:
                     _write(path, records, generation)
@@ -691,7 +713,7 @@ def clear_off(name: str) -> bool:
             if _an_off(record):
                 kept = {entry: other for entry, other in kept.items() if entry != name}
             elif isinstance(record, dict) and record.get("was_off") is True:
-                kept = {**kept, name: {key: value for key, value in record.items() if key != "was_off"}}
+                kept = {**kept, name: {key: value for key, value in record.items() if key not in ("was_off", "unchecked", "via")}}
             else:
                 return False
             _write(path, kept, _READ.generation)
@@ -806,7 +828,7 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
         if file_name == STANDING_FILE and record.get("by") == "claim" and _turned_off(kept.get(name)):
             return False  # a claim never changes the buyer's switch (S-34): an off stays until the buyer turns it on
         if file_name == STANDING_FILE and record.get("by") == "terminal-once" and _turned_off(kept.get(name)):
-            record = {**record, "was_off": True}  # a yes for one dock never ends an off: _drop_record puts it back
+            record = {**record, "was_off": True, **_off_marks(kept[name])}  # a yes for one dock never ends an off: _drop_record puts it back
         if _a_record(kept.get(name)) and not replace:
             return False
         if name not in kept and len(kept) >= MAX_ENTRIES:
@@ -857,7 +879,7 @@ def _drop_record(file_name: str, name: str) -> bool:
             return False
         records = {entry: record for entry, record in kept.items() if entry != name}
         if isinstance(kept[name], dict) and kept[name].get("was_off") is True:
-            records[name] = _off_record()  # the yes for one dock was given over an off: spent, the product is off again
+            records[name] = {**_off_record(), **_off_marks(kept[name])}  # the yes for one dock was given over an off: spent, the product is off again
         try:
             try:
                 _write(path, records, _READ.generation)
