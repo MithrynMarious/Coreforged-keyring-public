@@ -19,7 +19,7 @@ from coreforged_mcp import cfmcp_docked as docked
 
 DAM, PMM = "digital-analytics", "paid-media"  # two plugin names of the product table
 # What isn't a way to give the standing yes, each as a by: none of them is in STANDING_BY.
-NOT_A_BY = {"the agent": "agent", "the terminal": "tty", "a claim": "claim", "the standing yes": "standing",
+NOT_A_BY = {"the agent": "agent", "the terminal": "tty", "the standing yes": "standing",
             "Menu in capitals": "Menu", "empty": "", "none": None, "a number": 5}
 
 
@@ -93,3 +93,18 @@ def test_a_by_outside_standing_by_is_still_a_value_error_and_writes_nothing(ledg
                 change(name, by)
     assert standing().read_bytes() == before and ledger == lines and written() == files
     assert docked.read_standing() == ([DAM], None)
+
+
+import pytest
+
+# --- S-34 (staged for his sitting) -------------------------------------------------------------------------------------
+# This file pins on-demand docking: a claimed, installed product docks only when a task needs it. Every claim now counts, so
+# a start docks it unless the buyer's switch turned it off. Each test here runs with every product's switch turned off
+# (cfmcp_docked.read_off names them all), the setup these tests were written for, and its assertions are as they were.
+@pytest.fixture(autouse=True)
+def _every_product_switched_off(request, monkeypatch):
+    if request.node.originalname in set():
+        return
+    from coreforged_mcp import cfmcp_docked, cfmcp_product_install
+    monkeypatch.setattr(cfmcp_docked, "read_off", lambda wait=None: (
+        {product.plugin for product in cfmcp_product_install._PRODUCTS.values()}, None))

@@ -113,17 +113,17 @@ def test_the_switch_off_on_a_newer_file_says_both(signed_yes, monkeypatch):
 def test_dock_clear_says_the_signature_was_retired_when_its_remove_fails(signed_yes, monkeypatch, capsys):
     path, old = signed_yes
     path.write_bytes(_held(old))
-    real = os.remove
+    real = docked._replace
 
-    def remove(where, *args, **kwargs):
-        if _same(where, path):
-            raise OSError(errno.EIO, "an I/O error", str(where))
-        return real(where, *args, **kwargs)
+    def replace(source, target):  # S-34: the clear writes the file again with every product off, so its swap fails where the removal did
+        if _same(target, path):
+            raise OSError(errno.EIO, "an I/O error", str(target))
+        return real(source, target)
 
-    monkeypatch.setattr(docked.os, "remove", remove)
+    monkeypatch.setattr(docked, "_replace", replace)
     monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
     with pytest.raises(SystemExit):
         cli.cmd_dock_held(argparse.Namespace(command="dock-clear"))
     err = capsys.readouterr().err
-    assert f"Error: the file couldn't be removed (OSError), {RETIRED}." in err.splitlines(), err
+    assert f"Error: {docked._RETIRED_AT['write'].format(kind='OSError')}, {RETIRED}." in err.splitlines(), err  # S-34: its stage is the write's now
     assert "nothing was changed" not in err

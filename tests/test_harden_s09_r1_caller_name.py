@@ -176,4 +176,20 @@ def test_a_standing_yes_written_by_the_menu_reads_back_and_an_edit_on_disk_is_re
     data[docked._form(str(path))[1]]["planted"] = {"since": "2026-11-01T00:00:00+00:00", "by": "menu"}
     path.write_text(json.dumps(data), encoding="ascii")  # an agent's own edit
     assert docked.read_standing_records() == ({}, "unreadable")  # no standing yes, so the agent is asked
-    assert docked._kept(str(path)) == {}  # and the next write by the menu never signs the planted entry
+    kept = docked._kept(str(path))  # and the next write by the menu never signs the planted entry: every product reads off
+    assert "planted" not in kept and "someproduct" not in kept and all(record["by"] == "off" for record in kept.values())
+
+
+import pytest
+
+# --- S-34 (staged for his sitting) -------------------------------------------------------------------------------------
+# This file pins on-demand docking: a claimed, installed product docks only when a task needs it. Every claim now counts, so
+# a start docks it unless the buyer's switch turned it off. Each test here runs with every product's switch turned off
+# (cfmcp_docked.read_off names them all), the setup these tests were written for, and its assertions are as they were.
+@pytest.fixture(autouse=True)
+def _every_product_switched_off(request, monkeypatch):
+    if request.node.originalname in set():
+        return
+    from coreforged_mcp import cfmcp_docked, cfmcp_product_install
+    monkeypatch.setattr(cfmcp_docked, "read_off", lambda wait=None: (
+        {product.plugin for product in cfmcp_product_install._PRODUCTS.values()}, None))
