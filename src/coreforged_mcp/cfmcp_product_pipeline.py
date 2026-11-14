@@ -299,6 +299,35 @@ def _check_package_signature(path: str, product: products.Product, record: tuple
     return None
 
 
+# The menu's notice for each cause a guide of the kit's folder stayed sealed (MG1 to MG3, M11b) or the folder couldn't be used (MG4
+# to MG6): the causes the command line tells with cfmcp_kit_guides.lines_for, one notice for each, with its count.
+# debt: mirrors lines_for's choice of causes, so the menu and the command line can disagree | revisit: when both take one list of causes
+_KIT_FOLDER_NOTICE = {"other_code": "guides_other_code", "changed": "guides_changed", "damaged": "guides_unreadable",
+                      "write_refused": "guides_write_refused", "cut_short": "guides_cut_short", "network": "guides_network",
+                      "link": "guides_link"}
+_SEALED_CAUSES = ("other_code", "changed", "damaged", "write_refused")  # why a guide stays sealed, in the order lines_for tells them
+
+
+def _kit_folder_notices(there: dict) -> list[tuple[str, int]]:
+    """(WORDS key, number of guides) for each cause the kit folder's guides stayed sealed or its folder couldn't be used, from
+    open_for's answer ``there``, as lines_for chooses its lines. A guide sealed for an unknown cause, or that the counts leave
+    out, is guides_sealed, which gives no cause."""
+    problem = there.get("problem")
+    counts = getattr(problem, "counts", None)
+    if counts:
+        notices = [(_KIT_FOLDER_NOTICE[cause], counts[cause]) for cause in _SEALED_CAUSES if counts.get(cause)]
+        unnamed = max(there.get("sealed") or 0, sum(counts.values())) - sum(counts.get(cause, 0) for cause in _SEALED_CAUSES)
+        if unnamed > 0:
+            notices.append(("guides_sealed", unnamed))
+        return notices
+    cause = next((code for code in (problem, there.get("scan")) if code in _KIT_FOLDER_NOTICE), None)
+    if cause:
+        return [(_KIT_FOLDER_NOTICE[cause], there.get("sealed") or 0)]
+    if there.get("sealed"):
+        return [("guides_sealed", there["sealed"])]
+    return []
+
+
 def _open_guides(installed: products.Installed, steps: Steps) -> None:
     """Open the installed guides in place. The product is installed either way, so a failure marks the step failed and
     the claim goes on, and guides left locked are noted beside the step."""
@@ -307,8 +336,8 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
     steps.step("guides", "running")
     _go_on(steps, "decode_guides")
     # S-35: the guide in the folder the buyer unzipped the kit into opens with this claim too, no decode step, whatever
-    # becomes of the installed copy's own. open_for never raises. A guide of it that stays sealed for another code, or whose write was
-    # refused, counts as locked; one that isn't the guide CoreForged signed, or is damaged, isn't locked and has its own note.
+    # becomes of the installed copy's own. open_for never raises. The step's note is for the installed copy's own locked guides
+    # alone (guides_locked); each cause the kit's folder has is a notice of its own, with its count (_kit_folder_notices).
     there = cfmcp_kit_guides.open_for(installed.plugin, installed.path)
     try:
         counts = products.decode_guides(installed.guide_path)
@@ -316,11 +345,9 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
         log.warning("The guides weren't opened: %s", _kind(error))
         steps.step("guides", "failed", "guides_failed")
         return
-    locked_there, not_signed = cfmcp_kit_guides.locked_and_not_signed(there)
-    counts["locked"] += locked_there
-    steps.step("guides", "done", "guides_locked" if counts["locked"] else "guides_changed" if not_signed else None)
-    if counts["locked"] and not_signed:  # both are true, and each is told
-        steps.notice("guides_changed")
+    steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
+    for key, n in _kit_folder_notices(there):
+        steps.notice(key, n)
 
 
 def _hold_opened_guides(installed: products.Installed, product: products.Product, record: tuple[str, str]) -> None:

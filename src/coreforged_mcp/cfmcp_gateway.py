@@ -482,7 +482,7 @@ def _upgrade_notice(name: str, manifest: dict) -> dict | None:
     notice = {
         "notice": f"{copy} is out of date. {_DOWNLOAD}",
         "install": ("Download the current version's .zip from that page, run coreforged-mcp "
-                    "install-plugin <the .zip>, then restart Claude."),
+                    "install-plugin <the .zip>, then restart the program you use to access your AI."),
     }
     if name == "digital-analytics":
         notice["why"] = _DAM_KEY_SAFETY
@@ -612,10 +612,10 @@ def _not_installed_now(registry: dict) -> dict[str, dict]:
 def _requirement_fix(requirement: str, installed: bool) -> str:
     if installed:
         return (f"Fix {requirement} first: its own entry under plugins in coreforged_status says "
-                "why it didn't dock. Then restart Claude.")
+                "why it didn't dock. Then restart the program you use to access your AI.")
     return ("The KeyRing comes free with the gateway, so reinstalling the gateway restores it: "
             "pipx install --force coreforged-mcp (or pip install --force-reinstall "
-            "coreforged-mcp). Then restart Claude.")
+            "coreforged-mcp). Then restart the program you use to access your AI.")
 
 
 # The category of each reason the gateway leaves a plugin undocked; a refused set of tool names is a rule.
@@ -733,7 +733,8 @@ def _check_tool_names(name: str, tool_names: list) -> None:
 
 
 _UNPLAIN_TOOL_NAME = "{name} has a tool whose name isn't a plain tool name, so {name} was not docked."
-_NAMES_FIX = "Install a version of {name} whose tools have {names}, then restart Claude."
+_NAMES_FIX = ("Install a version of {name} whose tools have {names}, then restart the program you use to access "
+              "your AI.")
 
 
 # What coreforged_status says of a plugin refused for its tools' names.
@@ -795,7 +796,7 @@ def _dock_order(plugins: list[str], registry: dict) -> tuple[list[str], dict[str
                     f"plugin installed at {registry[requirement].get('_plugin_dir')} has replaced "
                     f"it, so {name} was not docked.",
                     "Remove that folder, or reinstall the gateway (pipx install --force "
-                    "coreforged-mcp). Then restart Claude.",
+                    "coreforged-mcp). Then restart the program you use to access your AI.",
                     requires=requires, missing=requirement)
                 break
             visit(requirement)
@@ -2182,9 +2183,10 @@ def _identities() -> list[dict] | None:
 # isn't installed.
 _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
-# What they say instead after a start that docked a product on its claim (DRAFT, for his yes: S-34).
-_ON_CLAIM = ("The KeyRing docks at start, and so does each product you've claimed, unless you turned it off in your "
-             "CoreForged menu. The rest dock when a task needs them.")
+# What they say instead after a start that docked a product on its claim (S-34; G1).
+_ON_CLAIM = ("At start, CoreForged loads the KeyRing and each product you've claimed and installed, unless it's "
+             "turned off. To use a product that's turned off, turn it on in your CoreForged menu. Any other product "
+             "you've claimed and installed loads when a task needs it.")
 
 
 def _on_demand() -> str:
@@ -3036,10 +3038,10 @@ def _product_name(plugin_name: str) -> str:
     return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
 
 
-# What coreforged_dock tells the agent when the buyer turned the product off (S-34, his ruling of 2026-11-13). DRAFT.
-_TURNED_OFF = ("The user turned {product} off in their CoreForged menu, so it stays undocked until they turn it on "
-               "there. The switch is theirs: don't dock it another way, don't ask them for a yes at a terminal, and "
-               "don't turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
+# What coreforged_dock tells the agent when the buyer turned the product off (S-34, his ruling of 2026-11-13; G2).
+_TURNED_OFF = ("{product} is turned off, so it stays undocked until the user turns it on in their CoreForged menu. "
+               "The switch is theirs: don't dock it another way, don't ask them for a yes at a terminal, and don't "
+               "turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
 
 
 # DRAFT wording: the note when the buyer turned the product off with `coreforged-mcp dock-revoke` in their terminal.
@@ -3047,6 +3049,11 @@ _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, wit
                            "undocked until they turn it on in their CoreForged menu. The switch is theirs: don't dock it "
                            "another way, don't ask them for a yes at a terminal, and don't turn it on yourself, whether "
                            "through the menu's address, the page's endpoints or agent_dock.json.")
+
+
+# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (his sixth batch, G4).
+_NOT_CLAIMED = ("{name} isn't claimed on this computer yet. Tell the user to open their CoreForged menu and add the "
+                "Activation code from their purchase email there. Never ask for the code in the chat.")
 
 
 def _off_via(plugin_name: str) -> str:
@@ -3440,6 +3447,8 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
     if answer["code"] == "turned_off":  # S-34: the menu is the only way back, and no terminal yes is offered
         said.update(note=_turned_off_note(name))
+    if answer["code"] == "not_claimed":  # G4: the menu is where the Activation code is added, and the chat never asks for it
+        said.update(note=_NOT_CLAIMED.format(name=_product_name(name)))
     if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
         said["standing_yes"] = answer["standing_yes"]
         if answer.get("standing_yes_stage"):

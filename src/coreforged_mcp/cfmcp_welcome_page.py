@@ -118,13 +118,12 @@ _clock = time.monotonic  # the page's limits run on this clock; the tests move i
 # approved on 2026-11-01.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
-    "ready": ("Welcome to CoreForged. Paste your Activation code (older emails call it your Identity Shard) from your "
-              "email below. It stays on this computer."),
+    "ready": "Welcome to CoreForged. Paste your Activation code from your email below. It stays on this computer.",
     "wrong_shard": ("That doesn't look like your Activation code. It's 64 letters and numbers, in your CoreForged email. "
                     "Please try again."),
     "not_found": "Activation code not found. Check your activation email for the correct Activation code.",
-    "revoked": "This Activation code has been revoked. Contact support@coreforged.com.",
-    "download_limit": ("This product has reached its download limit. Write to support@coreforged.com, and we'll "
+    "revoked": "This Activation code has been revoked. Contact corporate@coreforged.com.",
+    "download_limit": ("This product has reached its download limit. Write to corporate@coreforged.com, and we'll "
                        "sort it out."),
     "network_error": "CoreForged couldn't reach the internet just now. Check your connection and try again.",
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
@@ -180,7 +179,7 @@ WORDS: dict[str, str] = {
     # The steps, and how each one stands.
     "step_identity": "Identity verified",
     "step_download": "Product downloaded and installed",
-    "step_guides": "Guides decrypted",
+    "step_guides": "Guides unlocked",
     "step_tools": "Tools ready",
     "step_next": "What to do next",
     "status_pending": "waiting",
@@ -200,13 +199,51 @@ WORDS: dict[str, str] = {
                                    "there instead of opening another window. Your email on file is under Your "
                                    "email. If you don't see the page, open this address: {url}"),
     # Notes the pipeline puts beside a step that didn't go to plan, when the claim goes on all the same.
-    "guides_failed": "Your guides couldn't be unlocked on this computer. Your product is installed all the same.",
-    "guides_locked": "Some of your guides are still locked. Your product is installed all the same.",
-    # DRAFT wording: a guide in the folder the buyer unzipped the kit into that isn't the signed guide, or is damaged.
-    "guides_changed": ("Some of your guides aren't the guides CoreForged signed for this kit, or are damaged, so CoreForged "
-                       "left them as they were. Your product is installed all the same."),
-    "tools_failed": ("Your product is installed, but its tools didn't start. Ask Claude to dock it again, and if they "
-                     "still don't start, write to support@coreforged.com."),
+    "guides_failed": ("Something went wrong decoding your guide. Your product is installed but the steps to follow "
+                      "to make your product as useful as possible are encoded and something about decoding them "
+                      "hasn't completed. Add the Activation code that came in your email when you purchased this "
+                      "kit above to try once more. If that fails, a fall back is to reinstall the kit again in a "
+                      "terminal. If that fails to unlock the instructions contact corporate@coreforged.com."),
+    "guides_locked": ("Something went wrong decoding your guide. Your product is installed but the steps to follow "
+                      "to make your product as useful as possible are encoded and something about decoding them "
+                      "hasn't completed. Add the Activation code that came in your email when you purchased this "
+                      "kit above to try once more. If that fails, a fall back is to reinstall the kit again in a "
+                      "terminal. If that fails to unlock the instructions contact corporate@coreforged.com."),
+    # What the menu says of the guides in the folder the buyer unzipped the kit into: one notice for each cause, each with
+    # its count {n} (the pipeline's _kit_folder_notices; the command line tells the same causes).
+    "guides_sealed": ("{n} guide(s) in the folder you unzipped the kit into are still locked. Install the kit "
+                      "again. If they stay locked, write to corporate@coreforged.com."),
+    "guides_other_code": ("{n} guide(s) in the folder you unzipped the kit into were locked with a different "
+                          "Activation code than the one on this computer, so CoreForged left them alone. In your "
+                          "CoreForged menu, add the Activation code that came with this kit. It replaces the one "
+                          "on this computer. If they stay locked, install the kit again."),
+    "guides_changed": ("{n} guide(s) in the folder you unzipped the kit into aren't the original guides for this "
+                       "kit, so CoreForged left them as they were. To get fresh ones, unzip the kit again into "
+                       "that same folder and replace the files when asked. That undoes any changes you made to "
+                       "them. If your computer won't replace them, copy the kit's zip into a new folder of its own "
+                       "and unzip it there instead. Then install the kit again, using the zip you just unzipped. "
+                       "If it happens again, write to corporate@coreforged.com."),
+    "guides_unreadable": ("CoreForged can't read {n} guide(s) in the folder you unzipped the kit into, so no "
+                          "action could be taken. They may be damaged. To get fresh ones, unzip the kit again into "
+                          "that same folder and replace the files when asked. That undoes any changes you made to "
+                          "them. If your computer won't replace them, copy the kit's zip into a new folder of its "
+                          "own and unzip it there instead. Then install the kit again, using the zip you just "
+                          "unzipped. If it happens again, write corporate@coreforged.com."),
+    "guides_write_refused": ("CoreForged couldn't unlock {n} guide(s), because it couldn't save to the folder you "
+                             "unzipped the kit into. Close any program that has a guide open. Check that the "
+                             "folder isn't read-only and that antivirus isn't blocking it. Then install the kit "
+                             "again."),
+    "guides_cut_short": ("CoreForged couldn't find the folder you unzipped the kit into, because there are too "
+                         "many folders beside the kit's zip. Put the zip in a folder of its own and unzip the kit "
+                         "there. Then install the kit again, using the zip in its new place."),
+    "guides_network": ("The folder you unzipped the kit into is on a network drive, and CoreForged unlocks guides "
+                       "only in a folder on this computer. Copy the kit's zip to this computer and unzip it there. "
+                       "Then install the kit again, using the copy."),
+    "guides_link": ("CoreForged can't use the folder you unzipped the kit into. It may have been moved or deleted, "
+                    "or it may be a link to another folder. Copy the kit's zip into an ordinary folder on this "
+                    "computer and unzip it there. Then install the kit again, using the copy."),
+    "tools_failed": ("Your product is installed, but its tools didn't start. Ask Claude to dock it again, and if "
+                     "they still don't start, write to corporate@coreforged.com."),
     # Beside a product in the list that the buyer doesn't own: the list shows every product, greying those out.
     "product_not_owned": "Not owned",
     # A product's Dock and Undock buttons, each followed by the product's name for a screen reader, and the line under
@@ -245,26 +282,26 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    # DRAFT, for the wording pass (S-34): why a product is off, and the one step that turns it on, on the menu.
-    "standing_off_switch": ("Off. You turned this off, so it stays undocked, and Claude can't dock it, until you turn it "
-                            "on here."),
+    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is his, 2026-11-14).
+    "standing_off_switch": "Off. Your system can't use or access it until you turn it on here.",
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
                                "here to use it."),
-    "standing_not_signed": ("CoreForged can't keep this change yet, because the KeyRing hasn't started on this "
-                            "computer. Start Claude with CoreForged on, then try again."),
-    "standing_held": ("Some switches from an earlier CoreForged are waiting for your yes. In your own terminal, run "
-                      "coreforged-mcp dock-keep to keep them or coreforged-mcp dock-clear to clear them, then try "
-                      "again."),
-    "product_turned_off": ("You turned this off in your CoreForged menu, so Claude can't dock it. Turn it on there to "
+    "standing_not_signed": ("CoreForged can't save this change yet, because it hasn't finished setting up on this "
+                            "computer. Restart the program you use to access your AI, then try once more. If it "
+                            "still fails, write to corporate@coreforged.com."),
+    "standing_held": ("Some product switches can't be checked, so they've been paused. If you'd like to unpause "
+                      "them, open a terminal, and type \"coreforged-mcp dock-keep\" to keep them, or "
+                      "\"coreforged-mcp dock-clear\" to turn every product off."),
+    "product_turned_off": ("This is turned off, so your system can't use it. Turn it on in your CoreForged menu to "
                            "use it."),
-    "turned_off_notice": ("Your product is installed, and it stays off because you turned it off in your CoreForged "
-                          "menu. Turn it on there to use it."),
-    # The same two, when the off was made at the terminal with `coreforged-mcp dock-revoke`. DRAFT wording.
-    "product_turned_off_terminal": ("You turned this off in your terminal, so Claude can't dock it. Turn it on in your "
-                                    "CoreForged menu to use it."),
+    "turned_off_notice": ("Your product is installed, but it's turned off. Turn it on in your CoreForged menu to "
+                          "use it."),
+    # The same two, when the off was made at the terminal with `coreforged-mcp dock-revoke`.
+    "product_turned_off_terminal": ("You turned this off in your terminal, so your system can't use it. Turn it on "
+                                    "in your CoreForged menu to use it."),
     "turned_off_terminal_notice": ("Your product is installed, and it stays off because you turned it off in your "
                                    "terminal. Turn it on in your CoreForged menu to use it."),
-    "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
+    "standing_off": "Off. Claude can't use this until you turn it on in your CoreForged menu.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
     "standing_retired": ("CoreForged couldn't change the file, so the standing yes's signature was retired: each product "
@@ -274,11 +311,12 @@ WORDS: dict[str, str] = {
     "standing_not_spent": ("CoreForged couldn't spend the yes for this one dock, so it can still count: turn its standing "
                            "yes off here."),
     # When the ledger couldn't record a change (no_ledger), so it wasn't made: trying again alone won't help.
-    "standing_no_ledger": ("CoreForged couldn't record this change, so it didn't make it. Restart Claude, then "
-                           "try again."),
+    "standing_no_ledger": ("CoreForged couldn't save this change, no modifications were applied. Restart the "
+                           "program you use to access your AI to try connecting again. If it still fails, contact "
+                           "corporate@coreforged.com."),
     "standing_newer": "A newer CoreForged keeps this on this computer, so this one can't change it. Update CoreForged.",
-    "standing_elsewhere": ("The switch that lets Claude dock a product without asking is on the CoreForged menu Claude "
-                           "opens for you. Ask Claude to open your CoreForged menu to change it."),
+    "standing_elsewhere": ("To turn a product on or off, ask Claude to open your CoreForged menu, then use the "
+                           "switch under the product."),
 }
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -362,11 +400,14 @@ class Steps:
             raise ValueError("phase takes a running state")
         self._page._phase(self._number, state)
 
-    def notice(self, key: str) -> None:
-        """Add the WORDS sentence ``key`` under the message, without ending the try. Each shows once."""
-        if key not in WORDS:
-            raise ValueError("notice takes a key of WORDS")
-        self._page._notice(self._number, key)
+    def notice(self, key: str, n: int | None = None) -> None:
+        """Add the WORDS sentence ``key`` under the message, without ending the try. Each shows once. ``n``, a number of
+        guides, fills the sentence's {n}: a sentence that has one needs it, and one that has none ignores it."""
+        if key not in WORDS or not (n is None or (isinstance(n, int) and not isinstance(n, bool) and n >= 0)):
+            raise ValueError("notice takes a key of WORDS, and a count or None")
+        if n is None and "{n}" in WORDS[key]:
+            raise ValueError(f"{key} needs the count")
+        self._page._notice(self._number, key, n)
 
     def fail(self, state: str, masked_email: str | None = None, refusal: str | None = None) -> None:
         """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
@@ -756,6 +797,7 @@ class _Page:
         self._steps = dict.fromkeys(STEP_IDS, "pending")
         self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
         self._notices: list[str] = []
+        self._notice_counts: dict[str, int] = {}  # the {n} of each notice that carries one
         self._masked: str | None = None
         # The sentence kit_refused shows, from the claim that ended in it. Not _refusal: that is the page's own method.
         self._kit_refusal: str | None = None
@@ -908,7 +950,8 @@ class _Page:
                 "steps": [{"id": step, "label": WORDS["step_" + step], "status": self._steps[step],
                            "note": WORDS[self._notes[step]] if self._notes[step] else None} for step in STEP_IDS],
                 "message": self._message(),
-                "notices": [WORDS[key] for key in self._notices],
+                "notices": [WORDS[key].format(n=self._notice_counts[key]) if key in self._notice_counts else WORDS[key]
+                            for key in self._notices],
                 "tries_left": self.tries_left,
                 "expires_at": _iso(self._expires),
                 "product": self.product,
@@ -959,6 +1002,7 @@ class _Page:
             self._steps = dict.fromkeys(STEP_IDS, "pending")
             self._notes = dict.fromkeys(STEP_IDS)
             self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
+            self._notice_counts = {}
             shard = _shard(raw_shard)
             if shard is None:
                 self._stop_in("wrong_shard")
@@ -1094,10 +1138,12 @@ class _Page:
             if self._is_open(number):
                 self.state = state
 
-    def _notice(self, number: int, key: str) -> None:
+    def _notice(self, number: int, key: str, n: int | None = None) -> None:
         with self._lock:
             if self._is_open(number) and key not in self._notices:
                 self._notices.append(key)
+                if n is not None:
+                    self._notice_counts[key] = n
 
     def _fail(self, number: int, state: str, masked: str | None, refusal: str | None = None) -> None:
         with self._lock:
