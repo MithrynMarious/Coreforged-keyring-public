@@ -346,7 +346,7 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     if answer.get("restart_needed"):
         steps.notice("restart")
     elif answer.get("reason") == "turned_off":  # a claim never changes the buyer's switch (S-34): installed, and off
-        steps.notice("turned_off_notice")
+        steps.notice("turned_off_terminal_notice" if docked.off_via(product.plugin) == "terminal" else "turned_off_notice")
     elif not answer.get("docked"):
         reason = answer.get("reason")
         log.warning("%s wasn't docked: %s", product.plugin, reason if _is_code(reason) else "no reason given")

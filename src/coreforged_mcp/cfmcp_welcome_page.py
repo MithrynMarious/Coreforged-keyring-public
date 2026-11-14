@@ -61,6 +61,7 @@ HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hmac
 import html
 import http.server
@@ -244,6 +245,11 @@ WORDS: dict[str, str] = {
                            "use it."),
     "turned_off_notice": ("Your product is installed, and it stays off because you turned it off in your CoreForged "
                           "menu. Turn it on there to use it."),
+    # The same two, when the off was made at the terminal with `coreforged-mcp dock-revoke`. DRAFT wording.
+    "product_turned_off_terminal": ("You turned this off in your terminal, so Claude can't dock it. Turn it on in your "
+                                    "CoreForged menu to use it."),
+    "turned_off_terminal_notice": ("Your product is installed, and it stays off because you turned it off in your "
+                                   "terminal. Turn it on in your CoreForged menu to use it."),
     "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
@@ -706,6 +712,8 @@ class _Page:
         self._dock_hooks = {"/dock": dock_product, "/undock": undock_product}
         self._standing_yes = standing_yes
         self._switch_standing_yes = switch_standing_yes
+        self._hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
+                       switch_standing_yes)  # as passed, so open_page can tell a call that passes others (_same_hooks)
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)
         self._token = self.token.encode("ascii")
@@ -1299,6 +1307,30 @@ def _open_browser(url: str, wanted: bool) -> bool | str:
         return f"failed: {type(e).__name__}"
 
 
+def _same_hook(made_with, given) -> bool:
+    """Whether ``given`` is the kind of hook ``made_with`` is: the same function or an equal bound method; a function or a
+    closure built from the same code, which a caller may build afresh for each call; a partial of the same kind of function
+    with the same arguments, as the gateway builds for each call; or an object of the same class."""
+    if made_with is given or made_with == given:
+        return True
+    if isinstance(made_with, functools.partial) and isinstance(given, functools.partial):
+        return (_same_hook(made_with.func, given.func) and made_with.args == given.args
+                and made_with.keywords.keys() == given.keywords.keys()
+                and all(_same_hook(made_with.keywords[key], given.keywords[key]) for key in made_with.keywords))
+    code, other = getattr(made_with, "__code__", None), getattr(given, "__code__", None)
+    if code is not None or other is not None:
+        return code is other
+    return type(made_with) is type(given)
+
+
+def _same_hooks(made_with: tuple, given: tuple) -> bool:
+    """Whether the live page made with ``made_with`` may answer a call that gives ``given``, hook by hook: a hook the call
+    leaves out (None) has no say, and one it gives must be the kind the page has, so a page another caller left behind,
+    with none or with other hooks, never answers for a call that passes its own."""
+    return len(made_with) == len(given) and all(
+        new is None or (old is not None and _same_hook(old, new)) for old, new in zip(made_with, given))
+
+
 def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts | None = None,
               email_status: EmailStatus | None = None, update_email: UpdateEmail | None = None,
               dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
@@ -1308,7 +1340,9 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     """Start the page, or find the live one, and open it in the buyer's browser, once.
 
     Returns {"url", "browser_opened", "expires_at" (ISO, UTC), "state"}. A live page that can still take a claim is
-    returned as it is, with nothing new started. A page that has ended (done, expired or out of tries) is stopped, and
+    returned as it is, with nothing new started, when each hook it is given is the kind the page was made with
+    (_same_hooks; a hook it leaves out has no say): a call that passes others replaces it, since those are the hooks that caller means to run, so a page
+    left behind by another caller never answers for it. A page that has ended (done, expired or out of tries) is stopped, and
     a new one starts with a new token and port. The browser opens on a new page, and on a live one whose tab has been
     quiet past TAB_OPEN_S, since the buyer may have closed it. On a live page whose tab asked within TAB_OPEN_S it
     doesn't: the tab's next ask is told to reload, and browser_opened is REFRESHED. Nor does it while a launch of the
@@ -1323,10 +1357,12 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
+    hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
+             switch_standing_yes)
     with _pages:
         page = _page
         summary = page.summary() if page is not None else None
-        if summary is None or summary["state"] in _ENDED:
+        if summary is None or summary["state"] in _ENDED or not _same_hooks(page._hooks, hooks):
             if page is not None:
                 page.stop("a new page replaced it")
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
