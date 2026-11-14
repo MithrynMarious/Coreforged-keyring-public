@@ -292,7 +292,7 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
 
 
 def clear_held() -> list[str]:
-    """Clear the held standing yeses: the file no yes signed is taken away, so nothing is held, and an agent needs a new
+    """Clear the held standing yeses: the file no yes signed is written again with every product off, signed, so nothing is held, and an agent needs a new
     yes to dock those products. Returns the plugin names cleared; none when nothing is held, and then nothing changes.
     Refuses as _the_buyers_own_terminal says. It signs nothing, but first it retires the standing yes's signature
     (_retire_standing), when anything is held or the file doesn't verify, so no copy signed before counts again, and
@@ -317,16 +317,15 @@ def clear_held() -> list[str]:
                           for name, record in carried.items()
                           if record["by"] == OFF or record.get("was_off")}  # the buyer's offs stand under a clear (S-34)
                 try:
-                    if switch:
-                        switch = {**{name: _off_record(unchecked=True) for name in sorted(_products()[0]) if name not in switch},
-                                  **switch}  # S-34: no record of an off is no record that none was taken out
-                        if not _signing_ready():
-                            raise DockedListRefused("not_signed")
-                        _write(path, switch, _retire_generation())  # written again with only the offs, and signed
-                    else:
-                        os.remove(path)
+                    # "Keep every product off" (his ruling for a file that can't be checked): a clear writes every product off,
+                    # signed, as a damaged file reads, and the offs it carries keep their kinds. The file is never removed, so
+                    # an off somebody edited out of it is not lost, and a later deletion reads as vanished.
+                    switch = {**_all_off(), **switch}
+                    if not _signing_ready():
+                        raise DockedListRefused("not_signed")
+                    _write(path, switch, _retire_generation())
                 except OSError as error:  # after the retire above, so the line says the signature was retired
-                    error.retired = "remove"
+                    error.retired = "write"
                     raise
     except DockedListRefused as refused:
         raise StandingYesRefused(refused.code) from None
