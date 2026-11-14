@@ -447,7 +447,7 @@ def _fingerprint(shard: str, slug: str) -> str:
 
 def _shard(slug: str) -> tuple[str | None, str | None]:
     """The product's shard by cfmcp_identity's reader, which merges identity.json with the KeyRing's per-product
-    identity-shard-<slug> and here writes nothing back; or None and why: "unclaimed", or "shard_unreadable" when the
+    names and here writes nothing back; or None and why: "unclaimed", or "shard_unreadable" when the
     reader can't answer (a store a newer KeyRing wrote, say). Its error is never repeated, as it can quote a file."""
     try:
         identities = cfmcp_identity.load_all_identities(write_back=False)

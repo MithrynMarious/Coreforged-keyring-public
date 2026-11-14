@@ -1896,10 +1896,10 @@ def cmd_claim(args):
     # Both scans below decode each guide they find with the claimed record whose key opens it: the product just
     # claimed, read after claim() so it is there, and every product claimed before, so a guide of theirs still locked
     # unlocks too. A guide no record opens is skipped with no attempt to decrypt it.
-    records = [(identity["shard"], identity["product"])] + [
+    records = [(args.shard, identity["product"])] + [
         record for record in records_of(all_products) if record[1] != identity["product"]]
-    deployed = deploy_guides(identity["shard"], identity["product"], force=args.force)
-    decoded = auto_decode_guides(identity["shard"], identity["product"], choices=records)
+    deployed = deploy_guides(args.shard, identity["product"], force=args.force)
+    decoded = auto_decode_guides(args.shard, identity["product"], choices=records)
     # deploy_guides counts the guidebook files in the folder, and one that no claimed product opens is among them. "Ready
     # for decoding" counts the ones that open, which are the ones listed under "Decoded" below, so it is never followed
     # by a "Skipped" line for the same file.
@@ -1940,7 +1940,7 @@ def cmd_claim(args):
     tree_path = args.path or os.getcwd()
     refused = None
     try:
-        tree_results = decode_path(tree_path, identity["shard"], identity["product"], choices=records)
+        tree_results = decode_path(tree_path, args.shard, identity["product"], choices=records)
     except ScanRefused as e:
         refused, tree_results = e, None
     # The advice to download a .gbk waits for the folder scan: a buyer whose guide was just decrypted in place doesn't
