@@ -22,6 +22,15 @@ refused for an out-of-date DAM:
 
     python -m coreforged_mcp.plugins.keyring.intake remove cf-gads-customer-id
 
+A grant leaves one caller only by name too: `ungrant` takes one secret's grant from one caller, and the secret, its
+manifest entry and every other grant stay as they were. Like `remove` it lowers exposure, so it is never refused for an
+out-of-date DAM, and it takes back a grant `add` now refuses (one named after its own secret) as well as any other:
+
+    python -m coreforged_mcp.plugins.keyring.intake ungrant cf-gads-customer-id --grant pmm
+
+`add` refuses a value that is the secret's own name, and a grant to a caller of that name (`oauth` refuses the grant too):
+a name pasted where the key or the caller belongs. Neither is stored, and no line it prints holds the value.
+
 The value is encrypted into the store the keyring server reads (KEYRING_SECRET_STORE when
 set, else ~/.coreforged/keyring). It is never printed, logged or echoed: the output names
 only the secret, the store and the grant. The grant goes to the principal the launch name
@@ -254,15 +263,43 @@ def _intake_open(name: str) -> None:
         raise IntakeError(f"{refusal} Nothing was read or stored.")
 
 
-def _grant_principal(caller: str) -> str:
-    """The principal a grant to ``caller`` lands on, or IntakeError."""
+def _same_name(a, b) -> bool:
+    """Whether ``a`` and ``b`` are one name: as written, or differing only in case or in the space around them."""
+    return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
+
+
+def _grant_principal(caller: str, secret: str | None = None) -> str:
+    """The principal a grant to ``caller`` lands on, or IntakeError. ``secret`` is the secret the grant is for: a caller
+    that is its own name, given as that or mapped to it, is refused. A name pasted where the caller belongs would
+    otherwise make a caller of the key's name, and the restart line that follows would name it."""
     if not _CALLER.match(caller):
         raise IntakeError(f"'{caller}' is not a caller name.")
     principal = principal_for(caller, _aliases_path())
     if caller.lower() in _NOT_A_CALLER or principal.lower() in _NOT_A_CALLER or principal == "*":
         raise IntakeError(f"'{caller}' is not a caller you can grant to: a key goes to a named "
                           "caller, which the gateway is launched as (COREFORGED_CALLER).")
+    if secret is not None and _same_name(caller, secret):
+        raise IntakeError(
+            # DRAFT: his yes
+            f"'{caller}' is the secret's own name, so it is not a caller you can grant to: a key goes to the named "
+            "caller the gateway is launched as (COREFORGED_CALLER), not to the key's own name. Nothing was stored.")
+    if secret is not None and _same_name(principal, secret):
+        raise IntakeError(
+            # DRAFT: his yes
+            f"the launch name '{caller}' maps to '{principal}', which is the secret's own name, so it is not a caller "
+            "you can grant to: a key goes to the named caller the gateway is launched as (COREFORGED_CALLER). Nothing "
+            "was stored.")
     return principal
+
+
+def _refuse_the_name_as_the_key(name: str, value: str) -> None:
+    """A value that is the secret's own name is a name pasted where the key belongs, and it would be stored as the key.
+    It is refused without saying the value, which here is the name; nothing has been stored yet."""
+    if _same_name(value, name):
+        raise IntakeError(
+            # DRAFT: his yes
+            "the value you gave matches the secret's own name, so it is not a key. Copy the key itself, not its "
+            "name, and run the command again. Nothing was stored.")
 
 
 # --- Declared names (adapters/) --------------------------------------------------------------
@@ -559,7 +596,7 @@ def cmd_add(args) -> int:
         raise IntakeError("give the value one way: --from-file PATH or --prompt.")
     if not _NAME.match(name):
         raise IntakeError(f"'{name}' is not a secret name (letters, digits, '.', '_' and '-').")
-    principal = _grant_principal(caller)
+    principal = _grant_principal(caller, name)
     declared = _declaration(name)
     if declared is not None and not declared.typed:
         raise IntakeError(f"'{name}' is written only by `coreforged-mcp keyring oauth`; it is never "
@@ -582,6 +619,7 @@ def cmd_add(args) -> int:
         value = None
     else:
         value = _read_value(from_file)
+        _refuse_the_name_as_the_key(name, value)
     store_source, store_target = _store_path()
     secrets = _load_store(store_source)
     replaced = name in secrets
@@ -593,6 +631,7 @@ def cmd_add(args) -> int:
     perms = _permissions_with(_read_json(perms_source), principal, name)
     if prompt:
         value = _prompt_hidden(name, declared)
+        _refuse_the_name_as_the_key(name, value)
         if len(value.encode("utf-8", errors="replace")) > _MAX_BYTES:
             raise IntakeError(f"a KeyRing secret is at most {_MAX_BYTES} bytes; nothing was stored.")
         if declared is None:
@@ -668,7 +707,7 @@ def cmd_oauth(args) -> int:
     if args.provider not in _OAUTH_PROVIDERS:
         raise IntakeError(f"'{args.provider}' is not an OAuth provider intake knows; "
                           f"use one of: {', '.join(_OAUTH_PROVIDERS)}.")
-    principal = _grant_principal(args.grant)
+    principal = _grant_principal(args.grant, gads.REFRESH_TOKEN)
     testing = bool(getattr(args, "testing", False))
     no_browser = bool(getattr(args, "no_browser", False))
     timeout = getattr(args, "timeout", 300)
@@ -803,6 +842,61 @@ def cmd_remove(args) -> int:
         print(f"warning: {done['backups']} holds copies of the store from a master key rotation, which may "
               f"still hold '{name}'; delete them to finish the removal.", file=sys.stderr)
     print("Restart the gateway so nothing it cached from this key survives.")
+    return 0
+
+
+# --- keyring ungrant -----------------------------------------------------------------
+
+def _grant_held(doc: dict, principal: str, name: str) -> bool:
+    grants = doc.get(principal)
+    return isinstance(grants, list) and name in grants
+
+
+def _no_grant_to_take_back(principal: str, name: str, alias: str) -> int:
+    # DRAFT: his yes
+    print(f"'{principal}' holds no grant to '{name}'{alias}; nothing was changed.")
+    return 0
+
+
+def cmd_ungrant(args) -> int:
+    """Take back one grant: the secret ``args.name`` leaves the grants of the caller ``args.grant``. Nothing else changes.
+    The secret's value, its manifest entry, every other grant of it and the caller's other keys stay as they were.
+
+    Like `remove` it lowers exposure, so cfkr_intake_gate does not gate it, and it edits the grants the server reads today,
+    in place. The server reads the grants on every call, so nothing is restarted and no line says so. A grant nobody holds
+    changes nothing, not even the file. A caller this leaves with no key is dropped in the same write, as `remove` drops
+    it (cfkr_remove._drop_emptied_callers). It takes back a grant `add` now refuses, such as one named after its own
+    secret, which an older KeyRing made. The secret and the caller are named exactly: a pattern is never read as one."""
+    name, caller = args.name, args.grant
+    if not _NAME.match(name):
+        raise IntakeError(f"'{name}' is not a secret name (letters, digits, '.', '_' and '-').")
+    if not _CALLER.match(caller):
+        raise IntakeError(f"'{caller}' is not a caller name.")
+    principal = _caller_principal(caller)
+    alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
+    path, _ = _state_path("permissions.json")
+    if not _grant_held(_read_json(path), principal, name):  # before the lock, which makes the keyring folder
+        return _no_grant_to_take_back(principal, name, alias)
+    import cfkr_crypto as crypto
+    with crypto.records_lock():
+        perms = _read_json(path)  # read again under the lock: a removal may have taken it while this waited
+        if not _grant_held(perms, principal, name):
+            return _no_grant_to_take_back(principal, name, alias)
+        handle = _open_ledger()  # before anything is written: no ledger line, no change
+        try:
+            perms[principal] = [g for g in perms[principal] if g != name]
+            dropped = cfkr_remove._drop_emptied_callers(perms, [principal])
+            _write_json(path, perms)
+        except BaseException:
+            handle.close()
+            raise
+    _ledger_write(handle, {"status": "ungranted", "agent": "intake", "secret": name, "via": "cli", "grant": principal})
+    # DRAFT: his yes
+    print(f"took back the grant of '{name}' from '{principal}'{alias}")
+    if dropped:
+        print(f"removed the caller left with no keys: {principal}")
+    # DRAFT: his yes
+    print(f"'{name}' and its other grants are as they were.")
     return 0
 
 
@@ -1097,6 +1191,13 @@ def main(argv: list[str] | None = None) -> int:
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
+    # DRAFT: his yes
+    ungrant = sub.add_parser("ungrant", help="take back one secret's grant from one caller; the secret stays")
+    # DRAFT: his yes
+    ungrant.add_argument("name", help="the exact name of the secret whose grant is taken back")
+    # DRAFT: his yes
+    ungrant.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that loses its grant of it")
+    ungrant.set_defaults(func=cmd_ungrant)
     signc = sub.add_parser("sign-control",
                            help="sign (or re-sign) the KeyRing's own control files (a real terminal only)")
     signc.set_defaults(func=cmd_sign_control)
