@@ -46,8 +46,7 @@ MAX_PATH_CHARS = 1024  # a remembered path longer than this is no folder
 MAX_MANIFEST_BYTES = 1024 * 1024
 TEMP_PREFIX = ".cfmcp-guide-"  # the name a guide's temporary file starts with, so a crash's leftover can be told and swept
 
-# What the buyer is told when the kit's folder couldn't be used or a guide stayed sealed. DRAFT, for his word and the
-# wording pass.
+# What the buyer is told when the kit's folder couldn't be used or a guide stayed sealed. DRAFT, for the wording pass.
 SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still sealed. Put that folder next to the kit's "
                "zip and install the kit again.")
 NOT_FOUND_LINE = ("CoreForged couldn't use the folder you unzipped this kit into, so its guides there may still be sealed. "
