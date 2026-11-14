@@ -43,6 +43,7 @@ from typing import Callable
 from coreforged_mcp import cfmcp_docked as docked
 from coreforged_mcp import cfmcp_email_on_file as email_on_file
 from coreforged_mcp import cfmcp_identity as identity
+from coreforged_mcp import cfmcp_kit_guides
 from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_download as download
 from coreforged_mcp import cfmcp_product_install as products
@@ -305,12 +306,16 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
 
     steps.step("guides", "running")
     _go_on(steps, "decode_guides")
+    # S-35: the guide in the folder the buyer unzipped the kit into opens with this claim too, no decode step, whatever
+    # becomes of the installed copy's own. open_for never raises, and a guide of it that stays sealed counts as locked.
+    there = cfmcp_kit_guides.open_for(installed.plugin, installed.path)
     try:
         counts = products.decode_guides(installed.guide_path)
     except (ValueError, ScanRefused, OSError) as error:
         log.warning("The guides weren't opened: %s", _kind(error))
         steps.step("guides", "failed", "guides_failed")
         return
+    counts["locked"] += there["sealed"]
     steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
 
 

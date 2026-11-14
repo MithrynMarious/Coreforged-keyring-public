@@ -1724,6 +1724,10 @@ def cmd_install_plugin(args):
 
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
+    from coreforged_mcp import cfmcp_kit_signature as _kit_signature
+    if _kit_signature.is_kit(plugin_name):  # S-35: the guide in the folder the buyer unzipped opens with their claim
+        from coreforged_mcp import cfmcp_kit_guides
+        cfmcp_kit_guides.after_install(args.path, plugin_name, dest)
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
