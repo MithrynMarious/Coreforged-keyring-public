@@ -142,6 +142,13 @@ def _signed_files(plugin_dir: str, plugin: str, raw: bytes) -> dict:
     return files
 
 
+def _inside(folder: str, path: str) -> bool:
+    """Whether ``path`` is, once its links are followed, still inside ``folder``: a guide reached through a link that
+    leaves the folder is never read for opening or written."""
+    root = os.path.normcase(os.path.realpath(folder)) + os.sep
+    return os.path.normcase(os.path.realpath(path)).startswith(root)
+
+
 def _write_whole(path: str, data: bytes) -> None:
     """``data`` in place of the file at ``path``, written beside it and swapped in whole."""
     fd, temporary = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=os.path.dirname(path))
@@ -184,6 +191,8 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
         if not kit_signature.sealable_guide(entry):
             continue
         path = os.path.join(folder, *entry.split("/"))
+        if not _inside(folder, path):
+            continue  # a link that leaves the folder is never followed
         try:
             data = kit_signature._read_file(path, kit_signature.MAX_SEALED_GUIDE_BYTES)
         except (OSError, kit_signature.KitRefused):
