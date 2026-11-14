@@ -13,6 +13,9 @@ A guide is opened only when what the decoder makes of it has the sha-256 the sig
 text is written beside it and swapped in whole, so a guide is never left as text the release key didn't sign. Nothing
 here is given, reads or logs an Activation code or a key: the saved claim's records go to the decoder and no further, and
 every line it logs is a count or a code. The decoder stays the terminal's fallback.
+
+The saved code is read in one place, saved_claim. S-40 moves the codes into the KeyRing and changes that function alone;
+a test holds this module to it.
 """
 import hashlib
 import json
@@ -212,6 +215,13 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
     return result
 
 
+def saved_claim(plugin: str) -> list[tuple[str, str]]:
+    """The only place this module gets the Activation code: the records, (code, product slug), this computer has saved for
+    ``plugin``'s product, from wherever the claim keeps them, or none. S-40 moves the codes into the KeyRing and changes
+    this function alone. Whoever calls it passes the records to the decoder and no further, and logs nothing of them."""
+    return kit_signature.claimed_records_for(plugin)
+
+
 def open_for(plugin: str, plugin_dir: str) -> dict:
     """Open the guides in each folder remembered for ``plugin`` with the claim this computer has saved for it (open_in),
     and forget a folder that has gone or isn't this kit any more. Returns open_in's counts added up, and the first
@@ -221,7 +231,7 @@ def open_for(plugin: str, plugin_dir: str) -> dict:
         folders = recorded(plugin)
         if not folders:
             return total
-        records = kit_signature.claimed_records_for(plugin)
+        records = saved_claim(plugin)
         if not records:
             total["problem"] = "not_claimed"
             return total
