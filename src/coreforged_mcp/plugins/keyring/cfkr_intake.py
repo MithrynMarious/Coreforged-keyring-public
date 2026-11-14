@@ -300,29 +300,32 @@ def _grant_principal(caller: str, secret: str | None = None) -> str:
                           "caller, which the gateway is launched as (COREFORGED_CALLER).")
     if secret is not None and _same_name(caller, secret):
         raise IntakeError(
-            # DRAFT: his yes
             f"'{caller}' is the secret's own name, so it is not a caller you can grant to: a key goes to the named "
             "caller the gateway is launched as (COREFORGED_CALLER), not to the key's own name. Nothing was stored.")
     if secret is not None and _same_name(principal, secret):
         raise IntakeError(
-            # DRAFT: his yes
             f"the launch name '{caller}' maps to '{principal}', which is the secret's own name, so it is not a caller "
             "you can grant to: a key goes to the named caller the gateway is launched as (COREFORGED_CALLER). Nothing "
             "was stored.")
     if secret is None:
         return principal
     names = _names_on_the_ring()  # the secret being added may be new, and its own name was refused above
-    if any(_same_name(caller, name) for name in names):
+    matched = next((name for name in names if _same_name(caller, name)), None)  # the ring's own spelling, for `remove`
+    if matched is not None:
         raise IntakeError(
-            # DRAFT: his yes
             f"'{caller}' is the name of a secret on the KeyRing, so it is not a caller you can grant to: a key goes to "
-            "the named caller the gateway is launched as (COREFORGED_CALLER), not to a key's name. Nothing was stored.")
-    if any(_same_name(principal, name) for name in names):
+            "the named caller the gateway is launched as (COREFORGED_CALLER), not to a key's name. Launch the gateway "
+            "as another caller and grant to that one, or remove that secret "
+            f"(coreforged-mcp keyring remove {matched}) and add it again under another name. Removing a secret "
+            "deletes its value, so keep the key itself first. Nothing was stored.")
+    matched = next((name for name in names if _same_name(principal, name)), None)
+    if matched is not None:
         raise IntakeError(
-            # DRAFT: his yes
             f"the launch name '{caller}' maps to '{principal}', which is the name of a secret on the KeyRing, so it is "
             "not a caller you can grant to: a key goes to the named caller the gateway is launched as "
-            "(COREFORGED_CALLER). Nothing was stored.")
+            "(COREFORGED_CALLER). Launch the gateway as another caller and grant to that one, or remove that secret "
+            f"(coreforged-mcp keyring remove {matched}) and add it again under another name. Removing a secret "
+            "deletes its value, so keep the key itself first. Nothing was stored.")
     return principal
 
 
@@ -331,7 +334,6 @@ def _refuse_the_name_as_the_key(name: str, value: str) -> None:
     It is refused without saying the value, which here is the name; nothing has been stored yet."""
     if _same_name(value, name):
         raise IntakeError(
-            # DRAFT: his yes
             "the value you gave matches the secret's own name, so it is not a key. Copy the key itself, not its "
             "name, and run the command again. Nothing was stored.")
 
@@ -698,9 +700,11 @@ def cmd_add(args) -> int:
         # Only the KeyRing's Anthropic proxy sends this key, so the proxy, not the gateway, is what to start.
         if not prompt:
             print(f"Delete the source file, which still holds the key: {os.path.abspath(from_file)}")
-        print("Then start the proxy, the one route that sends this key: coreforged-mcp keyring proxy anthropic")
+        print("Then start the program that sends this key to Anthropic: coreforged-mcp keyring proxy anthropic")
         return 0
-    print(f"Restart the gateway so it reads the new key, launched with COREFORGED_CALLER={caller}.")
+    print(f"Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the "
+          f"key only when it runs as the caller {caller}, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, "
+          f"when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller {caller}.")
     if not prompt:
         print(f"Then delete the source file: {os.path.abspath(from_file)}")
     return 0
@@ -829,7 +833,10 @@ def cmd_oauth(args) -> int:
     else:
         print("no expiry recorded: Google reported none (pass --testing while the consent "
               "screen is in Testing)")
-    print(f"Restart the gateway so it reads the new token, launched with COREFORGED_CALLER={args.grant}.")
+    print(f"Restart the program you use to access your AI, so CoreForged reads the new token. CoreForged sees the "
+          f"token only when it runs as the caller {args.grant}, which COREFORGED_CALLER names (or "
+          f"KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller "
+          f"{args.grant}.")
     return 0
 
 
@@ -875,7 +882,7 @@ def cmd_remove(args) -> int:
     if done["backups"]:
         print(f"warning: {done['backups']} holds copies of the store from a master key rotation, which may "
               f"still hold '{name}'; delete them to finish the removal.", file=sys.stderr)
-    print("Restart the gateway so nothing it cached from this key survives.")
+    print("Restart the program you use to access your AI, so CoreForged forgets the removed key.")
     return 0
 
 
@@ -887,7 +894,6 @@ def _grant_held(doc: dict, principal: str, name: str) -> bool:
 
 
 def _no_grant_to_take_back(principal: str, name: str, alias: str) -> int:
-    # DRAFT: his yes
     print(f"'{principal}' holds no grant to '{name}'{alias}; nothing was changed.")
     return 0
 
@@ -925,11 +931,9 @@ def cmd_revoke_grant(args) -> int:
             handle.close()
             raise
     _ledger_write(handle, {"status": "grant_revoked", "agent": "intake", "secret": name, "via": "cli", "grant": principal})
-    # DRAFT: his yes
     print(f"took back the grant of '{name}' from '{principal}'{alias}")
     if dropped:
         print(f"removed the caller left with no keys: {principal}")
-    # DRAFT: his yes
     print(f"'{name}' and its other grants are as they were.")
     return 0
 
@@ -1225,11 +1229,8 @@ def main(argv: list[str] | None = None) -> int:
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
     remove.set_defaults(func=cmd_remove)
-    # DRAFT: his yes
     revoke_grant = sub.add_parser("revoke-grant", help="take back one secret's grant from one caller; the secret stays")
-    # DRAFT: his yes
     revoke_grant.add_argument("name", help="the exact name of the secret whose grant is taken back")
-    # DRAFT: his yes
     revoke_grant.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that loses its grant of it")
     revoke_grant.set_defaults(func=cmd_revoke_grant)
     signc = sub.add_parser("sign-control",

@@ -263,7 +263,7 @@ Why are you rotating?
 ### "Identity verification required"
 
 1. The tool requires agent identity verification.
-2. Run `coreforged-mcp claim <activation-code>` with the Activation code from the activation page.
+2. Run `coreforged-mcp claim`, with nothing after it. It opens a one-time page in your browser, on this computer only. Paste your Activation code from the activation page there.
 3. Or provide `did` or `agentmail_inbox` parameters for cryptographic verification.
 
 ## What KeyRing Is Not

@@ -52,27 +52,36 @@ _TEMP_AGE_S = 60  # a leftover temporary file is swept only once it is this old,
 TEMP_PREFIX = ".cfmcp-guide-"  # the name a guide's temporary file starts with, so a crash's leftover can be told and swept
 
 # What the buyer is told when a guide stayed sealed or the kit's folder couldn't be used, one line for each cause (lines_for).
-# DRAFT wording, for the wording pass. No line tells the buyer to move a folder that is already beside the zip.
-SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still sealed. Install the kit again, and if they "
-               "stay sealed, contact CoreForged support.")
-OTHER_CODE_LINE = ("{n} guide(s) in the folder you unzipped the kit into are sealed for a different Activation code than the "
-                   "one claimed on this computer, so CoreForged left them as they were. Claim the kit with the Activation "
-                   "code that came with it, then install the kit again.")
-CHANGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into aren't the guides CoreForged signed for this kit, so "
-                "CoreForged left them as they were. Unzip the kit again into a new folder, and install the kit again.")
-DAMAGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are damaged, so CoreForged can't open them. Unzip "
-                "the kit again into a new folder, and install the kit again.")
-WRITE_REFUSED_LINE = ("CoreForged couldn't write {n} guide(s) in the folder you unzipped the kit into. The folder may be "
-                      "read-only, a guide may be open in another program, or antivirus may be blocking the write. Close "
-                      "what has it open, make the folder writable, and install the kit again.")
-CUT_SHORT_LINE = ("CoreForged looked through the folders beside the kit's zip and stopped before it found the one you "
-                  "unzipped the kit into, because there are too many. Put the zip in a folder of its own, unzip the kit "
-                  "beside it, and install the kit again.")
-NETWORK_LINE = ("The kit's folder is on the network, and CoreForged opens guides only in a folder on this computer. Copy "
-                "the kit's zip to this computer, unzip it there, and install the kit again.")
-NOT_FOUND_LINE = ("CoreForged didn't use the folder you unzipped this kit into, because it is a link (a shortcut or a "
-                  "junction) and CoreForged never opens guides through one. Copy the kit's zip to an ordinary folder on "
-                  "this computer, unzip it there, and install the kit again.")
+# No line tells the buyer to move a folder that is already beside the zip.
+SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still locked. Install the kit again. If they "
+               "stay locked, write to corporate@coreforged.com.")
+OTHER_CODE_LINE = ("{n} guide(s) in the folder you unzipped the kit into were locked with a different Activation code than "
+                   "the one on this computer, so CoreForged left them alone. In your CoreForged menu, add the "
+                   "Activation code that came with this kit. It replaces the one on this computer. If they stay "
+                   "locked, install the kit again.")
+CHANGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into aren't the original guides for this kit, so "
+                "CoreForged left them as they were. To get fresh ones, unzip the kit again into that same folder and "
+                "replace the files when asked. That undoes any changes you made to them. If your computer won't "
+                "replace them, copy the kit's zip into a new folder of its own and unzip it there instead. Then "
+                "install the kit again, using the zip you just unzipped. If it happens again, write to "
+                "corporate@coreforged.com.")
+DAMAGED_LINE = ("CoreForged can't read {n} guide(s) in the folder you unzipped the kit into, so no action could be "
+                "taken. They may be damaged. To get fresh ones, unzip the kit again into that same folder and replace "
+                "the files when asked. That undoes any changes you made to them. If your computer won't replace "
+                "them, copy the kit's zip into a new folder of its own and unzip it there instead. Then install the "
+                "kit again, using the zip you just unzipped. If it happens again, write corporate@coreforged.com.")
+WRITE_REFUSED_LINE = ("CoreForged couldn't unlock {n} guide(s), because it couldn't save to the folder you unzipped the "
+                      "kit into. Close any program that has a guide open. Check that the folder isn't read-only and "
+                      "that antivirus isn't blocking it. Then install the kit again.")
+CUT_SHORT_LINE = ("CoreForged couldn't find the folder you unzipped the kit into, because there are too many folders "
+                  "beside the kit's zip. Put the zip in a folder of its own and unzip the kit there. Then install the "
+                  "kit again, using the zip in its new place.")
+NETWORK_LINE = ("The folder you unzipped the kit into is on a network drive, and CoreForged unlocks guides only in a "
+                "folder on this computer. Copy the kit's zip to this computer and unzip it there. Then install the "
+                "kit again, using the copy.")
+NOT_FOUND_LINE = ("CoreForged can't use the folder you unzipped the kit into. It may have been moved or deleted, or it "
+                  "may be a link to another folder. Copy the kit's zip into an ordinary folder on this computer and "
+                  "unzip it there. Then install the kit again, using the copy.")
 _LINES = {"other_code": OTHER_CODE_LINE, "changed": CHANGED_LINE, "damaged": DAMAGED_LINE, "write_refused": WRITE_REFUSED_LINE,
           "cut_short": CUT_SHORT_LINE, "network": NETWORK_LINE, "link": NOT_FOUND_LINE}  # each cause's own line, by the code open_in, open_for and scan give
 _SEALED_CAUSES = ("other_code", "changed", "damaged", "write_refused")  # why a guide stays sealed, in the order lines_for tells them
@@ -525,7 +534,7 @@ def lines_for(result: dict) -> list[str]:
     cause with the number of guides it kept sealed (open_in's problem holds them, _Cause): sealed for another Activation
     code, not the guides CoreForged signed, damaged, or a write that was refused. Otherwise a line for the scan cut short
     among too many folders, a folder on the network or a link (_LINES). A guide that stayed sealed with no cause given gets
-    SEALED_LINE, and all being well, or no folder to speak of, nothing. DRAFT words."""
+    SEALED_LINE, and all being well, or no folder to speak of, nothing."""
     problem = result.get("problem")
     counts = getattr(problem, "counts", None)
     if counts:

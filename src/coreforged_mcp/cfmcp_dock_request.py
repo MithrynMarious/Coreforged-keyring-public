@@ -38,13 +38,12 @@ CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while 
 CHANGED_NOTHING_HELD = ("error: another program changed or removed the standing yes while your change was being "
                         "written, so it wasn't signed and nothing in it counts; no standing yes counts now. Run "
                         "this again.")
-# S-34. DRAFT wording: what `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
+# S-34. What `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
 # yeses it went over.
-TURNED_OFF_FIRST = ("error: {name} is turned off, so a yes for one dock can't turn it back on. Turn it on in your "
-                    "CoreForged menu ({plugin}), then run this again if you still want it. Nothing was changed.")
-REVOKED_HELD = ("The file that keeps these switches couldn't be checked, so its held yeses ({products}) are cleared, and "
-                "every other product stays off until you turn it on in your CoreForged menu. Run `coreforged-mcp "
-                "dock-allow <product>` to give a yes again.")
+TURNED_OFF_FIRST = ("error: {name} is turned off, and this command can't turn it on. Turn it on in your CoreForged menu "
+                    "({plugin}), then run this again if you still want it. Nothing was changed.")
+REVOKED_HELD = ("CoreForged couldn't check the file that keeps your switches, so it cleared the held switches for "
+                "{products}. Every product stays off until you turn it on in your CoreForged menu.")
 HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "
               "dock-keep`, or clear them with `coreforged-mcp dock-clear`, then run this again. Nothing was changed.")
 
@@ -147,7 +146,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
         what = (f"let an agent dock {name} whenever a task needs it, "
                 + (f"until {until:%Y-%m-%d %H:%M} UTC" if until else "with no time limit"))
     else:
-        what = f"turn {name} off, so it undocks and stays undocked until you turn it on in your CoreForged menu"
+        what = f"turn {name} off. It stays off until you turn it on in your CoreForged menu"
     print(f"This will {what} ({plugin}).")
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:

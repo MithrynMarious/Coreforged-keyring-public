@@ -190,7 +190,7 @@ is needed beyond the checkout that holds the pinned script.
    }
    ```
 
-5. Restart the gateway, since it reads the store location when it starts. Check that
+5. Restart the program you use to access your AI, since the gateway reads the store location when it starts. Check that
    `keyring_list_available` lists `deploy` under `cli_services`.
 6. Run: `keyring_run_cli(service="deploy", command=["python", "scripts/deploy.py", "status"], working_dir="C:/work/deploy")`.
 7. Delete the key file you took in.

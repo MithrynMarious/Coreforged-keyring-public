@@ -900,7 +900,7 @@ def unsynced_with_first_seen(slug: str) -> list[dict]:
 
 # --- the mid-stream check: admit, and the check-in it makes -----------------------------------------------
 
-SUPPORT = "support@coreforged.com"  # the gateway's support contact, as its welcome page gives it
+SUPPORT = "corporate@coreforged.com"  # the gateway's support contact, as its welcome page gives it
 EXTENSION_LINK = ""  # where an extension is bought; empty until extensions are on sale, so stops send to support
 CHECK_IN = "license-check-in"  # the check-in endpoint, on the Supabase functions base the gateway calls verify-shard on
 TIMEOUT = 5.0  # seconds a check-in may take in all, so a slow CoreForged never holds a product up

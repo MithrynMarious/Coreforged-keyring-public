@@ -1100,9 +1100,10 @@ def _mint_refusal(e: oauth_loopback.TokenRefused, caller: str) -> str:
 
 _PAID_MEDIA = "paid-media"  # the plugin whose cases this route counts, while it is docked
 _PAID_MEDIA_NO_TERMS = ("Paid Media's license terms in its plugin.json couldn't be read, so nothing was sent. "
-                        "Reinstall Paid Media, or write to support@coreforged.com.")
+                        "Reinstall Paid Media, or write to corporate@coreforged.com.")
 _PAID_MEDIA_NO_METER = ("This gateway predates Paid Media's license meter, so nothing was sent. Upgrade the gateway "
-                        "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart Claude.")
+                        "(pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then restart "
+                        "the program you use to access your AI.")
 
 
 def _ads_admission(customer_id: str) -> tuple[str | None, str | None]:
