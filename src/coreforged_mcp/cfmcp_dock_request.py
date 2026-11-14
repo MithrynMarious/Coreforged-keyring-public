@@ -147,7 +147,11 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     _load_the_ledger()
     try:
         if kind == "dock-revoke":
-            docked.disallow(plugin, by="terminal")
+            from coreforged_mcp.cfmcp_identity import claimed_plugins
+            if plugin in (claimed_plugins() or set()):  # every claim counts (S-34): ending its yes turns it off
+                docked.turn_off(plugin, by="terminal")
+            else:
+                docked.disallow(plugin, by="terminal")
         else:
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)

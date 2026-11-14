@@ -3107,8 +3107,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
     the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
     only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
-    it no longer stands (forget_the_no). Turning it off writes the product's off record (cfmcp_docked.turn_off), which
-    a start and the page read. Turning it on writes nothing and opens nothing: a product that is on, as every claim is
+    it no longer stands (forget_the_no). Turning it off writes a claimed product's off record (cfmcp_docked.turn_off), which
+    a start and the page read, and only ends the yes of a product that isn't claimed (disallow, as it did). Turning it on writes nothing and opens nothing: a product that is on, as every claim is
     until it is turned off, is answered as it stands; one that is off answers claim_again, since only a claim turns it
     back on (the buyer pastes the Activation code into the menu again); with the file newer, or locked by another
     program, it answers newer or busy.
@@ -3120,8 +3120,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     needs a new yes. on, since and by are the standing yes once this answers, read afresh
     (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
     and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
-    from coreforged_mcp.cfmcp_docked import (StandingYesRefused, read_off, read_standing_records, retired_words,
-                                             turn_off)
+    from coreforged_mcp.cfmcp_docked import (StandingYesRefused, disallow, read_off, read_standing_records,
+                                             retired_words, turn_off)
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no event loop runs on this thread, as in the page's
@@ -3152,7 +3152,7 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
         return {**_standing_state(None), "code": "claim_again"}
     if code is None:
         try:
-            turn_off(plugin_name, by="menu")
+            (turn_off if plugin_name in (_claimed_plugins() or set()) else disallow)(plugin_name, by="menu")
         except StandingYesRefused as refused:
             code = refused.code
             if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
