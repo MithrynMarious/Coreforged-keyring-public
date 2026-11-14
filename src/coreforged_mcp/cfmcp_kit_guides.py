@@ -58,6 +58,10 @@ SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still s
 OTHER_CODE_LINE = ("{n} guide(s) in the folder you unzipped the kit into are sealed for a different Activation code than the "
                    "one claimed on this computer, so CoreForged left them as they were. Claim the kit with the Activation "
                    "code that came with it, then install the kit again.")
+CHANGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into aren't the guides CoreForged signed for this kit, so "
+                "CoreForged left them as they were. Unzip the kit again into a new folder, and install the kit again.")
+DAMAGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are damaged, so CoreForged can't open them. Unzip "
+                "the kit again into a new folder, and install the kit again.")
 WRITE_REFUSED_LINE = ("CoreForged couldn't write {n} guide(s) in the folder you unzipped the kit into. The folder may be "
                       "read-only, a guide may be open in another program, or antivirus may be blocking the write. Close "
                       "what has it open, make the folder writable, and install the kit again.")
@@ -69,8 +73,23 @@ NETWORK_LINE = ("The kit's folder is on the network, and CoreForged opens guides
 NOT_FOUND_LINE = ("CoreForged didn't use the folder you unzipped this kit into, because it is a link (a shortcut or a "
                   "junction) and CoreForged never opens guides through one. Copy the kit's zip to an ordinary folder on "
                   "this computer, unzip it there, and install the kit again.")
-_LINES = {"other_code": OTHER_CODE_LINE, "write_refused": WRITE_REFUSED_LINE, "cut_short": CUT_SHORT_LINE,
-          "network": NETWORK_LINE, "link": NOT_FOUND_LINE}  # each cause's own line, by the code open_in, open_for and scan give
+_LINES = {"other_code": OTHER_CODE_LINE, "changed": CHANGED_LINE, "damaged": DAMAGED_LINE, "write_refused": WRITE_REFUSED_LINE,
+          "cut_short": CUT_SHORT_LINE, "network": NETWORK_LINE, "link": NOT_FOUND_LINE}  # each cause's own line, by the code open_in, open_for and scan give
+_SEALED_CAUSES = ("other_code", "changed", "damaged", "write_refused")  # why a guide stays sealed, in the order lines_for tells them
+# What the decoder's own status says of a guide it couldn't open: only wrong_shard means it is sealed for another Activation
+# code. A guide that isn't encrypted at all, or that opens to text the signed manifest doesn't list, isn't the signed guide.
+_CAUSE_OF_STATUS = {"wrong_shard": "other_code", "not_encrypted": "changed", "damaged": "damaged"}
+
+
+class _Cause(str):
+    """The code of the first cause a guide stayed sealed for, which also holds how many guides stayed sealed for each cause
+    (.counts), so lines_for words each line with its own count. It is the plain string a test compares, so open_in's answer
+    keeps its three keys."""
+
+    def __new__(cls, code: str, counts: dict[str, int]):
+        made = super().__new__(cls, code)
+        made.counts = dict(counts)
+        return made
 
 
 def _store_path() -> str:
@@ -335,8 +354,10 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
     text. Returns {"opened": guides now open there, "sealed": guides left as they were, "problem": a code or None}.
     "not_this_kit" is a folder whose manifest isn't the installed copy's, "link" a folder that is a link or a junction
     and "network" one on the network, which nothing is read from or written to. A guide that doesn't open to the signed
-    sha-256 ("other_code": it is sealed for another code) or can't be written ("write_refused") is left as it was and
-    counted sealed, and the first such cause is the problem. Never raises."""
+    sha-256 is left as it was and counted sealed, with the cause the decoder's own status gives ("other_code": it is sealed
+    for another Activation code; "changed": it isn't the text CoreForged signed, as an edit or a guide that was never sealed
+    isn't; "damaged": it can't be read as a guide), or "write_refused" when it opens and can't be written. The first cause is
+    the problem, and it holds how many guides stayed sealed for each (_Cause). Never raises."""
     from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
 
     result = {"opened": 0, "sealed": 0, "problem": None}
@@ -359,6 +380,7 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
         result["problem"] = "record"
         return result
     _sweep(folder, files)
+    counts: dict[str, int] = {}  # how many guides stayed sealed, by the cause
     for entry, digest in files.items():
         if not kit_signature.sealable_guide(entry):
             continue
@@ -371,22 +393,25 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
         if hashlib.sha256(data).hexdigest() == digest:
             result["opened"] += 1
             continue
-        cause = "other_code"  # a guide that doesn't open to the signed text with the claim saved here is sealed for another code
+        cause = "damaged"  # a guide that can't be read as a guide at all is damaged
         try:
             cleartext, status = _decode_whole(data.decode("utf-8"), "", "", choices=records)
-            opens = status == "decoded" and isinstance(cleartext, str)
-            opens = opens and hashlib.sha256(cleartext.encode("utf-8")).hexdigest() == digest
-            if opens:
-                cause = "write_refused"  # it opens: what can still fail is the write
-                _write_whole(path, cleartext.encode("utf-8"))
-                cause = None
-        except Exception:  # a guide that doesn't open, or can't be written, is left as it was
+            cause = _CAUSE_OF_STATUS.get(status, "damaged")
+            if status == "decoded" and isinstance(cleartext, str):
+                cause = "changed"  # it opens, to text CoreForged didn't sign, unless the hash says it is the signed text
+                if hashlib.sha256(cleartext.encode("utf-8")).hexdigest() == digest:
+                    cause = "write_refused"  # it opens to the signed text: what can still fail is the write
+                    _write_whole(path, cleartext.encode("utf-8"))
+                    cause = None
+        except Exception:  # whatever stopped it, the guide is left as it was and the cause stands
             pass
         if cause is None:
             result["opened"] += 1
         else:
             result["sealed"] += 1
-            result["problem"] = result["problem"] or cause
+            counts[cause] = counts.get(cause, 0) + 1
+    if counts:  # the first cause is the problem, and it carries the count for each
+        result["problem"] = _Cause(next(iter(counts)), counts)
     return result
 
 
@@ -453,11 +478,16 @@ def open_after_claim(slug: str) -> dict:
 
 
 def lines_for(result: dict) -> list[str]:
-    """What the buyer is told of the kit folder after an install or a claim, a line for the cause (_LINES): a guide sealed
-    for another code, a write that was refused, a scan cut short among too many folders, a folder on the network or a link.
-    A guide that stayed sealed with no cause given gets SEALED_LINE, and all being well, or no folder to speak of, nothing.
-    DRAFT words."""
-    cause = next((code for code in (result.get("problem"), result.get("scan")) if code in _LINES), None)
+    """What the buyer is told of the kit folder after an install or a claim: for guides that stayed sealed, a line for each
+    cause with the number of guides it kept sealed (open_in's problem holds them, _Cause): sealed for another Activation
+    code, not the guides CoreForged signed, damaged, or a write that was refused. Otherwise a line for the scan cut short
+    among too many folders, a folder on the network or a link (_LINES). A guide that stayed sealed with no cause given gets
+    SEALED_LINE, and all being well, or no folder to speak of, nothing. DRAFT words."""
+    problem = result.get("problem")
+    counts = getattr(problem, "counts", None)
+    if counts:
+        return [_LINES[cause].format(n=counts[cause]) for cause in _SEALED_CAUSES if counts.get(cause)]
+    cause = next((code for code in (problem, result.get("scan")) if code in _LINES), None)
     if cause:
         return [_LINES[cause].format(n=result.get("sealed") or 0)]
     if result.get("sealed"):
