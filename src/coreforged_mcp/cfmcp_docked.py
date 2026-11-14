@@ -26,8 +26,8 @@ switch ("menu") or in the client's old dialog ("elicitation"), which count once 
 read_standing (the names) and read_standing_records (with since and by) read it afresh each time, and only
 allow_at_a_terminal, allow and disallow write it, each with a line in the KeyRing's ledger: the same lock, temporary
 file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows kept, a newer gateway's
-file never written over (_FORMS says which file is which and how its entries are held). A claim writes its product's, by "claim": the claim is the
-buyer's yes (S-34), so a start docks the product. allow refuses a product's own code (_a_products_own_call), so no product gives
+file never written over (_FORMS says which file is which and how its entries are held). Every claim counts as the yes (S-34): a claimed product docks at start unless the
+buyer's switch turned it off, which is a record of its own (OFF) that only a claim takes away (clear_off). allow refuses a product's own code (_a_products_own_call), so no product gives
 itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
 yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
@@ -69,6 +69,9 @@ _FORMS = {FILE_NAME: (VERSION, "dock", list), STANDING_FILE: (STANDING_VERSION, 
 # (cfmcp_dock_request), standing or for one dock. A record may carry "until", the time it ends by the system clock.
 # "claim": the yes a claim in the menu gives its product (cfmcp_product_pipeline._keep_the_yes), the buyer's own.
 STANDING_BY = ("menu", "elicitation", "terminal", "terminal-once", "claim")
+# The "by" of the record the buyer's switch leaves when it turns a claimed product off (turn_off). It is no yes, since it
+# isn't one of STANDING_BY, so a gateway that doesn't know it reads it as nothing.
+OFF = "off"
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")  # UTC, to the second, as allow writes it
 # The package each product's modules dock in (cfmcp_gateway._product_package): a frame of code from one is a product's.
 _PRODUCT_PACKAGE = "_coreforged_product_"
@@ -487,6 +490,115 @@ def disallow(name: str, by: str) -> bool:
     if changed:
         _record_standing(name, False, by)
     return changed
+
+
+def _an_off(record) -> bool:
+    """Whether ``record`` is an off record as turn_off writes it: since in UTC to the second, and by OFF."""
+    return (isinstance(record, dict) and record.get("by") == OFF and isinstance(record.get("since"), str)
+            and bool(_SINCE.fullmatch(record["since"])))
+
+
+def _was_signed() -> bool:
+    """Whether the KeyRing's signing holds a signature for the standing yes's file, so that a file gone was taken away."""
+    signing = _signing()
+    try:
+        registry = signing._load_registry() if signing is not None else None
+        return registry is not None and registry["sigs"].get(STANDING_FILE) is not None
+    except Exception:
+        return False
+
+
+def read_off(wait: float | None = None) -> tuple[set[str], str | None]:
+    """The products the buyer's switch turned off, by plugin name, read afresh under the lock, and None; or no names and
+    a code for why the file can't be used whole (_FILE_REASONS's codes, "locked", "unreadable", or "vanished" for a file
+    that was signed and is gone). A caller treats a code as every product off, since an off may be in the file it can't
+    read. No file that was never signed is nothing and None. The file must verify, as read_standing_records's must.
+    Never raises. ``wait`` is as read_standing_records's."""
+    path = _path(STANDING_FILE)
+    try:
+        if not os.path.lexists(path):
+            return set(), ("vanished" if _was_signed() else None)
+        read: list = []
+        with _lock_beside(path, wait):
+            data, problem = _load_file(path, read)
+    except DockedListRefused:
+        return set(), "locked"
+    except Exception:  # whatever is wrong with the file, an off may be in it
+        return set(), "unreadable"
+    if problem:
+        return set(), problem
+    if not _standing_verifies(path, read[0]):
+        return set(), "unreadable"
+    holds = _products()[0]
+    entries = data[_FORMS[STANDING_FILE][1]]
+    return {name for name, record in list(entries.items())[:MAX_ENTRIES] if name in holds and _an_off(record)}, None
+
+
+def turn_off(name: str, by: str) -> bool:
+    """The buyer's switch turning ``name``'s standing yes off, a product's plugin name: its record becomes an off record
+    (OFF), so a start doesn't dock it and the agent asks. It only takes power away, so any caller may, and its line in the
+    ledger (standing_yes_off, by ``by``) comes after the write and is no condition of it, as disallow's does. A write
+    that fails retires the standing yes's signature first, as disallow's does (_retired), so no copy signed before
+    counts again and a start docks nothing on a file it can no longer read. Only a claim gives the yes back
+    (clear_off). Returns whether the file changed. Raises as disallow does."""
+    _check_by(by)
+    _check(name)
+    path = _path(STANDING_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    try:
+        with _locked(path):
+            try:
+                kept = _kept(path)
+            except (OSError, DockedListRefused) as error:  # a newer gateway's file, or one the system won't open
+                _retired(STANDING_FILE, error, "newer" if isinstance(error, DockedListRefused) else "read")
+                raise
+            if _held_in(path):
+                raise DockedListRefused("held")  # a new record would throw the held yeses away before they are kept
+            if name not in kept and len(kept) >= MAX_ENTRIES:
+                raise DockedListRefused("full")
+            records = {**kept, name: {"since": since, "by": OFF}}
+            try:
+                try:
+                    _write(path, records, _READ.generation)
+                except OSError:  # tried once more under the same lock, so a passing hold, as a scanner's, ends no yes
+                    _write(path, records, _READ.generation)
+            except OSError as error:
+                _retired(STANDING_FILE, error, "write")
+                raise
+            except DockedListRefused as error:  # the signing refused ("changed"): a file swapped in after the replace
+                _retired(STANDING_FILE, error, "changed")
+                raise
+            except Exception as error:
+                _retired(STANDING_FILE, error, "write")
+                raise
+    except DockedListRefused as refused:
+        error = StandingYesRefused(refused.code)
+        error.retired = getattr(refused, "retired", None)  # as _retired marked it, so the line can say so
+        raise error from None
+    _record_standing(name, False, by)
+    return True
+
+
+def clear_off(name: str) -> bool:
+    """Give ``name`` back the yes the buyer's switch turned off: its off record taken out. Only a claim does it, since
+    the Activation code is the buyer's, so it refuses a product's own code as allow does. Returns whether the file
+    changed: False when the product wasn't off. Raises StandingYesRefused, as allow does, and OSError."""
+    if _a_products_own_call():
+        raise StandingYesRefused("not_the_users")
+    _check(name)
+    path = _path(STANDING_FILE)
+    if not os.path.lexists(path):
+        return False
+    try:
+        with _locked(path):
+            kept = _kept(path)
+            if not _an_off(kept.get(name)):
+                return False
+            _write(path, {entry: record for entry, record in kept.items() if entry != name}, _READ.generation)
+    except DockedListRefused as refused:
+        raise StandingYesRefused(refused.code) from None
+    return True
 
 
 def _check_by(by) -> None:

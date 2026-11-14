@@ -230,6 +230,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
+    "standing_claim_again": "To turn this back on, add it again with your Activation code.",
     "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",

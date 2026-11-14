@@ -406,6 +406,7 @@
   // it, else why not.
   function switchOutcome(answer) {
     if (answer.code === null) return ["", false];
+    if (answer.code === "claim_again") return [WORDS.standing_claim_again, false];
     if (answer.code === "confirm_in_terminal") return [confirmWords(answer), false];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
     if (answer.code === "busy") return [WORDS.product_busy, true];

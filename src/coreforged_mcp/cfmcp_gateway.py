@@ -289,23 +289,31 @@ def _resolve_plugins(registry: dict) -> list[str]:
 
 
 def _claimed_and_switched_on(registry: dict) -> list[str]:
-    """The products a start that names no loadout docks, because the claim is the buyer's yes (S-34): each product in
-    the product table, in its order, whose standing yes is on (a yes for one dock isn't one: _a_standing_record), that a
-    licence claimed here is for, and that is installed as the buyer's own copy and not proxied (_not_from_the_list).
-    The standing yes is read first and the claims only when it covers a product, so a start with no yes reads no
-    claims. Never raises: whatever is wrong leaves the KeyRing alone, and the agent's dock asks."""
+    """The products a start docks when it names no loadout (S-34): every claim counts, so each product in the product
+    table, in its order, that a licence claimed here is for, installed as the buyer's own copy and not proxied
+    (_not_from_the_list), unless the buyer's switch turned it off (cfmcp_docked.read_off). Only the gateway a client
+    connects to docks them: the terminal's one-shot route (coreforged_mcp._route "cli") docks what its tool needs. A
+    start with no product of the buyer's installed reads no claims, and a standing file that can't be used whole docks
+    none, since an off may be in it. Never raises: whatever is wrong leaves the KeyRing alone."""
     try:
-        from coreforged_mcp.cfmcp_docked import read_standing_records
+        import coreforged_mcp
+        from coreforged_mcp.cfmcp_docked import read_off
         from coreforged_mcp.cfmcp_product_install import _PRODUCTS
-        records, problem = read_standing_records()
-        if problem:
-            log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
-        on = {name for name, record in records.items() if _a_standing_record(record) is not None}
-        claimed = _claimed_plugins() if on else None
-        if not claimed:
+        if coreforged_mcp._route != "mcp":
             return []
         plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
-        return [name for name in plugins if name in on and _not_from_the_list(name, registry, claimed) is None]
+        installed = [name for name in plugins
+                     if registry.get(name, {}).get("_source") == "user" and registry[name].get("type") != "proxy"]
+        if not installed:
+            return []
+        off, problem = read_off()
+        if problem:
+            log.warning("The standing file can't be used (%s), so no claimed product docks at start", problem)
+            return []
+        claimed = _claimed_plugins()
+        if not claimed:
+            return []
+        return [name for name in installed if name not in off and _not_from_the_list(name, registry, claimed) is None]
     except Exception as error:  # a start never fails for this
         log.warning("The products claimed here weren't docked at start (%s)", type(error).__name__)
         return []
@@ -1917,6 +1925,8 @@ def _held_for_the_yes(plugins: list[str], registry: dict) -> list[str]:
     products = {product.plugin for product in _PRODUCTS.values() if not product.bundled}
     named = {}  # each plugin named that is a product or a copy of one, with the product it is
     for name in plugins:
+        if name in _docked_on_claim:  # docked on the buyer's claim, which is their yes (_claimed_and_switched_on)
+            continue
         product = _the_product_it_is(name, registry[name], products)
         if product and registry[name].get("type", "native") != "proxy":
             named[name] = product
@@ -2389,19 +2399,29 @@ def _menu_products_for_page() -> list[dict]:
 
 
 def _standing_yes_for_page() -> dict:
-    """What the page shows of the user's standing yes, asked each time it lists
-    its products: for each product in the catalog but the KeyRing that a licence claimed here is for, by its plugin
-    name in the catalog's order, {"on", "since", "by"}, read afresh, so a yes written straight into its file shows too.
-    A claim gives it (by "claim"), and a switch turned off stays off. A file that can't be used whole shows each yes off, as the
-    agent's dock reads it then (_standing_yes), and claims that can't be read show none."""
-    from coreforged_mcp.cfmcp_docked import read_standing_records
+    """What the page shows of the user's standing yes, asked each time it lists its products: for each product in the
+    catalog but the KeyRing that a licence claimed here is for, by its plugin name in the catalog's order, {"on",
+    "since", "by"}, read afresh. Every claim counts (S-34): a claimed product shows on, by "claim" and with no since,
+    unless the buyer's switch turned it off or a yes of its own is kept, whose since and by show. A standing file that
+    can't be used whole shows each yes off, as the agent's dock and a start read it then, and claims that can't be read
+    show none."""
+    from coreforged_mcp.cfmcp_docked import read_off, read_standing_records
     from coreforged_mcp.cfmcp_product_install import catalog
     claimed = _claimed_plugins() or set()
     records, problem = read_standing_records()
-    if problem:
-        log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off", problem)
-    return {product.plugin: _standing_state(_a_standing_record(records.get(product.plugin))) for product in catalog()
-            if not product.bundled and product.plugin in claimed}
+    off, trouble = read_off()
+    if problem or trouble:
+        log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off",
+                    problem or trouble)
+    shown = {}
+    for product in catalog():
+        if product.bundled or product.plugin not in claimed:
+            continue
+        record = _a_standing_record(records.get(product.plugin))
+        if record is None and not (product.plugin in off or problem or trouble):
+            record = {"since": None, "by": "claim"}
+        shown[product.plugin] = _standing_state(record)
+    return shown
 
 
 def _a_standing_record(record: dict | None) -> dict | None:
@@ -3087,10 +3107,11 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
     the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
     only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
-    it no longer stands (forget_the_no). Turning it on writes nothing here: with no standing yes it opens a terminal
-    running dock-allow, where the user types the y (confirm_in_terminal, with command and opened); with one there
-    already it answers it; with the file newer, or locked by another program, it answers newer or busy and opens
-    nothing.
+    it no longer stands (forget_the_no). Turning it off writes the product's off record (cfmcp_docked.turn_off), which
+    a start and the page read. Turning it on writes nothing and opens nothing: a product that is on, as every claim is
+    until it is turned off, is answered as it stands; one that is off answers claim_again, since only a claim turns it
+    back on (the buyer pastes the Activation code into the menu again); with the file newer, or locked by another
+    program, it answers newer or busy.
 
     Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
     keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
@@ -3099,7 +3120,8 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     needs a new yes. on, since and by are the standing yes once this answers, read afresh
     (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
     and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
-    from coreforged_mcp.cfmcp_docked import StandingYesRefused, allow, disallow, read_standing_records, retired_words
+    from coreforged_mcp.cfmcp_docked import (StandingYesRefused, read_off, read_standing_records, retired_words,
+                                             turn_off)
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no event loop runs on this thread, as in the page's
@@ -3122,13 +3144,15 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
             return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to ask
         if unusable in ("newer", "locked"):  # no terminal's yes could be written now either, so nothing opens
             return {"on": None, "since": None, "by": None, "code": "busy" if unusable == "locked" else unusable}
-        # The yes is typed in a terminal the menu opens, never written by the page (cfmcp_dock_request).
-        from coreforged_mcp.cfmcp_dock_request import open_terminal
-        request = open_terminal(["dock-allow", plugin_name])
-        return {**_standing_state(None), "code": "confirm_in_terminal", **request}
+        off, trouble = read_off()
+        if plugin_name not in off and not trouble:  # every claim counts (S-34): it is on, with no record of it
+            return {**_standing_state({"since": None, "by": "claim"}), "code": None}
+        # Turned off: only a claim turns it back on, with the Activation code the buyer pastes into the menu again,
+        # which an agent doesn't have. No terminal opens and nothing is written here.
+        return {**_standing_state(None), "code": "claim_again"}
     if code is None:
         try:
-            (allow if on else disallow)(plugin_name, by="menu")
+            turn_off(plugin_name, by="menu")
         except StandingYesRefused as refused:
             code = refused.code
             if retired_words(refused):  # retired before the refusal, as for a newer file under the lock

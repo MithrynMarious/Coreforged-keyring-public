@@ -354,15 +354,18 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
 
 
 def _keep_the_yes(product: products.Product) -> None:
-    """The claim is the buyer's standing yes for ``product`` (S-34): the agent docks it with no question, and every
-    start docks it, until the buyer turns its switch off in the menu. It is written as the switch writes one
-    (cfmcp_docked.allow, by "claim"), the ledger's line first. A claim stands whether or not its yes could be kept, as
-    one run where no KeyRing is docked to keep the line can't keep it: the product then docks when a task needs it, on
-    the yes the buyer gives. The log names the code and nothing else."""
-    try:
-        docked.allow(product.plugin, "claim")
-    except Exception as error:  # the claim is done: its yes is never worth failing it for
-        log.warning("The claim of %s kept no standing yes: %s", product.plugin, _kind(error))
+    """Every claim counts as the buyer's yes (S-34), so a start docks the product with no record of it. A claim is also
+    how a product the buyer's switch turned off is turned back on: it takes the off away (cfmcp_docked.clear_off), by the
+    Activation code only the buyer has. It then keeps a yes of its own when it can (allow, by "claim", with the ledger's
+    line first), which a claim run where no KeyRing is docked can't write: that claim stands all the same. The log names
+    the code and nothing else."""
+    for step, work in (("took away no off", lambda: docked.clear_off(product.plugin)),
+                       ("kept no standing yes", lambda: docked.allow(product.plugin, "claim"))):
+        try:
+            work()
+        except Exception as error:  # the claim is done: neither is worth failing it for
+            say = log.info if getattr(error, "code", None) == "no_ledger" else log.warning  # as on the command line
+            say("The claim of %s %s: %s", product.plugin, step, _kind(error))
 
 
 def _go_on(steps: Steps, step: str) -> None:
