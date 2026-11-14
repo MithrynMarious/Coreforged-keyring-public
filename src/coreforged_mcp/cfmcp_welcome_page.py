@@ -8,9 +8,14 @@ never decides whether an email is needed, and it makes no network call of its ow
 whose stopped property tells it when the page has given up on its try, so it can stop before it changes anything more.
 
 The server:
-- binds 127.0.0.1 only, on a port the OS picks, behind a random 32-byte token in the path. A new page gets a new token
-  and a new port. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an address on
-  another host, so the page is never served there.
+- binds 127.0.0.1 only, on a port the OS picks, behind a random 32-byte token in the path: the page's address, which works
+  once. The browser's first visit spends it, is given a cookie (HttpOnly, SameSite=Strict, scoped to PAGE_PATH, no longer than
+  the page lives) and is sent on to PAGE_PATH, which holds no token. Every request under PAGE_PATH carries the cookie, a read as
+  well as a press: one without it, or with a wrong one, answers 403 and changes nothing. A second visit with the spent
+  address, or to the page with no cookie, gets a short page that says to open the menu again (SPENT_ADDRESS). A browser
+  launched again after the address was spent is given an address of its own, which no reply holds. A new page gets a new
+  token, a new port and a new cookie. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an
+  address on another host, so the page is never served there.
 - answers 403 to any request whose Host isn't 127.0.0.1:<port>, which stops DNS rebinding, and to any POST whose
   Origin isn't the page's own, a POST with no Origin included, which stops forged forms. It sends no CORS header.
 - sends the same security headers on every answer, errors included: a Content-Security-Policy that lets the page load
@@ -19,7 +24,7 @@ The server:
   outcome), or when the gateway stops it.
 
 A page given the dock_product and undock_product hooks (the gateway's) also docks and undocks products: the list gives
-each product the buyer owns and has installed a Dock or an Undock button, and POST /<token>/dock and /<token>/undock
+each product the buyer owns and has installed a Dock or an Undock button, and POST /menu/dock and /menu/undock
 run the hook with {"name": <the product's plugin name>} and nothing else. Each takes the gates a claim takes, runs
 alone, never beside a claim or an email update (409), never takes a try, and answers {"name", "docked", "code",
 "restart_needed"}: codes, never a path or an exception's text. Which product may dock is the hook's to say. A page
@@ -29,7 +34,7 @@ A page given the standing_yes hook (the gateway's and the command line's) shows 
 lets Claude dock a product with no question (bullet 14b): for each product the hook names, whether it is on and, when
 it is, since when and how it was given. The hook is asked each time GET /products answers, so a yes written straight
 into its file shows too. A page also given the switch_standing_yes hook (the gateway's alone) gives each of them a
-switch, and POST /<token>/standing runs that hook with {"name": <the product's plugin name>, "on": <true or false>} and
+switch, and POST /menu/standing runs that hook with {"name": <the product's plugin name>, "on": <true or false>} and
 nothing else, behind the gates Dock takes, alone as Dock runs, and answers {"name", "on", "since", "by", "code"}: codes,
 never a path or an exception's text. Which product may switch is the hook's to say. Without that hook the route
 answers the code no_session and the list shows each yes as it stands, read-only, with a line saying where the switch is.
@@ -38,8 +43,7 @@ The shard and the email travel only in a POST body from the browser to this serv
 echoes either of them, the token or the page's address: the request log is silenced, an error answers with a short
 code, and only open_page and current_page hand the address to the caller, who gives it to the buyer. The email comes
 back to the page only in the masked form the hooks give. The page's HTML names its own path, because a page served at
-/<token> can't reach /<token>/app.js by a relative link; that HTML goes only to a request that already carried the
-token.
+/menu can't reach /menu/app.js by a relative link; that HTML goes only to a request that carries the cookie.
 
 The page opens in the buyer's browser through webbrowser, and no child process that launch starts (xdg-open, a browser,
 osascript) gets the gateway's stdin, stdout or stderr, which carry its MCP stream: each comes from DEVNULL unless the
@@ -48,12 +52,12 @@ launch pipes it to the child itself, as osascript's script, and on POSIX the chi
 A page opens in the browser once. The page's script asks for its status every HEARTBEAT_S
 seconds while no claim runs (every second while one does), and each of those asks carries the TAB_HEADER, which says it
 is a tab's own. Such an ask is the server's word that a tab has the page open, and nothing else is: neither another
-request with the token nor a request without it. An open_page while a tab has asked within TAB_OPEN_S opens no browser.
+request with the cookie nor a request without it. An open_page while a tab has asked within TAB_OPEN_S opens no browser.
 It says REFRESHED, and the tab's next ask is answered with "reload": true, once: the tab reloads, or, where a reload
 would lose what the buyer has on it, lists its products afresh. A launch the browser took counts as a tab opening for
 OPENING_S, until the tab first asks, so a burst of opens gives one window, and each open after the first says OPENING.
 An open after the tab has been quiet past TAB_OPEN_S, and any open of a new page, opens the browser again. The signal
-travels only in the /status answer, behind the token, and no route is added for it.
+travels only in the /status answer, behind the cookie, and no route is added for it.
 
 Every sentence the buyer reads is in WORDS, whose wording was approved on 2026-10-19. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
@@ -96,6 +100,9 @@ TAB_HEADER = "CoreForged-Tab"  # with the value "1", on each of the page's own a
 # What browser_opened says for an open that leaves the browser alone, because the page is open in it already.
 REFRESHED = "not opened again: the menu was already open, and it has been refreshed"
 OPENING = "not opened again: the menu is already opening in the browser"
+PAGE_PATH = "/menu"  # where the page lives once its address is spent: the address is only a key to it, and works once
+_PAGE_SEGMENT = PAGE_PATH.strip("/")
+MAX_ADDRESSES = 16  # the addresses one page remembers: its own, and those it made for a browser it launched again
 
 _DRAIN_CAP = 65536  # a refused POST's body is read up to this, so closing the connection doesn't reset the answer
 _CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
@@ -684,6 +691,16 @@ def _standing_outcome(name: str, answer: object) -> dict:
     return _standing_answer(name, None, "server_error")
 
 
+# DRAFT: his yes
+SPENT_ADDRESS = ("This menu address has already been used, to keep your Activation code safe. Go back to Claude and say: "
+                 "Open my CoreForged menu.")
+_SPENT_PAGE = (
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    f"<title>{html.escape(WORDS['title'])}</title>\n</head>\n<body>\n<p>{html.escape(SPENT_ADDRESS)}</p>\n</body>\n</html>\n"
+).encode("utf-8")
+
+
 def _page_files(base: str) -> dict[str, tuple[bytes, str]]:
     """The page's files as this page serves them, by route: the HTML with WORDS and its own path filled in, and the
     script with WORDS put before it. A placeholder that WORDS doesn't name raises KeyError here, before anything is
@@ -718,9 +735,12 @@ class _Page:
         self._hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
                        switch_standing_yes)  # as passed, so open_page can tell a call that passes others (_same_hooks)
         self._grace_s = grace_s
-        self.token = secrets.token_urlsafe(32)
+        self.token = secrets.token_urlsafe(32)  # the page's address: a key that works once
         self._token = self.token.encode("ascii")
-        self.files = _page_files("/" + self.token)
+        self._addresses = {self._token: False}  # each address the page made, by token, and whether it has been spent
+        self._launch_address = self._token  # the one the browser is next launched with
+        self._session = secrets.token_urlsafe(32).encode("ascii")  # what the cookie carries once an address is spent
+        self.files = _page_files(PAGE_PATH)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self.state = "ready"
@@ -746,6 +766,7 @@ class _Page:
         self._server = _Server(self)
         self.port = self._server.server_address[1]
         self.host = f"{LOOPBACK}:{self.port}"
+        self.cookie_name = f"cfmcp_menu_{self.port}"  # the port keeps one page's cookie from standing in for another's
         self.origin = f"http://{self.host}"
         self.url = f"{self.origin}/{self.token}"
         threading.Thread(target=self._server.serve_forever, args=(_SERVE_POLL_S,), name="coreforged-welcome-page",
@@ -755,14 +776,65 @@ class _Page:
                  _iso(self._expires))
 
     def route(self, path: str) -> str | None:
-        """The route under this page's token ("" for the page itself, "/status" and so on), or None for a path that
-        doesn't start with the token."""
+        """The route under the page's own path ("" for the page itself, "/status" and so on), or None for a path that
+        isn't under it. The path holds no secret: the cookie is the key."""
         if not path.startswith("/"):
             return None
         segment, slash, rest = path[1:].partition("/")
-        if not hmac.compare_digest(segment.encode("latin-1", "replace"), self._token):
+        return slash + rest if segment == _PAGE_SEGMENT else None
+
+    def has_cookie(self, cookies: list[str]) -> bool:
+        """Whether a request carries this page's cookie with the right value. Each value presented is compared in constant time."""
+        carried = False
+        for header in cookies:
+            for pair in header.split(";"):
+                name, _, value = pair.strip().partition("=")
+                if name == self.cookie_name and hmac.compare_digest(value.encode("latin-1", "replace"), self._session):
+                    carried = True
+        return carried
+
+    def enter(self, path: str) -> str | None:
+        """What the page makes of a GET whose path is /<token> or /<token>/ for an address it made, else None. The first
+        visit spends the address: "spend", and the browser is given the cookie and sent on. A spent address is never taken
+        again, whatever the visit carries: it is told to open the menu again ("spent")."""
+        if not path.startswith("/"):
             return None
-        return slash + rest
+        segment, _, rest = path[1:].partition("/")
+        if rest:
+            return None
+        presented = segment.encode("latin-1", "replace")
+        with self._lock:
+            known = None
+            for address in self._addresses:  # every one is compared, so the time says nothing of which matched
+                if hmac.compare_digest(presented, address):
+                    known = address
+            if known is None:
+                return None
+            if not self._addresses[known]:
+                self._addresses[known] = True
+                return "spend"
+        return "spent"
+
+    def cookie_header(self) -> str:
+        """The Set-Cookie value that gives a browser this page's cookie: HttpOnly, SameSite=Strict, scoped to the page's own
+        path, and lasting no longer than the page does."""
+        with self._lock:
+            left = max(1, int(self._deadline - _clock()))
+        return f"{self.cookie_name}={self._session.decode('ascii')}; Max-Age={left}; Path={PAGE_PATH}; HttpOnly; SameSite=Strict"
+
+    def launch_address(self) -> str:
+        """The address the browser is launched with. The page's own while it is unspent, so the browser spends the very address
+        the caller's reply carries. Once that is spent, one that no reply holds, and the same one again until it is spent, so a
+        call that asks again mints no more."""
+        with self._lock:
+            if not self._addresses.get(self._launch_address, True):
+                return f"{self.origin}/{self._launch_address.decode('ascii')}"
+            fresh = secrets.token_urlsafe(32).encode("ascii")
+            self._addresses[fresh] = False
+            self._launch_address = fresh
+            while len(self._addresses) > MAX_ADDRESSES:
+                del self._addresses[next(address for address in self._addresses if address != self._token)]
+            return f"{self.origin}/{fresh.decode('ascii')}"
 
     def summary(self) -> dict | None:
         with self._lock:
@@ -1154,7 +1226,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._refuse(404, "no_such_page")
         if self.command not in ("GET", "POST"):
             return self._refuse(405, "method_not_allowed")
+        cookies = self.headers.get_all("Cookie") or []
+        if self.command == "GET":
+            visit = page.enter(self.path)  # an address the page made: spent by its first visit, never taken twice
+            if visit is not None:
+                return self._enter(visit, page)
         route = page.route(self.path)
+        if route is None:
+            return self._refuse(404, "no_such_page")
+        if not page.has_cookie(cookies):  # a press or a read with no cookie, or a wrong one: refused, and nothing changes
+            return self._spent() if self.command == "GET" and route in ("", "/") else self._refuse(403, "forbidden")
         if self.command == "GET":
             if route in page.files:
                 return self._send(200, *page.files[route])
@@ -1165,6 +1246,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
+
+    def _enter(self, visit: str, page: _Page) -> None:
+        """A visit with an address the page made. The first is given the cookie and sent on to the page, which holds no token (a
+        redirect keeps the address's #fragment). A spent one is told to open the menu again, whatever it carries: the cookie is
+        scoped to the page's own path, so a browser never sends it with the address."""
+        if visit == "spent":
+            return self._spent()
+        given = (("Set-Cookie", page.cookie_header()),) if visit == "spend" else ()
+        self._send(303, b"", "text/plain; charset=utf-8", (("Location", PAGE_PATH), *given))
+
+    def _spent(self) -> None:
+        """The short page for a visit with an address that is spent, or to the page with no cookie."""
+        self._send(403, _SPENT_PAGE, "text/html; charset=utf-8")
 
     def _post(self, page: _Page, route: str) -> None:
         if self.headers.get_all("Origin") != [page.origin]:
@@ -1207,13 +1301,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _json(self, code: int, body: dict) -> None:
         self._send(code, json.dumps(body).encode("utf-8"), "application/json")
 
-    def _send(self, code: int, body: bytes, content_type: str) -> None:
+    def _send(self, code: int, body: bytes, content_type: str, extra: tuple = ()) -> None:
         if self.request_version == "HTTP/0.9":  # the stdlib would send a bare body: no status line, no headers
             self.request_version = "HTTP/1.0"
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         for name, value in SECURITY_HEADERS:
+            self.send_header(name, value)
+        for name, value in extra:
             self.send_header(name, value)
         if code == 405:
             self.send_header("Allow", "GET, POST")
@@ -1385,7 +1481,10 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
         opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
     url = page.url + (f"#{fragment}" if fragment else "")
     if opened is None:
-        opened = _open_browser(url, open_browser)
+        # The browser spends the address the reply carries on its first visit. One launched again after that is given an
+        # address of its own, which no reply holds, so the buyer never meets a spent one.
+        launch = page.launch_address() + (f"#{fragment}" if fragment else "") if open_browser else url
+        opened = _open_browser(launch, open_browser)
         if open_browser:
             page.launched(opened is True)
     return {"url": url, "browser_opened": opened, "expires_at": summary["expires_at"], "state": summary["state"]}
