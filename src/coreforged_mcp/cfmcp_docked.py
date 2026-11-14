@@ -561,7 +561,7 @@ def _off_marks(record) -> dict:
 def _all_off() -> dict[str, dict]:
     """The standing yes as read_off answers for a file it can't use: every product off, each with an off record. A writer
     that finds such a file starts from this (_kept), so acting on one product never changes another's on or off: the next
-    read answers the same for every product but the one acted on, and a claim is the way back for its product alone."""
+    read answers the same for every product but the one acted on, and the menu's On is the way back for its product alone."""
     return {name: _off_record(unchecked=True) for name in sorted(_products()[0])}
 
 
@@ -644,11 +644,14 @@ def off_via(plugin_name: str, wait: float | None = 0.5) -> str:
 
 def turn_off(name: str, by: str, *, over_held: bool = False) -> bool:
     """The buyer's switch turning ``name``'s standing yes off, a product's plugin name: its record becomes an off record
-    (OFF), so a start doesn't dock it and the agent asks. It only takes power away, so any caller may, and its line in the
-    ledger (standing_yes_off, by ``by``) comes after the write and is no condition of it, as disallow's does. A write
-    that fails retires the standing yes's signature first, as disallow's does (_retired), so no copy signed before
-    counts again and a start docks nothing on a file it can no longer read. Only a claim gives the yes back
-    (clear_off). Returns whether the file changed. Raises as disallow does."""
+    (OFF). Off is undock until turned on (S-34, his ruling of 2026-11-13): a start doesn't dock the product, the running
+    gateway undocks it (the menu's Off at once, a `dock-revoke` through the gateway's watch), and Claude's dock of it is
+    refused, with no yes asked for. It only takes power away, so any caller may, and its line in the ledger
+    (standing_yes_off, by ``by``) comes after the write and is no condition of it, as disallow's does. A write that fails
+    retires the standing yes's signature first, as disallow's does (_retired), so no copy signed before counts again and a
+    start docks nothing on a file it can no longer read. Only the menu's On gives the yes back (clear_off), with no code;
+    a claim never changes the switch. ``over_held`` lets `dock-revoke` go over a file whose yeses are held. Returns
+    whether the file changed. Raises as disallow does."""
     _check_by(by)
     _check(name)
     if not _signing_ready():  # S-34: refused before anything is read or retired, so no unsigned file ever says "off"
@@ -702,7 +705,7 @@ def clear_off(name: str) -> bool:
     """Give ``name`` back the yes the buyer's switch turned off: its off record taken out, which is how the menu's On turns a
     product back on, with no code (S-34); a claim never does. A yes for one dock given over the off keeps its time and loses
     the mark (was_off). On a standing file that can't be used whole every other product stays off (_kept starts from
-    _all_off), so the claim of one product is the way back for that product alone. It refuses a product's own code as allow
+    _all_off), so the menu's On of one product is the way back for that product alone. It refuses a product's own code as allow
     does. Returns whether the file changed: False when the product wasn't off. Raises StandingYesRefused, as allow does,
     and OSError."""
     if _a_products_own_call():
