@@ -9,11 +9,13 @@ whose stopped property tells it when the page has given up on its try, so it can
 
 The server:
 - binds 127.0.0.1 only, on a port the OS picks, behind a random 32-byte token in the path: the page's address, which works
-  once. The browser's first visit spends it, is given a cookie (HttpOnly, SameSite=Strict, scoped to PAGE_PATH, no longer than
+  once. The browser's first visit spends it, is given a cookie (HttpOnly, SameSite=Lax, scoped to PAGE_PATH, no longer than
   the page lives) and is sent on to PAGE_PATH, which holds no token. Every request under PAGE_PATH carries the cookie, a read as
   well as a press: one without it, or with a wrong one, answers 403 and changes nothing. A second visit with the spent
   address, or to the page with no cookie, gets a short page that says to open the menu again (SPENT_ADDRESS). A browser
-  launched again after the address was spent is given an address of its own, which no reply holds. A new page gets a new
+  launched again is given an address of its own, which no reply holds. When no browser took the launch and the reply's
+  address is spent, the reply carries an unspent one, the buyer's way back in. Each spend mints a new cookie value, and
+  the old one stops working. A new page gets a new
   token, a new port and a new cookie. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an
   address on another host, so the page is never served there.
 - answers 403 to any request whose Host isn't 127.0.0.1:<port>, which stops DNS rebinding, and to any POST whose
@@ -737,9 +739,12 @@ class _Page:
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)  # the page's address: a key that works once
         self._token = self.token.encode("ascii")
-        self._addresses = {self._token: False}  # each address the page made, by token, and whether it has been spent
-        self._launch_address = self._token  # the one the browser is next launched with
-        self._session = secrets.token_urlsafe(32).encode("ascii")  # what the cookie carries once an address is spent
+        self._addresses = {self._token: [False, False]}  # each address the page made, by token: [spent, held by a reply]
+        self._reply_address = self._token  # the address the replies carry: the page's own until a reply needs another
+        self._private_address: bytes | None = None  # the address a later launch is given, which no reply holds
+        self._launched = False  # whether the browser has been launched on this page
+        self._launch_private = False  # whether the launch in flight is by an address no reply holds
+        self._session = secrets.token_urlsafe(32).encode("ascii")  # what the cookie carries; each spend of an address mints a new one
         self.files = _page_files(PAGE_PATH)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
@@ -793,10 +798,11 @@ class _Page:
                     carried = True
         return carried
 
-    def enter(self, path: str) -> str | None:
+    def enter(self, path: str) -> tuple[str, bytes | None] | None:
         """What the page makes of a GET whose path is /<token> or /<token>/ for an address it made, else None. The first
-        visit spends the address: "spend", and the browser is given the cookie and sent on. A spent address is never taken
-        again, whatever the visit carries: it is told to open the menu again ("spent")."""
+        visit spends the address: ("spend", the cookie's new value), and the browser is given that cookie and sent on. The
+        value is minted in the hold that spends the address, and the one before it stops working at that moment. A spent
+        address is never taken again, whatever the visit carries: it is told to open the menu again ("spent", None)."""
         if not path.startswith("/"):
             return None
         segment, _, rest = path[1:].partition("/")
@@ -810,31 +816,63 @@ class _Page:
                     known = address
             if known is None:
                 return None
-            if not self._addresses[known]:
-                self._addresses[known] = True
-                return "spend"
-        return "spent"
+            if not self._addresses[known][0]:
+                self._addresses[known][0] = True
+                self._session = secrets.token_urlsafe(32).encode("ascii")
+                return "spend", self._session
+        return "spent", None
 
-    def cookie_header(self) -> str:
-        """The Set-Cookie value that gives a browser this page's cookie: HttpOnly, SameSite=Strict, scoped to the page's own
-        path, and lasting no longer than the page does."""
+    def cookie_header(self, value: bytes) -> str:
+        """The Set-Cookie value that gives a browser this page's cookie, ``value`` being the one the spend minted: HttpOnly,
+        SameSite=Lax (set, so the browser doesn't choose), scoped to the page's own path, and lasting no longer than the page
+        does. Lax lets a link clicked in a web page reach the menu; a press is a POST, which Lax never sends from another
+        site, and the Origin check stays."""
         with self._lock:
             left = max(1, int(self._deadline - _clock()))
-        return f"{self.cookie_name}={self._session.decode('ascii')}; Max-Age={left}; Path={PAGE_PATH}; HttpOnly; SameSite=Strict"
+        return f"{self.cookie_name}={value.decode('ascii')}; Max-Age={left}; Path={PAGE_PATH}; HttpOnly; SameSite=Lax"
+
+    def _mint(self) -> bytes:
+        """A new address, unspent and held by no reply. Runs under the lock."""
+        fresh = secrets.token_urlsafe(32).encode("ascii")
+        self._addresses[fresh] = [False, False]
+        while len(self._addresses) > MAX_ADDRESSES:
+            del self._addresses[next(a for a in self._addresses if a != self._token and a != fresh)]
+        return fresh
+
+    def _retire_replied(self) -> None:
+        """Every address a reply holds that is still unspent is spent, with no cookie given: the browser went in by another.
+        Runs under the lock."""
+        for flags in self._addresses.values():
+            if flags[1]:
+                flags[0] = True
 
     def launch_address(self) -> str:
-        """The address the browser is launched with. The page's own while it is unspent, so the browser spends the very address
-        the caller's reply carries. Once that is spent, one that no reply holds, and the same one again until it is spent, so a
-        call that asks again mints no more."""
+        """The address the browser is launched with. The first launch of a page is given the page's own while it is unspent,
+        so the browser spends the very address the first reply carries. Every later launch is given one that no reply has
+        held, the same one again until it is spent: an address a reply carries can't be raced for, and a call that asks
+        again mints no more."""
         with self._lock:
-            if not self._addresses.get(self._launch_address, True):
-                return f"{self.origin}/{self._launch_address.decode('ascii')}"
-            fresh = secrets.token_urlsafe(32).encode("ascii")
-            self._addresses[fresh] = False
-            self._launch_address = fresh
-            while len(self._addresses) > MAX_ADDRESSES:
-                del self._addresses[next(address for address in self._addresses if address != self._token)]
-            return f"{self.origin}/{fresh.decode('ascii')}"
+            first, self._launched = not self._launched, True
+            if first and not self._addresses[self._token][0]:
+                self._launch_private = False
+                return f"{self.origin}/{self.token}"
+            kept = self._addresses.get(self._private_address)
+            if kept is None or kept[0] or kept[1]:
+                self._private_address = self._mint()
+            self._launch_private = True
+            return f"{self.origin}/{self._private_address.decode('ascii')}"
+
+    def reply_address(self, took: bool) -> str:
+        """The address a reply carries. The page's own, as before, while the browser has the menu open or will spend it
+        (``took``). When no browser took the launch and that address is spent, an unspent one instead, the buyer's way back
+        in, and the same one again until it is spent, so calls mint no more. An address that has gone into a reply is never
+        launched later."""
+        with self._lock:
+            held = self._addresses.get(self._reply_address)
+            if held is None or (not took and held[0]):
+                self._reply_address = self._mint()
+            self._addresses[self._reply_address][1] = True
+            return f"{self.origin}/{self._reply_address.decode('ascii')}"
 
     def summary(self) -> dict | None:
         with self._lock:
@@ -1013,9 +1051,11 @@ class _Page:
     def launched(self, taken: bool) -> None:
         """The launch find_a_tab noted has been answered. One the browser didn't take (it said no, it failed, or it
         wasn't tried) is forgotten, so the next open tries again."""
-        if not taken:
-            with self._lock:
+        with self._lock:
+            if not taken:
                 self._launched_at = None
+            elif self._launch_private:  # the browser went in by an address no reply holds: the ones replies hold die
+                self._retire_replied()
 
     def stop(self, reason: str) -> None:
         with self._lock:
@@ -1230,7 +1270,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if self.command == "GET":
             visit = page.enter(self.path)  # an address the page made: spent by its first visit, never taken twice
             if visit is not None:
-                return self._enter(visit, page)
+                return self._enter(*visit, page)
         route = page.route(self.path)
         if route is None:
             return self._refuse(404, "no_such_page")
@@ -1247,13 +1287,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
-    def _enter(self, visit: str, page: _Page) -> None:
+    def _enter(self, visit: str, value: bytes | None, page: _Page) -> None:
         """A visit with an address the page made. The first is given the cookie and sent on to the page, which holds no token (a
         redirect keeps the address's #fragment). A spent one is told to open the menu again, whatever it carries: the cookie is
         scoped to the page's own path, so a browser never sends it with the address."""
         if visit == "spent":
             return self._spent()
-        given = (("Set-Cookie", page.cookie_header()),) if visit == "spend" else ()
+        given = (("Set-Cookie", page.cookie_header(value)),) if visit == "spend" else ()
         self._send(303, b"", "text/plain; charset=utf-8", (("Location", PAGE_PATH), *given))
 
     def _spent(self) -> None:
@@ -1479,14 +1519,17 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
                                  dock_product, undock_product, standing_yes, switch_standing_yes)
             summary = page.summary()
         opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
-    url = page.url + (f"#{fragment}" if fragment else "")
+    suffix = f"#{fragment}" if fragment else ""
     if opened is None:
-        # The browser spends the address the reply carries on its first visit. One launched again after that is given an
-        # address of its own, which no reply holds, so the buyer never meets a spent one.
-        launch = page.launch_address() + (f"#{fragment}" if fragment else "") if open_browser else url
+        # The first launch of a page spends the very address its first reply carries. A later one is given an address of its
+        # own, which no reply has held, so the buyer never meets a spent one and no reply can race the browser for it.
+        launch = page.launch_address() + suffix if open_browser else page.url + suffix
         opened = _open_browser(launch, open_browser)
         if open_browser:
             page.launched(opened is True)
+    # The browser took the launch, or has the page open: the reply keeps the page's address. It didn't, and that address is
+    # spent: the reply carries an unspent one instead, the buyer's way back in (the gateway's sentence for the buyer names it).
+    url = page.reply_address(opened is True or opened in (REFRESHED, OPENING)) + suffix
     return {"url": url, "browser_opened": opened, "expires_at": summary["expires_at"], "state": summary["state"]}
 
 
