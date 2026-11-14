@@ -495,6 +495,17 @@ def lines_for(result: dict) -> list[str]:
     return []
 
 
+def locked_and_not_signed(result: dict) -> tuple[int, int]:
+    """(locked, not_signed) among the guides an open_for or open_in answer says stayed sealed: those sealed for another
+    Activation code, or whose write was refused, are locked; those that aren't the guides CoreForged signed (an edit, a guide
+    never sealed, another release) or are damaged are not locked, and the menu says so in words of their own. An answer that
+    counts no cause gives every sealed guide as locked."""
+    counts = getattr(result.get("problem"), "counts", None)
+    if not counts:
+        return result.get("sealed") or 0, 0
+    return counts.get("other_code", 0) + counts.get("write_refused", 0), counts.get("changed", 0) + counts.get("damaged", 0)
+
+
 def _sweep_at_install(folder: str, plugin_dir: str, plugin: str, raw: bytes) -> None:
     """install-plugin takes away what a crash left beside a guide in the folder it has just remembered, as the next open
     does (_sweep), so no guide's text in the clear waits for a claim. Never raises."""

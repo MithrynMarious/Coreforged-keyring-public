@@ -191,6 +191,9 @@ WORDS: dict[str, str] = {
     # Notes the pipeline puts beside a step that didn't go to plan, when the claim goes on all the same.
     "guides_failed": "Your guides couldn't be unlocked on this computer. Your product is installed all the same.",
     "guides_locked": "Some of your guides are still locked. Your product is installed all the same.",
+    # DRAFT wording: a guide in the folder the buyer unzipped the kit into that isn't the signed guide, or is damaged.
+    "guides_changed": ("Some of your guides aren't the guides CoreForged signed for this kit, or are damaged, so CoreForged "
+                       "left them as they were. Your product is installed all the same."),
     "tools_failed": ("Your product is installed, but its tools didn't start. Ask Claude to dock it again, and if they "
                      "still don't start, write to support@coreforged.com."),
     # Beside a product in the list that the buyer doesn't own: the list shows every product, greying those out.
