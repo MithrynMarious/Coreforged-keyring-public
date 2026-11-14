@@ -809,6 +809,16 @@ def _number_too_big(path: str) -> int:
     return 1
 
 
+def _args_not_a_list(path: str, entry: dict) -> int:
+    """init's answer for a bare Desktop entry whose args aren't a list, where the launcher is this Python with -m: the line,
+    and then only the "command" and "args" it says to change, as lines of an object. A buyer who pastes them over those two
+    keys keeps the rest of the entry, its env included, and nothing of the file is printed. Returns the exit status."""
+    print(INIT_DESKTOP_ARGS_NOT_A_LIST.format(path=path, key=_SERVERS_KEY.get("claude-desktop", "mcpServers")))
+    lines = json.dumps({"command": entry["command"], "args": entry["args"]}, indent=2).splitlines()[1:-1]
+    print("\n".join(line[2:] for line in lines))
+    return 1
+
+
 def _left_as_it_is(client: str, path: str, entry: dict, why: str, why_toml: str) -> int:
     """init's answer for a client's file it left as it is: why, then the entry for the buyer to add. Returns the exit
     status."""
@@ -884,7 +894,7 @@ def _init_client(client: str, args) -> int:
             try:
                 fixed = _with_absolute_command(text, entry)
             except _ArgsNotAList:  # the fallback's words need a list to go in front of: say so, and where to fix it
-                return _left_as_it_is(client, path, entry, INIT_DESKTOP_ARGS_NOT_A_LIST, INIT_DESKTOP_ARGS_NOT_A_LIST)
+                return _args_not_a_list(path, entry)
             except _NumberTooBig:
                 return _number_too_big(path)
             except _CannotMerge:
@@ -1129,6 +1139,8 @@ def _loadout_into_existing(client: str, path: str, text: str, bom: bool, loadout
         return 0
     try:
         done = _with_env(client, text, values)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         done = None
     if done is None:
@@ -1179,6 +1191,8 @@ def _caller_into_existing(client: str, path: str, text: str, bom: bool, caller: 
     Returns the exit status."""
     try:
         done = _with_caller(client, text, caller)
+    except _NumberTooBig:
+        return _number_too_big(path)
     except _CannotMerge:
         done = None
     if done is None:
