@@ -236,7 +236,7 @@ WORDS: dict[str, str] = {
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
                                "here to use it."),
     "standing_not_signed": ("CoreForged can't keep this change yet, because the KeyRing hasn't started on this "
-                            "computer. Restart Claude, then try again."),
+                            "computer. Start Claude with CoreForged on, then try again."),
     "standing_held": ("Some switches from an earlier CoreForged are waiting for your yes. In your own terminal, run "
                       "coreforged-mcp dock-keep to keep them or coreforged-mcp dock-clear to clear them, then try "
                       "again."),
