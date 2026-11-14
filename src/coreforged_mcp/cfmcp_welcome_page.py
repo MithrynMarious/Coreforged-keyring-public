@@ -14,7 +14,9 @@ The server:
   well as a press: one without it, or with a wrong one, answers 403 and changes nothing. A second visit with the spent
   address, or to the page with no cookie, gets a short page that says to open the menu again (SPENT_ADDRESS). A browser
   launched again is given an address of its own, which no reply holds. When no browser took the launch and the reply's
-  address is spent, the reply carries an unspent one, the buyer's way back in. Each spend mints a new cookie value, and
+  address is spent, or the last launch's address is still unspent after OPENING_S (it never arrived), the reply carries
+  an unspent one, the buyer's way back in. The addresses replies hold die when the browser first arrives by one made for a
+  launch. Each spend mints a new cookie value, and
   the old one stops working. A new page gets a new
   token, a new port and a new cookie. A request whose path starts with "//" answers 404: a browser reads //<token>/... as an
   address on another host, so the page is never served there.
@@ -739,11 +741,11 @@ class _Page:
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)  # the page's address: a key that works once
         self._token = self.token.encode("ascii")
-        self._addresses = {self._token: [False, False]}  # each address the page made, by token: [spent, held by a reply]
+        self._addresses = {self._token: [False, False, False]}  # by token: [spent, held by a reply, made for a launch]
         self._reply_address = self._token  # the address the replies carry: the page's own until a reply needs another
         self._private_address: bytes | None = None  # the address a later launch is given, which no reply holds
+        self._private_at = 0.0  # when that address was first launched, on _clock
         self._launched = False  # whether the browser has been launched on this page
-        self._launch_private = False  # whether the launch in flight is by an address no reply holds
         self._session = secrets.token_urlsafe(32).encode("ascii")  # what the cookie carries; each spend of an address mints a new one
         self.files = _page_files(PAGE_PATH)
         self._lock = threading.Lock()
@@ -819,6 +821,8 @@ class _Page:
             if not self._addresses[known][0]:
                 self._addresses[known][0] = True
                 self._session = secrets.token_urlsafe(32).encode("ascii")
+                if self._addresses[known][2]:  # the browser arrived by an address made for a launch: the ones replies hold die
+                    self._retire_replied()
                 return "spend", self._session
         return "spent", None
 
@@ -831,16 +835,19 @@ class _Page:
             left = max(1, int(self._deadline - _clock()))
         return f"{self.cookie_name}={value.decode('ascii')}; Max-Age={left}; Path={PAGE_PATH}; HttpOnly; SameSite=Lax"
 
-    def _mint(self) -> bytes:
-        """A new address, unspent and held by no reply. Runs under the lock."""
+    def _mint(self, launch: bool = False) -> bytes:
+        """A new address, unspent and held by no reply (``launch``: made for a browser launch). The oldest of the others is
+        dropped when there are more than MAX_ADDRESSES, but never the page's own, the one replies carry, or the one a launch
+        is waiting on: a browser may be arriving by it. Runs under the lock."""
         fresh = secrets.token_urlsafe(32).encode("ascii")
-        self._addresses[fresh] = [False, False]
+        self._addresses[fresh] = [False, False, launch]
+        live = {self._token, fresh, self._reply_address, self._private_address}
         while len(self._addresses) > MAX_ADDRESSES:
-            del self._addresses[next(a for a in self._addresses if a != self._token and a != fresh)]
+            del self._addresses[next(a for a in self._addresses if a not in live)]
         return fresh
 
     def _retire_replied(self) -> None:
-        """Every address a reply holds that is still unspent is spent, with no cookie given: the browser went in by another.
+        """Every address a reply holds that is still unspent is spent, with no cookie given: the browser arrived by another.
         Runs under the lock."""
         for flags in self._addresses.values():
             if flags[1]:
@@ -850,26 +857,28 @@ class _Page:
         """The address the browser is launched with. The first launch of a page is given the page's own while it is unspent,
         so the browser spends the very address the first reply carries. Every later launch is given one that no reply has
         held, the same one again until it is spent: an address a reply carries can't be raced for, and a call that asks
-        again mints no more."""
+        again mints no more. When the browser first arrives by such an address, the ones replies hold die (enter)."""
         with self._lock:
             first, self._launched = not self._launched, True
             if first and not self._addresses[self._token][0]:
-                self._launch_private = False
                 return f"{self.origin}/{self.token}"
             kept = self._addresses.get(self._private_address)
             if kept is None or kept[0] or kept[1]:
-                self._private_address = self._mint()
-            self._launch_private = True
+                self._private_address = self._mint(launch=True)
+                self._private_at = _clock()
             return f"{self.origin}/{self._private_address.decode('ascii')}"
 
     def reply_address(self, took: bool) -> str:
         """The address a reply carries. The page's own, as before, while the browser has the menu open or will spend it
-        (``took``). When no browser took the launch and that address is spent, an unspent one instead, the buyer's way back
-        in, and the same one again until it is spent, so calls mint no more. An address that has gone into a reply is never
-        launched later."""
+        (``took``). When no browser took the launch, or the last launch's address is still unspent after OPENING_S (webbrowser
+        says a launch started, not that the buyer's browser arrived), and the address the replies carry is spent, an unspent
+        one instead, the buyer's way back in, and the same one again until it is spent, so calls mint no more. An address that
+        has gone into a reply is never launched later."""
         with self._lock:
             held = self._addresses.get(self._reply_address)
-            if held is None or (not took and held[0]):
+            private = self._addresses.get(self._private_address)
+            lost = private is not None and not private[0] and _clock() - self._private_at > OPENING_S
+            if held is None or ((not took or lost) and held[0]):
                 self._reply_address = self._mint()
             self._addresses[self._reply_address][1] = True
             return f"{self.origin}/{self._reply_address.decode('ascii')}"
@@ -1051,11 +1060,9 @@ class _Page:
     def launched(self, taken: bool) -> None:
         """The launch find_a_tab noted has been answered. One the browser didn't take (it said no, it failed, or it
         wasn't tried) is forgotten, so the next open tries again."""
-        with self._lock:
-            if not taken:
+        if not taken:
+            with self._lock:
                 self._launched_at = None
-            elif self._launch_private:  # the browser went in by an address no reply holds: the ones replies hold die
-                self._retire_replied()
 
     def stop(self, reason: str) -> None:
         with self._lock:
