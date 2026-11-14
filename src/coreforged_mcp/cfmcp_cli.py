@@ -1350,6 +1350,9 @@ HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or 
 HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
                 "CoreForged menu, because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
+# S-34. DRAFT wording: said after dock-clear, which writes every product off, since it can't check what else the file held.
+HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you turn it on in your "
+                    "CoreForged menu.")
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
     "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
@@ -1405,6 +1408,8 @@ def cmd_dock_held(args):
     products = ", ".join(product_name(plugin) or plugin for plugin in done)
     if done:
         print((HELD_KEPT if keep else HELD_CLEARED).format(products=products))
+        if not keep:
+            print(HELD_CLEARED_OFF)
     else:  # nothing held to clear, but a file that changed under the lock has its signature retired all the same
         print(HELD_RETIRED if getattr(done, "retired", False) else HELD_NONE)
 
