@@ -98,7 +98,6 @@ GUIDE_FILE_NAMES = frozenset({"guide.md", "keyring_guide.md", "dam_guide.md", "p
 GUIDE_STAGE_NAME = re.compile(r"^(?:[A-Za-z0-9-]+_)?RefinedWisdom\d*\.md$", re.IGNORECASE | re.ASCII)
 GUIDE_FILE_PREFIX = "journey" + os.sep
 
-IDENTITY_FILE = os.path.join(os.path.expanduser("~"), ".coreforged", "identity.json")
 
 
 class ScanRefused(Exception):
@@ -285,27 +284,6 @@ def decrypt_whole_file_v3(source: str, shard: str, product_slug: str) -> bytes:
         raise _DecodeFailure(_V3_FAILED) from None
 
 
-def _load_shard_from_keyring() -> tuple[str, str] | None:
-    """Try loading shard + product from the product keyring's encrypted store."""
-    keyring_path = os.path.join(os.path.expanduser("~"), ".coreforged", "keyring", ".secrets.json")
-    if not os.path.exists(keyring_path):
-        return None
-    try:
-        from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store
-        with open(keyring_path, encoding="utf-8") as f:
-            secrets = decrypt_store(f.read())
-        shard = secrets.get("identity-shard", "")
-        product = secrets.get("identity-product", "")
-        if shard and product:
-            return shard, product
-    except Exception as e:
-        if getattr(e, "needs_gateway_update", False):
-            # A newer KeyRing wrote the store. None would read as "no identity" and send the buyer to
-            # claim again; say what is true. The two callers catch it.
-            raise
-    return None
-
-
 def _parse_identity_data(data: dict) -> tuple[str, str] | None:
     """Extract (shard, product) from identity.json's content.
 
@@ -334,23 +312,21 @@ def _parse_identity_data(data: dict) -> tuple[str, str] | None:
 
 
 def _load_identity_file() -> tuple[str, str] | None:
-    """(shard, product) from identity.json alone, or None."""
-    if not os.path.isfile(IDENTITY_FILE):
-        return None
-    try:
-        with open(IDENTITY_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return None
-    return _parse_identity_data(data)
+    """(code, product) for the first code identity.json still holds, or None: what an older claim left that hasn't moved onto
+    the KeyRing yet. identity.json's own reading is cfmcp_identity's (file_codes)."""
+    from coreforged_mcp.cfmcp_identity import file_codes
+    return next(((code, slug) for slug, code in file_codes().items()), None)
 
 
 def load_auto_identity() -> tuple[str, str] | None:
-    """Load shard and product. Tries keyring first, falls back to identity.json."""
-    kr = _load_shard_from_keyring()
-    if kr:
-        return kr
-    return _load_identity_file()
+    """(code, product) the decoder uses when it is given none: the first product claimed, as cfmcp_identity.load_identity()
+    chooses, read through cfmcp_identity.read_codes, the one place the code is read."""
+    from coreforged_mcp.cfmcp_identity import read_codes
+    codes = read_codes()
+    if not codes:
+        return None
+    slug = next(iter(codes))
+    return codes[slug], slug
 
 
 # What `coreforged-mcp decode` and the decoder run by itself say, on stderr, when they used identity.json
@@ -373,25 +349,12 @@ def load_auto_identity_past_a_newer_store() -> tuple[tuple[str, str] | None, Exc
 
 
 def identity_file_choices() -> list[tuple[str, str]]:
-    """(shard, product) for every product identity.json holds, the most recently claimed first, or [].
+    """(code, product) for every code identity.json still holds, the most recently claimed first, or [].
 
-    identity.json keeps its products in the order they were claimed. A product with no shard is left out.
+    The file keeps its products in the order they were claimed. A product whose code has moved onto the KeyRing is left out.
     """
-    if not os.path.isfile(IDENTITY_FILE):
-        return []
-    try:
-        with open(IDENTITY_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    products = data.get("products")
-    if isinstance(products, dict) and products:
-        pairs = [(entry.get("shard", ""), slug) for slug, entry in products.items() if isinstance(entry, dict)]
-    else:
-        pairs = [(data.get("shard", ""), data.get("product", ""))]
-    return [(shard, slug) for shard, slug in reversed(pairs) if shard and slug]
+    from coreforged_mcp.cfmcp_identity import file_codes
+    return [(code, slug) for slug, code in reversed(list(file_codes().items()))]
 
 
 def claimed_records() -> tuple[list[tuple[str, str]], Exception | None]:
@@ -399,7 +362,7 @@ def claimed_records() -> tuple[list[tuple[str, str]], Exception | None]:
     store's names from being read.
 
     Each product has its own shard, so each has one record: identity.json's per-product records and the KeyRing store's
-    identity-shard-<product> names, merged by cfmcp_identity.load_all_identities(). The pair claim also writes for
+    per-product names, merged by cfmcp_identity.read_codes(). The pair claim also writes for
     gateways up to 1.3.0, which names whichever product was claimed last, is not one of them. Which record decodes a guide
     is the guide's to say (pick_identity_for), so the order here, the order of claiming, decides nothing but which record a
     failure is reported with. With a store a newer KeyRing wrote, the store's names can't be read and identity.json

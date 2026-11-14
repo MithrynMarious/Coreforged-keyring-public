@@ -1922,10 +1922,14 @@ def _wrap_with_menu(fn, tool_name: str):
 
 def _load_identity():
     """Log the first licence claimed here at startup. coreforged_status reads the claims afresh at each call
-    (_identities), so this keeps nothing."""
+    (_identities), so this keeps nothing. A code an older claim left in identity.json moves onto the KeyRing first (S-40):
+    it never raises, and when the store can't take it the code stays in the file and the next start tries again. The line
+    comes from identity.json alone (first_claim), so a start with no code in the file reads no code, and the KeyRing's store
+    is opened only to move one. (Which products are claimed, for the docks of a start, is _claimed_not_off's read.)"""
     try:
-        from coreforged_mcp.cfmcp_identity import load_identity, _friendly_product
-        identity = load_identity()
+        from coreforged_mcp.cfmcp_identity import first_claim, migrate_codes_to_keyring, _friendly_product
+        migrate_codes_to_keyring()
+        identity = first_claim()
         if identity:
             log.info("Identity: %s — %s",
                      identity.get("email_masked", "?"),
@@ -3487,6 +3491,110 @@ async def coreforged_undock(ctx: Context, name: str) -> dict:
     if answer["reason"] == "unknown_product":  # no product has that name, so none of it comes back
         return {"name": None, "undocked": None, "code": "unknown_product"}
     return {"name": name, "undocked": not _docked_now(name), "code": answer["reason"]}
+
+
+# --- Claude claims and redocks with the codes the KeyRing holds (S-40, his ruling of 2026-11-14) ----------------------------
+# "If we put the activation codes/shards on the keyring then the LLM can reach them and activate, dock/undock/redock every
+# product as needed without needing the user." The gateway reads the code itself: Claude passes a product's name and sees
+# no code, in an answer, a log line or an error. A claim is the buyer's yes already (S-34: _standing_yes counts each product
+# that is claimed, installed and not switched off), so Claude's claim records the claim and gives no yes of its own.
+# Every sentence below is a DRAFT for his yes, says "Activation code" and says to write to corporate@coreforged.com.
+
+# DRAFT: his yes
+_CLAIM_NO_CODE = ("The KeyRing holds no Activation code for {product}, so nothing was claimed. The user adds it in their "
+                  "CoreForged menu, or writes to corporate@coreforged.com.")
+# DRAFT: his yes
+_CLAIM_NOT_RECOGNIZED = ("The Activation code the KeyRing holds for {product} was not recognized, so nothing was claimed. "
+                         "Don't try another code. The user writes to corporate@coreforged.com.")
+# DRAFT: his yes
+_CLAIM_COULD_NOT_VERIFY = ("The Activation code for {product} couldn't be checked just now, so nothing was claimed. Try "
+                           "again later, or the user writes to corporate@coreforged.com.")
+# DRAFT: his yes
+_CLAIM_UNREADABLE = ("The claims of Activation codes on this computer couldn't be read or written just now, so nothing was "
+                     "claimed for {product}. The user writes to corporate@coreforged.com.")
+# DRAFT: his yes
+_CLAIM_BUSY = ("Your Activation codes are being changed just now (a claim, an unclaim, or the move of a code onto the "
+               "KeyRing), so nothing was claimed for {product}. Try again in a moment, or the user writes to "
+               "corporate@coreforged.com.")
+# DRAFT: his yes
+_REDOCK_LEFT_UNDOCKED = ("{product} was undocked, and docking it again failed ({code}), so it stays undocked. "
+                         "coreforged_dock tries again. If that fails too, the user writes to corporate@coreforged.com.")
+_CLAIM_NOTES = {"no_activation_code": _CLAIM_NO_CODE, "not_recognized": _CLAIM_NOT_RECOGNIZED,
+                "could_not_verify": _CLAIM_COULD_NOT_VERIFY, "claims_unreadable": _CLAIM_UNREADABLE, "busy": _CLAIM_BUSY}
+
+
+async def _claim_what_the_keyring_holds(name: str) -> dict:
+    """coreforged_claim's answer for ``name``. The code is read, checked and recorded inside cfmcp_identity.claim_held_code
+    in a thread, and never reaches this function. A claim never calls clear_off: the answer carries turned_off, and the
+    note says what not to do, when the buyer's switch has the product off."""
+    refusal = _product_refusal(name)
+    if refusal is not None:  # the KeyRing's name or none a product has: nothing of the name comes back
+        return {"name": None, "claimed": False, "code": refusal}
+    from coreforged_mcp import cfmcp_identity
+    from coreforged_mcp.cfmcp_product_install import slugs_for
+    said = await asyncio.to_thread(cfmcp_identity.claim_held_code, slugs_for(name))
+    answer = {"name": name, "claimed": said["code"] is None, "code": said["code"]}
+    if said["code"] is not None:
+        answer["note"] = _CLAIM_NOTES[said["code"]].format(product=_product_name(name))
+        return answer
+    answer.update(email_masked=said["email_masked"], capabilities=said["capabilities"])
+    answer["turned_off"] = bool(await asyncio.to_thread(_why_off, name))
+    if answer["turned_off"]:
+        answer["note"] = _turned_off_note(name)
+    return answer
+
+
+# DRAFT: his yes
+@gateway.tool(annotations=_DOCKING)
+async def coreforged_claim(ctx: Context, name: str) -> dict:
+    """Claim one of the buyer's products, by its name, with the Activation code the KeyRing already holds for it. The
+    gateway reads and checks the code itself, so you pass none and never see one. The claim is only recorded and
+    it docks nothing. A later coreforged_dock of a claimed product the user hasn't turned off needs no question to the
+    user, as after a claim in their CoreForged menu. This never turns on a product the user turned off in their CoreForged
+    menu: that switch is theirs, and the answer says so.
+
+    Returns name, claimed (whether it is claimed now), code (null once claimed, else why not: no_activation_code,
+    not_recognized, could_not_verify, claims_unreadable, busy, keyring or unknown_product) and, with a refusal, a note: what
+    to tell the user. A claim also returns email_masked, capabilities and turned_off (true when the user turned the
+    product off, which comes with a note on what not to do)."""
+    return await _claim_what_the_keyring_holds(name)
+
+
+# DRAFT: his yes
+@gateway.tool(annotations=_DOCKING)
+async def coreforged_redock(ctx: Context, name: str) -> dict:
+    """Undock one of the buyer's products and dock it again, by its name, so its tools come back fresh. It undocks only
+    when it can tell beforehand that the dock can follow: a product the user turned off in their CoreForged menu, one whose
+    yes isn't there, or one that another dock or undock is working on, stays exactly as it is, and the answer says why, as
+    coreforged_dock's does. What it can't tell beforehand can still fail after the undock (the product wouldn't load,
+    another dock came in, or the user turned it off in between). The product then stays undocked, and the answer says so,
+    with left_undocked true, the code and a note. coreforged_dock tries again. A product that isn't docked is docked.
+
+    Returns name, docked (whether it is docked now), code (null once it is docked, else why not, as coreforged_dock gives
+    it), tools (its tools' names once it is docked), left_undocked (true only when this call undocked it and the dock then
+    failed) and a note for the codes that come with one."""
+    refusal = _product_refusal(name)
+    if refusal is not None:  # the KeyRing's name or none a product has: nothing of the name comes back
+        return {"name": None, "docked": None, "code": refusal, "tools": []}
+    undocked_here = False
+    if _docked_now(name):
+        if await asyncio.to_thread(_why_off, name):  # the buyer's off: Claude leaves it alone
+            return _the_agents_answer(name, {"docked": True, "code": "turned_off"})
+        held = await _the_agents_yes_holds(name, "standing")  # undock only what can be docked again
+        if held is not None:
+            refused = {"docked": True, "code": held}
+            if held == _NO_STANDING_YES:
+                refused.update(code="needs_your_yes", why="cannot_ask")
+            return _the_agents_answer(name, refused)
+        undone = await _undock_by_name(name, ctx.session, "agent")  # answers busy at once while another dock or undock runs
+        if undone["reason"] not in (None, "not_docked"):
+            return _the_agents_answer(name, {"docked": _docked_now(name), "code": undone["reason"]})
+        undocked_here = undone["reason"] is None
+    answer = _the_agents_answer(name, await _dock_by_name(name, ctx.session, "agent", ask=None))
+    if undocked_here and answer.get("docked") is False:  # this call took it out of the tool list and couldn't put it back
+        answer["left_undocked"] = True
+        answer.setdefault("note", _REDOCK_LEFT_UNDOCKED.format(product=_product_name(name), code=answer["code"]))
+    return answer
 
 
 # `python -m` runs this file as __main__, by this name or by the one it had. A plugin docked below can import the gateway
