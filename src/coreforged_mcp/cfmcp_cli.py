@@ -258,7 +258,7 @@ def _init_mcp_json(args):
         print(f"Caller set to '{caller}' (COREFORGED_CALLER), as the '{loadout}' loadout declares.")
     if named:
         print(INIT_CALLER_SET.format(caller=named))
-    print("Restart Claude Code to load the gateway.")
+    print("Restart the program you use to access your AI, so it loads the gateway.")
 
 
 # --- init --client: the entry where each client reads it -----------------------------------------------------------
@@ -309,8 +309,9 @@ INIT_OUTSIDE_PROJECT = ("{path} leads outside this project through a link, so in
                         "purpose, add this under \"{key}\" yourself:")
 INIT_BACKUP = "The file as it was is kept at {path}."
 INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machine."
-INIT_RELOAD = "Restart {name} to load the gateway."
-INIT_RELOAD_DESKTOP = "Quit Claude Desktop completely, then open it again to load the gateway."
+INIT_RELOAD = "Restart the program you use to access your AI, so it loads the gateway."
+INIT_RELOAD_DESKTOP = ("Restart the program you use to access your AI, so it loads the gateway: quit Claude Desktop "
+                       "completely, then open it again.")
 # --- init --client claude-desktop's own lines, drafts until the wording pass (UNBOXING-228 S-33). --
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
 # DRAFT: his yes
@@ -338,10 +339,10 @@ INIT_WHICH_APP = "Set up the gateway for which app? 1. Claude Code (this project
 INIT_WHICH_APP_AGAIN = "Type 1, 2 or 3, or press Enter for 1."
 # After a second such answer, or none in time, with nothing written: the two paths the first-run banner ends
 # with (cfmcp_welcome).
-INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude Code, run coreforged-mcp init to add "
-                          "the gateway to your project, then restart Claude Code. In Claude Desktop, run "
-                          "coreforged-mcp init --client claude-desktop, then quit Claude Desktop completely and open "
-                          "it again.")
+INIT_WHICH_APP_GAVE_UP = ("No app was chosen, so nothing was written. In Claude Code, run coreforged-mcp init to "
+                          "add the gateway to your project, then restart the program you use to access your AI. In "
+                          "Claude Desktop, run coreforged-mcp init --client claude-desktop, then restart the "
+                          "program you use to access your AI: quit Claude Desktop completely and open it again.")
 # How long init waits for each answer, in seconds: as long as the gateway waits for the answer to its own question
 # (cfmcp_gateway._CONSENT_TIMEOUT_S).
 _INIT_WAIT_S = 180
@@ -1399,11 +1400,29 @@ def _apply_loadout_flag(args) -> int | None:
     return None
 
 
-# What `install-plugin` says is next. A product docks when a task needs it, so nothing restarts for it, and any
-# other plugin docks only when the launch names it.
-INSTALL_PLUGIN_NEXT = ("A product you own docks when a task needs it, from your CoreForged menu or when your agent "
-                       "asks. Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you restart "
-                       "Claude.")
+# What `install-plugin` says is next, by what was installed (I1a to I1c). A kit the buyer hasn't claimed is pointed to the
+# menu's claim page, a kit already claimed on this computer is told so, and any other plugin docks only when the launch
+# names it.
+INSTALL_PLUGIN_NEXT = ("Next: claim it in your CoreForged menu. Ask your AI assistant: Open my CoreForged menu. "
+                       "Then paste the Activation code from your purchase email.\n"
+                       "If your AI assistant can't open the menu, run coreforged-mcp init once, then restart the "
+                       "program you use to access your AI.\n"
+                       "To claim from this terminal instead, run coreforged-mcp claim.")
+INSTALL_PLUGIN_NEXT_CLAIMED = "It's already claimed on this computer. Open your CoreForged menu to see it."
+INSTALL_PLUGIN_NEXT_OTHER = ("Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you "
+                             "restart the program you use to access your AI.")
+
+
+def _install_plugin_next(plugin_name: str, is_a_kit: bool) -> str:
+    """The line install-plugin ends with: the plugin's own kind of next step. A claim that can't be read counts as none."""
+    if not is_a_kit:
+        return INSTALL_PLUGIN_NEXT_OTHER
+    from coreforged_mcp import cfmcp_kit_guides
+    try:
+        claimed = bool(cfmcp_kit_guides.saved_claim(plugin_name))
+    except Exception:
+        claimed = False
+    return INSTALL_PLUGIN_NEXT_CLAIMED if claimed else INSTALL_PLUGIN_NEXT
 
 
 def _under_home(path: str) -> str:
@@ -2007,7 +2026,8 @@ def cmd_install_plugin(args):
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
     from coreforged_mcp import cfmcp_kit_signature as _kit_signature
-    if _kit_signature.is_kit(plugin_name):  # S-35: the guide in the folder the buyer unzipped opens with their claim
+    is_a_kit = _kit_signature.is_kit(plugin_name)
+    if is_a_kit:  # S-35: the guide in the folder the buyer unzipped opens with their claim
         from coreforged_mcp import cfmcp_kit_guides
         for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(args.path, plugin_name, dest)):
             print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told (DRAFT words)
@@ -2015,7 +2035,7 @@ def cmd_install_plugin(args):
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
         print(line, file=sys.stderr)
-    print(INSTALL_PLUGIN_NEXT)
+    print(_install_plugin_next(plugin_name, is_a_kit))
 
 
 try:
@@ -2222,11 +2242,10 @@ def cmd_claim(args):
     if not deployed and not skipped_files and not tree_skipped and not any(
             r["status"] == "decoded" for r in tree_results or ()):
         print(no_guidebooks_message())
-        # A product that downloads as a .zip (EOM's does) has no .gbk to place: these two lines name the routes that
-        # decrypt it, claim run from the unzipped folder and --path.
-        print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, "
-              "or name the .zip after --path:\n"
-              "    coreforged-mcp claim YOUR_ACTIVATION_CODE --path PATH_TO_THE_ZIP")
+        # A product that downloads as a .zip (EOM's does) has no .gbk to place: these two lines name the route that
+        # decrypts it, claim run from the unzipped folder with nothing after it (which opens the menu's claim page).
+        print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, with nothing after it:\n"
+              "    coreforged-mcp claim")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:
@@ -2275,7 +2294,7 @@ def cmd_unclaim(args):
         if product:
             print(f"Removed {_friendly_product(product)}. Other registered products are unchanged.")
         else:
-            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim <activation-code>'.")
+            print("All identities removed. You can re-claim anytime with 'coreforged-mcp claim'.")
     else:
         print("No identity to remove.")
 
@@ -3080,6 +3099,19 @@ def cmd_import_key(args):
     print("Master key imported into this machine's keystore.")
 
 
+# What decode's summary prints in place of the status wrong_shard (WS1 and WS1b; F22). The status stays wrong_shard inside the
+# code, where tests and the decoder's vectors pin it; a code the buyer typed is named as the one that failed.
+DECODE_LOCKED = "locked (no Activation code on this computer opened it)"
+DECODE_LOCKED_TYPED = "locked (the Activation code you typed didn't open it)"
+
+
+def _decode_status_word(status: str, typed: bool) -> str:
+    """The word decode's summary prints for a file's ``status``: wrong_shard reads as locked, any other status as it is."""
+    if status != "wrong_shard":
+        return status
+    return DECODE_LOCKED_TYPED if typed else DECODE_LOCKED
+
+
 def cmd_decode(args):
     """Decrypt a .gbk/.guidebook file, or a directory/zip of guide files, using identity shard."""
     from coreforged_mcp.cfmcp_guidebook_decode import (
@@ -3097,13 +3129,13 @@ def cmd_decode(args):
             if not records:
                 # A newer KeyRing wrote the store, so no identity was read from it: not the same as none claimed.
                 print(f"Error: the KeyRing store can't be read: {newer}.", file=sys.stderr)
-                print("You can still pass --shard and --product explicitly.", file=sys.stderr)
+                print("Update CoreForged (pipx upgrade coreforged-mcp, or pip install -U coreforged-mcp), then run this "
+                      "again.", file=sys.stderr)
                 _sys.exit(1)
             # identity.json holds the shard claim stored beside the store, so decode goes on with it, and says so.
             print(NEWER_STORE_NOTE, file=sys.stderr)
         if not records:
-            print("No identity found. Run 'coreforged-mcp claim <activation-code>' first,")
-            print("or pass --shard and --product explicitly.")
+            print("No identity found. Run 'coreforged-mcp claim' first.")
             _sys.exit(1)
         # Each claimed product has its own shard, and a guide is decoded with the record whose key opens it. Named
         # --product: that product's own record. Nothing named: every record, and below, the one that opens the guide,
@@ -3117,7 +3149,7 @@ def cmd_decode(args):
             if not per_file:
                 claimed = ", ".join(product for _, product in records)
                 print(f"Error: no Activation code for '{args.product}' is claimed on this machine (claimed here: {claimed}). "
-                      f"Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.", file=sys.stderr)
+                      "Run 'coreforged-mcp claim' first.", file=sys.stderr)
                 _sys.exit(1)
             choices = per_file
         else:
@@ -3146,8 +3178,7 @@ def cmd_decode(args):
         if results and not product_explicit and all(r["status"] == "wrong_shard" for r in results):
             print(
                 f"\nThe guide files in '{args.guidebook}' don't open for any product claimed on this machine. "
-                f"Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with "
-                f"--product.",
+                "Run 'coreforged-mcp claim' for the product this folder holds.",
                 file=sys.stderr,
             )
             hint = peek_plugin_name(args.guidebook)
@@ -3163,7 +3194,7 @@ def cmd_decode(args):
         ok = [r for r in results if r["status"] == "decoded"]
         print(f"Decrypted {len(ok)} of {len(results)} file(s):")
         for r in results:
-            print(f"  {r['file']}: {r['status']}")
+            print(f"  {r['file']}: {_decode_status_word(r['status'], bool(args.shard))}")
         # decode_path lists only the files it tried, and any status but decoded (wrong_shard, damaged, error) is a file
         # it left encrypted: the run fails then, and main() makes the 1 its exit status.
         if len(ok) < len(results):
@@ -3513,7 +3544,9 @@ def main():
 
     decode = sub.add_parser("decode", help="Decrypt a .gbk guidebook file, or a product directory/.zip, using your Activation code")
     decode.add_argument("guidebook", help="Path to a .gbk/.guidebook file, or a directory/.zip to decrypt in place")
-    decode.add_argument("--shard", metavar="ACTIVATION_CODE", help="Activation code (default: from ~/.coreforged/identity.json)")
+    decode.add_argument("--activation-code", dest="shard", metavar="ACTIVATION_CODE",
+                        help="Activation code (default: from your KeyRing)")
+    decode.add_argument("--shard", dest="shard", help=argparse.SUPPRESS)  # the old name for it, still taken, and not shown
     decode.add_argument("--product", help="Product slug (default: from identity)")
 
     dashboard = sub.add_parser("dashboard", help="Generate personalized KeyRing dashboard")
