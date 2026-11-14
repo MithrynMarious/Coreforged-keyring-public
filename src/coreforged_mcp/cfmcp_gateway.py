@@ -334,7 +334,7 @@ def _claimed_and_switched_on(registry: dict) -> list[str]:
     return _claimed_not_off(registry) if coreforged_mcp._route == "mcp" else []
 
 
-# A start that finds the standing file's lock busy looks again a few times before it gives up (S-34, CipherWard's review):
+# A start that finds the standing file's lock busy looks again a few times before it gives up (S-34):
 # a claimed product left undocked for want of a look at the file is the worse failure.
 _OFF_TRIES, _OFF_WAIT, _OFF_PAUSE = 3, 2.0, 0.5
 
@@ -2521,7 +2521,7 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile. Only
     # this page gets the standing yes's switch, since only here is a KeyRing docked to keep its ledger lines.
     opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
-                                     standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_from_the_menu,
+                                     standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_and_report,
                                      fragment=fragment)
     if opened["browser_opened"] == page.REFRESHED:
         said = "agent_line_email_refreshed" if fragment else "agent_line_refreshed"
@@ -3326,6 +3326,16 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
     if problem is not None:  # refused, and the yes as it stands couldn't be read
         return {"on": None, "since": None, "by": None, "code": code}
     return {**_standing_state(records.get(plugin_name)), "code": code}
+
+
+def _switch_and_report(plugin_name: str, on: bool) -> dict:
+    """_switch_from_the_menu for the page, which also says ``docked`` when the switch changed whether the product is docked
+    in this gateway (Off undocks it, On docks it), so the page shows its row as it now stands. Nothing is added when the
+    docked state is as it was."""
+    before = _docked_now(plugin_name)
+    answer = _switch_from_the_menu(plugin_name, on)
+    after = _docked_now(plugin_name)
+    return {**answer, "docked": after} if after != before else answer
 
 
 # --- The agent's Dock and Undock: the menu's two buttons, as two of the gateway's own tools ---------------------------

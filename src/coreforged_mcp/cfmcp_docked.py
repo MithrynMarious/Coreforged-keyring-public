@@ -226,7 +226,7 @@ def _held_and_carried(path: str) -> tuple[dict[str, dict], dict[str, dict]]:
 
 def _carried_in(data: dict) -> dict[str, dict]:
     """The records of a standing file loaded whole that dock-keep and dock-clear carry on as they are, since they are the
-    buyer's own switch and not held yeses (S-34, CipherWard's review): each off (OFF), and each yes allow writes, with
+    buyer's own switch and not held yeses (S-34): each off (OFF), and each yes allow writes, with
     the mark was_off a yes for one dock carries over an off, and its time. A name that isn't a product's, an entry that
     is neither and a yes whose time is up are passed over, as _records_in passes them."""
     holds = _products()[0]
@@ -639,12 +639,16 @@ def turn_off(name: str, by: str) -> bool:
             if (_an_off(kept.get(name)) and not kept[name].get("unchecked")
                     and not getattr(_READ, "failed_closed", False)):
                 return False  # off already: one change, one line, and its first since is kept (the buyer's press makes an unchecked off its own)
+            generation = _READ.generation
+            if getattr(_READ, "failed_closed", False) and os.path.lexists(path):
+                _retire_standing()  # S-14o: a file there that doesn't verify has its signature retired first, so no copy of it signed before counts again
+                generation = _retire_generation()
             records = {**kept, name: {"since": since, "by": OFF}}
             try:
                 try:
-                    _write(path, records, _READ.generation)
+                    _write(path, records, generation)
                 except OSError:  # tried once more under the same lock, so a passing hold, as a scanner's, ends no yes
-                    _write(path, records, _READ.generation)
+                    _write(path, records, generation)
             except OSError as error:
                 _retired(STANDING_FILE, error, "write")
                 raise
@@ -842,7 +846,7 @@ def _drop_record(file_name: str, name: str) -> bool:
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
                 _READ.retired = "held" if os.path.lexists(path) else "vanished"  # for a spend's line (retired_here)
                 if os.path.lexists(path) and _signing_ready():
-                    # S-34 (CipherWard): written again as every product off and signed, so a later deletion of the file
+                    # S-34: written again as every product off and signed, so a later deletion of the file
                     # reads as vanished (every product off), never as a fresh start with the offs lost
                     try:
                         _write(path, _all_off(), _retire_generation())

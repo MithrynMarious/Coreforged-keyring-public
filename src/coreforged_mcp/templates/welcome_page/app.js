@@ -388,6 +388,10 @@
       const why = answer.on === false ? (answer.code === null ? "switch" : row.why) : undefined;
       Object.assign(row, { on: answer.on, since: answer.since, by: answer.by, why });
     }
+    if (answer !== null && typeof answer.docked === "boolean") { // Off undocked it, or On docked it: its row says so now
+      const action = actions.find((candidate) => candidate.product.name === row.product.name);
+      if (action) showDocked(action, answer.docked);
+    }
     row.input.checked = row.on;
     setText(row.said, standingSaid(row));
     if (answer === null || answer.error === "ended") {

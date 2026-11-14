@@ -147,7 +147,12 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     _load_the_ledger()
     try:
         if kind == "dock-revoke":
-            docked.turn_off(plugin, by="terminal")  # S-34: an off is written whatever the claims say; a start docks nothing of it
+            try:
+                docked.turn_off(plugin, by="terminal")  # S-34: an off is written whatever the claims say; a start docks nothing of it
+            except docked.StandingYesRefused as refused:
+                if refused.code != "held":
+                    raise
+                docked.disallow(plugin, by="terminal")  # S-14o: held yeses don't count, so the revoke retires the signature and writes every product off
         else:
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)

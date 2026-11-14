@@ -230,7 +230,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    # DRAFT, for his word (S-34, 2026-11-13): why a product is off, and the one step that turns it on, on the menu.
+    # DRAFT, for the wording pass (S-34): why a product is off, and the one step that turns it on, on the menu.
     "standing_off_switch": ("Off. You turned this off, so it stays undocked, and Claude can't dock it, until you turn it "
                             "on here."),
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
@@ -656,9 +656,10 @@ def _standing_record(record: object) -> dict | None:
     return {"on": True, "since": since, "by": by}
 
 
-def _standing_answer(name: str | None, record: dict | None, code: str | None) -> dict:
+def _standing_answer(name: str | None, record: dict | None, code: str | None, docked: object = None) -> dict:
     shown = record or {"on": None, "since": None, "by": None}
-    return {"name": name, "on": shown["on"], "since": shown["since"], "by": shown["by"], "code": code}
+    return {"name": name, "on": shown["on"], "since": shown["since"], "by": shown["by"], "code": code,
+            **({"docked": docked} if isinstance(docked, bool) else {})}
 
 
 def _standing_outcome(name: str, answer: object) -> dict:
@@ -670,7 +671,7 @@ def _standing_outcome(name: str, answer: object) -> dict:
         if record is None and code is not None and all(answer.get(key) is None for key in ("on", "since", "by")):
             record = {"on": None, "since": None, "by": None}
         if record is not None and (code is None or isinstance(code, str) and _CODE.fullmatch(code)):
-            return _standing_answer(name, record, code)
+            return _standing_answer(name, record, code, answer.get("docked"))
     return _standing_answer(name, None, "server_error")
 
 
