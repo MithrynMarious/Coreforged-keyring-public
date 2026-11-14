@@ -197,6 +197,15 @@ def read_codes() -> dict[str, str]:
     return codes
 
 
+def _keyring_code(slug: str) -> str:
+    """The code the KeyRing's store holds for ``slug``, or "" when it holds none, or can't be read: a store that can't be read
+    holds no code that anything can count on, so claim_held_code keeps a copy in identity.json."""
+    try:
+        return _load_shards_from_keyring().get(slug, ("", ""))[0] or ""
+    except Exception:
+        return ""
+
+
 def activation_code(product: str) -> str | None:
     """``product``'s Activation code, through read_codes, or None when none is claimed here."""
     return read_codes().get(product)
@@ -383,6 +392,11 @@ def claim_held_code(slugs) -> dict:
     The call to the licence service takes a while, and the buyer can unclaim, or claim again, meanwhile. So the lock is
     taken after the call, the KeyRing is read again under it, and the entry is written only while the code that was checked is
     the code held: a code that has gone is no_activation_code, and one that has become another is busy.
+
+    When the KeyRing holds no code for the product, the code read was the copy in identity.json: the start's move onto the
+    KeyRing was refused (the store held open, read-only or locked), and S-40 keeps the code where it was until the move works.
+    The entry is then written with that copy beside the fresh facts, since it is the only copy, and the next start tries the
+    move again. Where the KeyRing holds the code the entry is written without one. Either way the answer carries none.
     """
     try:
         codes = read_codes()
@@ -415,7 +429,11 @@ def claim_held_code(slugs) -> dict:
             if held != checked:
                 return {"code": "busy"}  # the buyer claimed again with another code: what was checked isn't what is held
             data = _read_identity_file(strict=True, write_back=False)
-            data["products"][slug] = entry
+            before = data["products"].get(slug)
+            record = dict(entry)
+            if isinstance(before, dict) and isinstance(before.get("shard"), str) and before["shard"] and not _keyring_code(slug):
+                record["shard"] = before["shard"]  # the KeyRing never got this code: the file holds the only copy, so it stays
+            data["products"][slug] = record
             _write_identity_file(data)
     except IdentityBusy:
         return {"code": "busy"}
