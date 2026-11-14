@@ -1046,6 +1046,11 @@ class _Page:
             return 409, {"error": "busy", "state": self.state}
         return None
 
+    def claim_running(self) -> bool:
+        """Whether a claim is running on this page now: a try that has started and hasn't ended, in one of RUNNING's states."""
+        with self._lock:
+            return not self._stopped and self.state in RUNNING
+
     def _is_open(self, number: int) -> bool:
         self._expire_if_due()
         return self._try_open and number == self._try and not self._stopped
@@ -1342,7 +1347,8 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     Returns {"url", "browser_opened", "expires_at" (ISO, UTC), "state"}. A live page that can still take a claim is
     returned as it is, with nothing new started, when each hook it is given is the kind the page was made with
     (_same_hooks; a hook it leaves out has no say): a call that passes others replaces it, since those are the hooks that caller means to run, so a page
-    left behind by another caller never answers for it. A page that has ended (done, expired or out of tries) is stopped, and
+    left behind by another caller never answers for it. A page a claim is running on is never replaced, though: a call
+    that passes other hooks is given it as it is, since the claim's code is claimed already. A page that has ended (done, expired or out of tries) is stopped, and
     a new one starts with a new token and port. The browser opens on a new page, and on a live one whose tab has been
     quiet past TAB_OPEN_S, since the buyer may have closed it. On a live page whose tab asked within TAB_OPEN_S it
     doesn't: the tab's next ask is told to reload, and browser_opened is REFRESHED. Nor does it while a launch of the
@@ -1362,7 +1368,12 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     with _pages:
         page = _page
         summary = page.summary() if page is not None else None
-        if summary is None or summary["state"] in _ENDED or not _same_hooks(page._hooks, hooks):
+        replace = summary is None or summary["state"] in _ENDED
+        if not replace and not _same_hooks(page._hooks, hooks):
+            replace = not page.claim_running()  # a claim's code is claimed already: the page it runs on is never dropped
+            if not replace:
+                log.warning("A claim is running on the menu, so a call that passes other hooks was given the page as it is")
+        if replace:
             if page is not None:
                 page.stop("a new page replaced it")
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
