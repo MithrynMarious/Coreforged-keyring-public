@@ -14,8 +14,11 @@ the claim. Only one folder is ever opened, so no second copy of a kit gets its g
 
 A guide is opened only when what the decoder makes of it has the sha-256 the signed manifest lists for it, and the new
 text is written beside it and swapped in whole, so a guide is never left as text the release key didn't sign. A temporary
-file a crash left beside a guide is swept at the next open. A folder that is a link, a junction or any other mount
-point, or is on the network, is never looked in, remembered or written to, and every read opens without waiting and
+file a crash left beside a guide is swept at install and at the next open, once it is older than _TEMP_AGE_S, so a
+guide that another open is writing is left alone. A folder that is a link, a junction or any other mount
+point, or is on the network, is never looked in, remembered or written to. Only the folder itself is judged, though: a
+link higher up its path, such as a Downloads folder that is a junction or a symbolic link to a network share, is
+followed, since the path alone can't tell the buyer's own redirect from anyone else's. Every read opens without waiting and
 reads only a regular file, so a pipe put in the manifest's or a guide's place holds nothing up. Nothing here is given,
 reads or logs an Activation code or a key: the saved claim's records go to the decoder and no further, and every line it
 logs is a count or a code. The decoder stays the terminal's fallback.
@@ -29,6 +32,7 @@ import logging
 import os
 import stat
 import tempfile
+import time
 
 from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_install as products
@@ -44,20 +48,36 @@ MAX_STORE_BYTES = 64 * 1024
 MAX_STORE_PLUGINS = 64  # plugins read from, and kept in, the store
 MAX_PATH_CHARS = 1024  # a remembered path longer than this is no folder
 MAX_MANIFEST_BYTES = 1024 * 1024
+_TEMP_AGE_S = 60  # a leftover temporary file is swept only once it is this old, so a write that is under way is left alone
 TEMP_PREFIX = ".cfmcp-guide-"  # the name a guide's temporary file starts with, so a crash's leftover can be told and swept
 
-# What the buyer is told when the kit's folder couldn't be used or a guide stayed sealed. DRAFT, for the wording pass.
-SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still sealed. Put that folder next to the kit's "
-               "zip and install the kit again.")
-NOT_FOUND_LINE = ("CoreForged couldn't use the folder you unzipped this kit into, so its guides there may still be sealed. "
-                  "Put that folder next to the kit's zip, on this computer, and install the kit again.")
-_NOT_USED = ("cut_short", "network", "link")  # why the folder couldn't be used: the scan stopped, it is on the network, or a link
+# What the buyer is told when a guide stayed sealed or the kit's folder couldn't be used, one line for each cause (lines_for).
+# DRAFT wording, for the wording pass. No line tells the buyer to move a folder that is already beside the zip.
+SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still sealed. Install the kit again, and if they "
+               "stay sealed, contact CoreForged support.")
+OTHER_CODE_LINE = ("{n} guide(s) in the folder you unzipped the kit into are sealed for a different Activation code than the "
+                   "one claimed on this computer, so CoreForged left them as they were. Claim the kit with the Activation "
+                   "code that came with it, then install the kit again.")
+WRITE_REFUSED_LINE = ("CoreForged couldn't write {n} guide(s) in the folder you unzipped the kit into. The folder may be "
+                      "read-only, a guide may be open in another program, or antivirus may be blocking the write. Close "
+                      "what has it open, make the folder writable, and install the kit again.")
+CUT_SHORT_LINE = ("CoreForged looked through the folders beside the kit's zip and stopped before it found the one you "
+                  "unzipped the kit into, because there are too many. Put the zip in a folder of its own, unzip the kit "
+                  "beside it, and install the kit again.")
+NETWORK_LINE = ("The kit's folder is on the network, and CoreForged opens guides only in a folder on this computer. Copy "
+                "the kit's zip to this computer, unzip it there, and install the kit again.")
+NOT_FOUND_LINE = ("CoreForged didn't use the folder you unzipped this kit into, because it is a link (a shortcut or a "
+                  "junction) and CoreForged never opens guides through one. Copy the kit's zip to an ordinary folder on "
+                  "this computer, unzip it there, and install the kit again.")
+_LINES = {"other_code": OTHER_CODE_LINE, "write_refused": WRITE_REFUSED_LINE, "cut_short": CUT_SHORT_LINE,
+          "network": NETWORK_LINE, "link": NOT_FOUND_LINE}  # each cause's own line, by the code open_in, open_for and scan give
 
 
 def _store_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", STORE)
 
 
+# debt: a POSIX mount of NFS or SMB isn't known as the network, since only a UNC path and a Windows network drive are | revisit: when a POSIX build runs the kit folder step
 def _a_network_path(path: str) -> bool:
     """Whether ``path`` is on the network: a UNC path (\\\\server\\share, \\\\?\\UNC\\..., //server/share) or, on Windows, a
     path on a network drive. A folder on the network is never looked in, remembered or written to."""
@@ -282,8 +302,9 @@ def _write_whole(path: str, data: bytes) -> None:
         raise
 
 
+# debt: a guide's write held up for longer than _TEMP_AGE_S can have its temporary file swept by a second open, which fails that write and leaves the guide sealed, never half written | revisit: if a buyer is told a write was refused with nothing else holding the folder
 def _sweep(folder: str, files: dict) -> None:
-    """Take away what a crash left beside a guide: a regular file whose name _write_whole gave a temporary file, in each
+    """Take away what a crash left beside a guide: a regular file, older than _TEMP_AGE_S, whose name _write_whole gave a temporary file, in each
     folder a signed guide sits in, so no guide's text in the clear stays behind a crash."""
     seen = set()
     for entry in files:
@@ -302,7 +323,7 @@ def _sweep(folder: str, files: dict) -> None:
             leftover = os.path.join(directory, name)
             if name.startswith(TEMP_PREFIX) and name.endswith(".tmp") and not _a_link(leftover):
                 try:
-                    if os.path.isfile(leftover):
+                    if os.path.isfile(leftover) and time.time() - os.stat(leftover).st_mtime > _TEMP_AGE_S:
                         os.remove(leftover)
                 except OSError:
                     pass
@@ -314,7 +335,8 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
     text. Returns {"opened": guides now open there, "sealed": guides left as they were, "problem": a code or None}.
     "not_this_kit" is a folder whose manifest isn't the installed copy's, "link" a folder that is a link or a junction
     and "network" one on the network, which nothing is read from or written to. A guide that doesn't open to the signed
-    sha-256, can't be read or can't be written is left as it was and counted sealed. Never raises."""
+    sha-256 ("other_code": it is sealed for another code) or can't be written ("write_refused") is left as it was and
+    counted sealed, and the first such cause is the problem. Never raises."""
     from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
 
     result = {"opened": 0, "sealed": 0, "problem": None}
@@ -349,15 +371,22 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
         if hashlib.sha256(data).hexdigest() == digest:
             result["opened"] += 1
             continue
+        cause = "other_code"  # a guide that doesn't open to the signed text with the claim saved here is sealed for another code
         try:
             cleartext, status = _decode_whole(data.decode("utf-8"), "", "", choices=records)
             opens = status == "decoded" and isinstance(cleartext, str)
             opens = opens and hashlib.sha256(cleartext.encode("utf-8")).hexdigest() == digest
             if opens:
+                cause = "write_refused"  # it opens: what can still fail is the write
                 _write_whole(path, cleartext.encode("utf-8"))
+                cause = None
         except Exception:  # a guide that doesn't open, or can't be written, is left as it was
-            opens = False
-        result["opened" if opens else "sealed"] += 1
+            pass
+        if cause is None:
+            result["opened"] += 1
+        else:
+            result["sealed"] += 1
+            result["problem"] = result["problem"] or cause
     return result
 
 
@@ -398,7 +427,7 @@ def open_for(plugin: str, plugin_dir: str) -> dict:
                 continue
             total["opened"] += got["opened"]
             total["sealed"] += got["sealed"]
-            total["problem"] = total["problem"] or got["problem"]
+            total["problem"] = got["problem"]  # the folder that is used decides: a link or a folder that wasn't this kit, passed over, is no problem once an older one opens
             break  # the nearest is the one: no other copy of the kit gets its guide written out
         if gone:
             _forget(plugin, gone)
@@ -424,13 +453,25 @@ def open_after_claim(slug: str) -> dict:
 
 
 def lines_for(result: dict) -> list[str]:
-    """What the buyer is told of the kit folder after an install or a claim: how many guides stayed sealed, or that the folder
-    couldn't be used, and nothing when all is well or there is no folder to speak of. DRAFT words (SEALED_LINE, NOT_FOUND_LINE)."""
+    """What the buyer is told of the kit folder after an install or a claim, a line for the cause (_LINES): a guide sealed
+    for another code, a write that was refused, a scan cut short among too many folders, a folder on the network or a link.
+    A guide that stayed sealed with no cause given gets SEALED_LINE, and all being well, or no folder to speak of, nothing.
+    DRAFT words."""
+    cause = next((code for code in (result.get("problem"), result.get("scan")) if code in _LINES), None)
+    if cause:
+        return [_LINES[cause].format(n=result.get("sealed") or 0)]
     if result.get("sealed"):
         return [SEALED_LINE.format(n=result["sealed"])]
-    if result.get("problem") in _NOT_USED or result.get("scan") in _NOT_USED:
-        return [NOT_FOUND_LINE]
     return []
+
+
+def _sweep_at_install(folder: str, plugin_dir: str, plugin: str, raw: bytes) -> None:
+    """install-plugin takes away what a crash left beside a guide in the folder it has just remembered, as the next open
+    does (_sweep), so no guide's text in the clear waits for a claim. Never raises."""
+    try:
+        _sweep(folder, _signed_files(plugin_dir, plugin, raw))
+    except Exception:  # the next open sweeps it
+        pass
 
 
 def after_install(zip_path: str, plugin: str, plugin_dir: str) -> dict:
@@ -443,6 +484,7 @@ def after_install(zip_path: str, plugin: str, plugin_dir: str) -> dict:
         folders, why = scan(zip_path, raw) if raw is not None else ([], None)
         if folders:
             remember(plugin, folders[:1])
+            _sweep_at_install(folders[0], plugin_dir, plugin, raw)
     except Exception as error:
         log.warning("The kit's folder wasn't remembered for %s (%s)", plugin, type(error).__name__)
     return {**open_for(plugin, plugin_dir), "scan": why}
