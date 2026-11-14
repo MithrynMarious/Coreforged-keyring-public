@@ -376,8 +376,13 @@ def claim_held_code(slugs) -> dict:
     Returns {"code": None, "product": the slug, "email_masked", "activated_at", "capabilities"} once claimed, else
     {"code": why}: claims_unreadable (the store or the file can't be read), no_activation_code (none held for the product),
     not_recognized (the service doesn't know it, or it is for another product), could_not_verify (the service couldn't be
-    reached or failed) or busy (another claim holds identity.json). It writes nothing to the store, and never touches the
+    reached or failed) or busy (identity.json is being changed by a claim, an unclaim or the move of a code, or the code
+    that was checked is not the one the KeyRing holds any more). It writes nothing to the store, and never touches the
     buyer's switch.
+
+    The call to the licence service takes a while, and the buyer can unclaim, or claim again, meanwhile. So the lock is
+    taken after the call, the KeyRing is read again under it, and the entry is written only while the code that was checked is
+    the code held: a code that has gone is no_activation_code, and one that has become another is busy.
     """
     try:
         codes = read_codes()
@@ -386,8 +391,9 @@ def claim_held_code(slugs) -> dict:
     slug = next((one for one in slugs if codes.get(one)), None)
     if slug is None:
         return {"code": "no_activation_code"}
+    checked = codes[slug]  # kept, to see under the lock that it is still the code the KeyRing holds
     try:
-        verified = verify_shard(codes[slug])
+        verified = verify_shard(checked)
     except ValueError as refused:
         met = refused.__context__  # as the menu's claim reads it: no context, or an HTTP 404, is the service saying no
         known = met is None or (isinstance(met, urllib.error.HTTPError) and met.code == 404)
@@ -403,13 +409,18 @@ def claim_held_code(slugs) -> dict:
     }
     try:
         with _identity_locked(_CLAIM_WAIT, create=True):
+            held = read_codes().get(slug)  # again, under the lock: an unclaim in the meantime is not to be undone
+            if not held:
+                return {"code": "no_activation_code"}
+            if held != checked:
+                return {"code": "busy"}  # the buyer claimed again with another code: what was checked isn't what is held
             data = _read_identity_file(strict=True, write_back=False)
             data["products"][slug] = entry
             _write_identity_file(data)
     except IdentityBusy:
         return {"code": "busy"}
     except Exception:
-        return {"code": "claims_unreadable"}
+        return {"code": "claims_unreadable"}  # the claims or the KeyRing couldn't be read, or the entry couldn't be written
     return {"code": None, "product": slug, **entry}
 
 
@@ -662,8 +673,9 @@ def claim(shard: str) -> dict:
             _write_identity_file(file_data)
     except IdentityBusy:
         # DRAFT: his yes
-        raise ValueError("Another claim of an Activation code is still running, so nothing was claimed. Try again in a "
-                         "moment, or write to corporate@coreforged.com.") from None
+        raise ValueError("Your Activation codes are being changed just now (another claim, an unclaim, or the move of a code "
+                         "onto the KeyRing), so nothing was claimed. Try again in a moment, or write to "
+                         "corporate@coreforged.com.") from None
     migrate_codes_to_keyring()  # the store takes writes: a code an older claim left in the file for another product leaves it
 
     return {**entry, "product": slug}
@@ -692,8 +704,9 @@ def unclaim(product: str | None = None) -> bool:
                     existed = True
     except IdentityBusy:
         # DRAFT: his yes
-        raise ValueError("A claim of an Activation code is still running, so nothing was removed. Try again in a moment, "
-                         "or write to corporate@coreforged.com.") from None
+        raise ValueError("Your Activation codes are being changed just now (a claim, another unclaim, or the move of a code "
+                         "onto the KeyRing), so nothing was removed. Try again in a moment, or write to "
+                         "corporate@coreforged.com.") from None
 
     return existed
 
