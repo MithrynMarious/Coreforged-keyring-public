@@ -135,7 +135,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
         what = (f"let an agent dock {name} whenever a task needs it, "
                 + (f"until {until:%Y-%m-%d %H:%M} UTC" if until else "with no time limit"))
     else:
-        what = f"end the standing yes for {name}, so an agent needs a new yes to dock it"
+        what = f"turn {name} off, so it undocks and stays undocked until you turn it on in your CoreForged menu"
     print(f"This will {what} ({plugin}).")
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
@@ -147,11 +147,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     _load_the_ledger()
     try:
         if kind == "dock-revoke":
-            from coreforged_mcp.cfmcp_identity import claimed_plugins
-            if plugin in (claimed_plugins() or set()):  # every claim counts (S-34): ending its yes turns it off
-                docked.turn_off(plugin, by="terminal")
-            else:
-                docked.disallow(plugin, by="terminal")
+            docked.turn_off(plugin, by="terminal")  # S-34: an off is written whatever the claims say; a start docks nothing of it
         else:
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)

@@ -320,7 +320,7 @@
     const said = document.createElement("span");
     said.className = "standing-said";
     said.id = id + "-said";
-    const row = { product, on: record.on, since: record.since, by: record.by, input: null, said, result: null,
+    const row = { product, on: record.on, since: record.since, by: record.by, why: record.why, input: null, said, result: null,
                   busy: false, wanted: record.on };
     if (canSwitch) {
       const input = document.createElement("input");
@@ -356,7 +356,10 @@
   // What the line under a switch says: on, since when, in the buyer's own time, and how the yes was given, on this menu
   // or when Claude asked; on alone when the server couldn't say since when; or off.
   function standingSaid(row) {
-    if (!row.on) return WORDS.standing_off;
+    if (!row.on) {
+      return row.why === "switch" ? WORDS.standing_off_switch
+        : row.why === "unchecked" ? WORDS.standing_off_unchecked : WORDS.standing_off;
+    }
     const when = Date.parse(row.since);
     const how = row.by === "menu" ? "standing_on_menu" : row.by === "elicitation" ? "standing_on_dialog"
       : row.by === "terminal" ? "standing_on_terminal" : null;
@@ -382,7 +385,8 @@
     row.busy = false;
     row.input.removeAttribute("aria-disabled");
     if (answer !== null && typeof answer.on === "boolean") {
-      Object.assign(row, { on: answer.on, since: answer.since, by: answer.by });
+      const why = answer.on === false ? (answer.code === null ? "switch" : row.why) : undefined;
+      Object.assign(row, { on: answer.on, since: answer.since, by: answer.by, why });
     }
     row.input.checked = row.on;
     setText(row.said, standingSaid(row));
@@ -406,7 +410,8 @@
   // it, else why not.
   function switchOutcome(answer) {
     if (answer.code === null) return ["", false];
-    if (answer.code === "claim_again") return [WORDS.standing_claim_again, false];
+    if (answer.code === "not_signed") return [WORDS.standing_not_signed, true];
+    if (answer.code === "held") return [WORDS.standing_held, true];
     if (answer.code === "confirm_in_terminal") return [confirmWords(answer), false];
     if (answer.code === "not_claimed") return [WORDS.product_not_claimed, true];
     if (answer.code === "busy") return [WORDS.product_busy, true];
@@ -510,6 +515,7 @@
     if (answer.code === "docked_list_not_written") {
       return [WORDS[undocking ? "product_undocked_for_now" : "product_docked_for_now"], "failed"];
     }
+    if (answer.code === "turned_off") return [WORDS.product_turned_off, "failed"];
     if (answer.code === "confirm_in_terminal") return [confirmWords(answer), null];
     if (answer.code === "waiting_for_terminal") return [WORDS.waiting_for_terminal, null];
     if (answer.code === "not_docked") return [WORDS.product_not_docked, null];

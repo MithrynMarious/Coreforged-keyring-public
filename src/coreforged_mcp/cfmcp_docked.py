@@ -27,7 +27,7 @@ read_standing (the names) and read_standing_records (with since and by) read it 
 allow_at_a_terminal, allow and disallow write it, each with a line in the KeyRing's ledger: the same lock, temporary
 file and replace, size cap and entry rules as docked.json's, an entry only a newer gateway knows kept, a newer gateway's
 file never written over (_FORMS says which file is which and how its entries are held). Every claim counts as the yes (S-34): a claimed product docks at start unless the
-buyer's switch turned it off, which is a record of its own (OFF) that only a claim takes away (clear_off). allow refuses a product's own code (_a_products_own_call), so no product gives
+buyer's switch turned it off, which is a record of its own (OFF) that only the buyer's On in the menu takes away (clear_off), never a claim. allow refuses a product's own code (_a_products_own_call), so no product gives
 itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
 yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
@@ -209,13 +209,38 @@ def held_standing(wait: float | None = None) -> dict[str, dict]:
 
 def _held_in(path: str) -> dict[str, dict]:
     """held_standing's records, read under the lock the caller holds."""
+    return _held_and_carried(path)[0]
+
+
+def _held_and_carried(path: str) -> tuple[dict[str, dict], dict[str, dict]]:
+    """The held yeses (_held_in) and every record a keep or a clear carries on whole (_carried_in) of the file at
+    ``path``, read under the lock the caller holds: both empty when nothing is held."""
     if not os.path.lexists(path):
-        return {}
+        return {}, {}
     read: list = []
     data, problem = _load_file(path, read)
     if problem or _standing_verifies(path, read[0]):
-        return {}
-    return _records_in(data)
+        return {}, {}
+    return _records_in(data), _carried_in(data)
+
+
+def _carried_in(data: dict) -> dict[str, dict]:
+    """The records of a standing file loaded whole that dock-keep and dock-clear carry on as they are, since they are the
+    buyer's own switch and not held yeses (S-34, CipherWard's review): each off (OFF), and each yes allow writes, with
+    the mark was_off a yes for one dock carries over an off, and its time. A name that isn't a product's, an entry that
+    is neither and a yes whose time is up are passed over, as _records_in passes them."""
+    holds = _products()[0]
+    found = {}
+    for name, record in list(data[_FORMS[STANDING_FILE][1]].items())[:MAX_ENTRIES]:
+        if name not in holds:
+            continue
+        if _an_off(record):
+            found[name] = {"since": record["since"], "by": OFF, **({"unchecked": True} if record.get("unchecked") else {})}
+        elif _a_record(record) and not _ran_out(record.get("until")):
+            found[name] = {"since": record["since"], "by": record["by"],
+                           **({"until": record["until"]} if record.get("until") else {}),
+                           **({"was_off": True} if record.get("was_off") is True else {})}
+    return found
 
 
 def _the_buyers_own_terminal() -> None:
@@ -252,11 +277,11 @@ def keep_held(shown: dict[str, dict]) -> list[str]:
     try:
         with _lock_beside(path):
             generation = _retire_generation()  # before the file, so a retire after this read stops the keep's signing
-            held = _held_in(path)
+            held, carried = _held_and_carried(path)
             if not held or held != shown:
                 raise StandingYesRefused("nothing_held" if not held else "changed")
             try:
-                _write(path, held, generation)
+                _write(path, carried, generation)  # the offs and once-marks too: they are the buyer's own switch (S-34)
             except DockedListRefused as refused:  # swapped after the replace: what was signed isn't on disk
                 raise StandingYesRefused("swapped" if refused.code == "changed" else refused.code) from None
     except DockedListRefused as refused:
@@ -278,7 +303,7 @@ def clear_held() -> list[str]:
     try:
         with _lock_beside(path):
             try:
-                held = _held_in(path)
+                held, carried = _held_and_carried(path)
             except OSError as error:  # retired first, so no copy signed before counts while the file can't be read
                 _retired(STANDING_FILE, error, "read")
                 raise
@@ -286,8 +311,16 @@ def clear_held() -> list[str]:
             if retire:
                 _retire_standing()  # first, so no copy of it signed before counts once it's gone
             if held:
+                switch = {name: {"since": record["since"], "by": OFF, **({"unchecked": True} if record.get("unchecked") else {})}
+                          for name, record in carried.items()
+                          if record["by"] == OFF or record.get("was_off")}  # the buyer's offs stand under a clear (S-34)
                 try:
-                    os.remove(path)
+                    if switch:
+                        if not _signing_ready():
+                            raise DockedListRefused("not_signed")
+                        _write(path, switch, _retire_generation())  # written again with only the offs, and signed
+                    else:
+                        os.remove(path)
                 except OSError as error:  # after the retire above, so the line says the signature was retired
                     error.retired = "remove"
                     raise
@@ -317,6 +350,20 @@ def _signing():
         return cfkr_control_signing
     except Exception:
         return None
+
+
+def _signing_ready() -> bool:
+    """Whether the KeyRing's signing has its key and its registry, so what is written to the standing yes can be signed.
+    S-34: the buyer's switch (turn_off, clear_off, a revoke's rewrite of a damaged file, dock-clear's rewrite) writes
+    nothing to agent_dock.json without them, since a file nothing signed reads as every product off and would switch every
+    claimed product off at the next start. A yes typed at a terminal (allow_at_a_terminal) is as it was, for S-37: before
+    the KeyRing's first run it is written unsigned and held until the buyer keeps it."""
+    signing = _signing()
+    try:
+        return signing is not None and signing.signing_key(create=False) is not None \
+            and signing._load_registry() is not None
+    except Exception:
+        return False
 
 
 def keep_on_resign() -> None:
@@ -492,15 +539,18 @@ def disallow(name: str, by: str) -> bool:
     return changed
 
 
-def _off_record() -> dict:
-    return {"since": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "by": OFF}
+def _off_record(unchecked: bool = False) -> dict:
+    """An off record. ``unchecked`` marks one a writer made when the file couldn't be used whole (_all_off): the buyer's
+    switch didn't write it, so the agent's dock isn't refused for it (S-34) and the menu says the file couldn't be checked."""
+    return {"since": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "by": OFF,
+            **({"unchecked": True} if unchecked else {})}
 
 
 def _all_off() -> dict[str, dict]:
     """The standing yes as read_off answers for a file it can't use: every product off, each with an off record. A writer
     that finds such a file starts from this (_kept), so acting on one product never changes another's on or off: the next
     read answers the same for every product but the one acted on, and a claim is the way back for its product alone."""
-    return {name: _off_record() for name in sorted(_products()[0])}
+    return {name: _off_record(unchecked=True) for name in sorted(_products()[0])}
 
 
 def _turned_off(record) -> bool:
@@ -526,30 +576,39 @@ def _was_signed() -> bool:
 
 
 def read_off(wait: float | None = None) -> tuple[set[str], str | None]:
-    """The products the buyer's switch turned off, by plugin name, read afresh under the lock, and None; or no names and
-    a code for why the file can't be used whole (_FILE_REASONS's codes, "locked", "unreadable", or "vanished" for a file
-    that was signed and is gone). A caller treats a code as every product off, since an off may be in the file it can't
-    read. No file that was never signed is nothing and None. The file must verify, as read_standing_records's must.
-    Never raises. ``wait`` is as read_standing_records's."""
+    """The products turned off, by plugin name, read afresh under the lock, and None; or no names and a code for why the
+    file can't be used whole (_FILE_REASONS's codes, "locked", "unreadable", or "vanished" for a file that was signed and
+    is gone). A caller treats a code as every product off, since an off may be in the file it can't read. No file that was
+    never signed is nothing and None. The file must verify, as read_standing_records's must. Never raises. ``wait`` is as
+    read_standing_records's."""
+    kinds, problem = read_off_kinds(wait)
+    return set(kinds), problem
+
+
+def read_off_kinds(wait: float | None = None) -> tuple[dict[str, str], str | None]:
+    """read_off with why each product is off, as {plugin name: kind}: "switch" for an off the buyer's switch wrote
+    (turn_off), "unchecked" for one a writer made when the file couldn't be used whole (_all_off). Only a "switch" off
+    refuses the agent's dock (S-34); the menu words each kind its own way. Never raises."""
     path = _path(STANDING_FILE)
     try:
         if not os.path.lexists(path):
             # debt: a file and its registry entry both deleted read as a fresh start, so the offs in it are lost | revisit: when the signing registry keeps its own copy of the standing file's offs
-            return set(), ("vanished" if _was_signed() else None)
+            return {}, ("vanished" if _was_signed() else None)
         read: list = []
         with _lock_beside(path, wait):
             data, problem = _load_file(path, read)
     except DockedListRefused:
-        return set(), "locked"
+        return {}, "locked"
     except Exception:  # whatever is wrong with the file, an off may be in it
-        return set(), "unreadable"
+        return {}, "unreadable"
     if problem:
-        return set(), problem
+        return {}, problem
     if not _standing_verifies(path, read[0]):
-        return set(), "unreadable"
+        return {}, "unreadable"
     holds = _products()[0]
     entries = data[_FORMS[STANDING_FILE][1]]
-    return {name for name, record in list(entries.items())[:MAX_ENTRIES] if name in holds and _turned_off(record)}, None
+    return {name: ("unchecked" if isinstance(record, dict) and record.get("unchecked") is True else "switch")
+            for name, record in list(entries.items())[:MAX_ENTRIES] if name in holds and _turned_off(record)}, None
 
 
 def turn_off(name: str, by: str) -> bool:
@@ -561,6 +620,8 @@ def turn_off(name: str, by: str) -> bool:
     (clear_off). Returns whether the file changed. Raises as disallow does."""
     _check_by(by)
     _check(name)
+    if not _signing_ready():  # S-34: refused before anything is read or retired, so no unsigned file ever says "off"
+        raise StandingYesRefused("not_signed")
     path = _path(STANDING_FILE)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -575,8 +636,9 @@ def turn_off(name: str, by: str) -> bool:
                 raise DockedListRefused("held")  # a new record would throw the held yeses away before they are kept
             if name not in kept and len(kept) >= MAX_ENTRIES:
                 raise DockedListRefused("full")
-            if _an_off(kept.get(name)) and not getattr(_READ, "failed_closed", False):
-                return False  # off already: one change, one line, and its first since is kept
+            if (_an_off(kept.get(name)) and not kept[name].get("unchecked")
+                    and not getattr(_READ, "failed_closed", False)):
+                return False  # off already: one change, one line, and its first since is kept (the buyer's press makes an unchecked off its own)
             records = {**kept, name: {"since": since, "by": OFF}}
             try:
                 try:
@@ -601,8 +663,8 @@ def turn_off(name: str, by: str) -> bool:
 
 
 def clear_off(name: str) -> bool:
-    """Give ``name`` back the yes the buyer's switch turned off: its off record taken out, which is how a claim turns a
-    product back on (the Activation code is the buyer's). A yes for one dock given over the off keeps its time and loses
+    """Give ``name`` back the yes the buyer's switch turned off: its off record taken out, which is how the menu's On turns a
+    product back on, with no code (S-34); a claim never does. A yes for one dock given over the off keeps its time and loses
     the mark (was_off). On a standing file that can't be used whole every other product stays off (_kept starts from
     _all_off), so the claim of one product is the way back for that product alone. It refuses a product's own code as allow
     does. Returns whether the file changed: False when the product wasn't off. Raises StandingYesRefused, as allow does,
@@ -613,10 +675,14 @@ def clear_off(name: str) -> bool:
     path = _path(STANDING_FILE)
     if not os.path.lexists(path) and not _was_signed():
         return False
+    if not _signing_ready():  # S-34: nothing is written unsigned
+        raise StandingYesRefused("not_signed")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         with _locked(path):
             kept = _kept(path)
+            if _held_in(path):
+                raise DockedListRefused("held")  # as turn_off's: a new record would throw the held yeses away unkept (S-34)
             record = kept.get(name)
             if _an_off(record):
                 kept = {entry: other for entry, other in kept.items() if entry != name}
@@ -733,6 +799,8 @@ def _set_record(file_name: str, name: str, record: dict, first: Callable[[], Non
         kept = _kept(path)
         if file_name == STANDING_FILE and _held_in(path):
             raise DockedListRefused("held")  # a new yes would throw the held ones away before the buyer kept or cleared them
+        if file_name == STANDING_FILE and record.get("by") == "claim" and _turned_off(kept.get(name)):
+            return False  # a claim never changes the buyer's switch (S-34): an off stays until the buyer turns it on
         if file_name == STANDING_FILE and record.get("by") == "terminal-once" and _turned_off(kept.get(name)):
             record = {**record, "was_off": True}  # a yes for one dock never ends an off: _drop_record puts it back
         if _a_record(kept.get(name)) and not replace:
@@ -755,7 +823,7 @@ def _drop_record(file_name: str, name: str) -> bool:
     _check(name)
     path = _path(file_name)
     if not os.path.lexists(path):
-        if file_name == STANDING_FILE:
+        if file_name == STANDING_FILE and _signing_ready():  # S-34: with no signing key nothing is written
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with _locked(path):
                 if not os.path.lexists(path):
@@ -773,6 +841,14 @@ def _drop_record(file_name: str, name: str) -> bool:
             if file_name == STANDING_FILE and not (raw is not None and _standing_verifies(path, raw)):
                 _retire_standing()  # there but not verifying: no copy of it signed before may count again
                 _READ.retired = "held" if os.path.lexists(path) else "vanished"  # for a spend's line (retired_here)
+                if os.path.lexists(path) and _signing_ready():
+                    # S-34 (CipherWard): written again as every product off and signed, so a later deletion of the file
+                    # reads as vanished (every product off), never as a fresh start with the offs lost
+                    try:
+                        _write(path, _all_off(), _retire_generation())
+                    except (OSError, DockedListRefused) as error:
+                        _retired(file_name, error, "write")
+                        raise
                 return not os.path.lexists(path)  # taken away while this waited: a change, which disallow logs
             return False
         records = {entry: record for entry, record in kept.items() if entry != name}

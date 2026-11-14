@@ -103,8 +103,21 @@ logging.basicConfig(
 )
 log = logging.getLogger("coreforged")
 
+@contextlib.asynccontextmanager
+async def _serving(server):
+    """FastMCP's lifespan: the watch of the buyer's switch (_watch_the_switch) runs for as long as the gateway serves."""
+    watch = asyncio.create_task(_watch_the_switch())
+    try:
+        yield {}
+    finally:
+        watch.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await watch
+
+
 gateway = FastMCP(
     "coreforged",
+    lifespan=_serving,
     instructions=(
         "CoreforgedMCP — unified gateway for MCP plugins. "
         "Docked plugins expose their tools through this single server. "
@@ -288,20 +301,20 @@ def _resolve_plugins(registry: dict) -> list[str]:
     return keyring + on_claim
 
 
-def _claimed_not_off(registry: dict) -> list[str]:
+def _claimed_not_off(registry: dict | None = None) -> list[str]:
     """Each product in the product table, in its order, that a licence claimed here is for, installed as the buyer's own
     copy and not proxied (_not_from_the_list), unless the buyer's switch turned it off (cfmcp_docked.read_off): every
     claim counts as the buyer's yes (S-34). A start with no product of the buyer's installed reads no claims, and a
     standing file that can't be used whole gives none, since an off may be in it. Never raises."""
     try:
-        from coreforged_mcp.cfmcp_docked import read_off
         from coreforged_mcp.cfmcp_product_install import _PRODUCTS
+        registry = _discover_plugins() if registry is None else registry  # inside the handling: a bad plugin folder is no crash
         plugins = dict.fromkeys(product.plugin for product in _PRODUCTS.values() if not product.bundled)
         installed = [name for name in plugins
                      if registry.get(name, {}).get("_source") == "user" and registry[name].get("type") != "proxy"]
         if not installed:
             return []
-        off, problem = read_off()
+        off, problem = _read_off_patiently()
         if problem:
             log.warning("The standing file can't be used (%s), so no claimed product counts as switched on", problem)
             return []
@@ -319,6 +332,39 @@ def _claimed_and_switched_on(registry: dict) -> list[str]:
     docks them: the terminal's one-shot route (coreforged_mcp._route "cli") docks what its tool needs."""
     import coreforged_mcp
     return _claimed_not_off(registry) if coreforged_mcp._route == "mcp" else []
+
+
+# A start that finds the standing file's lock busy looks again a few times before it gives up (S-34, CipherWard's review):
+# a claimed product left undocked for want of a look at the file is the worse failure.
+_OFF_TRIES, _OFF_WAIT, _OFF_PAUSE = 3, 2.0, 0.5
+
+
+def _read_off_patiently(kinds: bool = False):
+    """cfmcp_docked.read_off, or read_off_kinds with ``kinds``, looked at again up to _OFF_TRIES times while the lock is
+    busy ("locked"), each look waiting _OFF_WAIT seconds for it, with _OFF_PAUSE between looks. Any other answer comes
+    straight back. Never raises."""
+    from coreforged_mcp import cfmcp_docked
+    read = cfmcp_docked.read_off_kinds if kinds else cfmcp_docked.read_off
+    off, problem = ({} if kinds else set()), "locked"
+    for attempt in range(_OFF_TRIES):
+        off, problem = read(_OFF_WAIT)
+        if problem != "locked":
+            break
+        if attempt + 1 < _OFF_TRIES:
+            time.sleep(_OFF_PAUSE)
+    return off, problem
+
+
+def _why_off(plugin_name: str) -> str | None:
+    """"switch" when the buyer's switch turned ``plugin_name`` off (an off record for it in a standing file that can be
+    checked), else None. A file that can't be checked reads every product off for a start and for the menu, but never
+    refuses the agent's dock, which asks for a yes as before. Never raises. It waits on the file's lock, so a coroutine
+    calls it in a thread."""
+    try:
+        off, problem = _read_off_patiently(kinds=True)
+    except Exception:
+        return None
+    return "switch" if problem is None and off.get(plugin_name) == "switch" else None
 
 
 def _claims_unreadable(error: BaseException) -> None:
@@ -1934,6 +1980,18 @@ def _held_for_the_yes(plugins: list[str], registry: dict) -> list[str]:
             named[name] = product
     if not named:
         return plugins
+    off = _read_off_patiently(kinds=True)[0]  # S-34: a product the buyer turned off is never docked by a start, whatever names it
+    turned_off = [name for name, product in named.items() if off.get(product) == "switch"]
+    for name in turned_off:
+        manifest = registry[name]
+        _plugin_status[name] = cfmcp_errors.tool_error(
+            "business", _turned_off_note(named[name]), status="turned_off", type=manifest.get("type", "native"),
+            description=manifest.get("description", ""))
+        log.warning("  %s: not docked: turned_off", name)
+    plugins = [name for name in plugins if name not in turned_off]
+    named = {name: product for name, product in named.items() if name not in turned_off}
+    if not named:
+        return plugins
     standing = set(_standing_yes())
     once = sorted({product for product in named.values() if product in standing and _a_yes_for_one_dock(product)})
     for product in once:  # this start is the one dock it was for
@@ -2113,8 +2171,8 @@ def _identities() -> list[dict] | None:
 _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task needs them."
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
 # What they say instead after a start that docked a product on its claim (DRAFT, for his yes: S-34).
-_ON_CLAIM = ("The KeyRing docks at start, and so does each product you've claimed and left switched on in your menu. "
-             "The rest dock when a task needs them.")
+_ON_CLAIM = ("The KeyRing docks at start, and so does each product you've claimed, unless you turned it off in your "
+             "CoreForged menu. The rest dock when a task needs them.")
 
 
 def _on_demand() -> str:
@@ -2152,7 +2210,7 @@ def _standing_yes(wait: float | None = None) -> list[str]:
     names, problem = read_standing() if wait is None else read_standing(wait)
     if problem:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the agent asks", problem)
-    return [*names, *(name for name in _claimed_not_off(_discover_plugins()) if name not in names)]
+    return [*names, *(name for name in _claimed_not_off() if name not in names)]
 
 
 # What status says while standing yeses are held (cfmcp_docked.held_standing).
@@ -2408,11 +2466,12 @@ def _standing_yes_for_page() -> dict:
     unless the buyer's switch turned it off or a yes of its own is kept, whose since and by show. A standing file that
     can't be used whole shows each yes off, as the agent's dock and a start read it then, and claims that can't be read
     show none."""
-    from coreforged_mcp.cfmcp_docked import read_off, read_standing_records
+    from coreforged_mcp.cfmcp_docked import read_off, read_off_kinds, read_standing_records
     from coreforged_mcp.cfmcp_product_install import catalog
     claimed = _claimed_plugins() or set()
     records, problem = read_standing_records()
     off, trouble = read_off()
+    kinds = read_off_kinds()[0]
     if problem or trouble:
         log.warning("The standing yes for the agent's docks can't be used (%s), so the menu shows it off",
                     problem or trouble)
@@ -2423,7 +2482,10 @@ def _standing_yes_for_page() -> dict:
         record = _a_standing_record(records.get(product.plugin))
         if record is None and not (product.plugin in off or problem or trouble):
             record = {"since": None, "by": "claim"}
-        shown[product.plugin] = _standing_state(record)
+        state = _standing_state(record)
+        if record is None:  # why it is off, for the menu's words: the buyer's switch, or a file that couldn't be checked
+            state["why"] = "unchecked" if (problem or trouble or kinds.get(product.plugin) == "unchecked") else "switch"
+        shown[product.plugin] = state
     return shown
 
 
@@ -2680,6 +2742,8 @@ def dock_installed_product(plugin_name: str) -> dict:
         return _dock_result("proxied")
 
     async def dock(session) -> dict:
+        if await asyncio.to_thread(_why_off, plugin_name):  # a claim never changes the buyer's switch (S-34)
+            return _dock_result("turned_off")
         refusal = await asyncio.to_thread(_refusal, plugin_name, manifest, registry)  # a licence check can take a while
         return await _dock_on_the_loop(plugin_name, manifest, refusal, session)
 
@@ -2774,6 +2838,8 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
 
     registry = _discover_plugins()
     code = _dock_gate(plugin_name, registry, await asyncio.to_thread(_claimed_plugins))
+    if code is None and consent != "tty" and await asyncio.to_thread(_why_off, plugin_name):
+        return {"docked": _docked_now(plugin_name), "code": "turned_off"}  # S-34: no yes is asked for what the buyer turned off
     why = None
     standing_yes = standing_yes_stage = None  # the line a one-dock yes's spend gives when it ended every yes, and where
     if code is None:
@@ -2943,6 +3009,17 @@ def _product_name(plugin_name: str) -> str:
     return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
 
 
+# What coreforged_dock tells the agent when the buyer turned the product off (S-34, his ruling of 2026-11-13). DRAFT.
+_TURNED_OFF = ("The user turned {product} off in their CoreForged menu, so it stays undocked until they turn it on "
+               "there. The switch is theirs: don't dock it another way, don't ask them for a yes at a terminal, and "
+               "don't turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
+
+
+def _turned_off_note(plugin_name: str) -> str:
+    """The sentence coreforged_dock's turned_off gives the agent to relay, and a start's status entry carries."""
+    return _TURNED_OFF.format(product=_product_name(plugin_name))
+
+
 def _needs_your_yes_note(plugin_name: str, why: str) -> str:
     """The sentence coreforged_dock's needs_your_yes gives the agent to relay."""
     return (_DECLINED if why == "declined" else _NEEDS_YOUR_YES).format(product=_product_name(plugin_name))
@@ -3010,6 +3087,50 @@ async def _undock_by_name(plugin_name: str, session, by: str) -> dict:
     if reason is not None:
         return _undock_result(reason)
     return await _undock_on_the_loop(plugin_name, session, by)
+
+
+_WATCH_EVERY = 2.0  # seconds between looks at the standing file's stamp
+
+
+def _the_switch_stamp() -> tuple[int, int] | None:
+    """The standing file's modified time and size, or None when it isn't there: what _watch_the_switch compares."""
+    try:
+        found = os.stat(os.path.join(os.path.expanduser("~"), ".coreforged", "agent_dock.json"))
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
+async def _watch_the_switch() -> None:
+    """For as long as the gateway serves (_serving): when the standing file changes, undock each docked product the buyer's
+    switch now reads off, so `coreforged-mcp dock-revoke` typed in a terminal, a process of its own, takes the product's
+    tools out of this gateway's tool list as the menu's Off does (S-34, his ruling of 2026-11-13: "Off is really undock
+    until turned on"). The client is told once a coreforged_welcome call has recorded its session. A busy answer is looked
+    at again on the next look; a file that can't be checked undocks nothing, since an off may or may not be in it, and
+    every start reads it every product off all the same. Never raises, and nothing of the file is logged."""
+    seen = await asyncio.to_thread(_the_switch_stamp)
+    while True:
+        await asyncio.sleep(_WATCH_EVERY)
+        try:
+            stamp = await asyncio.to_thread(_the_switch_stamp)
+            if stamp == seen:
+                continue
+            off, problem = await asyncio.to_thread(_read_off_patiently, True)
+            if problem is not None:
+                seen = stamp
+                continue
+            recorded = _welcome_session
+            session = recorded[1] if recorded is not None else None
+            busy = False
+            for name in sorted(name for name, kind in off.items() if kind == "switch"):
+                if _docked_now(name):
+                    busy = (await _undock_by_name(name, session, "menu"))["reason"] == "busy" or busy
+            if not busy:
+                seen = stamp
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning("The switch's file couldn't be watched just now (%s)", type(error).__name__)
 
 
 def undock_installed_product(plugin_name: str) -> dict:
@@ -3100,31 +3221,77 @@ def _undock_from_the_menu(plugin_name: str) -> dict:
     return {"docked": _docked_now(plugin_name), "code": result["reason"], "restart_needed": False}
 
 
+def _switch_code(plugin_name: str, change) -> str | None:
+    """Run ``change()``, a write to the standing yes, and answer None once it is done, else the code the page words:
+    cfmcp_docked's own (newer, full, busy, held, not_signed, not_the_users, no_ledger), retired or newer_retired when the
+    signature was retired before the error, unknown_product, or write_failed when the file couldn't be written. Never a
+    path or an exception's text."""
+    from coreforged_mcp.cfmcp_docked import StandingYesRefused, retired_words
+    try:
+        change()
+    except StandingYesRefused as refused:
+        if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
+            log.warning("  %s: %s", plugin_name, retired_words(refused))
+            return "newer_retired" if refused.code == "newer" else "retired"
+        return refused.code
+    except ValueError:  # not a product's plugin name; _product_refusal says so first
+        return "unknown_product"
+    except OSError as e:
+        if retired_words(e):  # a write that failed after its read retired the signature first
+            log.warning("  %s: %s", plugin_name, retired_words(e))
+            return "retired"
+        log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
+        return "write_failed"
+    return None
+
+
+def _undock_now(plugin_name: str) -> None:
+    """After the buyer's Off: undock the product in the running gateway at once, so its tools leave the tool list
+    (undock_installed_product, in the page's thread). A product that isn't docked has nothing to undock; a gateway with no
+    loop recorded, or a busy one, leaves it docked until the next start, which docks nothing of it: the off is written."""
+    if not _docked_now(plugin_name):
+        return
+    answer = undock_installed_product(plugin_name)
+    if answer["reason"] not in (None, "not_docked"):
+        log.warning("  %s: turned off, but still docked in this gateway (%s); no start docks it", plugin_name,
+                    answer["reason"])
+
+
+def _dock_now(plugin_name: str) -> str | None:
+    """After the buyer's On: dock the product in the running gateway (_dock_by_name, as the menu's Dock does, on the
+    standing yes every claim is), in the page's thread. Answers "busy" when another dock or undock holds the lock, else
+    None: with no loop recorded, or a refusal, the product stays on and docks when a task needs it, and the log says why."""
+    answer = _from_the_page(plugin_name, "dock", lambda session: _dock_by_name(plugin_name, session, "menu"),
+                            {"code": "no_session"}, {"code": "timeout"})
+    if answer["code"] == "busy":
+        return "busy"
+    if answer["code"] not in (None, "already_docked", "no_session", "timeout"):
+        log.warning("  %s: turned on, but not docked now (%s)", plugin_name, answer["code"])
+    return None
+
+
 def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
-    """The welcome page's switch for the user's standing yes:
-    cfmcp_docked.allow or disallow of ``plugin_name``, by "menu", in the page's thread, which calls this,
-    since each can wait for the file's lock; on the event loop's thread it raises RuntimeError. Only the gateway's page
-    has it: the KeyRing docked here writes the ledger's line for each change, naming the product and how it was set, so
-    a standing yes with no line behind it was written past the gateway.
+    """The welcome page's switch for a product's On and Off (S-34; his rulings of 2026-11-13: "Off is really undock until
+    turned on"), in the page's thread, which calls this, since each can wait for the file's lock; on the event loop's
+    thread it raises RuntimeError. Only the gateway's page has it: the KeyRing docked here writes the ledger's line for
+    each change, naming the product and how it was set.
 
-    The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Turning
-    the yes on needs a licence claimed here for the product; turning it off is open to any product's name, since it
-    only takes power away. Pressing it is the user acting on the menu for the product, so a no they gave the agent for
-    it no longer stands (forget_the_no). Turning it off writes a claimed product's off record (cfmcp_docked.turn_off), which
-    a start and the page read, and only ends the yes of a product that isn't claimed (disallow, as it did). Turning it on writes nothing and opens nothing: a product that is on, as every claim is
-    until it is turned off, is answered as it stands; one that is off answers claim_again, since only a claim turns it
-    back on (the buyer pastes the Activation code into the menu again); with the file newer, or locked by another
-    program, it answers newer or busy.
+    The name must be exactly a product's plugin in the product table, never the KeyRing's (_product_refusal). Pressing it
+    is the user acting on the menu for the product, so a no they gave the agent for it no longer stands (forget_the_no).
 
-    Answers {"on", "since", "by", "code"}: code None once the yes is as asked, whether or not that changed it, else
-    keyring, unknown_product, claims_unreadable or not_claimed, or allow's and disallow's own (newer, full, busy,
-    not_the_users, and no_ledger when allow couldn't write the ledger's line first, so it gave no yes), or write_failed
-    when the file couldn't be written, or retired when the signature was retired before the error, so each product
-    needs a new yes. on, since and by are the standing yes once this answers, read afresh
-    (_standing_state): on as asked when code is None, with since and by None when its record couldn't be read back,
+    Off writes an off for the product whatever the claims say (cfmcp_docked.turn_off), then undocks it in the running
+    gateway at once (_undock_now), so its tools leave the tool list, and no start docks it until the buyer turns it on.
+    On needs no code: it takes the off away (clear_off) and docks the product in the running gateway (_dock_now), and a
+    product's own code can't do it (_a_products_own_call). Turning on a product that is on, as every claim is until it is
+    turned off, answers as it stands and changes nothing. A claim never changes the switch.
+
+    Answers {"on", "since", "by", "code"}: code None once the switch is as asked, whether or not that changed it, else
+    keyring, unknown_product, claims_unreadable or not_claimed, cfmcp_docked's own (newer, full, busy, held, not_signed,
+    not_the_users, no_ledger), write_failed when the file couldn't be written, or retired when the signature was retired
+    before the error, so each product needs a new yes; busy too when On's dock found another dock or undock running, the
+    switch being on all the same. on, since and by are the standing yes once this answers, read afresh (_standing_state),
     and all three None after a refusal when the file couldn't be read. Never a path or an exception's text."""
-    from coreforged_mcp.cfmcp_docked import (StandingYesRefused, disallow, read_off, read_standing_records,
-                                             retired_words, turn_off)
+    from coreforged_mcp.cfmcp_docked import clear_off, read_standing_records, turn_off
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no event loop runs on this thread, as in the page's
@@ -3144,37 +3311,21 @@ def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
         records, unusable = read_standing_records()
         record = _a_standing_record(records.get(plugin_name))
         if record is not None:
-            return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to ask
-        if unusable in ("newer", "locked"):  # no terminal's yes could be written now either, so nothing opens
+            return {**_standing_state(record), "code": None}  # the standing yes is there already: nothing to do
+        if unusable in ("newer", "locked"):  # nothing could be written now either
             return {"on": None, "since": None, "by": None, "code": "busy" if unusable == "locked" else unusable}
-        off, trouble = read_off()
+        off, trouble = _read_off_patiently()
         if plugin_name not in off and not trouble:  # every claim counts (S-34): it is on, with no record of it
             return {**_standing_state({"since": None, "by": "claim"}), "code": None}
-        # Turned off: only a claim turns it back on, with the Activation code the buyer pastes into the menu again,
-        # which an agent doesn't have. No terminal opens and nothing is written here.
-        return {**_standing_state(None), "code": "claim_again"}
-    if code is None:
-        try:
-            (turn_off if plugin_name in (_claimed_plugins() or set()) else disallow)(plugin_name, by="menu")
-        except StandingYesRefused as refused:
-            code = refused.code
-            if retired_words(refused):  # retired before the refusal, as for a newer file under the lock
-                log.warning("  %s: %s", plugin_name, retired_words(refused))
-                code = "newer_retired" if refused.code == "newer" else "retired"
-        except ValueError:  # not a product's plugin name; _product_refusal says so first
-            code = "unknown_product"
-        except OSError as e:
-            if retired_words(e):  # a write that failed after its read retired the signature first
-                log.warning("  %s: %s", plugin_name, retired_words(e))
-                code = "retired"
-            else:
-                log.warning("  %s: the standing yes wasn't changed (%s)", plugin_name, type(e).__name__)
-                code = "write_failed"
-    if code is None and not on:
-        return {**_standing_state(None), "code": None}
+        code = _switch_code(plugin_name, lambda: clear_off(plugin_name))  # On needs no code: the buyer's press is the yes
+        if code is None:
+            return {**_standing_state({"since": None, "by": "claim"}), "code": _dock_now(plugin_name)}
+    elif code is None:
+        code = _switch_code(plugin_name, lambda: turn_off(plugin_name, by="menu"))  # whatever the claims say (S-34)
+        if code is None:
+            _undock_now(plugin_name)
+            return {**_standing_state(None), "code": None}
     records, problem = read_standing_records()
-    if code is None and plugin_name not in records:  # given, but its record couldn't be read back just now
-        return {"on": True, "since": None, "by": None, "code": None}
     if problem is not None:  # refused, and the yes as it stands couldn't be read
         return {"on": None, "since": None, "by": None, "code": code}
     return {**_standing_state(records.get(plugin_name)), "code": code}
@@ -3223,6 +3374,8 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
             "tools": list(_docked_tools.get(name, [])) if answer["docked"] else []}
     if answer["code"] == "needs_your_yes":
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
+    if answer["code"] == "turned_off":  # S-34: the menu is the only way back, and no terminal yes is offered
+        said.update(note=_turned_off_note(name))
     if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
         said["standing_yes"] = answer["standing_yes"]
         if answer.get("standing_yes_stage"):

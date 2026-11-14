@@ -230,7 +230,20 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    "standing_claim_again": "To turn this back on, add it again with your Activation code.",
+    # DRAFT, for his word (S-34, 2026-11-13): why a product is off, and the one step that turns it on, on the menu.
+    "standing_off_switch": ("Off. You turned this off, so it stays undocked, and Claude can't dock it, until you turn it "
+                            "on here."),
+    "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
+                               "here to use it."),
+    "standing_not_signed": ("CoreForged can't keep this change yet, because the KeyRing hasn't started on this "
+                            "computer. Restart Claude, then try again."),
+    "standing_held": ("Some switches from an earlier CoreForged are waiting for your yes. In your own terminal, run "
+                      "coreforged-mcp dock-keep to keep them or coreforged-mcp dock-clear to clear them, then try "
+                      "again."),
+    "product_turned_off": ("You turned this off in your CoreForged menu, so Claude can't dock it. Turn it on there to "
+                           "use it."),
+    "turned_off_notice": ("Your product is installed, and it stays off because you turned it off in your CoreForged "
+                          "menu. Turn it on there to use it."),
     "standing_off": "Off: Claude needs your yes, typed in a terminal, before each dock of this.",
     "standing_saving": "Saving…",
     "standing_not_changed": "CoreForged couldn't change this just now. Please try again in a moment.",
@@ -274,6 +287,7 @@ _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: ne
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
 # given before this version, the menu's old switch or Claude's old dialog. The only shapes the page passes on.
 _SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+_OFF_WHY = ("switch", "unchecked")  # why a product shows off: the buyer's switch, or a file that couldn't be checked
 _STANDING_BY = ("menu", "elicitation", "terminal", "claim")  # "claim": the yes a claim in the menu gives
 _SHARD = re.compile(r"[0-9a-fA-F]{64}")
 _LENGTH = re.compile(r"[0-9]{1,9}")
@@ -632,7 +646,8 @@ def _standing_record(record: object) -> dict | None:
     if not isinstance(record, dict) or not isinstance(record.get("on"), bool):
         return None
     if not record["on"]:
-        return {"on": False, "since": None, "by": None}
+        why = record.get("why")
+        return {"on": False, "since": None, "by": None, **({"why": why} if why in _OFF_WHY else {})}
     since, by = record.get("since"), record.get("by")
     if not (since is None or isinstance(since, str) and _SINCE.fullmatch(since)):
         return None

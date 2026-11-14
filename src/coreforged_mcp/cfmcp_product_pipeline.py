@@ -345,6 +345,8 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     answer = _NO_DOCK if dock is None else dock(product.plugin)
     if answer.get("restart_needed"):
         steps.notice("restart")
+    elif answer.get("reason") == "turned_off":  # a claim never changes the buyer's switch (S-34): installed, and off
+        steps.notice("turned_off_notice")
     elif not answer.get("docked"):
         reason = answer.get("reason")
         log.warning("%s wasn't docked: %s", product.plugin, reason if _is_code(reason) else "no reason given")
@@ -354,13 +356,12 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
 
 
 def _keep_the_yes(product: products.Product) -> None:
-    """Every claim counts as the buyer's yes (S-34), so a start docks the product with no record of it. A claim is also
-    how a product the buyer's switch turned off is turned back on: it takes the off away (cfmcp_docked.clear_off), by the
-    Activation code only the buyer has. It then keeps a yes of its own when it can (allow, by "claim", with the ledger's
-    line first), which a claim run where no KeyRing is docked can't write: that claim stands all the same. The log names
-    the code and nothing else."""
-    for step, work in (("took away no off", lambda: docked.clear_off(product.plugin)),
-                       ("kept no standing yes", lambda: docked.allow(product.plugin, "claim"))):
+    """Every claim counts as the buyer's yes (S-34), so a start docks the product with no record of it. A claim never
+    changes the buyer's switch, though: a product turned off stays off until the buyer turns it on in the menu (his
+    ruling of 2026-11-13), so a claim takes no off away and allow (by "claim") leaves one as it is. It keeps a yes of
+    its own when it can (allow, by "claim", with the ledger's line first), which a claim run where no KeyRing is docked
+    can't write: that claim stands all the same. The log names the code and nothing else."""
+    for step, work in (("kept no standing yes", lambda: docked.allow(product.plugin, "claim")),):
         try:
             work()
         except Exception as error:  # the claim is done: neither is worth failing it for
