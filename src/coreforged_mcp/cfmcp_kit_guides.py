@@ -79,8 +79,9 @@ _SEALED_CAUSES = ("other_code", "changed", "damaged", "write_refused")  # why a 
 # What the decoder's own status says of a guide it couldn't open: only wrong_shard means it is sealed for another Activation
 # code. A guide that isn't encrypted at all, or that opens to text the signed manifest doesn't list, isn't the signed guide.
 _CAUSE_OF_STATUS = {"wrong_shard": "other_code", "not_encrypted": "changed", "damaged": "damaged"}
-# A status this map doesn't know, and a decoder that raises, say nothing about why a guide stayed sealed: that guide is
-# "unknown", which counts as locked, since it is still sealed, and is told with SEALED_LINE, which gives no cause.
+# A status this map doesn't know, a decoder that raises and a guide that is there and can't be read say nothing about why a guide
+# stayed sealed: that guide is "unknown", which counts as locked, since it is still sealed, and is told with SEALED_LINE, which
+# gives no cause.
 
 
 class _Cause(str):
@@ -151,6 +152,18 @@ def _read_regular(path: str, limit: int) -> bytes | None:
     except OSError:
         return None
     return data if len(data) <= limit else None
+
+
+def _absent(path: str) -> bool:
+    """Whether nothing is at ``path``: no file, no folder, and no link that leads anywhere. A path that can't be looked at for
+    another reason, such as an account that is refused it, may well be there, so it is not absent."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _read_store() -> dict[str, list[str]]:
@@ -359,7 +372,9 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
     sha-256 is left as it was and counted sealed, with the cause the decoder's own status gives ("other_code": it is sealed
     for another Activation code; "changed": it isn't the text CoreForged signed, as an edit or a guide that was never sealed
     isn't; "damaged": it can't be read as a guide), "write_refused" when it opens and can't be written, or "unknown" when the decoder raised or gave a
-    status the map doesn't know: it is still sealed, so it counts as locked. The first cause is
+    status the map doesn't know, or the guide is there and can't be read (another program or antivirus holds it, this account is
+    refused it, it is over MAX_SEALED_GUIDE_BYTES, or it isn't a regular file): it is still sealed, so it counts as locked. A guide
+    that isn't in the folder, or is behind a link that leaves it, is nothing to open and isn't counted. The first cause is
     the problem, and it holds how many guides stayed sealed for each (_Cause). Never raises."""
     from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
 
@@ -392,7 +407,13 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
             continue  # a link that leaves the folder is never followed
         data = _read_regular(path, kit_signature.MAX_SEALED_GUIDE_BYTES)
         if data is None:
-            continue  # not in this folder, not a regular file or too big: nothing to open
+            if _absent(path):
+                continue  # not in this folder: nothing to open
+            # It is there and can't be read: another program or antivirus holds it, this account is refused it, it is over the
+            # limit, or it isn't a regular file. It is still sealed and nothing says why, so it is "unknown", which is locked.
+            result["sealed"] += 1
+            counts["unknown"] = counts.get("unknown", 0) + 1
+            continue
         if hashlib.sha256(data).hexdigest() == digest:
             result["opened"] += 1
             continue
