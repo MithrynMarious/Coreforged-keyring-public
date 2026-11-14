@@ -79,6 +79,8 @@ _SEALED_CAUSES = ("other_code", "changed", "damaged", "write_refused")  # why a 
 # What the decoder's own status says of a guide it couldn't open: only wrong_shard means it is sealed for another Activation
 # code. A guide that isn't encrypted at all, or that opens to text the signed manifest doesn't list, isn't the signed guide.
 _CAUSE_OF_STATUS = {"wrong_shard": "other_code", "not_encrypted": "changed", "damaged": "damaged"}
+# A status this map doesn't know, and a decoder that raises, say nothing about why a guide stayed sealed: that guide is
+# "unknown", which counts as locked, since it is still sealed, and is told with SEALED_LINE, which gives no cause.
 
 
 class _Cause(str):
@@ -356,7 +358,8 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
     and "network" one on the network, which nothing is read from or written to. A guide that doesn't open to the signed
     sha-256 is left as it was and counted sealed, with the cause the decoder's own status gives ("other_code": it is sealed
     for another Activation code; "changed": it isn't the text CoreForged signed, as an edit or a guide that was never sealed
-    isn't; "damaged": it can't be read as a guide), or "write_refused" when it opens and can't be written. The first cause is
+    isn't; "damaged": it can't be read as a guide), "write_refused" when it opens and can't be written, or "unknown" when the decoder raised or gave a
+    status the map doesn't know: it is still sealed, so it counts as locked. The first cause is
     the problem, and it holds how many guides stayed sealed for each (_Cause). Never raises."""
     from coreforged_mcp.cfmcp_guidebook_decode import _decode_whole
 
@@ -393,18 +396,23 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
         if hashlib.sha256(data).hexdigest() == digest:
             result["opened"] += 1
             continue
-        cause = "damaged"  # a guide that can't be read as a guide at all is damaged
+        cause = "unknown"  # until the decoder says why, a guide that stays sealed is locked: nothing says it is anything else
         try:
-            cleartext, status = _decode_whole(data.decode("utf-8"), "", "", choices=records)
-            cause = _CAUSE_OF_STATUS.get(status, "damaged")
-            if status == "decoded" and isinstance(cleartext, str):
-                cause = "changed"  # it opens, to text CoreForged didn't sign, unless the hash says it is the signed text
-                if hashlib.sha256(cleartext.encode("utf-8")).hexdigest() == digest:
-                    cause = "write_refused"  # it opens to the signed text: what can still fail is the write
-                    _write_whole(path, cleartext.encode("utf-8"))
-                    cause = None
-        except Exception:  # whatever stopped it, the guide is left as it was and the cause stands
-            pass
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            cause = "damaged"  # its bytes aren't text, so it can't be a guide at all
+        else:
+            try:
+                cleartext, status = _decode_whole(text, "", "", choices=records)
+                cause = _CAUSE_OF_STATUS.get(status, "unknown")  # a status the map doesn't know says nothing about why
+                if status == "decoded" and isinstance(cleartext, str):
+                    cause = "changed"  # it opens, to text CoreForged didn't sign, unless the hash says it is the signed text
+                    if hashlib.sha256(cleartext.encode("utf-8")).hexdigest() == digest:
+                        cause = "write_refused"  # it opens to the signed text: what can still fail is the write
+                        _write_whole(path, cleartext.encode("utf-8"))
+                        cause = None
+            except Exception:  # a decoder that raises says nothing about why either (unknown); a refused write is write_refused
+                pass
         if cause is None:
             result["opened"] += 1
         else:
@@ -486,7 +494,11 @@ def lines_for(result: dict) -> list[str]:
     problem = result.get("problem")
     counts = getattr(problem, "counts", None)
     if counts:
-        return [_LINES[cause].format(n=counts[cause]) for cause in _SEALED_CAUSES if counts.get(cause)]
+        lines = [_LINES[cause].format(n=counts[cause]) for cause in _SEALED_CAUSES if counts.get(cause)]
+        unnamed = max(result.get("sealed") or 0, sum(counts.values())) - sum(counts.get(cause, 0) for cause in _SEALED_CAUSES)
+        if unnamed > 0:  # guides of an unknown cause, or that the counts leave out, are still sealed: SEALED_LINE, which gives no cause
+            lines.append(SEALED_LINE.format(n=unnamed))
+        return lines
     cause = next((code for code in (problem, result.get("scan")) if code in _LINES), None)
     if cause:
         return [_LINES[cause].format(n=result.get("sealed") or 0)]
@@ -496,14 +508,17 @@ def lines_for(result: dict) -> list[str]:
 
 
 def locked_and_not_signed(result: dict) -> tuple[int, int]:
-    """(locked, not_signed) among the guides an open_for or open_in answer says stayed sealed: those sealed for another
-    Activation code, or whose write was refused, are locked; those that aren't the guides CoreForged signed (an edit, a guide
-    never sealed, another release) or are damaged are not locked, and the menu says so in words of their own. An answer that
-    counts no cause gives every sealed guide as locked."""
+    """(locked, not_signed) among the guides an open_for or open_in answer says stayed sealed. not_signed is the guides that
+    aren't the ones CoreForged signed (an edit, a guide never sealed, another release) or are damaged: they are not locked,
+    and the menu says so in words of their own. Everything else that stayed sealed is locked, whatever the counts name: sealed
+    for another Activation code, a write that was refused, a cause unknown, and a guide the counts leave out, so counts that
+    don't add up can't hide one. An answer that counts no cause gives every sealed guide as locked."""
+    sealed = result.get("sealed") or 0
     counts = getattr(result.get("problem"), "counts", None)
     if not counts:
-        return result.get("sealed") or 0, 0
-    return counts.get("other_code", 0) + counts.get("write_refused", 0), counts.get("changed", 0) + counts.get("damaged", 0)
+        return sealed, 0
+    not_signed = counts.get("changed", 0) + counts.get("damaged", 0)
+    return max(max(sealed, sum(counts.values())) - not_signed, 0), not_signed
 
 
 def _sweep_at_install(folder: str, plugin_dir: str, plugin: str, raw: bytes) -> None:
