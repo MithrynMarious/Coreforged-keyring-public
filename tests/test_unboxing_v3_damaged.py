@@ -1,3 +1,4 @@
+# INTENT: code does print a damaged guide in decode's summary as 'damaged (unzip the kit again into the same folder and replace the files when asked)'; check expects the bare word 'damaged'; spec says DG4, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'
 """A v3 guide whose key check names a claimed record but whose tag fails is damaged, as a sectioned guide a record half opens is.
 
 _decode_whole, given the claimed codes (`choices`), found the record a v3 file's KEY-CHECK names and then called a failed tag
@@ -70,7 +71,7 @@ def test_decode_in_a_folder_leaves_the_v3_file_and_says_damaged_not_locked(tmp_p
     results = decoder.decode_path(str(tmp_path), "", "", choices=[(CLAIMED, SLUG)])
 
     assert [r["status"] for r in results] == ["damaged"]
-    assert cfmcp_cli._decode_status_word(results[0]["status"], False) == "damaged"
+    assert cfmcp_cli._decode_status_word(results[0]["status"], False) == cfmcp_cli.DECODE_DAMAGED
     assert guide.read_text(encoding="utf-8") == source, "left byte for byte as it was"
 
 

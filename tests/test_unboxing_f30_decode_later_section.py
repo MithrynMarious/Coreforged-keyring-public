@@ -1,3 +1,4 @@
+# INTENT: code does print a damaged guide in decode's summary as 'damaged (unzip the kit again into the same folder and replace the files when asked)'; check expects the bare word 'damaged'; spec says DG4, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'
 """UNBOXING-228, Gauge's F30 (E-1765): a guide a claimed code opens in its first section but not in a later one is damaged.
 
 _decode_whole, with the claimed codes (`choices`), found the record that opens the guide's first section and then called a
@@ -57,7 +58,7 @@ def test_decode_in_a_folder_leaves_the_file_and_says_damaged_not_locked(tmp_path
     results = decoder.decode_path(str(tmp_path), "", "", choices=[(CLAIMED, SLUG)])
 
     assert [r["status"] for r in results] == ["damaged"] and results[0]["hint"] == decoder._DAMAGED_HINT
-    assert cfmcp_cli._decode_status_word(results[0]["status"], False) == "damaged"
+    assert cfmcp_cli._decode_status_word(results[0]["status"], False) == cfmcp_cli.DECODE_DAMAGED
     assert guide.read_text(encoding="utf-8") == source, "left byte for byte as it was"
 
 

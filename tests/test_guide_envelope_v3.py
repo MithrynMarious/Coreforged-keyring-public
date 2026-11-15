@@ -1,3 +1,5 @@
+# INTENT: code does print no WARNING above a v3 guide that reads damaged (_decode_whole passes warn=False to decode_guide, DG3/code); check expects the v2 warning's words on stderr; spec says DG3/code, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'. Built on proposed_154_v3's copy, which it supersedes
+# INTENT: code does read a v3 file whose key check names a claimed record but whose tag fails as damaged (decode's status, and the kit folder's unzip-again line); check expects wrong_shard for it; spec says his answer of 2026-11-14, first-hand in Sofer's session, 'Yes, in 1.5.4 (Recommended)': a damaged v3 guide whose code check passes reads damaged, and v2 guides stay as they are
 # INTENT: code does print locked (no Activation code on this computer opened it) in place of wrong_shard in decode's summary (WS1, WS1b; F22), and the claim lines without --shard or <activation-code> (CL3, D1b to D1e); check expects the old status word and lines; spec says his sixth batch (WS1, WS1b, D1b) and his fourth (CL3, D1d, D1e).
 """The v3 guide envelope: AES-256-GCM, keys from HKDF-SHA256, and a key check that picks the buyer's record
 (LAUNCHTRAIN-266 S-08, bullet S08v3; the envelope-v3 spec, and the Magistrate's ruling of 2026-10-12).
@@ -435,12 +437,12 @@ def test_a_key_check_miss_is_wrong_shard_with_nothing_on_stderr(gmod, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_a_failed_tag_is_wrong_shard_with_the_warning_v2_prints(gmod, capsys):
-    shown = v2_failures(gmod, capsys)
+def test_a_failed_tag_is_damaged_with_nothing_on_stderr(gmod, capsys):
+    v2_failures(gmod, capsys)  # v2 still prints its WARNING
     claimed = [(S2, DAM), (S1, KEYRING)]  # the key check names the KeyRing record; its tag then fails
     for name in ("tampered-ciphertext", "tampered-source", "truncated-tag"):
-        assert gmod._decode_whole(negative(name)["envelope"], *claimed[0], choices=claimed) == (None, "wrong_shard")
-        assert capsys.readouterr().err == shown["whole-file"][1], name
+        assert gmod._decode_whole(negative(name)["envelope"], *claimed[0], choices=claimed) == (None, "damaged")
+        assert capsys.readouterr().err == "", name
 
 
 def test_an_explicit_shard_that_misses_the_key_check_warns_as_v2_does(gmod, capsys):

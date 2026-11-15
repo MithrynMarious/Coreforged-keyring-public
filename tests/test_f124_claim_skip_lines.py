@@ -1,3 +1,5 @@
+# INTENT: code does end claim's line for damaged files with 'If they came in a kit you unzipped, unzip the kit again into the same folder and replace the files when asked. If one came as a single file you downloaded, download it again from coreforged.com/download. If it happens again, write to corporate@coreforged.com.'; check expects '... Download them again from coreforged.com/download.'; spec says DG1, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'. Built on proposed_154_f30's copy, which it supersedes
+# INTENT: code does report a guide whose first section a claimed code opens but whose second fails as damaged (claim's line for cut-off or damaged files, and the status damaged); check expects it as wrong_shard, in the Skipped line; spec says his answer of 2026-11-14, first-hand in the lead's session, 'Fix it in 1.5.4 (Recommended)', on Gauge's F30 (E-1765)
 """claim's guidebook lines agree with each other, and a leftover guide is named where it sits (1.4.1, finding F-124).
 
 A claim run from a DAM download folder printed "Found 1 guidebook(s) ready for decoding." and, at the end, "Skipped 1 file(s)
@@ -33,7 +35,7 @@ TWO_SECTIONS = (
 FOUND = re.compile(r"Found (\d+) guidebook\(s\) ready for decoding\.")
 DECODED = re.compile(r"Decoded (\d+) guide\(s\):")
 SKIPPED = re.compile(r"^Skipped (\d+) file\(s\) that didn't match this Activation code/product: (.*)$", re.MULTILINE)
-DAMAGED = re.compile(r"^(\d+) file\(s\) look cut off or damaged and were left exactly as they are: (.*?)\. Download them again",
+DAMAGED = re.compile(r"^(\d+) file\(s\) look cut off or damaged and were left exactly as they are: (.*?)\. If they came in a kit you unzipped",
                      re.MULTILINE)
 
 
@@ -125,9 +127,9 @@ def test_the_found_line_the_decoded_line_and_the_skipped_line_never_disagree(
     before = _stock(gateway, files)
     out = _claim(gateway, monkeypatch, capsys, tmp_path)
     opens = sorted(name for name, kind in files.items() if kind == "opens")
-    skipped = sorted(name for name, kind in files.items() if kind in ("other", "other v3", "partly"))
+    skipped = sorted(name for name, kind in files.items() if kind in ("other", "other v3"))
     leftovers = sorted(name for name, kind in files.items() if kind in ("other", "other v3"))
-    damaged = sorted(name for name, kind in files.items() if kind == "damaged")
+    damaged = sorted(name for name, kind in files.items() if kind in ("damaged", "partly"))
 
     found, decoded = FOUND.search(out), DECODED.search(out)
     assert (int(found.group(1)) if found else 0) == (int(decoded.group(1)) if decoded else 0) == len(opens)
@@ -186,5 +188,5 @@ def test_auto_decode_guides_marks_the_files_no_record_opens_and_only_those(gatew
     choices = [(SHARD, PRODUCT)] if choices_given else None
     results = {r["file"]: r for r in gateway.decode.auto_decode_guides(SHARD, PRODUCT, choices=choices)}
     assert {name: r["status"] for name, r in results.items()} == {
-        "a.gbk": "decoded", "b.gbk": "wrong_shard", "c.gbk": "wrong_shard", "d.gbk": "damaged", "e.gbk": "wrong_shard"}
+        "a.gbk": "decoded", "b.gbk": "wrong_shard", "c.gbk": "damaged" if choices_given else "wrong_shard", "d.gbk": "damaged", "e.gbk": "wrong_shard"}
     assert sorted(name for name, r in results.items() if r.get("no_claimed_record")) == ["b.gbk", "e.gbk"]

@@ -1,3 +1,4 @@
+# INTENT: code does print a damaged guide in decode's summary as 'damaged (unzip the kit again into the same folder and replace the files when asked)'; check expects the bare word 'damaged'; spec says DG4, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'
 # INTENT: code does print locked (no Activation code on this computer opened it) in place of wrong_shard in decode's summary (WS1, WS1b; F22), and the claim lines without --shard or <activation-code> (CL3, D1b to D1e); check expects the old status word and lines; spec says his sixth batch (WS1, WS1b, D1b) and his fourth (CL3, D1d, D1e).
 """`coreforged-mcp decode` exits 1 when decryption fails (LAUNCHTRAIN-266 S-08, bullet S08d item 1; CipherWard's review, F-1).
 
@@ -141,7 +142,7 @@ def test_a_folder_whose_guide_is_cut_off_exits_1(gateway, monkeypatch, capsys, t
     put(folder / "GUIDE.md", whole[: whole.rindex(b"<!-- /ENCRYPTED -->")])
     code, out, _ = run(gateway, monkeypatch, capsys, "decode", str(folder), *NAMED)
     assert code == 1
-    assert out == "Decrypted 0 of 1 file(s):\n  GUIDE.md: damaged\n"
+    assert out == "Decrypted 0 of 1 file(s):\n  GUIDE.md: damaged (unzip the kit again into the same folder and replace the files when asked)\n"
 
 
 def test_a_folder_with_nothing_encrypted_fails_nothing(gateway, monkeypatch, capsys, tmp_path):

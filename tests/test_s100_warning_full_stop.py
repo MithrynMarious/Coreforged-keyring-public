@@ -1,3 +1,4 @@
+# INTENT: code does print 'WARNING: whole-file decryption failed — wrong Activation code or corrupted file. Check that the Activation code and product slug are correct.' for a v2 and a v3 whole-file guide; check expects the reason to open with 'Decryption failed — ' as well; spec says DG3b, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'
 """The decode failure warning ends its first sentence with one full stop (1.4.1, S-100).
 
 fernet_decrypt's failure text, "Decryption failed — wrong shard or corrupted file.", already ends in a full stop, and the
@@ -13,6 +14,7 @@ from guide_cli_fixtures import OTHER_SHARD, PRODUCT, SHARD, per_section, whole_f
 
 FAILED = "Decryption failed — wrong Activation code or corrupted file."
 CHECK = "Check that the Activation code and product slug are correct."
+REASON = "wrong Activation code or corrupted file."  # what the WARNING says, without the decoder's own opening
 # A v2 whole-file envelope whose ciphertext is three characters: base64 raises "Incorrect padding", which has no full stop.
 BAD_PADDING = "\n".join([
     "<!-- GUIDEBOOK-FORMAT: afm-journey v2 -->", "<!-- ENCRYPTED: shard-required -->",
@@ -34,14 +36,14 @@ def _warning(gmod, capsys, source: str) -> tuple[str, str]:
 def test_the_v2_whole_file_warning_has_one_full_stop(gmod, capsys):
     source = whole_file(gmod, b"# a guide\n", shard=OTHER_SHARD).decode("utf-8")
     returned, err = _warning(gmod, capsys, source)
-    assert err == f"WARNING: whole-file decryption failed — {FAILED} {CHECK}\n"
+    assert err == f"WARNING: whole-file decryption failed — {REASON} {CHECK}\n"
     assert returned == f"[DECRYPTION FAILED — whole-file: {FAILED}]"
 
 
 def test_the_v3_whole_file_warning_has_one_full_stop(gmod, capsys):
     source = gmod.encode_whole_file_v3(b"# a guide\n", OTHER_SHARD, PRODUCT, "GUIDE.md")
     returned, err = _warning(gmod, capsys, source)
-    assert err == f"WARNING: whole-file decryption failed — {FAILED} {CHECK}\n"
+    assert err == f"WARNING: whole-file decryption failed — {REASON} {CHECK}\n"
     assert returned == f"[DECRYPTION FAILED — whole-file: {FAILED}]"
 
 

@@ -1,3 +1,4 @@
+# INTENT: code does say 'download it again from coreforged.com/download' in the damaged hint; check expects 'Download it again'; spec says DG2, his ninth batch, 2026-11-14, first-hand in Sofer's session: 'Approve all six (Recommended)' and 'Use DG4 (Recommended)'
 """BIAB-261 S-31 H1, second pass: claim and decode rewrite a file only when its whole
 envelope parsed and decrypted, and a refused scan touches nothing.
 
@@ -95,7 +96,7 @@ class TestRewriteNeedsACompleteValidEnvelope:
         result = gmod._decode_file_in_place(str(p), SHARD, PRODUCT)
 
         assert result["status"] == "damaged"
-        assert "Download it again" in result["hint"]
+        assert "download it again" in result["hint"]
         assert p.read_bytes() == before
 
     def test_a_valid_section_beside_an_unclosed_one_leaves_the_whole_file_alone(self, gmod, tmp_path):
