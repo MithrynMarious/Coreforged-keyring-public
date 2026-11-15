@@ -2270,8 +2270,9 @@ def cmd_claim(args):
     if damaged_files:
         print(
             f"\n{len(damaged_files)} file(s) look cut off or damaged and were left exactly "
-            f"as they are: {', '.join(damaged_files)}. Download them again from "
-            f"coreforged.com/download."
+            f"as they are: {', '.join(damaged_files)}. If they came in a kit you unzipped, unzip the kit again into the "
+            f"same folder and replace the files when asked. If one came as a single file you downloaded, download it "
+            f"again from coreforged.com/download. If it happens again, write to corporate@coreforged.com."
         )
 
 
@@ -3093,14 +3094,18 @@ def cmd_import_key(args):
     print("Master key imported into this machine's keystore.")
 
 
-# What decode's summary prints in place of the status wrong_shard (WS1 and WS1b; F22). The status stays wrong_shard inside the
-# code, where tests and the decoder's vectors pin it; a code the buyer typed is named as the one that failed.
+# What decode's summary prints in place of the statuses wrong_shard (WS1 and WS1b; F22) and damaged. The statuses stay as they
+# are inside the code, where tests and the decoder's vectors pin them; a code the buyer typed is named as the one that failed.
 DECODE_LOCKED = "locked (no Activation code on this computer opened it)"
 DECODE_LOCKED_TYPED = "locked (the Activation code you typed didn't open it)"
+DECODE_DAMAGED = "damaged (unzip the kit again into the same folder and replace the files when asked)"
 
 
 def _decode_status_word(status: str, typed: bool) -> str:
-    """The word decode's summary prints for a file's ``status``: wrong_shard reads as locked, any other status as it is."""
+    """The word decode's summary prints for a file's ``status``: wrong_shard reads as locked, damaged carries its cure, any
+    other status as it is."""
+    if status == "damaged":
+        return DECODE_DAMAGED
     if status != "wrong_shard":
         return status
     return DECODE_LOCKED_TYPED if typed else DECODE_LOCKED
