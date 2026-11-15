@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coreforged-mcp"
-version = "1.5.3"
+version = "1.5.4"
 description = "MCP gateway that docks multiple servers behind one endpoint with named loadout profiles"
 readme = "README.md"
 requires-python = ">=3.10"
