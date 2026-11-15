@@ -450,6 +450,15 @@ def _for_the_buyer(text: str) -> str:
     return text.replace("wrong shard or corrupted file", "wrong Activation code or corrupted file")
 
 
+_FAILED_OPENING = "Decryption failed — "
+
+
+def _whole_file_reason(e: BaseException) -> str:
+    """The reason the whole-file WARNING gives: the decoder's own sentence without its opening "Decryption failed — ", which
+    the WARNING's first words already say."""
+    return _for_the_buyer(str(e)).rstrip(".").removeprefix(_FAILED_OPENING)
+
+
 def _failure_words(e: BaseException) -> str:
     """The words a decoded guide shows for a failure: this module's own sentence, raised as _DecodeFailure, with any
     key shape cut, and for anything else only the exception's type, never its text."""
@@ -460,8 +469,9 @@ def _failure_words(e: BaseException) -> str:
     return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
 
-def decode_guide(source: str, shard: str, product_slug: str) -> str:
-    """Decrypt all Layer 3 sections in a .guidebook string.
+def decode_guide(source: str, shard: str, product_slug: str, warn: bool = True) -> str:
+    """Decrypt all Layer 3 sections in a .guidebook string. A failure prints its WARNING to stderr unless ``warn`` is False,
+    which a caller passes when it will say the file is damaged in its own words.
 
     Tries the whole-file envelope first (a product's guide and journey/*.md as the per-buyer
     zip ships them — the entire file is one CIPHERTEXT block), v3 before v2. On a
@@ -476,11 +486,12 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
         try:
             return decrypt_whole_file_v3(source, shard, product_slug).decode("utf-8")
         except Exception as e:
-            print(
-                f"WARNING: whole-file decryption failed — {_for_the_buyer(str(e)).rstrip('.')}. "
-                f"Check that the Activation code and product slug are correct.",
-                file=sys.stderr,
-            )
+            if warn:
+                print(
+                    f"WARNING: whole-file decryption failed — {_whole_file_reason(e)}. "
+                    f"Check that the Activation code and product slug are correct.",
+                    file=sys.stderr,
+                )
             return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     whole_file = WHOLE_FILE_ENVELOPE.match(source)
@@ -491,11 +502,12 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             cleartext = fernet_decrypt(ciphertext_b64.encode("ascii"), key)
             return cleartext.decode("utf-8")
         except (ValueError, Exception) as e:
-            print(
-                f"WARNING: whole-file decryption failed — {_for_the_buyer(str(e)).rstrip('.')}. "
-                f"Check that the Activation code and product slug are correct.",
-                file=sys.stderr,
-            )
+            if warn:
+                print(
+                    f"WARNING: whole-file decryption failed — {_whole_file_reason(e)}. "
+                    f"Check that the Activation code and product slug are correct.",
+                    file=sys.stderr,
+                )
             return f"[DECRYPTION FAILED — whole-file: {_failure_words(e)}]"
 
     key = derive_key(shard, product_slug)
@@ -553,7 +565,7 @@ def decode_guide(source: str, shard: str, product_slug: str) -> str:
             f"CIPHERTEXT marker (truncated or corrupted file)]"
         )
 
-    if failed_count > 0:
+    if failed_count > 0 and warn:
         print(
             f"WARNING: {failed_count} section(s) failed to decrypt. "
             f"Check that the Activation code and product slug are correct.",
@@ -768,8 +780,10 @@ def _looks_encrypted(text: str) -> bool:
 
 
 _DAMAGED_HINT = (
-    "The encrypted part of this file is incomplete (a cut-off or damaged download), "
-    "so it was left exactly as it is. Download it again from coreforged.com/download."
+    "The encrypted part of this file is incomplete or damaged, so it was left exactly as it is. If it came in a "
+    "kit you unzipped, unzip the kit again into the same folder and replace the files when asked. If it came as a "
+    "single file you downloaded, download it again from coreforged.com/download. If it happens again, write to "
+    "corporate@coreforged.com."
 )
 
 
@@ -844,7 +858,9 @@ def _decode_whole(source: str, shard: str, product_slug: str,
         if opener is None:
             return None, "wrong_shard"
         shard, product_slug = opener
-    decoded = decode_guide(source, shard, product_slug)
+    # A guide that will read damaged says so in its own words, so decode_guide's WARNING stays quiet for it: that is every
+    # failure given `choices` but a v2 whole-file envelope's, and none a typed code's.
+    decoded = decode_guide(source, shard, product_slug, warn=choices is None or v2_whole_file)
     if "[DECRYPTION FAILED" in decoded:
         # Given `choices`, a record opened the guide's first section, or a v3 file's key check named it (the opener
         # above), so what still fails is a guide that isn't whole, not one no code opened: "damaged", which tells the
