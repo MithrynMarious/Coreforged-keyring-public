@@ -138,8 +138,7 @@ WORDS: dict[str, str] = {
     "email_check": ("That email doesn't look like the one on your license ({masked}). Check it and send again. If "
                     "it's right, send it as it is."),
     "email_mismatch": "Your Activation code and that email don't match. Enter the email you bought with, then send again.",
-    "expired": ("This page has expired, to keep your Activation code safe. Go back to Claude and say: Open my CoreForged "
-                "menu."),
+    "expired": "This page has expired. Go back to Claude and say: Open my CoreForged menu.",
     "too_many_tries": ("That's too many tries for one page. Go back to Claude and ask it to open your CoreForged "
                        "menu again."),
     "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
@@ -736,9 +735,9 @@ def _standing_outcome(name: str, answer: object) -> dict:
     return _standing_answer(name, None, "server_error")
 
 
-# DRAFT: his yes
-SPENT_ADDRESS = ("This menu address has already been used, to keep your Activation code safe. Go back to Claude and say: "
-                 "Open my CoreForged menu.")
+SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "
+                 "opened your menu can change your product switches. If your menu still works in another tab, use "
+                 "that one. If not, go back to Claude and say: Open my CoreForged menu.")
 _SPENT_PAGE = (
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"

@@ -312,19 +312,16 @@ INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machin
 INIT_RELOAD = "Restart the program you use to access your AI, so it loads the gateway."
 INIT_RELOAD_DESKTOP = ("Restart the program you use to access your AI, so it loads the gateway: quit Claude Desktop "
                        "completely, then open it again.")
-# --- init --client claude-desktop's own lines, drafts until the wording pass (UNBOXING-228 S-33). --
+# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is his, 2026-11-14). --
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
-# DRAFT: his yes
 INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
                       "place Claude Desktop keeps its config, and left {others} {as_is}.")
 # No full path to coreforged-mcp could be found, so nothing was written. Said on stderr.
-# DRAFT: his yes
 INIT_DESKTOP_NO_LAUNCHER = ("Init wrote nothing for Claude Desktop: it couldn't find where coreforged-mcp is "
-                            "installed, and Claude Desktop needs its full path. Install coreforged-mcp, then run "
-                            "coreforged-mcp init --client claude-desktop again.")
+                            "installed, and without its full path Claude Desktop may not find it. Install "
+                            "coreforged-mcp, then run coreforged-mcp init --client claude-desktop again.")
 # The only folder left holds just the marker Desktop leaves where it has moved its data out. {path} is that
 # folder; the entry is printed after, as _left_as_it_is prints it.
-# DRAFT: his yes
 INIT_DESKTOP_ONLY_MARKERS = ("{path} holds only a .user-data-left marker, which Claude Desktop leaves where it has "
                              "moved its data out, so it reads no config there and init wrote nothing. To open the file "
                              "Claude Desktop reads, go to its Settings, then Developer, then Edit Config. Add this "
@@ -385,23 +382,20 @@ INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as i
                             "these lines to the coreforged entry's env:")
 # --- init --client claude-desktop where the file already has a coreforged entry that starts coreforged-mcp by its bare
 # name, which init used to write (UNBOXING-228 S-33). {command} is the absolute one.
-# DRAFT: his yes
 INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
                               "Desktop may not find, so init changed its command to {command}{words}.")
-# A bare entry whose args aren't a list, where the only command init has is this Python with -m, which needs a
-# list to go in front of (UNBOXING-228 G-8). No approved line fits: this one is built from the "so init left it as it is"
-# lines and item 90's Settings path, and waits for Harbinger and his yes.
-# DRAFT: his yes
-INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which Claude "
-                                "Desktop may not find, and its \"args\" isn't a list, so init left it as it is. To open "
-                                "the file Claude Desktop reads, go to its Settings, then Developer, then Edit Config. "
-                                "In that file's \"{key}\" object, change that entry's \"command\" and \"args\" to these, "
-                                "and keep its \"env\" block as it is:")
+# A bare entry whose args are missing or aren't a list, where the only command init has is this Python with -m, which
+# needs a list to go in front of (UNBOXING-228 G-8). His wording, 2026-11-14 (S33-5).
+INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which "
+                                "Claude Desktop may not find, and its \"args\" is missing or isn't a list, so init "
+                                "left it as it is. To open the file Claude Desktop reads, go to its Settings, then "
+                                "Developer, then Edit Config. In that file's \"{key}\" object, set that entry's "
+                                "\"command\" and \"args\" to these, and keep its \"env\" block as it is:")
 # A file init would rewrite holds a number such as 1e400, which JSON can't write back: it would become Infinity, which
 # Claude Desktop's parser refuses. The file is left exactly as it was, and nothing is written, not even a copy of it.
-# DRAFT: his yes
-INIT_NUMBER_TOO_BIG = ("{path} holds a number that is too large to write back, so init left the file exactly as it was. "
-                       "Change that number, then run the same command again.")
+INIT_NUMBER_TOO_BIG = ("{path} holds a number that can't be written back (one like 1e400, or NaN), so init left the "
+                       "file exactly as it was. Find that number in the file and change it, then run the same "
+                       "command again.")
 
 
 class _CannotMerge(Exception):
