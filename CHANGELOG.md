@@ -3,6 +3,168 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
+## [1.5.4] — <release date>
+
+Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`).
+The KeyRing, Digital Analytics Manager, Paid Media Manager, Engine Optimization
+Manager, Business Plan Builder and Financial Foundation are each at 1.5.4 now,
+and each needs gateway 1.5.4 or later. Your keys, your claimed products and the
+products you have installed carry over. The first time 1.5.4 starts, an
+Activation code that is still kept in a plain file moves onto your KeyRing and
+leaves that file. What you will notice: a product you claimed docks every time
+CoreForged starts, a claim can unlock the kit's guide with no decode step, and
+the messages name your CoreForged menu first and the terminal last. Read
+Changed first, and Known limits before you rely on this release.
+
+If you are coming from 1.5.2 or earlier, read 1.5.3's entry below as
+well. Its first-run steps happen the first time 1.5.4 runs.
+
+### Added
+
+- **A product you claimed docks every time CoreForged starts.** Your claim
+  is your standing yes, so the product's tools are in the list Claude reads when
+  it connects, and a restart no longer undocks them. This holds for products you
+  claimed before 1.5.4, too. The switch under the product in your CoreForged
+  menu turns it off: Off undocks it at once and keeps it off at every start,
+  and the menu's On turns it back on, with no code to type. Claude can't dock a
+  product you turned off.
+- **A claim can unlock the kit's guide, with no decode step.** For a product
+  you installed with `install-plugin`, CoreForged finds the folder you unzipped
+  the kit into, next to the kit's zip, and remembers it, so leave that folder
+  where the unzip made it. When you claim, it opens the guide in that folder
+  with the Activation code your KeyRing holds, once the guide matches what
+  CoreForged signed. It looks only in that folder, never follows a link out of
+  it, and leaves a guide exactly as it is when it can't open it. If a guide
+  stays locked, the menu names the cause and what to do. `decode` stays as the
+  terminal's second try.
+- **Claude can claim, dock, undock and redock your products, and never sees
+  a code.** Your Activation codes now live on the KeyRing alone: a claim no
+  longer writes the code into a plain file. Two new tools work with the codes
+  the KeyRing holds: `coreforged_claim` records a claim for a product you
+  already added, and `coreforged_redock` docks a product again. They sit beside
+  `coreforged_dock` and `coreforged_undock`. No tool reply, log line or error
+  carries a code, and Claude leaves alone a product you turned off.
+- **`keyring revoke-grant` takes back one grant.** It removes one key's
+  grant for one caller and leaves the key and its other grants exactly as they
+  were. If that caller holds no grant to the key, it says so and changes
+  nothing.
+- **The menu's address works once.** The first visit to your menu's address
+  sets a cookie in your browser, and every press on the page needs it, so only
+  the browser that opened your menu can change your product switches. An
+  address that was already used says so, and a page that timed out says: "This
+  page has expired. Go back to Claude and say: Open my CoreForged menu."
+
+### Changed
+
+- **The messages name your CoreForged menu first and the terminal last.**
+  `install-plugin` ends by telling you to claim in your CoreForged menu. The
+  KeyRing, Digital Analytics and Paid Media installs claim before CoreForged is
+  connected to your AI tool, so they start the claim at a terminal with
+  `coreforged-mcp claim`, with nothing after it, and it opens the same page. No
+  message tells you to put your Activation code on a command line, and
+  `decode`'s help says its code comes from your KeyRing.
+- **One name, one address.** Every message, page and install step says
+  Activation code, and every one that sends you to us gives
+  corporate@coreforged.com.
+- **One restart sentence.** The lines that tell you to restart say:
+  Restart the program you use to access your AI.
+- **`decode` says why a guide is locked.** Its summary reads `locked (no
+  Activation code on this computer opened it)`, or, for a code you typed,
+  `locked (the Activation code you typed didn't open it)`. In decode's summary,
+  a guide that another program holds, or that your account can't read, shows as
+  error, and the menu says CoreForged can't read it.
+- **The Digital Analytics and Paid Media installs follow the menu too.**
+  Both copies of each INSTALL.md, the ones inside CoreForged and the ones in the
+  kits, claim on the page that `coreforged-mcp claim` opens, with nothing after
+  it, say what each refusal means when the menu doesn't take your Activation
+  code, and say what to do when a guide stays locked. When Paid Media can't
+  reach the KeyRing, it tells you to open your CoreForged menu and press Dock.
+
+### Fixed
+
+- **In 1.5.3, `init --client claude-desktop` could write a file Claude
+  Desktop doesn't read.** On some Windows Store builds of Desktop, the tools
+  never appeared after the restart, and `init` had written the bare name
+  `coreforged-mcp` as the command. In 1.5.4, `init` finds the file your Desktop
+  reads, writes an absolute command, and says which file it wrote and why it
+  chose it. If it can't find where CoreForged is installed, it writes nothing
+  for Desktop and says so.
+- **In 1.5.3, a product you claimed could be missing from Claude's tool
+  list.** A product docked only when a task needed it, and Claude Desktop
+  didn't take the later change to the tool list, so Business Plan Builder's
+  tools never reached Claude, even while docked. In 1.5.4 a claimed product
+  docks at start (see Added).
+- **In 1.5.3, a claim also wrote your Activation code into a plain file.**
+  The KeyRing kept the code, and so did `identity.json`. In 1.5.4 the code stays
+  on the KeyRing, and `identity.json` keeps only what isn't secret: the product,
+  the masked email, the time and its capabilities.
+- **In 1.5.3, `keyring add` took a value equal to the key's own name, and a
+  grant to a caller named like the key, then printed a restart line that named
+  that caller.** In 1.5.4, `keyring add` and `keyring oauth` refuse a value that
+  is the key's own name, a grant to the key's own name, and a caller named like
+  any key on your KeyRing. Each refusal says how to get out and saves nothing.
+- **In 1.5.3, a guide that your Activation code opened at its start, but
+  that was damaged further in, read as locked, and the message sent you to check
+  your Activation code.** In 1.5.4, a guide that your claimed Activation code
+  opens at its start, but that then fails to decrypt, reads damaged. `decode`
+  lists it as `damaged (unzip the kit again into the same folder and replace the
+  files when asked)` and leaves the guide exactly as it was. The warning that
+  told you to check the code no longer prints above such a guide, and `claim`
+  has its own line for files that look cut off or damaged. This holds for the
+  KeyRing, EOM, Business Plan Builder and Financial Foundation guides; see Known
+  limits for the other two.
+- **In 1.5.3, some lines sent you the wrong way.** INSTALL.md's loadout
+  lines for Business Plan Builder and Financial Foundation matched no loadout,
+  so they loaded the KeyRing alone, and `keyring add` told you to restart a
+  gateway you never started. In 1.5.4 those lines name the menu step, and the
+  one restart sentence.
+
+### Known limits
+
+- **1.5.3's limits still hold**, and each one is in 1.5.3's entry below.
+  These come with 1.5.4:
+  - **A damaged Digital Analytics or Paid Media guide still reads
+    locked.** Those two guides are sealed in a way that can't tell a wrong
+    Activation code from a damaged file, so `decode` and the menu say the guide
+    is locked for a different Activation code, and adding the code won't help.
+    If you added the Activation code that came with the kit and the guide stays
+    locked, unzip the kit again into the same folder and replace the files when
+    asked. If it happens again, write to corporate@coreforged.com.
+  - **Some damage inside a guide's sealed text reads locked.** A stray
+    character, a line break or a trailing space in the sealed text of the
+    KeyRing, EOM, Business Plan Builder or Financial Foundation guide makes
+    `decode` and the menu say it is locked, not damaged. Unzip the kit again into
+    the same folder and replace the files when asked. If it happens again, write
+    to corporate@coreforged.com.
+  - **The menu counts a damaged guide as locked.** After an install,
+    the menu's note about the guides it installed counts a damaged guide as
+    locked, so it asks for your Activation code and doesn't say the guide may be
+    damaged. If the guide stays locked after you add the right code, install the
+    kit again, as the note says. If it stays locked, write to
+    corporate@coreforged.com.
+  - **The KeyRing kit gives two cures for a damaged guide.** Its
+    INSTALL.md says to unzip the kit again into "a folder of its own" in one
+    place, and into "the same folder", replacing the files when asked, in
+    another. Both work.
+  - **`decode` reads a guide as failed if its opened text contains the
+    words `[DECRYPTION FAILED`.** CoreForged's own guides don't contain them. A
+    guide you edited to include them would be left as it was and read as failed.
+  - **You can still type your Activation code after `claim` at a
+    terminal.** It works for now, but it leaves the code in your shell's
+    history, so use your CoreForged menu. A later release will refuse it.
+  - **The KeyRing's guide still opens with `decode` after the claim.**
+    The claim doesn't open `CFKR_RefinedWisdom1.md` by itself. After you claim,
+    go inside the folder the unzip made for the KeyRing kit, a folder of its own,
+    and run `coreforged-mcp decode .`.
+  - **Digital Analytics can still send you to its `.mcp.json` entry.**
+    When it finds no KeyRing docked, or the wrong caller, its messages name the
+    `coreforged` entry in `.mcp.json` (INSTALL.md step 4) and the loadout and
+    caller it sets.
+  - **Your Activation codes on the KeyRing are safe from a copy, a
+    backup or a sync of your `.coreforged` folder. They are not safe from a
+    program running as you,** which can ask your system's keystore for the key.
+    Run only commands and scripts you trust under your account.
+
 ## [1.5.3] — 2026-11-12
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`). The
