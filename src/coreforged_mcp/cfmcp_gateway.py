@@ -3044,7 +3044,7 @@ _TURNED_OFF = ("{product} is turned off, so it stays undocked until the user tur
                "turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
 
 
-# DRAFT wording: the note when the buyer turned the product off with `coreforged-mcp dock-revoke` in their terminal.
+# The note when the buyer turned the product off with `coreforged-mcp dock-revoke` in their terminal.
 _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, with `coreforged-mcp dock-revoke`, so it stays "
                            "undocked until they turn it on in their CoreForged menu. The switch is theirs: don't dock it "
                            "another way, don't ask them for a yes at a terminal, and don't turn it on yourself, whether "
@@ -3507,25 +3507,19 @@ async def coreforged_undock(ctx: Context, name: str) -> dict:
 # product as needed without needing the user." The gateway reads the code itself: Claude passes a product's name and sees
 # no code, in an answer, a log line or an error. A claim is the buyer's yes already (S-34: _standing_yes counts each product
 # that is claimed, installed and not switched off), so Claude's claim records the claim and gives no yes of its own.
-# Every sentence below is a DRAFT for his yes, says "Activation code" and says to write to corporate@coreforged.com.
+# Every sentence below is his (sixth batch), says "Activation code" where it names the code and says to write to corporate@coreforged.com.
 
-# DRAFT: his yes
 _CLAIM_NO_CODE = ("The KeyRing holds no Activation code for {product}, so nothing was claimed. The user adds it in their "
                   "CoreForged menu, or writes to corporate@coreforged.com.")
-# DRAFT: his yes
 _CLAIM_NOT_RECOGNIZED = ("The Activation code the KeyRing holds for {product} was not recognized, so nothing was claimed. "
                          "Don't try another code. The user writes to corporate@coreforged.com.")
-# DRAFT: his yes
 _CLAIM_COULD_NOT_VERIFY = ("The Activation code for {product} couldn't be checked just now, so nothing was claimed. Try "
                            "again later, or the user writes to corporate@coreforged.com.")
-# DRAFT: his yes
 _CLAIM_UNREADABLE = ("The claims of Activation codes on this computer couldn't be read or written just now, so nothing was "
                      "claimed for {product}. The user writes to corporate@coreforged.com.")
-# DRAFT: his yes
 _CLAIM_BUSY = ("Your Activation codes are being changed just now (a claim, an unclaim, or the move of a code onto the "
                "KeyRing), so nothing was claimed for {product}. Try again in a moment, or the user writes to "
                "corporate@coreforged.com.")
-# DRAFT: his yes
 _REDOCK_LEFT_UNDOCKED = ("{product} was undocked, and docking it again failed ({code}), so it stays undocked. "
                          "coreforged_dock tries again. If that fails too, the user writes to corporate@coreforged.com.")
 _CLAIM_NOTES = {"no_activation_code": _CLAIM_NO_CODE, "not_recognized": _CLAIM_NOT_RECOGNIZED,
@@ -3553,7 +3547,6 @@ async def _claim_what_the_keyring_holds(name: str) -> dict:
     return answer
 
 
-# DRAFT: his yes
 @gateway.tool(annotations=_DOCKING)
 async def coreforged_claim(ctx: Context, name: str) -> dict:
     """Claim one of the buyer's products, by its name, with the Activation code the KeyRing already holds for it. The
@@ -3569,7 +3562,6 @@ async def coreforged_claim(ctx: Context, name: str) -> dict:
     return await _claim_what_the_keyring_holds(name)
 
 
-# DRAFT: his yes
 @gateway.tool(annotations=_DOCKING)
 async def coreforged_redock(ctx: Context, name: str) -> dict:
     """Undock one of the buyer's products and dock it again, by its name, so its tools come back fresh. It undocks only
