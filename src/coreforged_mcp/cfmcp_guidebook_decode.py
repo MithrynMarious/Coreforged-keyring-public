@@ -819,8 +819,9 @@ def _decode_whole(source: str, shard: str, product_slug: str,
     Returns (cleartext, "decoded") when the envelope parsed complete and every
     section decrypted. Otherwise (None, status): "not_encrypted" (no CIPHERTEXT
     section, so nothing to decrypt), "damaged" (the markers don't pair up: a
-    cut-off or corrupted file, or, given `choices`, a later section that the record opening the first one can't decrypt) or
-    "wrong_shard" (a section failed to decrypt with the code given, or none of `choices` opens the guide).
+    cut-off or corrupted file, or, given `choices`, a later section that the record opening the first one can't decrypt, or
+    a v3 file whose key check names a claimed record but whose tag fails) or "wrong_shard" (a section failed to decrypt with
+    the code given, or none of `choices` opens the guide).
     Every place that writes decoded text over a file goes through this.
 
     Given `choices`, the (shard, product) of every product claimed, the file is
@@ -828,8 +829,9 @@ def _decode_whole(source: str, shard: str, product_slug: str,
     product_slug. When none opens it, it is "wrong_shard" with no attempt to
     decrypt it, so another product's guide brings no warning.
     """
-    whole_file = bool(WHOLE_FILE_ENVELOPE.match(source) or WHOLE_FILE_ENVELOPE_V3.match(source))
-    if whole_file:
+    v3 = bool(WHOLE_FILE_ENVELOPE_V3.match(source))
+    v2_whole_file = bool(WHOLE_FILE_ENVELOPE.match(source)) and not v3
+    if v3 or v2_whole_file:
         sections, problem = 1, None
     else:
         sections, problem = _section_check(source)
@@ -844,11 +846,11 @@ def _decode_whole(source: str, shard: str, product_slug: str,
         shard, product_slug = opener
     decoded = decode_guide(source, shard, product_slug)
     if "[DECRYPTION FAILED" in decoded:
-        # Given `choices`, a record opened the guide's first section (the opener above), so a later section that fails is a
-        # guide that isn't whole, not one no code opened: "damaged", which tells the buyer to unzip the kit again. A code
-        # the buyer typed (no `choices`) that fails stays "wrong_shard", and so does a whole-file envelope, whose one
-        # failure keeps its old words.
-        return None, "damaged" if choices is not None and not whole_file else "wrong_shard"
+        # Given `choices`, a record opened the guide's first section, or a v3 file's key check named it (the opener
+        # above), so what still fails is a guide that isn't whole, not one no code opened: "damaged", which tells the
+        # buyer to unzip the kit again. A code the buyer typed (no `choices`) that fails stays "wrong_shard", and so does
+        # a v2 whole-file envelope, whose one failure keeps its old words.
+        return None, "damaged" if choices is not None and not v2_whole_file else "wrong_shard"
     return decoded, "decoded"
 
 
