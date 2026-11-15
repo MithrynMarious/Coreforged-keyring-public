@@ -542,7 +542,6 @@ def _store_shard_on_keyring(shard: str, product: str):
         from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, not_written_message, update_store
     except ImportError as e:
         # The KeyRing alone keeps the code (S-40), so a claim with no KeyRing to keep it claims nothing.
-        # DRAFT: his yes
         raise ValueError("The KeyRing could not keep your Activation code, so nothing was claimed. "
                          "Write to corporate@coreforged.com.") from e
 
@@ -690,7 +689,6 @@ def claim(shard: str) -> dict:
             file_data["products"][slug] = entry
             _write_identity_file(file_data)
     except IdentityBusy:
-        # DRAFT: his yes
         raise ValueError("Your Activation codes are being changed just now (another claim, an unclaim, or the move of a code "
                          "onto the KeyRing), so nothing was claimed. Try again in a moment, or write to "
                          "corporate@coreforged.com.") from None
@@ -721,7 +719,6 @@ def unclaim(product: str | None = None) -> bool:
                     os.remove(IDENTITY_FILE)
                     existed = True
     except IdentityBusy:
-        # DRAFT: his yes
         raise ValueError("Your Activation codes are being changed just now (a claim, another unclaim, or the move of a code "
                          "onto the KeyRing), so nothing was removed. Try again in a moment, or write to "
                          "corporate@coreforged.com.") from None

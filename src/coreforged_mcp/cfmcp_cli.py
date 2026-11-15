@@ -312,19 +312,16 @@ INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machin
 INIT_RELOAD = "Restart the program you use to access your AI, so it loads the gateway."
 INIT_RELOAD_DESKTOP = ("Restart the program you use to access your AI, so it loads the gateway: quit Claude Desktop "
                        "completely, then open it again.")
-# --- init --client claude-desktop's own lines, drafts until the wording pass (UNBOXING-228 S-33). --
+# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is his, 2026-11-14). --
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
-# DRAFT: his yes
 INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
                       "place Claude Desktop keeps its config, and left {others} {as_is}.")
 # No full path to coreforged-mcp could be found, so nothing was written. Said on stderr.
-# DRAFT: his yes
 INIT_DESKTOP_NO_LAUNCHER = ("Init wrote nothing for Claude Desktop: it couldn't find where coreforged-mcp is "
-                            "installed, and Claude Desktop needs its full path. Install coreforged-mcp, then run "
-                            "coreforged-mcp init --client claude-desktop again.")
+                            "installed, and without its full path Claude Desktop may not find it. Install "
+                            "coreforged-mcp, then run coreforged-mcp init --client claude-desktop again.")
 # The only folder left holds just the marker Desktop leaves where it has moved its data out. {path} is that
 # folder; the entry is printed after, as _left_as_it_is prints it.
-# DRAFT: his yes
 INIT_DESKTOP_ONLY_MARKERS = ("{path} holds only a .user-data-left marker, which Claude Desktop leaves where it has "
                              "moved its data out, so it reads no config there and init wrote nothing. To open the file "
                              "Claude Desktop reads, go to its Settings, then Developer, then Edit Config. Add this "
@@ -385,23 +382,20 @@ INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as i
                             "these lines to the coreforged entry's env:")
 # --- init --client claude-desktop where the file already has a coreforged entry that starts coreforged-mcp by its bare
 # name, which init used to write (UNBOXING-228 S-33). {command} is the absolute one.
-# DRAFT: his yes
 INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
                               "Desktop may not find, so init changed its command to {command}{words}.")
-# A bare entry whose args aren't a list, where the only command init has is this Python with -m, which needs a
-# list to go in front of (UNBOXING-228 G-8). No approved line fits: this one is built from the "so init left it as it is"
-# lines and item 90's Settings path, and waits for Harbinger and his yes.
-# DRAFT: his yes
-INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which Claude "
-                                "Desktop may not find, and its \"args\" isn't a list, so init left it as it is. To open "
-                                "the file Claude Desktop reads, go to its Settings, then Developer, then Edit Config. "
-                                "In that file's \"{key}\" object, change that entry's \"command\" and \"args\" to these, "
-                                "and keep its \"env\" block as it is:")
+# A bare entry whose args are missing or aren't a list, where the only command init has is this Python with -m, which
+# needs a list to go in front of (UNBOXING-228 G-8). His wording, 2026-11-14 (S33-5).
+INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which "
+                                "Claude Desktop may not find, and its \"args\" is missing or isn't a list, so init "
+                                "left it as it is. To open the file Claude Desktop reads, go to its Settings, then "
+                                "Developer, then Edit Config. In that file's \"{key}\" object, set that entry's "
+                                "\"command\" and \"args\" to these, and keep its \"env\" block as it is:")
 # A file init would rewrite holds a number such as 1e400, which JSON can't write back: it would become Infinity, which
 # Claude Desktop's parser refuses. The file is left exactly as it was, and nothing is written, not even a copy of it.
-# DRAFT: his yes
-INIT_NUMBER_TOO_BIG = ("{path} holds a number that is too large to write back, so init left the file exactly as it was. "
-                       "Change that number, then run the same command again.")
+INIT_NUMBER_TOO_BIG = ("{path} holds a number that can't be written back (one like 1e400, or NaN), so init left the "
+                       "file exactly as it was. Find that number in the file and change it, then run the same "
+                       "command again.")
 
 
 class _CannotMerge(Exception):
@@ -1636,11 +1630,11 @@ HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signat
              "changed outside CoreForged. Keep them only if you gave them. Type y to keep them, so an agent may dock "
              "these products with no question, or anything else to leave them held: ")
 HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
-# S-34. DRAFT wording: said before dock-keep asks, so the buyer sees what will be on once they agree.
+# S-34. Said before dock-keep asks, so the buyer sees what will be on once they agree.
 HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
                 "CoreForged menu, because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
-# S-34. DRAFT wording: said after dock-clear, which writes every product off, since it can't check what else the file held.
+# S-34. Said after dock-clear, which writes every product off, since it can't check what else the file held.
 HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you turn it on in your "
                     "CoreForged menu.")
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
@@ -2030,7 +2024,7 @@ def cmd_install_plugin(args):
     if is_a_kit:  # S-35: the guide in the folder the buyer unzipped opens with their claim
         from coreforged_mcp import cfmcp_kit_guides
         for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(args.path, plugin_name, dest)):
-            print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told (DRAFT words)
+            print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
@@ -2177,7 +2171,7 @@ def cmd_claim(args):
         print(f"Capabilities: {', '.join(identity['capabilities'])}")
 
     # S-35: the claim at the command line takes the guide step the menu's claim takes: the guide in the folder the buyer
-    # unzipped the kit into opens with this claim, and a guide that stays sealed is said so (DRAFT words).
+    # unzipped the kit into opens with this claim, and a guide that stays sealed is said so.
     from coreforged_mcp import cfmcp_kit_guides
     for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.open_after_claim(identity["product"])):
         print(line)
@@ -3464,15 +3458,11 @@ def main():
         "remove", help="Remove one secret from the KeyRing by its exact name (value, manifest entry and grants)"
     )
     keyring_remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")
-    # DRAFT: his yes
     keyring_revoke_grant = keyring_sub.add_parser(
         "revoke-grant",
-        # DRAFT: his yes
         help="Take back one secret's grant from one caller; the secret and its other grants stay as they are",
     )
-    # DRAFT: his yes
     keyring_revoke_grant.add_argument("name", help="the exact name of the secret whose grant is taken back")
-    # DRAFT: his yes
     keyring_revoke_grant.add_argument("--grant", required=True,
                                       help="the caller (COREFORGED_CALLER) that loses its grant of it")
     keyring_bind = keyring_sub.add_parser("bind", help=KEYRING_BIND_HELP, description=KEYRING_BIND_HELP)
