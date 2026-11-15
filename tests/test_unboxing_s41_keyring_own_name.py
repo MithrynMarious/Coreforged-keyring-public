@@ -1,4 +1,5 @@
-"""`keyring add` refuses the secret's own name, and `keyring ungrant` takes back one grant (1.5.4, UNBOXING-228 S-41).
+# INTENT: code does revoke-grant and writes grant_revoked; check expects ungrant and ungranted; spec says revoke-grant, his name for it
+"""`keyring add` refuses the secret's own name, and `keyring revoke-grant` takes back one grant (1.5.4, UNBOXING-228 S-41).
 
 walkie 339 (Mazkir, 2026-11-13). In Athens's session this ran with the key's name on the clipboard instead of a key:
 
@@ -8,7 +9,7 @@ walkie 339 (Mazkir, 2026-11-13). In Athens's session this ran with the key's nam
 caller. There was also no way to take back one grant short of `keyring remove`, which takes the whole secret.
 
 The guards are in cfkr_intake, the one intake that `coreforged-mcp keyring add`, `python -m coreforged_mcp.plugins.keyring.
-intake add` and `keyring oauth` all run. The new command is `keyring ungrant NAME --grant CALLER`. Its name is a draft for
+intake add` and `keyring oauth` all run. The new command is `keyring revoke-grant NAME --grant CALLER`. Its name is a draft for
 the Magistrate's yes, and these tests follow it if he changes it.
 
 Every test runs under a scratch HOME with fabricated values. No output, error or ledger line carries one.
@@ -205,11 +206,11 @@ def test_oauth_refuses_a_grant_that_is_the_refresh_tokens_own_name(home, capsys)
 
 # --- taking back one grant ---------------------------------------------------------------------------------------
 
-def test_ungrant_takes_back_one_grant_and_leaves_the_secret_and_the_other_grants(home, capsys):
+def test_revoke_grant_takes_back_one_grant_and_leaves_the_secret_and_the_other_grants(home, capsys):
     ring = _build(home, GRANTS)
     store_before = (ring / ".secrets.json").read_bytes()
     manifest_before = (ring / "secret_manifest.json").read_bytes()
-    assert intake.main(["ungrant", "alpha", "--grant", "demiourgia"]) == 0
+    assert intake.main(["revoke-grant", "alpha", "--grant", "demiourgia"]) == 0
     out, err = _said(capsys)
     assert _grants(ring) == {"demiourgia": ["beta"], "pmm": ["alpha"], "_default": []}, (
         "demiourgia keeps beta; pmm still holds alpha; only demiourgia's grant of alpha is gone")
@@ -220,28 +221,28 @@ def test_ungrant_takes_back_one_grant_and_leaves_the_secret_and_the_other_grants
     assert not [v for v in STORE.values() if v in out + err], "no value in anything it says"
 
 
-def test_ungrant_runs_through_the_gateway_command_too(home, monkeypatch, capsys):
+def test_revoke_grant_runs_through_the_gateway_command_too(home, monkeypatch, capsys):
     ring = _build(home, GRANTS)
-    cli = _load(SRC / "cfmcp_cli.py", "_s41_ungrant_cli")
-    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "keyring", "ungrant", "alpha", "--grant", "demiourgia"])
+    cli = _load(SRC / "cfmcp_cli.py", "_s41_revoke_grant_cli")
+    monkeypatch.setattr(sys, "argv", ["coreforged-mcp", "keyring", "revoke-grant", "alpha", "--grant", "demiourgia"])
     cli.main()
     assert _grants(ring) == {"demiourgia": ["beta"], "pmm": ["alpha"], "_default": []}
     assert _held(ring) == STORE
 
 
-def test_ungrant_writes_one_ledger_line_without_a_value(home, capsys):
+def test_revoke_grant_writes_one_ledger_line_without_a_value(home, capsys):
     ring = _build(home, GRANTS)
-    assert intake.main(["ungrant", "alpha", "--grant", "demiourgia"]) == 0
+    assert intake.main(["revoke-grant", "alpha", "--grant", "demiourgia"]) == 0
     text = (ring / "checkout_ledger.jsonl").read_text(encoding="utf-8")
     lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-    assert [(row["status"], row["secret"], row["grant"]) for row in lines] == [("ungranted", "alpha", "demiourgia")]
+    assert [(row["status"], row["secret"], row["grant"]) for row in lines] == [("grant_revoked", "alpha", "demiourgia")]
     assert not [v for v in STORE.values() if v in text]
 
 
 def test_a_launch_name_takes_back_the_grant_of_the_caller_it_maps_to(home, capsys):
     ring = _build(home, {"analytics-seat": ["alpha", "beta"], "pmm": ["alpha"], "_default": []})
     (ring / "caller_aliases.json").write_text(json.dumps({"aliases": {"DAM": "analytics-seat"}}), encoding="utf-8")
-    assert intake.main(["ungrant", "alpha", "--grant", "DAM"]) == 0
+    assert intake.main(["revoke-grant", "alpha", "--grant", "DAM"]) == 0
     out, _ = _said(capsys)
     assert _grants(ring) == {"analytics-seat": ["beta"], "pmm": ["alpha"], "_default": []}
     assert "DAM" in out and "analytics-seat" in out
@@ -249,7 +250,7 @@ def test_a_launch_name_takes_back_the_grant_of_the_caller_it_maps_to(home, capsy
 
 def test_a_caller_left_with_no_keys_is_dropped_as_remove_drops_it(home, capsys):
     ring = _build(home, {"solo": ["alpha"], "other": ["alpha", "beta"], "_default": []})
-    assert intake.main(["ungrant", "alpha", "--grant", "solo"]) == 0
+    assert intake.main(["revoke-grant", "alpha", "--grant", "solo"]) == 0
     out, _ = _said(capsys)
     assert _grants(ring) == {"other": ["alpha", "beta"], "_default": []}
     assert "removed the caller left with no keys: solo" in out.splitlines()
@@ -258,7 +259,7 @@ def test_a_caller_left_with_no_keys_is_dropped_as_remove_drops_it(home, capsys):
 
 def test_a_caller_left_with_no_keys_stays_when_default_grants_something(home, capsys):
     ring = _build(home, {"solo": ["alpha"], "_default": ["beta"]})
-    assert intake.main(["ungrant", "alpha", "--grant", "solo"]) == 0
+    assert intake.main(["revoke-grant", "alpha", "--grant", "solo"]) == 0
     assert _grants(ring) == {"solo": [], "_default": ["beta"]}, "dropping it would give solo beta, which it was not given"
 
 
@@ -267,7 +268,7 @@ def test_a_caller_left_with_no_keys_stays_when_default_grants_something(home, ca
 def test_taking_back_a_grant_nobody_holds_changes_nothing(home, capsys, secret, caller):
     ring = _build(home, {**GRANTS, "star": ["*"]})
     before = _snapshot(ring)
-    assert intake.main(["ungrant", secret, "--grant", caller]) == 0
+    assert intake.main(["revoke-grant", secret, "--grant", caller]) == 0
     out, err = _said(capsys)
     assert "nothing was changed" in out
     assert _snapshot(ring) == before, "not even the grants file is rewritten"
@@ -277,7 +278,7 @@ def test_taking_back_a_grant_nobody_holds_changes_nothing(home, capsys, secret, 
 def test_a_grant_named_after_its_own_secret_can_still_be_taken_back(home, capsys):
     # What `keyring add` made before it refused one, as in Athens's ring: the secret stays, only the grant goes.
     ring = _build(home, {ATHENS: [ATHENS], "demiourgia": ["alpha"], "_default": []}, store={**STORE, ATHENS: FAKE})
-    assert intake.main(["ungrant", ATHENS, "--grant", ATHENS]) == 0
+    assert intake.main(["revoke-grant", ATHENS, "--grant", ATHENS]) == 0
     out, err = _said(capsys)
     assert _grants(ring) == {"demiourgia": ["alpha"], "_default": []}
     assert _held(ring) == {**STORE, ATHENS: FAKE}
@@ -288,10 +289,10 @@ def test_a_grant_named_after_its_own_secret_can_still_be_taken_back(home, capsys
                                             ("alpha beta", "demiourgia"), ("alpha", "demi*"), ("alpha", "*"),
                                             ("alpha", "demiourgia pmm")],
                          ids=["star", "question", "class", "space", "caller-star", "caller-only-star", "caller-space"])
-def test_ungrant_takes_one_secret_and_one_caller_exactly_never_a_pattern(home, capsys, secret, caller):
+def test_revoke_grant_takes_one_secret_and_one_caller_exactly_never_a_pattern(home, capsys, secret, caller):
     ring = _build(home, GRANTS)
     before = _snapshot(ring)
-    assert intake.main(["ungrant", secret, "--grant", caller]) == 1
+    assert intake.main(["revoke-grant", secret, "--grant", caller]) == 1
     _, err = _said(capsys)
     assert err.startswith("error: ")
     assert _snapshot(ring) == before

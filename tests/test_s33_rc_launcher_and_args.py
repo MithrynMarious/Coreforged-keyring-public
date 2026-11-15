@@ -1,3 +1,4 @@
+# INTENT: code does print only the "command" and "args" that the args-not-a-list line says to change, so a buyer who pastes them keeps the rest of the entry, its env included; check expects the whole "coreforged" entry to be printed; spec says CipherWard's note 3 on E-1732 (UNBOXING-228 S-33, run 3)
 """CipherWard's G-1, G-5 and G-8 on the release candidate (EPIC-UNBOXING-228 S-33): which launcher Claude Desktop's entry
 carries, how the `-m` fallback keeps Desktop's working directory off sys.path, and what init says of a bare entry it can't
 repair.
@@ -185,7 +186,8 @@ def test_a_bare_entry_whose_args_are_not_a_list_is_not_called_already_configured
     assert ran.code == 1 and config.read_bytes() == before and not backups_of(config), "left as it is, and said so"
     assert str(config) in said and "args" in said, "it names the file and what is wrong in it"
     assert "Settings, then Developer, then Edit Config" in said, "and where to fix it"
-    assert '"coreforged"' in said and '"run"' in said, "and shows the entry to put there"
+    assert '"command"' in said and '"args"' in said and '"run"' in said, "and shows what to put there"
+    assert '"coreforged": {' not in said, "and only that: the whole entry pasted over the old one would lose its env"
 
 
 @windows_only

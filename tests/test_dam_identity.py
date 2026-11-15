@@ -1,3 +1,4 @@
+# INTENT: code does return the claim's entry without the Activation code, which the KeyRing alone keeps; check expects the entry with "shard"; spec says S-40 criterion 1, identity.json keeps only the product, the masked email, the time and the capabilities
 """Tests for the gateway identity-shard seam DAM rides on (EPIC-BIAB-261 S-02).
 
 Target: src/coreforged_mcp/identity.py
@@ -64,7 +65,7 @@ class TestClaimAndLoad:
     def test_claim_returns_stored_entry(self, imod, monkeypatch):
         result = self._claim(imod, monkeypatch)
         assert result == {
-            "shard": "s" * 64, "email_masked": "a***@b.com",
+            "email_masked": "a***@b.com",
             "activated_at": "2026-01-01T00:00:00Z", "capabilities": ["read"],
             "product": "digital-analytics-manager",
         }

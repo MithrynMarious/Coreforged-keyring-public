@@ -1,3 +1,5 @@
+# INTENT: code does end init's gave-up line with the banner's two paths, 'then restart the program you use to access your AI' (SW3-04, SW3-05), and say 'Restart the program you use to access your AI, so it loads the gateway.' after init writes (SW3-01); check expects 'restart Claude Code' in both; spec says his third batch (answer 1).
+# INTENT: code does the banner's 'Next: in Claude Code, run coreforged-mcp init to add the gateway to your project, then restart the program you use to access your AI. In Claude Desktop, run coreforged-mcp init --client claude-desktop, then restart the program you use to access your AI: quit Claude Desktop completely and open it again.'; check expects 'then restart Claude Code. ... then quit Claude Desktop completely and open it again.'; spec says his third batch (2026-11-14), answer 1, SW3-05 (TWO_PATHS stays for the CLI's lines, which are Weld's)
 """UNBOXING-228 S-21, bullet 21: init asks which app, and the first-run banner names both paths (the rulings of
 2026-10-19: "Name both paths", and the choice of where else Claude Code, Claude Desktop or both is asked: init).
 
@@ -39,9 +41,9 @@ from coreforged_mcp import cfmcp_terminal as terminal
 from coreforged_mcp import cfmcp_welcome as welcome
 
 # The two paths, as the banner names them after "Next: " and as init's last line for a person who chose no app does.
-TWO_PATHS = ("In Claude Code, run coreforged-mcp init to add the gateway to your project, then restart Claude Code. "
-             "In Claude Desktop, run coreforged-mcp init --client claude-desktop, then quit Claude Desktop completely "
-             "and open it again.")
+BANNER_PATHS = ("In Claude Code, run coreforged-mcp init to add the gateway to your project, then restart the program you "
+               "use to access your AI. In Claude Desktop, run coreforged-mcp init --client claude-desktop, then restart "
+               "the program you use to access your AI: quit Claude Desktop completely and open it again.")
 COMMANDS = ("coreforged-mcp init", "coreforged-mcp init --client claude-desktop")
 CALLER = "ops@example.test"
 # The flags init takes beside the question, each kept on every path.
@@ -254,7 +256,7 @@ def test_with_no_one_at_the_terminal_init_asks_nothing_and_does_what_it_always_d
     ran = init(monkeypatch, capsys)
     assert (ran.code, ran.err) == (0, "")
     assert ran.out == (f"Added CoreforgedMCP to {os.path.join(os.getcwd(), '.mcp.json')}\n"
-                       "Restart Claude Code to load the gateway.\n" + cli.INIT_CLIENTS + "\n")
+                       "Restart the program you use to access your AI, so it loads the gateway.\n" + cli.INIT_CLIENTS + "\n")
     assert written(m) == {"code": {"mcpServers": {"coreforged": {"command": "coreforged-mcp", "args": ["run"]}}}}
 
 
@@ -338,7 +340,7 @@ PLUGINS = {"the KeyRing alone": ("keyring",), "none": (), "several": ("keyring",
 @pytest.mark.parametrize("plugins", PLUGINS.values(), ids=PLUGINS.keys())
 def test_the_banner_ends_with_both_paths_naming_both_apps_and_both_commands(tmp_path, monkeypatch, plugins):
     said = " ".join(" ".join(after_the_box(banner_with(tmp_path, monkeypatch, plugins, False))).split())
-    assert said == "Next: " + TWO_PATHS[0].lower() + TWO_PATHS[1:]
+    assert said == "Next: " + BANNER_PATHS[0].lower() + BANNER_PATHS[1:]
 
 
 def test_the_banner_highlights_next_each_apps_name_and_each_command_as_it_highlights_its_others(tmp_path, monkeypatch):
@@ -361,10 +363,10 @@ def test_the_banners_last_lines_stay_within_it_and_each_command_is_whole_on_its_
 
 
 def test_init_gives_up_with_the_banners_two_paths_and_desktops_half_ends_as_init_client_claude_desktop_does():
-    assert cli.INIT_WHICH_APP_GAVE_UP.endswith(" " + TWO_PATHS)
+    assert cli.INIT_WHICH_APP_GAVE_UP.endswith(" " + BANNER_PATHS)
     reload = cli.INIT_RELOAD_DESKTOP.lower()
     assert "quit claude desktop completely" in reload and "open it again" in reload
-    assert TWO_PATHS.endswith("then quit Claude Desktop completely and open it again.")
+    assert BANNER_PATHS.endswith("quit Claude Desktop completely and open it again.")
 
 
 # --- the words --------------------------------------------------------------------------------------------------------

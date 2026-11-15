@@ -1,3 +1,4 @@
+# INTENT: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
 """claim tells a buyer to download a .gbk only when it found nothing to decrypt anywhere (LAUNCHTRAIN-266 S-08, bullet S08d item 2).
 
 Every kit buyer's claim printed "No guidebook files found in ~/.coreforged/guides/ ... place the .gbk file in: ..." right
@@ -25,7 +26,7 @@ def _advice(gateway) -> str:
             "\n  Download your encoded guidebook from https://coreforged.com/download"
             "\n  using your Activation code, then place the .gbk file in:"
             f"\n    {gateway.decode.GUIDES_DIR}"
-            "\n  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n\n")
+            "\n  Then run: coreforged-mcp claim\n\n")
 
 
 def _kit(tmp_path, gateway):

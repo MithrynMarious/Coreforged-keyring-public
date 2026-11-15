@@ -1,3 +1,4 @@
+# INTENT: code does print locked (no Activation code on this computer opened it) in place of wrong_shard in decode's summary (WS1, WS1b; F22), and the claim lines without --shard or <activation-code> (CL3, D1b to D1e); check expects the old status word and lines; spec says his sixth batch (WS1, WS1b, D1b) and his fourth (CL3, D1d, D1e).
 """The v3 guide envelope: AES-256-GCM, keys from HKDF-SHA256, and a key check that picks the buyer's record
 (LAUNCHTRAIN-266 S-08, bullet S08v3; the envelope-v3 spec, and the Magistrate's ruling of 2026-10-12).
 
@@ -570,7 +571,7 @@ def test_decode_of_a_folder_exits_1_for_a_v3_guide_locked_for_another_product(ga
     before = put(folder / JOURNEY_NAME, DAM_JOURNEY["envelope"].encode("utf-8"))
     code, out, _ = run(gateway, monkeypatch, capsys, "decode", str(folder), *NAMED)
     assert code == 1
-    assert out == f"Decrypted 1 of 2 file(s):\n  GUIDE.md: decoded\n  {JOURNEY_NAME}: wrong_shard\n"
+    assert out == f"Decrypted 1 of 2 file(s):\n  GUIDE.md: decoded\n  {JOURNEY_NAME}: locked (the Activation code you typed didn't open it)\n"
     assert (folder / JOURNEY_NAME).read_bytes() == before
 
 

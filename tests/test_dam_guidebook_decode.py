@@ -1,3 +1,4 @@
+# INTENT: code does read the code through cfmcp_identity.read_codes and has no IDENTITY_FILE or _load_shard_from_keyring of its own; check patches those two names on the decoder; spec says S-40 criterion 3, every reader gets the code through one KeyRing seam
 """Tests for the gUIdebook decrypt seam DAM rides on (EPIC-BIAB-261 S-02).
 
 Target: src/coreforged_mcp/guidebook_decode.py
@@ -15,16 +16,29 @@ import json
 import urllib.error
 import urllib.request
 
+import sys
+
 import pytest
 
-from dam_fixtures import load_guidebook_decode
+from dam_fixtures import load_guidebook_decode, load_identity
 
 
 @pytest.fixture
 def gmod(tmp_path, monkeypatch):
     mod = load_guidebook_decode()
-    monkeypatch.setattr(mod, "IDENTITY_FILE", str(tmp_path / "identity.json"))
     monkeypatch.setattr(mod, "GUIDES_DIR", str(tmp_path / "guides"))
+    return mod
+
+
+@pytest.fixture
+def imod(tmp_path, monkeypatch):
+    """The identity module on scratch paths, where the decoder's call-time import finds it: the decoder reads the code
+    through cfmcp_identity.read_codes (S-40), and no longer opens identity.json itself."""
+    mod = load_identity("_s40_identity")
+    monkeypatch.setattr(mod, "COREFORGED_DIR", str(tmp_path))
+    monkeypatch.setattr(mod, "IDENTITY_FILE", str(tmp_path / "identity.json"))
+    monkeypatch.setattr(mod, "KEYRING_SECRETS_PATH", str(tmp_path / "keyring" / ".secrets.json"))
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_identity", mod)
     return mod
 
 
@@ -107,23 +121,23 @@ class TestDecodeGuideEndToEnd:
 
 
 class TestLoadAutoIdentity:
-    def test_prefers_keyring_when_present(self, gmod, monkeypatch):
-        monkeypatch.setattr(gmod, "_load_shard_from_keyring", lambda: ("kr-shard", "keyring"))
+    def test_prefers_keyring_when_present(self, gmod, imod, monkeypatch):
+        monkeypatch.setattr(imod, "_load_shards_from_keyring", lambda: {"keyring": ("kr-shard", "keyring")})
         assert gmod.load_auto_identity() == ("kr-shard", "keyring")
 
-    def test_falls_back_to_identity_file(self, gmod, monkeypatch, tmp_path):
-        monkeypatch.setattr(gmod, "_load_shard_from_keyring", lambda: None)
+    def test_falls_back_to_identity_file(self, gmod, imod, monkeypatch, tmp_path):
+        monkeypatch.setattr(imod, "_load_shards_from_keyring", lambda: {})
         (tmp_path / "identity.json").write_text(
             json.dumps({"shard": "file-shard", "product": "digital-analytics-manager"}), encoding="utf-8",
         )
         assert gmod.load_auto_identity() == ("file-shard", "digital-analytics-manager")
 
-    def test_none_when_neither_exists(self, gmod, monkeypatch):
-        monkeypatch.setattr(gmod, "_load_shard_from_keyring", lambda: None)
+    def test_none_when_neither_exists(self, gmod, imod, monkeypatch):
+        monkeypatch.setattr(imod, "_load_shards_from_keyring", lambda: {})
         assert gmod.load_auto_identity() is None
 
-    def test_corrupt_identity_file_returns_none(self, gmod, monkeypatch, tmp_path):
-        monkeypatch.setattr(gmod, "_load_shard_from_keyring", lambda: None)
+    def test_corrupt_identity_file_returns_none(self, gmod, imod, monkeypatch, tmp_path):
+        monkeypatch.setattr(imod, "_load_shards_from_keyring", lambda: {})
         (tmp_path / "identity.json").write_text("{not json", encoding="utf-8")
         assert gmod.load_auto_identity() is None
 

@@ -1,3 +1,4 @@
+# INTENT: code does take a request to the page's address with no cookie and answer it; check expects (request(), claim(), update() and status() here, which the other welcome-page tests import) to reach the page that way; spec says (the light guard, his choice of 2026-11-14) the address works once and every press carries the cookie, so the helper makes the browser's first visit, keeps its cookie, and sends every request to the page's own path with it. The second run adds: the helper knows every address the page has made, and in test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_once the third reply, made after the address was spent with no browser, carries a new unspent address (code did repeat the spent one). The two HTML-link asserts in test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style, the script's src and the stylesheet's href, moved from /<token> to /menu.
 """UNBOXING-228 S-16: the welcome page's server, the page and the contract it keeps open (cfmcp_welcome_page.py).
 
 The page is the first version of the CoreForged menu: a buyer pastes the shard from their email (and, the first time,
@@ -72,18 +73,71 @@ class Answer:
         return "\n".join(f"{k}: {v}" for k, v in self.headers) + "\n" + self.body.decode("latin-1")
 
 
-def request(url: str, method: str = "GET", route: str = "", *, body=None, host=_DEFAULT, origin=_DEFAULT,
-            content_type: str | None = "application/json", extra=()) -> Answer:
-    """One request on its own connection, with exactly these headers: Host (the page's own unless given; None sends
-    none), and for a POST, Origin (likewise) and the body's Content-Type and Content-Length."""
+_COOKIES: dict[str, str | None] = {}  # a page's token -> the cookie its address's first visit was given, as name=value
+
+
+def _own_address(path: str):
+    """The live page, when ``path`` is the path of one of its addresses (a token, with or without a trailing slash), else None.
+    A reply can carry another address than the page's first, once that is spent and no browser took the launch."""
+    live = page._page
+    if live is None:
+        return None
+    with live._lock:
+        tokens = [token.decode("ascii") for token in live._addresses]
+    return live if any(path in (f"/{token}", f"/{token}/") for token in tokens) else None
+
+
+def cookie_for(url: str) -> str | None:
+    """The cookie that gives a request the standing of the buyer's browser. The page's address works once, so the first
+    request to it is a visit of the browser's own, which spends the address and is given the cookie; every request after
+    carries that one. A url that is not the live page's own address has none."""
     parts = urllib.parse.urlsplit(url)
-    target = parts.path + (f"?{parts.query}" if parts.query else "") + route
+    live = _own_address(parts.path)
+    if live is None:
+        return None
+    if live.token not in _COOKIES:
+        connection = http.client.HTTPConnection(page.LOOPBACK, parts.port, timeout=10)
+        try:
+            connection.putrequest("GET", parts.path, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Host", f"127.0.0.1:{parts.port}")
+            connection.endheaders()
+            visit = connection.getresponse()
+            visit.read()
+            given = visit.getheader("Set-Cookie")
+            _COOKIES[live.token] = given.split(";", 1)[0] if given else None
+        finally:
+            connection.close()
+    return _COOKIES[live.token]
+
+
+def where(url: str, route: str = "") -> tuple[str, str | None]:
+    """Where a request to the page at ``url`` goes, and the cookie it carries: the page's own path and the cookie for the
+    live page's address, else ``url``'s own path and none."""
+    path = urllib.parse.urlsplit(url).path
+    if _own_address(path) is None:
+        return path + route, None
+    return page.PAGE_PATH + route, cookie_for(url)
+
+
+def request(url: str, method: str = "GET", route: str = "", *, body=None, host=_DEFAULT, origin=_DEFAULT,
+            content_type: str | None = "application/json", extra=(), cookie=_DEFAULT) -> Answer:
+    """One request on its own connection, with exactly these headers: Host (the page's own unless given; None sends
+    none), and for a POST, Origin (likewise) and the body's Content-Type and Content-Length. To the live page's address it
+    goes as the buyer's browser does: to the page's own path, with the cookie the address's first visit was given (cookie
+    None sends none, a string sends that one)."""
+    parts = urllib.parse.urlsplit(url)
+    own = _own_address(parts.path) is not None
+    target = (page.PAGE_PATH if own else parts.path) + (f"?{parts.query}" if parts.query else "") + route
+    if own and cookie is _DEFAULT:
+        cookie = cookie_for(url)
     connection = http.client.HTTPConnection(page.LOOPBACK, parts.port, timeout=10)
     try:
         connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
         host = f"127.0.0.1:{parts.port}" if host is _DEFAULT else host
         if host is not None:
             connection.putheader("Host", host)
+        if cookie not in (None, _DEFAULT):
+            connection.putheader("Cookie", cookie)
         data = None
         if method == "POST":
             origin = f"http://127.0.0.1:{parts.port}" if origin is _DEFAULT else origin
@@ -798,7 +852,8 @@ def test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_br
     assert page.open_page()["browser_opened"] == page.REFRESHED, "its tab is open, and is told to reload"
     assert browser.calls == [(first["url"], 1, True)]
     third = page.open_page(open_browser=False)
-    assert third["url"] == first["url"] and third["browser_opened"] == "not tried: the caller asked for no browser"
+    # the tab's first ask spent the address, and no browser took this call's launch: the reply carries a new, unspent address
+    assert third["url"] != first["url"] and third["browser_opened"] == "not tried: the caller asked for no browser"
     assert len(browser.calls) == 1
     claim(first["url"], {"shard": SHARD})
     settled(first["url"], "done")  # the first page's own pipeline ran: the second call's was never wired
@@ -893,8 +948,8 @@ def test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style(
     assert [elements[i][0] for i in ("add-product", "your-products", "email-on-file")] == ["section"] * 3
     assert [elements[i][0] for i in ("notices", "products", "shard-form", "email-form")] == ["ul", "ul", "form", "form"]
     token = _token(url)
-    assert [(attrs.get("src"), body) for attrs, body in parsed.scripts] == [(f"/{token}/app.js", "")]
-    assert [dict(a).get("href") for t, a in parsed.tags if t == "link"] == [f"/{token}/app.css"]
+    assert [(attrs.get("src"), body) for attrs, body in parsed.scripts] == [(f"{page.PAGE_PATH}/app.js", "")]
+    assert [dict(a).get("href") for t, a in parsed.tags if t == "link"] == [f"{page.PAGE_PATH}/app.css"]
     assert not [t for t, _ in parsed.tags if t in ("style", "iframe", "object", "embed", "img", "base", "meta")
                 and not (t == "meta" and dict(_).keys() <= {"charset", "name", "content"})]
     for tag, attrs in parsed.tags:

@@ -1,3 +1,4 @@
+# INTENT: code does print the repair line for a found launcher without the -P -m words, as the test means; check expects "-m" absent from the whole line, which fails on "coreforged-mcp" itself and so can never pass; spec says the line names only the command when a launcher was found (UNBOXING-228 S-33, run 2)
 """CipherWard's notes on the S-33 port (E-1725, UNBOXING-228 S-33, run 2), as tests.
 
 - A wrapper such as coreforged-mcp.cmd is the buyer's own, not the bare name init used to write (finding 2).
@@ -223,7 +224,7 @@ def test_the_repair_line_names_only_the_command_when_a_launcher_was_found(tmp_pa
     _config(roaming, _text())
     said = _init(capsys)
     line = next(line for line in said.out.splitlines() if "bare name" in line)
-    assert str(launcher) in line and "in front of" not in line and "-m" not in line
+    assert str(launcher) in line and "in front of" not in line and " -m " not in line
 
 
 @windows_only

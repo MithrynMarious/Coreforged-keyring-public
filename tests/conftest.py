@@ -1,3 +1,4 @@
+# INTENT: code does give every test, in the pytest process, the same launcher for init for Claude Desktop: a stand-in coreforged-mcp is first on PATH, and this Python's two scripts folders, which init looks in before PATH, are pinned to two different folders that hold none, so a machine that has the package installed finds the stand-in too (init asks no shutil.which, so the stand-in's patch of it does nothing for init); a child Python that a test starts is not pinned, since it reads its own sysconfig and where the package is installed finds that launcher first, so a test that starts one stubs it; check expects no stand-in, since conftest.py imports none, and 41 tests in four files passed only where coreforged-mcp was installed; spec says Gauge's F1 and CipherWard's notes on E-1725 and E-1732 (UNBOXING-228 S-33)
 """Every test runs against this checkout's code, never an installed copy of the package, and under a scratch home folder,
 never the developer's.
 
@@ -12,6 +13,8 @@ import pytest
 
 import checkout_fixtures as checkout
 import home_fixtures as homes  # points HOME and USERPROFILE at a scratch folder as it is imported: keep it this early
+# The stand-in launcher every test sees first (EPIC-UNBOXING-228 S-33), so init for Claude Desktop doesn't depend on this machine.
+from desktop_launcher_fixtures import _stand_in_launcher, _the_launcher_every_test_sees_is_a_stand_in  # noqa: F401
 
 # src/ first: an installed coreforged-mcp can't answer `import coreforged_mcp` while this checkout's is ahead of it.
 while str(checkout.SRC) in sys.path:

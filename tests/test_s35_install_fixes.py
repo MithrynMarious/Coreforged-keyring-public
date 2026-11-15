@@ -1,3 +1,4 @@
+# INTENT: code does print 'locked (the Activation code you typed didn't open it)' in place of wrong_shard in decode's summary when the buyer typed --shard (WS1b; F22); check expects 'wrong_shard' in the output; spec says his sixth batch, WS1b.
 """EPIC-BIAB-261 S-35 -- Sunday-gating install fixes from walkie 107.
 
 Covers the cli.py / guidebook_decode.py slice of S-35:
@@ -253,4 +254,4 @@ def test_decode_explicit_product_keeps_plain_wrong_shard_report(monkeypatch, tmp
     # product was named; check expected "stored identity is for" absent from stderr, words the hint no longer has, so
     # the check would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
     assert "don't open for any product claimed on this machine" not in captured.err
-    assert "wrong_shard" in captured.out
+    assert "locked (the Activation code you typed didn't open it)" in captured.out

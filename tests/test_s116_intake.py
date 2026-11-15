@@ -1,3 +1,4 @@
+# INTENT: code does R1 'Restart the program you use to access your AI, so CoreForged reads the new key. ...' and R4 'Then start the program that sends this key to Anthropic: coreforged-mcp keyring proxy anthropic'; check expects 'Restart the gateway so it reads the new key, launched with COREFORGED_CALLER=claude.' and 'Then start the proxy, the one route that sends this key: ...'; spec says his approval of 2026-11-14, entries R1 and R4 (R4: his answer to call (d), 'They can')
 """The Anthropic API key leaves the lab's .env file for the KeyRing: the intake of `keyring proxy anthropic`.
 
 cfkr_anthropic_intake.py finds the .env file python-dotenv's load_dotenv() would find from the current folder, or takes
@@ -1080,7 +1081,7 @@ def test_proxy_needs_a_service(lab, ring, git, cli, capsys):
 
 # --- keyring add's last words for the Anthropic key -------------------------------------------------------------------
 
-PROXY_LINE = "Then start the proxy, the one route that sends this key: coreforged-mcp keyring proxy anthropic"
+PROXY_LINE = "Then start the program that sends this key to Anthropic: coreforged-mcp keyring proxy anthropic"
 
 
 def test_keyring_add_of_the_anthropic_key_ends_with_how_to_start_the_proxy(terminal, ring, cli, capsys):
@@ -1103,9 +1104,9 @@ def test_keyring_add_of_any_other_name_ends_as_it_always_has(terminal, lab, ring
     terminal.typed.append("s116-a-plain-value")
     assert cli("keyring", "add", "s116-plain-name", "--prompt", "--grant", "claude") == 0
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "Restart the gateway so it reads the new key, launched with COREFORGED_CALLER=claude.")
+        "Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the key only when it runs as the caller claude, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller claude.")
     source = env(lab.parent, "s116-another-plain-value", name="value.txt")
     assert cli("keyring", "add", "s116-other-name", "--from-file", str(source), "--grant", "claude") == 0
     assert capsys.readouterr().out.splitlines()[-2:] == [
-        "Restart the gateway so it reads the new key, launched with COREFORGED_CALLER=claude.",
+        "Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the key only when it runs as the caller claude, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller claude.",
         f"Then delete the source file: {source}"]

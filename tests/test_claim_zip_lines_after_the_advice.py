@@ -1,3 +1,5 @@
+# INTENT: code does follow claim's advice with 'Run claim from the folder you unzipped it into, with nothing after it:' and 'coreforged-mcp claim' (CL1); check expects the two routes, the second naming --path and YOUR_ACTIVATION_CODE; spec says his fourth batch (2026-11-14), answer 1, CL1.
+# INTENT: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
 """claim names the .zip routes right after its .gbk advice, and only where that advice shows (the 1.5.1 claim line).
 
 CipherWard's Windows round trip found that `claim <shard>`, run from a project folder, told an EOM buyer to download a .gbk
@@ -12,9 +14,9 @@ import pytest
 from guide_cli_fixtures import SHARD, load_gateway, per_section, put, run, whole_file
 
 GUIDE = b"# Made-up KeyRing guide\n\nStep one.\nStep two.\n"
-LAST_ADVICE_LINE = "  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE\n\n"
-ZIP_LINES = ("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, or name the .zip after --path:\n"
-             "    coreforged-mcp claim YOUR_ACTIVATION_CODE --path PATH_TO_THE_ZIP\n")
+LAST_ADVICE_LINE = "  Then run: coreforged-mcp claim\n\n"
+ZIP_LINES = ("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, with nothing after it:\n"
+             "    coreforged-mcp claim\n")
 
 
 @pytest.fixture

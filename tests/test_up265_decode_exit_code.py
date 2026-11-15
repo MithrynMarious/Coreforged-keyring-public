@@ -1,3 +1,4 @@
+# INTENT: code does print locked (no Activation code on this computer opened it) in place of wrong_shard in decode's summary (WS1, WS1b; F22), and the claim lines without --shard or <activation-code> (CL3, D1b to D1e); check expects the old status word and lines; spec says his sixth batch (WS1, WS1b, D1b) and his fourth (CL3, D1d, D1e).
 """`coreforged-mcp decode` exits 1 when decryption fails (LAUNCHTRAIN-266 S-08, bullet S08d item 1; CipherWard's review, F-1).
 
 decode_guide doesn't raise for a wrong shard: it returns the text with "[DECRYPTION FAILED — ...]" where each part it
@@ -86,7 +87,7 @@ def test_a_folder_with_a_named_product_exits_1_after_its_summary_when_its_guide_
     put(folder / "AGENTS.md", b"# Never locked\n")
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), *NAMED)
     assert code == expected, err
-    status = "wrong_shard" if expected else "decoded"
+    status = "locked (the Activation code you typed didn't open it)" if expected else "decoded"
     assert out == f"Decrypted {1 - expected} of 1 file(s):\n  GUIDE.md: {status}\n", "the summary comes first, as before"
     # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no product
     # was named; check expected "stored identity is for" absent from stderr, words the hint no longer has, so the check
@@ -107,7 +108,9 @@ def test_a_folder_where_one_of_several_guides_failed_exits_1_after_its_summary(
         _claimed(gateway, **{PRODUCT: SHARD})
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), *(NAMED if product == "named" else ()))
     assert code == 1, err
-    assert out == f"Decrypted 1 of 2 file(s):\n  GUIDE.md: decoded\n  {journey}: wrong_shard\n"
+    word = ("locked (the Activation code you typed didn't open it)" if product == "named"
+            else "locked (no Activation code on this computer opened it)")
+    assert out == f"Decrypted 1 of 2 file(s):\n  GUIDE.md: decoded\n  {journey}: {word}\n"
     # INTENT: code does print the folder hint ("... don't open for any product claimed on this machine") only when no file in
     # the folder opened, and one did; check expected "stored identity is for" absent from stderr, words the hint no longer
     # has, so the check would pass for any hint; spec says the Magistrate's approval of addendum item 10 (2026-10-12).
@@ -127,7 +130,7 @@ def test_a_folder_no_claimed_product_opens_gets_the_hint_and_its_exit(gateway, m
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
     assert code == 1
     assert err == (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
-                   "Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with --product.\n"
+                   "Run 'coreforged-mcp claim' for the product this folder holds.\n"
                    "  Products claimed on this machine: prod-x\n")
     assert "Decrypted" not in out, "it stops before the summary, as it always did"
 

@@ -1,3 +1,4 @@
+# INTENT: code does SUPPORT = corporate@coreforged.com; check expects support@coreforged.com; spec says his rule 1 (corporate@coreforged.com, never support@coreforged.com), SW1-04
 """UPGRADEPATH-265 S-18: the mid-stream check, where case six of five halts (cfmcp_meter.admit).
 
 Every product calls admit before work on a case begins. A known case passes, whatever the count: known means held by
@@ -266,7 +267,7 @@ def test_each_stop_has_its_own_words_and_none_uses_anothers():
     said = {stop: words(stop) for stop in stops}
     assert len(set(said.values())) == len(stops)
     support = cfmcp_meter.SUPPORT
-    assert support == "support@coreforged.com" and cfmcp_meter.EXTENSION_LINK == ""
+    assert support == "corporate@coreforged.com" and cfmcp_meter.EXTENSION_LINK == ""
     over, again, overdue, refused = (said[s] for s in ("over_allowance", "try_again", "overdue", "licence_refused"))
     assert support in over and "in use" in over and "try again" not in over.lower()
     assert "try again" in again.lower() and support not in again and "in use" not in again

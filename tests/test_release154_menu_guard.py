@@ -1,3 +1,4 @@
+# INTENT: code does set the cookie with SameSite=Strict and answer every reply after the spend with the spent address (cfmcp_welcome_page.py at 09320f0); check expects (the first-visit test and the reply test here) samesite=strict and the same address in every reply; spec says (the light guard's second run, after CipherWard's check, E-1730) SameSite=Lax set explicitly and, when no browser took the launch and the address is spent, a reply that carries an unspent one. The third run adds: the third reply of test_a_browser_launched_again_after_the_address_was_spent_is_given_an_address_of_its_own, made more than OPENING_S after a launch whose address nobody spent, carries a way back in (code did repeat the page's spent address).
 """Release 1.5.4, the light menu-address guard (the Magistrate's choice of 2026-11-14, "Build the light guard"):
 
 - The menu's address works once. The browser's first visit spends it: the answer sets a cookie (HttpOnly, SameSite=Strict, the
@@ -125,7 +126,7 @@ def test_the_first_visit_spends_the_address_and_sends_the_browser_on_to_the_page
     name, _, rest = given.partition("=")
     value, *attributes = [part.strip().lower() for part in rest.split(";")]
     assert name.startswith("cfmcp_menu") and len(value) >= 43 and value != token.lower(), "a secret of its own"
-    assert "httponly" in attributes and "samesite=strict" in attributes and f"path={PAGE_PATH}" in attributes
+    assert "httponly" in attributes and "samesite=lax" in attributes and f"path={PAGE_PATH}" in attributes
     assert not any(attribute.startswith(("domain", "expires")) for attribute in attributes)
     (max_age,) = [int(attribute.split("=")[1]) for attribute in attributes if attribute.startswith("max-age=")]
     assert 0 < max_age <= page.LIFETIME_S, "only for the page's life"
@@ -217,8 +218,8 @@ def test_claudes_reply_still_carries_the_address_before_and_after_the_browser_sp
     assert re.fullmatch(r"http://127\.0\.0\.1:\d+/[A-Za-z0-9_-]{43}", first["url"])
     assert first["url"] == page.current_page()["url"]
     spend(first["url"])
-    again = page.open_page(open_browser=False)
-    assert again["url"] == first["url"] == page.current_page()["url"], "the reply is as it always was"
+    assert page.open_page(open_browser=False)["url"] != first["url"], "no browser took a launch and it is spent: a way back in"
+    assert first["url"] == page.current_page()["url"], "the page's own address is as it always was"
 
 
 def test_a_browser_launched_again_after_the_address_was_spent_is_given_an_address_of_its_own(monkeypatch):
@@ -235,7 +236,9 @@ def test_a_browser_launched_again_after_the_address_was_spent_is_given_an_addres
     assert len(launched) == 2 and launched[1] != first["url"], "a spent address is never launched again"
     assert urllib.parse.urlsplit(launched[1]).port == urllib.parse.urlsplit(first["url"]).port
     moved[0] += page.OPENING_S + 1
-    assert page.open_page()["url"] == first["url"] and launched[2] == launched[1], "calling again mints no more while one waits"
+    third = page.open_page()  # the launch's address is still unspent after OPENING_S: nobody arrived by it
+    assert launched[2] == launched[1], "calling again mints no launch address while one waits"
+    assert third["url"] != first["url"], "and the reply carries a way back in"
     reply, cookie = spend(launched[1])
     assert reply.status == 303 and cookie, "the address the launch was given opens the page"
     assert send(first["url"]).status == 403, "and the one in the reply stays spent"

@@ -1,3 +1,4 @@
+# INTENT: code does print locked (no Activation code on this computer opened it) in place of wrong_shard in decode's summary (WS1, WS1b; F22), and the claim lines without --shard or <activation-code> (CL3, D1b to D1e); check expects the old status word and lines; spec says his sixth batch (WS1, WS1b, D1b) and his fourth (CL3, D1d, D1e).
 """Each guide is decoded with its own product's shard, on every door (LAUNCHTRAIN-266 S-08, the product owner's "Full",
 2026-10-11: "We need the shard to be product specific. We send a Shard per product.").
 
@@ -79,7 +80,7 @@ def no_identity_json(gateway):
 def refusal(product, claimed):
     """Everything decode writes on stderr for a --product that is not claimed here, word for word."""
     return (f"Error: no Activation code for '{product}' is claimed on this machine (claimed here: {claimed}). "
-            "Run 'coreforged-mcp claim <activation-code>' first, or pass --shard with --product.\n")
+            "Run 'coreforged-mcp claim' first.\n")
 
 
 def folder_hint(folder, claimed, plugin=None):
@@ -87,7 +88,7 @@ def folder_hint(folder, claimed, plugin=None):
     plugin.json line is there only when the folder has a plugin.json with a name."""
     named = f"  The folder's plugin.json names it '{plugin}'.\n" if plugin else ""
     return (f"\nThe guide files in '{folder}' don't open for any product claimed on this machine. "
-            "Run 'coreforged-mcp claim <activation-code>' for the product this folder holds, or pass --shard with --product.\n"
+            "Run 'coreforged-mcp claim' for the product this folder holds.\n"
             f"{named}  Products claimed on this machine: {claimed}\n")
 
 
@@ -189,8 +190,7 @@ def test_a_named_product_with_nothing_claimed_still_gets_no_identity_found_first
     path = guide(gateway, tmp_path / "never.gbk", NEVER)
     before = path.read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(path), "--product", NEVER)
-    assert (code, out, err) == (1, "No identity found. Run 'coreforged-mcp claim <activation-code>' first,\n"
-                                   "or pass --shard and --product explicitly.\n", "")
+    assert (code, out, err) == (1, "No identity found. Run 'coreforged-mcp claim' first.\n", "")
     assert path.read_bytes() == before
 
 
@@ -247,7 +247,7 @@ def test_in_a_folder_a_guide_no_claimed_product_opens_is_left_as_it_was_with_no_
     folder = two_products_folder(gateway, tmp_path / "unzipped", second=NEVER)
     before = (folder / JOURNEY).read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder))
-    assert (code, out) == (1, summary(("GUIDE.md", "decoded"), (os.path.normpath(JOURNEY), "wrong_shard"))), err
+    assert (code, out) == (1, summary(("GUIDE.md", "decoded"), (os.path.normpath(JOURNEY), "locked (no Activation code on this computer opened it)"))), err
     assert (folder / "GUIDE.md").read_bytes() == TEXT[KEYRING] and (folder / JOURNEY).read_bytes() == before
     assert "WARNING" not in err
 
@@ -257,7 +257,7 @@ def test_a_named_product_decodes_its_own_files_in_a_folder_and_leaves_the_others
     folder = two_products_folder(gateway, tmp_path / "unzipped")
     before = (folder / "GUIDE.md").read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--product", DAM)
-    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
+    assert (code, out) == (1, summary(("GUIDE.md", "locked (no Activation code on this computer opened it)"), (os.path.normpath(JOURNEY), "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
     assert "WARNING" not in err
 
@@ -319,7 +319,7 @@ def test_a_shard_named_alone_decodes_its_own_products_files_in_a_folder(gateway,
     folder = two_products_folder(gateway, tmp_path / "unzipped")
     before = (folder / "GUIDE.md").read_bytes()
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", D_SHARD)
-    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (os.path.normpath(JOURNEY), "decoded"))), err
+    assert (code, out) == (1, summary(("GUIDE.md", "locked (the Activation code you typed didn't open it)"), (os.path.normpath(JOURNEY), "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / JOURNEY).read_bytes() == TEXT[DAM]
     # INTENT: code does print the hint ("... don't open for any product claimed on this machine") only when no file in the
     # folder opened, and one did; check expected "stored identity is for" absent from stderr, words the hint no longer has,
@@ -459,7 +459,7 @@ def test_a_stage_shard_named_alone_opens_its_stage_file_in_a_folder(gateway, mon
     before = guide(gateway, folder / "GUIDE.md", DAM).read_bytes()
     stage_file(gateway, folder / STAGE_FILE)
     code, out, err = run(gateway, monkeypatch, capsys, "decode", str(folder), "--shard", STAGE)
-    assert (code, out) == (1, summary(("GUIDE.md", "wrong_shard"), (STAGE_FILE, "decoded"))), err
+    assert (code, out) == (1, summary(("GUIDE.md", "locked (the Activation code you typed didn't open it)"), (STAGE_FILE, "decoded"))), err
     assert (folder / "GUIDE.md").read_bytes() == before and (folder / STAGE_FILE).read_bytes() == STAGE_TEXT
 
 

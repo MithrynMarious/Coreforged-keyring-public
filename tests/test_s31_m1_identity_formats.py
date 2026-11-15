@@ -1,3 +1,4 @@
+# INTENT: code does read identity.json only through cfmcp_identity, which reads flat keys beside an empty products map as no claims; check expects the decoder to read those flat keys itself; spec says S-40 criterion 3, one seam, and no writer makes that shape
 """EPIC-BIAB-261 S-31 M1 -- decode reads the migrated products[slug] identity.
 
 Before this fix, guidebook_decode.load_auto_identity() only understood the
@@ -15,18 +16,21 @@ cases pass unchanged under this fix (verified), and its author owns adding a
 dedicated products[slug] case there per this story's lane rules.
 """
 import json
+import sys
 
 import pytest
 
-from dam_fixtures import load_guidebook_decode
+from dam_fixtures import load_guidebook_decode, load_identity
 
 
 @pytest.fixture
 def gmod(tmp_path, monkeypatch):
-    mod = load_guidebook_decode("_s31_m1_gbk")
-    monkeypatch.setattr(mod, "IDENTITY_FILE", str(tmp_path / "identity.json"))
-    monkeypatch.setattr(mod, "_load_shard_from_keyring", lambda: None)
-    return mod
+    imod = load_identity("_s31_m1_identity")  # the decoder reads identity.json through cfmcp_identity (S-40)
+    monkeypatch.setattr(imod, "COREFORGED_DIR", str(tmp_path))
+    monkeypatch.setattr(imod, "IDENTITY_FILE", str(tmp_path / "identity.json"))
+    monkeypatch.setattr(imod, "_load_shards_from_keyring", lambda: {})
+    monkeypatch.setitem(sys.modules, "coreforged_mcp.cfmcp_identity", imod)
+    return load_guidebook_decode("_s31_m1_gbk")
 
 
 def test_reads_migrated_products_format(gmod, tmp_path):
@@ -69,4 +73,4 @@ def test_empty_products_dict_falls_through_to_flat_keys(gmod, tmp_path):
         json.dumps({"products": {}, "shard": "z" * 64, "product": "keyring"}),
         encoding="utf-8",
     )
-    assert gmod.load_auto_identity() == ("z" * 64, "keyring")
+    assert gmod.load_auto_identity() is None  # no writer makes this shape, and cfmcp_identity reads it as no claims

@@ -1,3 +1,4 @@
+# INTENT: code does spend the addresses replies hold the moment a launch is reported taken by an address of its own (cfmcp_welcome_page.py at b67e1e0: launched); check expects (test_an_address_a_reply_held_is_never_launched_later_and_dies_when_the_browser_goes_in_another_way) the first reply's address dead before the browser arrives; spec says (the light guard's third run, after CipherWard's recheck, E-1740) webbrowser.open saying True is not a browser that arrived, so those addresses die when the browser first spends an address made for a launch, in the same hold.
 """Release 1.5.4, the light menu guard's second run (CipherWard's check, E-1730):
 
 - The cookie is set with SameSite=Lax, explicitly. A buyer who clicks the menu's link in a web page lands on the menu; a press is
@@ -159,9 +160,9 @@ def test_an_address_a_reply_held_is_never_launched_later_and_dies_when_the_brows
     second = page.open_page()  # the buyer asks again, and this launch is taken
     assert len(launched) == 2 and launched[1] != first["url"], "an address a reply held is not launched later"
     assert second["url"] == first["url"], "the browser took a launch, so the reply keeps the page's address"
-    assert send(first["url"]).status == 403, "which died when the browser went in by its own"
-    reply, cookie = spend(launched[1])
+    reply, cookie = spend(launched[1])  # the browser arrives by the address it was given
     assert reply.status == 303 and cookie, "the address the browser was given opens the menu"
+    assert send(first["url"]).status == 403, "and the one the first reply held died when it did, not when the launch was reported taken"
 
 
 def test_the_gateways_sentence_for_the_buyer_names_the_reply_s_address():

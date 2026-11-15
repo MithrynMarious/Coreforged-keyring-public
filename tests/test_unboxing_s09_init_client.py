@@ -1,3 +1,4 @@
+# INTENT: code does look for the launcher by its file name in this Python's scripts folders first and then in each absolute PATH entry, so a Python that has coreforged-mcp installed finds its own launcher before the one on PATH; check expects the launcher on PATH exactly, which only holds on a machine without the package installed in this Python; spec says CipherWard's P-1: the child stubs its own scripts folders out, so the check pins the PATH launcher exactly on either kind of machine
 """`coreforged-mcp init --client <name>` writes the coreforged entry where each client reads it (EPIC-UNBOXING-228 S-09).
 
 Each client's file and shape come from its own documentation, all six read on 2026-10-13 (Claude Desktop's in the
@@ -10,11 +11,13 @@ here is made up. The tests hold what the output names more than its sentences, w
 import json
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
 
-from terminal_fixtures import first_run_done, home_of, project_of, run_cli
+from checkout_fixtures import child_env
+from terminal_fixtures import HASH_SEED, first_run_done, home_of, project_of, run_cli
 
 CLIENTS = ("claude-code", "claude-desktop", "zed", "cursor", "vscode", "codex")
 ENTRY = {"command": "coreforged-mcp", "args": ["run"],
@@ -82,8 +85,13 @@ def test_init_client_claude_desktop_writes_its_app_config_with_the_launchers_abs
     """Claude Desktop is an app, and an app's PATH may not have the folder coreforged-mcp is in."""
     home, project, env = _machine(tmp_path)
     folder, launcher = _fake_coreforged_mcp(tmp_path)
-    ran = run_cli(home, project, "init", "--client", "claude-desktop", "--loadout", "analytics",
-                  PATH=str(folder) + os.pathsep + os.environ.get("PATH", ""), **env)
+    # CipherWard's P-1: the child's own scripts folders are stubbed out, so what it finds is the launcher on PATH, on a machine
+    # with coreforged-mcp installed in this Python as on one without.
+    start = "import coreforged_mcp.cfmcp_cli as cli; cli._own_scripts_folders = lambda: []; cli.main()"
+    ran = subprocess.run([sys.executable, "-c", start, "init", "--client", "claude-desktop", "--loadout", "analytics"],
+                         cwd=str(project), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240,
+                         env=child_env(home, PYTHONIOENCODING="utf-8", PYTHONHASHSEED=HASH_SEED,
+                                       PATH=str(folder) + os.pathsep + os.environ.get("PATH", ""), **env))
     assert ran.returncode == 0, ran.stderr
     entry = json.loads(_desktop_config(home).read_text(encoding="utf-8"))["mcpServers"]["coreforged"]
     assert os.path.normcase(entry["command"]) == os.path.normcase(str(launcher))
