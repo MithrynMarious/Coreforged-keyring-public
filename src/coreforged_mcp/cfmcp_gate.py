@@ -1786,11 +1786,20 @@ def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
     return out
 
 
-def _echoes(said: str, asked: str) -> bool:
-    """Whether the words are the question's own text, or a run of it, which is the AI's and never the owner's."""
-    def plain(text: str) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
-    a, b = plain(said), plain(asked)
+def _plain(text: str) -> str:
+    """The text's letters and digits only, in lower case, one space between words."""
+    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _echoes(said: str, asked: str, choices: tuple = ()) -> bool:
+    """Whether the words are the question's own text, or a run of it, which is the AI's and never the owner's. A reply
+    that is one of the question's own choice labels, with its case, a list marker and trailing punctuation taken away,
+    is the owner's answer and never an echo: the ask tells them to type those words ("Type a number or the words:
+    1. You may use my browser ..."), and the page and the terminal take them (X-01). Any other run of the ask, its prose
+    or its list of choices, is still an echo."""
+    if choices and _plain(_LIST_MARKER.sub("", said.strip(), count=1)) in {_plain(str(label)) for _key, label in choices}:
+        return False
+    a, b = _plain(said), _plain(asked)
     return len(a) >= 16 and (a in b or b in a)
 
 
@@ -1803,7 +1812,7 @@ def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> di
                 **_chat_ask(journey_path, gate, ask_text)}
     if len(said) > _CHAT_MAX_CHARS:
         return {"verdict": "unclear", "assumption": TOO_LONG_DRAFT, "source": "chat", "waiting": False}
-    if _echoes(said, ask_text):
+    if _echoes(said, ask_text, gate.choices):
         return {"verdict": "unclear", "assumption": ECHO_DRAFT, "source": "chat", "waiting": False}
     return None
 
