@@ -18,6 +18,13 @@ system's store with the ``certifi`` bundle added; otherwise by the system's stor
 alone. The opener is built for each request, never at import: a context built once
 keeps the certificates loaded when the gateway started, which is why a fix made while
 the gateway ran still needed a restart.
+
+The context is made for each request for a second reason, and it is never cached, shared between requests, or
+handed to another thread (CipherWard's review, 2026-11-17). On Windows and macOS, while a handshake runs, truststore
+0.10.1 turns the context's verification off, then puts back the values it saved, with no lock (``_configure_context``
+in truststore/_windows.py, lines 558 to 567, and in truststore/_macos.py, lines 368 to 377). If two handshakes overlap
+on one context, the second can save the first's "off" and restore it last, which leaves the context unverified for
+every request after.
 """
 from __future__ import annotations
 
@@ -53,7 +60,8 @@ def _tls_context() -> ssl.SSLContext:
 
 
 def _build_opener() -> urllib.request.OpenerDirector:
-    """An opener that follows no redirect and checks certificates with a context made now."""
+    """An opener that follows no redirect and checks certificates with a context made now, for one request alone.
+    Never cache the context or the opener, or share one between threads (the module's docstring says why)."""
     return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_tls_context()))
 
 
