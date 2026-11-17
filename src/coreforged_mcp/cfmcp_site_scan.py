@@ -475,6 +475,136 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     return _found("unknown")  # a hit that never fires in the lab run is never a failure
 
 
+# --- The dysfunction scan's HTML read (DAM-01) --------------------------------------------------------------------
+# PageSpeed's lab run is the dysfunction scan's first way. Google's shared quota can be used up for the whole day, so
+# when PageSpeed can't answer, the scan reads the page's HTML and the containers its snippet names, and says plainly
+# what that read can't see.
+DYSFUNCTION_CANNOT_SEE = (
+    "This is the HTML read, not the full scan. It reads the page's own code and the Tag Manager containers that code "
+    "names. It can't see whether a tag fires, what a container adds once the page is running, whether visitors are "
+    "asked for consent, or how slow or heavy the page's scripts are. A page with no findings here is not a clean "
+    "bill of health: those checks need Google's PageSpeed run.")
+_GTAG_JS = re.compile(r"googletagmanager\.com/gtag/js\?[^\s\"']{0,512}?\bid=(G-[A-Z0-9]{4,14})\b", re.I)
+_GTAG_CONFIG = re.compile(r"gtag\(\s{0,16}['\"]config['\"]\s{0,16},\s{0,16}['\"](G-[A-Z0-9]{4,14})['\"]", re.I)
+_CONTAINER_READS = 3  # containers read from Google per scan, so a page that names many can't stretch the scan
+
+
+def _counted(items) -> dict:
+    counts: dict = {}
+    for item in items:
+        counts[item] = counts.get(item, 0) + 1
+    return counts
+
+
+def _finding(kind: str, severity: str, detail: str, sources=None) -> dict:
+    """One finding, shaped like the PageSpeed way's: type, severity and detail, with the IDs or addresses behind it."""
+    found = {"type": kind, "severity": severity, "detail": detail}
+    if sources:
+        found["sources"] = sorted({str(source)[:200] for source in sources})[:5]
+    return found
+
+
+def html_findings(url, fetch=None) -> dict | None:
+    """What the page's own HTML shows of its analytics set-up, as findings shaped like the dysfunction scan's, for when
+    PageSpeed's run can't answer. None for a URL the scan won't fetch. Otherwise {"read", "findings", "containers",
+    "ga4_ids", "cannot_see"}, and with "read" False, a "why". It sees what the page's code and the Tag Manager
+    containers it names say, never whether a tag fires, so each finding is a sign to check, and a page with none is
+    not cleared. Like the rest of this module, it has deadlines and never raises."""
+    url = safe_url(url)
+    if url is None:
+        return None
+    fetch = fetch or fetch_html
+    unread = {"read": False, "findings": [], "containers": [], "ga4_ids": [], "cannot_see": DYSFUNCTION_CANNOT_SEE}
+    try:
+        page = fetch(url)
+        status = getattr(page, "status", None)
+        if page is None:
+            return {**unread, "why": "the page didn't answer in time, or can't be fetched from here"}
+        if isinstance(status, int) and status >= 400:
+            return {**unread, "why": f"the page answered with HTTP {status}"}
+        if not str(page).strip():
+            return {**unread, "why": "the page came back empty"}
+        return _html_read(url, _strip_comments(str(page)), fetch)
+    except Exception:  # a page that trips the read is no answer, never a break
+        return {**unread, "why": "the page couldn't be read"}
+
+
+def _html_read(url: str, html: str, fetch) -> dict:
+    """The findings in a page's HTML, with each named container's own code read from Google's address."""
+    https = urllib.parse.urlsplit(url).scheme == "https"
+    code = _script_code(html)
+    gtm, gtag, environments, insecure = [], [], [], []
+    for name, attrs, body in _tag_parts(html):
+        src = attrs.get("src", "").strip()
+        if https and name in ("script", "iframe") and src[:7].lower() == "http://":
+            insecure.append(src)
+        if name != "script" or attrs.get("type", "").strip().lower() not in _JS_TYPES:
+            continue
+        loaded = sorted(_address_ids(src)) + [match.group(1) for match in _SNIPPET_CALL.finditer(body)]
+        gtm += loaded
+        gtag += [match.group(1).upper() for match in _GTAG_JS.finditer(src)]
+        if loaded and _ENVIRONMENT.search(f"{src} {body}"):
+            environments += loaded
+    configured = [match.group(1).upper() for match in _GTAG_CONFIG.finditer(code)]
+    containers = sorted(set(gtm))
+    page_ids = sorted(set(gtag) | set(configured))
+    ua = sorted(set(_UA_ID.findall(code)))
+    legacy = bool(ua or _UA_LIBRARY.search(code))
+    findings = []
+    for cid, n in _counted(gtm).items():
+        if n > 1:
+            findings.append(_finding("duplicate_tag", "high", f"Tag Manager container {cid} is loaded {n} times on "
+                                     f"this page, so every tag in it fires {n} times.", [cid]))
+    for gid, n in _counted(gtag).items():
+        if n > 1:
+            findings.append(_finding("duplicate_tag", "high", f"gtag.js is loaded {n} times for {gid}, so its hits "
+                                     f"are sent {n} times.", [gid]))
+    for gid, n in _counted(configured).items():
+        if n > 1:
+            findings.append(_finding("duplicate_tag", "medium", f"gtag('config') runs {n} times for {gid} in the "
+                                     "page's code. That sends each page view more than once unless one of them "
+                                     "turns send_page_view off.", [gid]))
+    unpublished, held = [], {}
+    for cid in containers[:_CONTAINER_READS]:
+        body = fetch(_google_container(cid))
+        status = getattr(body, "status", None)
+        if status == 404:
+            unpublished.append(cid)
+        elif body and status in (None, 200):
+            held[cid] = set(_G_ID.findall(body))
+    for cid in unpublished:
+        findings.append(_finding("unpublished_container", "high", f"Tag Manager container {cid} answers 'not found' "
+                                 "at Google, as one that was never published does, so none of its tags run.", [cid]))
+    if environments:
+        findings.append(_finding("preview_environment", "high", "The page loads a Tag Manager environment "
+                                 "(gtm_auth or gtm_preview), which serves a version of the container other than the "
+                                 "live one.", environments))
+    for gid in page_ids:
+        owners = sorted(cid for cid, ids in held.items() if gid in ids)
+        if owners:
+            findings.append(_finding("possible_double_count", "medium", f"{gid} is set up in the page's own code and "
+                                     f"in container {', '.join(owners)}. If the container also sends GA4 hits for "
+                                     "it, each visit is counted twice. Check the container's Google tags and keep "
+                                     "one of the two.", [gid] + owners))
+    if legacy:
+        findings.append(_finding("legacy_universal_analytics", "high", "Universal Analytics code is still on the "
+                                 "page. Universal Analytics no longer collects data, so it counts nothing.", ua))
+    if len(containers) > 1:
+        findings.append(_finding("multiple_containers", "low", f"{len(containers)} Tag Manager containers load on "
+                                 "this page. That's fine when each is deliberate, and a common cause of tags firing "
+                                 "twice when not.", containers))
+    if insecure:
+        findings.append(_finding("mixed_content", "high", f"{len(insecure)} script or frame on this https page "
+                                 "loads over plain http. Browsers block it, so whatever it carries never runs.",
+                                 insecure))
+    if not (containers or page_ids or legacy):
+        findings.append(_finding("no_google_tag_in_html", "medium", "No Google tag (gtag.js or Tag Manager) appears "
+                                 "in the page's HTML. Either none is installed, or something that runs after the "
+                                 "page loads adds it, which an HTML read can't see."))
+    return {"read": True, "findings": findings, "containers": containers, "ga4_ids": page_ids,
+            "cannot_see": DYSFUNCTION_CANNOT_SEE}
+
+
 def realtime_users(property_id, creds=None, deadline: float | None = None) -> int | None:
     """GA4 Realtime's active users for the buyer's numeric property ID, through the product's KeyRing door, or None
     with no door, no property, no answer by the deadline, or an odd one."""
