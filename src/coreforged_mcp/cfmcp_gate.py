@@ -209,10 +209,21 @@ def _loose_yes(bare: str) -> bool:
     return all(t in _YES_FILL for t in tokens) and any(t in _YES_ANCHORS for t in tokens)
 
 
+def _holds_back(lower: str, bare: str) -> bool:
+    """Whether a reply that reads like a yes holds it back: it asks a question, or it holds a no, a not, a wait or a
+    condition ("ok, not yet", "yes, later", "sure, wait", "ok wait", "done?"). Such a reply is asked again and never
+    recorded as a yes, whatever its first word."""
+    if lower.rstrip().endswith("?"):
+        return True
+    return any(t in _NOT_A_YES or t.endswith("n't") for t in re.split(r"[\s,;:.!?\u2013\u2014-]+", bare) if t)
+
+
 def read_yes(text: str) -> tuple[Verdict, str]:
     """Read a yes-shaped answer. Strips a leading list marker ("1) yes", "A) Keep moving") and trailing punctuation so
     'yes.', 'Yes!' and 'yes, done' match. Multi-word text must start with a yes/no word AND have at most three words, or be
-    made only of plain yes words ("yep, go ahead", "sounds good"), so 'ok so where is the button?' stays unclear."""
+    made only of plain yes words ("yep, go ahead", "sounds good"), so 'ok so where is the button?' stays unclear. A reply
+    that holds the yes back with a no, a not, a wait or a condition ("ok, not yet", "yes, later", "sure, wait") or that asks
+    a question ("done?", "sounds good?") is unclear too: it is asked again, and never recorded as a yes."""
     raw = text.strip()
     lower = raw.lower()
     if not lower:
@@ -224,7 +235,8 @@ def read_yes(text: str) -> tuple[Verdict, str]:
         return "not_yet", f"You said \"{raw}\", so I'm waiting."
     if bare in _NO_WORDS or (len(words) <= 3 and words[0] in _NO_WORDS):
         return "refuse", f"You said \"{raw}\", so I'm taking that as a no."
-    if bare in _YES_WORDS or (len(words) <= 3 and words[0] in _YES_WORDS) or _loose_yes(bare):
+    if not _holds_back(lower, bare) and (
+            bare in _YES_WORDS or (len(words) <= 3 and words[0] in _YES_WORDS) or _loose_yes(bare)):
         return "pass", f"You typed '{raw}', so I'm taking that as Done. Tell me if that's wrong."
     return "unclear", f"You typed '{raw}'. Did you mean yes or no?"
 
@@ -863,14 +875,41 @@ def _read_choice_words(text: str, choices: tuple) -> str | None:
             return None  # a later clause undoes it ("Me? No.") or names it again with a cue
     return None if role in exact else role  # an ExactOnly choice reads only by its number or its exact label
 
+_NO_FILL = frozenset("no nope nah n thanks thank you thx please sorry".split())
+_NO_ANCHORS = frozenset("no nope nah n".split())
+
+
+def _known_words_yes_no(text: str) -> str | None:
+    """For a choice question: "pass", "refuse" or "not_yet" when the reply is a yes, a no or a not yet in known words alone,
+    else None, which asks again. The reply may hold no word besides yes, no, not yet and plain courtesy words, and no
+    question mark: read_yes also takes any short reply that starts with a yes word ("ok maybe", "yes if", "no, later"),
+    which a choice question never has (his rule, 2026-11-03: only known words count)."""
+    raw = (text or "").strip().lower()
+    if not raw:
+        return None
+    bare = re.sub(r"[.,!?;:]+$", "", _LIST_MARKER.sub("", raw, count=1)).strip()
+    if bare in _WAIT_WORDS or raw in _WAIT_WORDS:
+        return "not_yet"
+    if raw.endswith("?"):
+        return None
+    tokens = [t for t in re.split(r"[\s,;:.!?\u2013\u2014-]+", bare) if t]
+    if bare in _NO_WORDS or (tokens and len(tokens) <= 4 and all(t in _NO_FILL for t in tokens)
+                             and any(t in _NO_ANCHORS for t in tokens)):
+        return "refuse"
+    if not _holds_back(raw, bare) and (bare in _YES_WORDS or _loose_yes(bare)):
+        return "pass"
+    return None
+
+
 def _by_yes_no(text: str, choices: tuple) -> str | None:
     """The one choice a plain yes, no or not yet names, when the choices say so ("yes", "no", "No, or not yet"), else None.
-    A consent that reads only by its exact words (ExactOnly) is never chosen by a bare yes."""
+    A consent that reads only by its exact words (ExactOnly) is never chosen by a bare yes. A choice question reads known
+    words only (_known_words_yes_no), so "ok maybe", "yes if" and "no, later" are asked again, as they were at the base."""
     if not (text or "").strip():
         return None
     exact = {key for key, label in choices if isinstance(label, ExactOnly)}
     open_ = [(key, str(label).casefold()) for key, label in choices if key not in exact]
-    verdict, _said = read_yes(text)
+    verdict = _known_words_yes_no(text)
     if verdict == "pass":
         want = [k for k, lab in open_ if k == "yes" or lab == "yes" or lab.startswith("yes")]
     elif verdict == "refuse":
