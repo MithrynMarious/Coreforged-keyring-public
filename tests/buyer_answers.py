@@ -43,7 +43,7 @@ def google_setup(measurement_id="G-SEED0001"):
 
 
 def consent():
-    """Step 13's answers (S-07 round 4): the buyer's clear yes to both consent questions, as their own channel records
+    """Step 13's answers (S-07 round 4): the buyer's yes to both consent questions, as their own channel records
     them, so the gate passes on either way."""
     buyer_said("consent_works", "yes")
     buyer_said("no_consent_tool", "yes")
