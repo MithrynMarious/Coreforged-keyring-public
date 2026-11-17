@@ -20,10 +20,11 @@ keeps the certificates loaded when the gateway started, which is why a fix made 
 the gateway ran still needed a restart.
 
 The context is made for each request for a second reason, and it is never cached, shared between requests, or
-handed to another thread (CipherWard's review, 2026-11-17). While a handshake runs, truststore 0.10.1 turns the
-context's verification off, then puts back the values it saved, with no lock (``_configure_context`` in
-truststore/_windows.py, lines 558 to 567). If two handshakes overlap on one context, the second can save the
-first's "off" and restore it last, which leaves the context unverified for every request after.
+handed to another thread (CipherWard's review, 2026-11-17). On Windows and macOS, while a handshake runs, truststore
+0.10.1 turns the context's verification off, then puts back the values it saved, with no lock (``_configure_context``
+in truststore/_windows.py, lines 558 to 567, and in truststore/_macos.py, lines 368 to 377). If two handshakes overlap
+on one context, the second can save the first's "off" and restore it last, which leaves the context unverified for
+every request after.
 """
 from __future__ import annotations
 
