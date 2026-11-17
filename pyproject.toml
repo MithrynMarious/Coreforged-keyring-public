@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
     "mcp[cli]>=1.30.0,<2",
     "cryptography>=50.0.2",
+    "truststore>=0.10.0",
     "duckdb",
 ]
 
