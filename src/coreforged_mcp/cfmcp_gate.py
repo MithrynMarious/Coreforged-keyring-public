@@ -1745,16 +1745,18 @@ def chat_allowed(check: Check) -> bool:
     return bool(check.chat) and bool({"chat", "elicit", "page", "tty"} & set(check.sources))
 
 
-# The channels whose answer is given outside the AI app's own form: the owner's terminal and their words in the chat. A step
-# passed through one of them is answered for the gate tool too. A page answer is not short-circuited, because the existing
-# "asks the buyer on every channel" tests (test_hg_s07_*) pin that a gate asks again after a page pass: left for his ruling.
-_OUTSIDE_THE_FORM = frozenset({"tty", "chat"})
+# The channels whose answer is given outside the AI app's own form: the owner's terminal, their words in the chat and the
+# browser page. A step passed through one of them is answered for the gate tool too. His word (2026-11-17): "Count it
+# everywhere (Recommended)", so a page pass counts on every channel, as a terminal or chat pass does. The S-07 tests that
+# pinned a second ask after a page pass keep their old lines until he says yes to their .proposed copies.
+_OUTSIDE_THE_FORM = frozenset({"tty", "chat", "page"})
 
 
 def already_answered(gate: Gate, state: dict) -> dict | None:
-    """The result for a step gate the owner has already passed at their terminal or in the chat, read from the journey itself
-    (X-07: gate_check and journey_advance read one record), else None. A pass the product read gave is read again, a page's
-    or the form's pass asks as it always did, and a question's answer is the buyer's store's, which the product reads."""
+    """The result for a step gate the owner has already passed at their terminal, in the chat or on the browser page, read
+    from the journey itself (X-07: gate_check and journey_advance read one record), else None. A pass the product read gave
+    is read again, the AI app's own form's pass asks as it always did, and a question's answer is the buyer's store's,
+    which the product reads."""
     if gate.question:
         return None
     verdicts = state.get("gate_verdicts") if isinstance(state, dict) else None
