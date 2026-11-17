@@ -1678,15 +1678,21 @@ def chat_allowed(check: Check) -> bool:
     return bool(check.chat) and bool({"chat", "elicit", "page", "tty"} & set(check.sources))
 
 
+# The channels whose answer is given outside the AI app's own form: the owner's terminal and their words in the chat. A step
+# passed through one of them is answered for the gate tool too. A page answer is not short-circuited, because the existing
+# "asks the buyer on every channel" tests (test_hg_s07_*) pin that a gate asks again after a page pass: left for his ruling.
+_OUTSIDE_THE_FORM = frozenset({"tty", "chat"})
+
+
 def already_answered(gate: Gate, state: dict) -> dict | None:
-    """The result for a step gate the buyer's own channel has already passed, read from the journey itself (X-07: gate_check
-    and journey_advance read one record), else None. A pass the product read gave is read again, and a question's answer is
-    the buyer's store's, which the product reads."""
+    """The result for a step gate the owner has already passed at their terminal or in the chat, read from the journey itself
+    (X-07: gate_check and journey_advance read one record), else None. A pass the product read gave is read again, a page's
+    or the form's pass asks as it always did, and a question's answer is the buyer's store's, which the product reads."""
     if gate.question:
         return None
     verdicts = state.get("gate_verdicts") if isinstance(state, dict) else None
     recorded = verdicts.get(gate.step) if isinstance(verdicts, dict) else None
-    if isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _BUYER_SOURCES:
+    if isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM:
         return {"verdict": "pass", "source": recorded["source"], "waiting": False, "already_given": True,
                 "assumption": ALREADY_GIVEN_DRAFT}
     return None
@@ -1792,14 +1798,14 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
     proposal and ask again.
     """
     state = read_journey(journey_path)
-    settled = already_answered(gate, state)
-    if settled is not None:
-        return settled
     if not start_path:
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the way follows an answer the buyer hasn't given: ask that, never default
             return waiting
         start_path = resolve_gate_path(gate, state)
+    settled = already_answered(gate, state)
+    if settled is not None:
+        return settled
 
     paths = list(gate.paths)
     start_idx = 0
