@@ -92,7 +92,7 @@ else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
 answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}.
 
-Every sentence the buyer reads is in WORDS, whose wording was approved on 2026-10-19. LIFETIME_S, TRIES, GRACE_S,
+Every sentence the buyer reads is in WORDS, whose wording is fixed. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
 from __future__ import annotations
@@ -145,9 +145,9 @@ _CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
 _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
-# --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
-# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
-# approved on 2026-11-01.
+# --- What the buyer reads. The wording is fixed. ---------------------------------------------------------------------
+# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal are
+# fixed too.
 # Changed from the 2026-10-19 wording, and draft until the product owner approves them. They say "your AI assistant", where
 # the client isn't the point, and the notice no longer says whether to restart: the bundle's restart line is the one place
 # the menu says that, so it can't say there is nothing to restart while one is needed.
@@ -167,7 +167,7 @@ WORDS: dict[str, str] = {
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
     # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
-    # words stand in only for a refusal that came without one. Added on the product owner's word.
+    # words stand in only for a refusal that came without one.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
                     "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
                     "your purchase email."),
@@ -318,7 +318,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is his, 2026-11-14).
+    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is fixed buyer text).
     "standing_off_switch": "Off. Your system can't use or access it until you turn it on here.",
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
                                "here to use it."),
@@ -793,7 +793,7 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
-            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then the remembered line once
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
         early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere

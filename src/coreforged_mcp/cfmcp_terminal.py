@@ -72,10 +72,10 @@ STARTS_A_PROGRAM_WITH_A_KEY = "coreforged.com/starts-a-program-with-a-key"
 
 _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the KeyRing when it docks it
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
+# --- What a buyer or their agent reads. The wording is fixed. ----------------------------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
 # When the entry's loadout isn't installed, the gateway starts with none, docking the KeyRing alone, and the line says
-# so. The wording was approved on 2026-10-19.
+# so. The wording is fixed.
 USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: none, because '{name}' isn't "
                   "installed, so a product docks when a task needs it).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
@@ -98,7 +98,7 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
-# yes, and of the sentence they end with, was approved on 2026-10-19. An
+# yes, and of the sentence they end with, is fixed. An
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
 # S-34. The line a person at `tools` or `call` reads when a product they turned off isn't docked.
@@ -760,7 +760,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                                                unclear_line)
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
-        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
+        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries the remembered line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
@@ -855,7 +855,7 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
         print('That counts. Now go back to your AI chat and say "carry on".')
         return 0
     if result["verdict"] == "refuse":
-        print("\nGot it. Those steps stay waiting until you confirm them.")  # his words, 2026-11-03
+        print("\nGot it. Those steps stay waiting until you confirm them.")  # what the buyer hears when they refuse
     elif result["verdict"] == "not_yet":
         print("\nNot yet. Run this again when it's ready.")
     else:
