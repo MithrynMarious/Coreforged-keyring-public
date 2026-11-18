@@ -8,7 +8,7 @@ from a bound, SSRF-checked host would carry the credential somewhere no check sa
 to the caller, so the credential only ever reaches the approved host.
 
 It also chooses whose list of trusted certificate authorities checks the service's
-certificate (GW-07). A freshly installed Windows fills its root-certificate store on
+certificate. A freshly installed Windows fills its root-certificate store on
 demand: it adds a root the first time its own HTTPS programs need one, and Python
 reads the store without ever causing that, so a host whose root isn't there yet
 fails with "unable to get local issuer certificate". So each request is checked
