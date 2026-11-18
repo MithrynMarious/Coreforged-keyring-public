@@ -760,6 +760,195 @@ def cmd_add(args) -> int:
     return 0
 
 
+# --- add_secret: a key from the menu --------------------------------------------------------------------------------
+
+# The reason a key was not stored, as add_secret gives it. A page can show its own words for each.
+ADD_REFUSALS = (
+    "bad_name", "bad_grant", "bad_service", "bad_description", "bad_value", "value_too_long", "value_is_a_name",
+    "value_rejected", "already_on_ring", "was_removed", "oauth_only", "declared_name", "service_mismatch",
+    "intake_closed", "refused", "failed")
+# What the menu shows when a key is not stored, by reason (the words go to the owner's sheet). {name} is the key's name,
+# which was checked to be one before it is shown, never the value.
+ADD_REFUSAL_DRAFT = {
+    "bad_name": "That is not a key name (letters, digits, '.', '_' and '-').",
+    "bad_grant": "That is not a caller a key can be granted to: a key goes to the named caller the gateway is launched "
+                 "as, never to 'default' or to a key's own name.",
+    "bad_service": "That is not a service name the KeyRing records.",
+    "bad_description": "A description is one line of at most {limit} characters.",
+    "bad_value": "The key is empty or holds characters that can't be part of a key, so nothing was stored.",
+    "value_too_long": "A KeyRing secret is at most {limit} bytes; nothing was stored.",
+    "value_is_a_name": "The key you gave matches the key's name or the caller's, so it is not a key. Copy the key "
+                       "itself. Nothing was stored.",
+    "already_on_ring": "'{name}' is already on the KeyRing, so it was not changed: a key is never replaced from the "
+                       "menu. To replace it, run coreforged-mcp keyring add {name} --replace --prompt --grant "
+                       "YOUR-CALLER at a terminal.",
+    "was_removed": "'{name}' was on this KeyRing before and was removed. Putting it back takes you at a real terminal, "
+                   "typing its name there: coreforged-mcp keyring add {name} --prompt --grant YOUR-CALLER. Nothing was "
+                   "stored.",
+    "oauth_only": "'{name}' is written only by `coreforged-mcp keyring oauth`; it is never typed in.",
+    "service_mismatch": "'{name}' is declared with service '{service}'; the service can't be changed.",
+    "failed": "Something went wrong while storing the key, so it may not be stored. Check the list of keys before you "
+              "try again.",
+}
+# The reasons whose words are the check's own (a declaration's expectation, the old-DAM gate's upgrade line, a control
+# file's refusal), shown with the value taken out of them.
+_SAYS_ITS_OWN = frozenset({"value_rejected", "declared_name", "intake_closed", "refused"})
+_MENU_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # every control character but tab, newline, return
+_DESCRIPTION_MAX = 200
+
+
+class AddSecretResult:
+    """What add_secret answers: whether the key was stored and, when it was not, why. It never holds the value, so its
+    repr and everything built from it (as_dict) can't show it. reason is one of ADD_REFUSALS; detail is the type of an
+    unexpected error, never its text; grant is the principal the key was granted to. A plain class, not a dataclass: this
+    module is also run under a name that is not in sys.modules, and a dataclass looks its module up there."""
+    __slots__ = ("ok", "reason", "message", "name", "service", "grant", "detail")
+    __hash__ = None
+
+    def __init__(self, ok: bool, reason: str | None = None, message: str = "", name: str | None = None,
+                 service: str | None = None, grant: str | None = None, detail: str | None = None):
+        self.ok, self.reason, self.message = ok, reason, message
+        self.name, self.service, self.grant, self.detail = name, service, grant, detail
+
+    def as_dict(self) -> dict:
+        return {field: getattr(self, field) for field in self.__slots__}
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, AddSecretResult) and self.as_dict() == other.as_dict()
+
+    def __repr__(self) -> str:
+        return "AddSecretResult(" + ", ".join(f"{field}={getattr(self, field)!r}" for field in self.__slots__) + ")"
+
+
+class _Refusal(Exception):
+    """A refusal inside add_secret, with its reason. It never leaves add_secret: the caller gets an AddSecretResult. Its
+    words are the reason's ADD_REFUSAL_DRAFT line, filled in with ``fields``, unless a check's own are given."""
+
+    def __init__(self, reason: str, message: str | None = None, **fields):
+        super().__init__(reason)
+        self.reason = reason
+        self.message = message if message is not None else ADD_REFUSAL_DRAFT[reason].format(**fields)
+
+
+def _without_the_value(text: str, value) -> str:
+    """``text`` with the value taken out of it, wherever a message from a check below might have quoted it."""
+    if not isinstance(value, str) or not value.strip():
+        return text
+    for shape in {value, value.strip()}:
+        if len(shape) >= 8:
+            text = text.replace(shape, "[the value]")
+        else:  # a short value is taken out only where it stands alone, so the message around it stays readable
+            text = re.sub(r"(?<![A-Za-z0-9])" + re.escape(shape) + r"(?![A-Za-z0-9])", "[the value]", text)
+    return text
+
+
+def _cmd_add_check(reason: str, check, *args, **fields):
+    """One of cmd_add's own checks, run as it runs it. Its refusal (an IntakeError) is ours, under ``reason``: in its own
+    words where that reason says so, else in the reason's line, which quotes nothing a person typed."""
+    try:
+        return check(*args)
+    except IntakeError as e:
+        raise _Refusal(reason, str(e) if reason in _SAYS_ITS_OWN else None, **fields) from None
+
+
+def _name_is_on_the_ring(name: str, store_source: str) -> bool:
+    return name in _load_store(store_source)
+
+
+def add_secret(name, value, *, service, grant, description=None) -> AddSecretResult:
+    """Put a new key on the ring from the menu's form, and say whether it went. It makes the checks `keyring add` makes,
+    in its order: a name the ring let go of, the old-DAM gate, the name, the caller and its principal, a declared name
+    and its service, the value (the name is not the key; a declared name's own check), and a name already on the ring.
+    The value is read as `--from-file` reads one: trimmed, and it may run over several lines. A service left out is
+    found as the command line finds it.
+
+    It never replaces a key: a name on the ring is refused (``already_on_ring``), also when the same name lands between
+    the check and the write (the check is made again under the records' lock). A name the ring let go of is refused too
+    (``was_removed``): putting one back takes a person at a real terminal and the name typed there, which a page is not.
+    The key is committed as `add` commits one, with ``via`` "menu" in the ledger and the manifest, and it is listed and
+    served at once (the server reads its paths on every call).
+
+    Nothing leaves here that holds the value: it is in no log line, no refusal, no repr and no exception message. A
+    check's own words are scrubbed of it, an error nobody planned for is named by its type alone (``failed``), and
+    nothing is printed. The answer is an AddSecretResult; this never raises for a refusal or a failed write."""
+    try:
+        return _add_secret(name, value, service, grant, description)
+    except _Refusal as r:
+        return AddSecretResult(False, r.reason, _without_the_value(r.message, value))
+    except IntakeError as e:  # a refusal from a step no check above names: the one the command line would give
+        return AddSecretResult(False, "refused", _without_the_value(str(e), value))
+    except Exception as e:  # never its text: an error from a write can quote what it was handed
+        return AddSecretResult(False, "failed", ADD_REFUSAL_DRAFT["failed"], detail=type(e).__name__)
+
+
+def _add_secret(name, value, service, grant, description) -> AddSecretResult:
+    if not (isinstance(name, str) and _NAME.match(name)):
+        raise _Refusal("bad_name")
+    if not (isinstance(grant, str) and _CALLER.match(grant)):
+        raise _Refusal("bad_grant")
+    if service is not None and not isinstance(service, str):
+        raise _Refusal("bad_service")
+    service = service.strip() if service else None
+    if description is not None:
+        if (not isinstance(description, str) or len(description) > _DESCRIPTION_MAX
+                or _MENU_CONTROL.search(description) or "\n" in description or "\r" in description):
+            raise _Refusal("bad_description", limit=_DESCRIPTION_MAX)
+        description = description.strip() or None
+    if not isinstance(value, str) or not value.strip():
+        raise _Refusal("bad_value")
+
+    if name in _cmd_add_check("refused", _names_let_go):
+        raise _Refusal("was_removed", name=name)
+    _cmd_add_check("intake_closed", _intake_open, name)
+    principal = _cmd_add_check("bad_grant", _grant_principal, grant, name)
+    declared = _cmd_add_check("declared_name", _declaration, name)
+    if declared is not None and not declared.typed:
+        raise _Refusal("oauth_only", name=name)
+    uses = _cli_services_for(name)
+    if declared is not None:
+        if service and service != declared.service:
+            raise _Refusal("service_mismatch", name=name, service=declared.service)
+        service = declared.service
+    else:
+        service = service or (uses[0] if uses else "unknown")
+    if not _SERVICE.match(service) or service == "git-signing":
+        raise _Refusal("bad_service")
+
+    text = value.strip()
+    if _MENU_CONTROL.search(text):
+        raise _Refusal("bad_value")
+    if len(text.encode("utf-8", errors="replace")) > _MAX_BYTES:
+        raise _Refusal("value_too_long", limit=_MAX_BYTES)
+    if any(_same_name(text, other) for other in (name, grant, principal)):
+        raise _Refusal("value_is_a_name")
+    if declared is not None:
+        try:
+            text = declared.validate(text)
+        except ValueError as e:
+            raise _Refusal("value_rejected", f"{e} Nothing was stored.") from None
+
+    import cfkr_crypto as crypto
+    store_source, store_target = _store_path()
+    manifest_source, manifest_target = _state_path("secret_manifest.json")
+    perms_source, perms_target = _state_path("permissions.json")
+    if _name_is_on_the_ring(name, store_source):
+        raise _Refusal("already_on_ring", name=name)
+    # The records are read before the lock too, so a manifest or grants file that doesn't verify refuses before the
+    # lock is taken; and again under it, so nothing a removal took away while this waited is written back.
+    _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")
+    _permissions_with(_read_json(perms_source), principal, name)
+    with crypto.records_lock():
+        if _name_is_on_the_ring(name, store_source):  # the same name landed while this waited for the lock
+            raise _Refusal("already_on_ring", name=name)
+        manifest = _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")
+        perms = _permissions_with(_read_json(perms_source), principal, name)
+        _commit(store_target, {name: text}, [(manifest_target, manifest), (perms_target, perms)],
+                {"status": "added", "agent": "intake", "secret": name, "service": service, "via": "menu",
+                 "grant": principal}, seed=store_source)
+    return AddSecretResult(True, None, f"Stored '{name}' (encrypted) and granted it to '{principal}'.", name, service,
+                           principal)
+
+
 # --- keyring oauth -------------------------------------------------------------------
 
 def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
