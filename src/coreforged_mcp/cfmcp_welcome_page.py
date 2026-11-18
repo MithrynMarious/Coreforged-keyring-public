@@ -80,6 +80,10 @@ The menu is the bundle's front door. For a page that knows what is claimed, /pro
 claimed, waiting_restart or ready. A product that docks while the gateway runs is noted for the process (note_brought_in,
 which the gateway's docks call too), and "restart" in /products says what one restart is for: every product waiting for it,
 named once, or, when the client acted on the gateway's notice (note_client_listed), that nothing needs restarting.
+A start docks the KeyRing and each product that is claimed, installed here and switched on, so the same restart brings in
+every such product this process hasn't docked: the standing yes's list says which are on, and the products list which are
+installed and not docked. They are named with the products docked here, and a product that is on but is waiting
+for nothing else is shown as waiting_restart.
 POST /menu/progress opens a product's ~/.coreforged/<plugin>/progress.html in the buyer's browser, and nothing else.
 
 A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
@@ -368,7 +372,7 @@ RESTART_NOT_NEEDED_DRAFT = "Your AI assistant already has the tools for {names}.
 BUNDLE_HEADING_DRAFT = "Your bundle"
 BUNDLE_INSTALLED_DRAFT = "Installed. Waiting for its Activation code."
 BUNDLE_CLAIMED_DRAFT = "Activated. Not docked yet."
-BUNDLE_WAITING_RESTART_DRAFT = "Activated and docked. It's ready after the restart."
+BUNDLE_WAITING_RESTART_DRAFT = "Activated. It's ready after the restart."
 BUNDLE_READY_DRAFT = "Ready."
 PROGRESS_OPEN_DRAFT = "Open its progress page"
 PROGRESS_OPENED_DRAFT = "Opened in your browser."
@@ -967,12 +971,16 @@ def reset_brought_in() -> None:
         _client_has.clear()
 
 
-def restart_summary() -> dict | None:
-    """What a restart is for, or None when nothing was brought in: {"needed": whether any product brought in still waits for
-    one, "products": the names of those that do, or, when none does, of those the client already has}."""
+def restart_summary(at_start: tuple[str, ...] | list[str] = ()) -> dict | None:
+    """What a restart is for, or None when it is for nothing: {"needed": whether any product still waits for one,
+    "products": the names of those that do, or, when none does, of those the client already has}. A product waits for a
+    restart when it docked in this process and the client hasn't listed its tools since, and also when the next start will
+    dock it and this process hasn't: ``at_start`` names those, by plugin, in the product table's order (the page works them
+    out from the standing yes's list and the products list)."""
     with _brought_lock:
         waiting = [one for one in _brought_in if one not in _client_has]
         listed = [one for one in _brought_in if one in _client_has]
+    waiting += [one for one in at_start if one not in waiting and one not in listed and product_identity.identity_for(one)]
     shown = waiting or listed
     if not shown:
         return None
@@ -1294,10 +1302,11 @@ class _Page:
         waiting = self._waiting_for(answer["products"], claimed)
         if waiting:
             answer["waiting"] = waiting
-        bundle = self._bundle(answer["products"], claimed)
+        at_start = self._docks_at_the_next_start(answer["products"], standing)
+        bundle = self._bundle(answer["products"], claimed, at_start)
         if bundle:
             answer["bundle"] = bundle
-        restart = restart_summary()
+        restart = restart_summary(at_start)
         if restart:
             answer["restart"] = restart
         return 200, answer
@@ -1611,10 +1620,20 @@ class _Page:
         opened = _open_browser(Path(path).as_uri(), True)
         return 200, {"name": name, "opened": opened is True, "code": None if opened is True else "not_opened"}
 
-    def _bundle(self, rows: list, claimed: set[str] | None) -> list[dict]:
+    def _docks_at_the_next_start(self, rows: list, standing: dict) -> list[str]:
+        """The products the next start will dock that this process hasn't, by plugin, in the products list's order: each the
+        standing yes shows on (a licence is claimed for it and the buyer hasn't turned it off), installed here as the buyer's
+        own (source user), and not docked now (status available: one that failed, is blocked or isn't installed docks
+        nothing). A start docks the KeyRing and each of these, so the one restart brings them in too."""
+        on = {name for name, record in standing.items() if isinstance(record, dict) and record.get("on") is True}
+        return [row["name"] for row in rows
+                if isinstance(row, dict) and row.get("name") in on and row.get("source") == "user"
+                and row.get("status") == "available"]
+
+    def _bundle(self, rows: list, claimed: set[str] | None, at_start: list[str] = ()) -> list[dict]:
         """Each product the buyer has in hand, in the list's order, for the bundle view: those a licence is claimed for, and
         those installed here that none is claimed for. {"key", "name", "mark", "colour", "state", "progress"}: state is
-        installed (waiting for its code), claimed (not docked), waiting_restart (docked since the client listed its tools) or
+        installed (waiting for its code), claimed (not docked), waiting_restart (docked since the client listed its tools, or one the next start docks) or
         ready, and progress says whether the product's progress page is there. Nothing when it isn't known what is claimed."""
         if claimed is None:
             return []
@@ -1636,7 +1655,7 @@ class _Page:
             elif row.get("status") == "docked":
                 state = "waiting_restart" if key in pending else "ready"
             else:
-                state = "claimed"
+                state = "waiting_restart" if key in at_start else "claimed"
             shown.append({"key": key, "name": look.name, "mark": look.mark, "colour": look.colour_name, "state": state,
                           "progress": _progress_path(key) is not None})
         return shown
