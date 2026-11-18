@@ -31,7 +31,7 @@ buyer's switch turned it off, which is a record of its own (OFF) that only the b
 itself or another one a yes; disallow only takes a yes away, so anyone may. allow writes its ledger line first and the
 yes only once the line is written, so a yes with no line behind it was written past the gateway (no line, no yes).
 """
-# debt: written, and read by no start, which docks what is claimed, installed and switched on | revisit: when a product uninstalls after its job and leaves its skills behind
+# debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
 import contextlib
 import datetime
 import hmac

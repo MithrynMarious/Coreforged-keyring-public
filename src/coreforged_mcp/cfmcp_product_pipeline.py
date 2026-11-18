@@ -374,7 +374,7 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     Claude docks it when a task needs it."""
     steps.step("tools", "running")
     _go_on(steps, "docked.json")
-    # debt: written, and read by no start, which docks what is claimed, installed and switched on | revisit: when a product uninstalls after its job and leaves its skills behind
+    # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
     docked.add_docked(product.plugin)
     _keep_the_yes(product)
     _go_on(steps, "dock")

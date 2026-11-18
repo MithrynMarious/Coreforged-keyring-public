@@ -2903,7 +2903,7 @@ async def _dock_by_name(plugin_name: str, session, by: str, ask=None, consent: s
         code = result["reason"]
         if result["docked"]:  # by this call or before it: either way, the list names it
             try:
-                # debt: written, and read by no start, which docks what is claimed, installed and switched on | revisit: when a product uninstalls after its job and leaves its skills behind
+                # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
                 await asyncio.to_thread(add_docked, plugin_name)
             except (ValueError, DockedListRefused, OSError) as e:
                 log.warning("  %s: docked, but docked.json wasn't written (%s)", plugin_name, type(e).__name__)
@@ -3136,7 +3136,7 @@ async def _undock_on_the_loop(name: str, session, by: str = "menu") -> dict:
                 log.warning("  %s: its process didn't stop (%s)", name, type(e).__name__)
         reason = None
         try:
-            # debt: written, and read by no start, which docks what is claimed, installed and switched on | revisit: when a product uninstalls after its job and leaves its skills behind
+            # debt: written, and read by no start, which docks what is claimed, installed and switched on (S-34) | revisit: when a product uninstalls after its job and leaves its skills behind
             await asyncio.to_thread(remove_docked, name)
         except (ValueError, DockedListRefused, OSError) as e:
             log.warning("  %s: undocked, but docked.json wasn't written (%s)", name, type(e).__name__)
