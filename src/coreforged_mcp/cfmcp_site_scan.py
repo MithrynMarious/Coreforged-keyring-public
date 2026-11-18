@@ -475,7 +475,7 @@ def scan(url, measurement_id: str | None = None, fetch=None, lab_run=None) -> di
     return _found("unknown")  # a hit that never fires in the lab run is never a failure
 
 
-# --- The dysfunction scan's HTML read (DAM-01) --------------------------------------------------------------------
+# --- The dysfunction scan's HTML read -----------------------------------------------------------------------------
 # PageSpeed's lab run is the dysfunction scan's first way. Google's shared quota can be used up for the whole day, so
 # when PageSpeed can't answer, the scan reads the page's HTML and the containers its snippet names, and says plainly
 # what that read can't see.

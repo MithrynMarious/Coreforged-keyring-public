@@ -299,8 +299,8 @@ def _check_package_signature(path: str, product: products.Product, record: tuple
     return None
 
 
-# The menu's notice for each cause a guide of the kit's folder stayed sealed (MG1 to MG3, M11b) or the folder couldn't be used (MG4
-# to MG6): the causes the command line tells with cfmcp_kit_guides.lines_for, one notice for each, with its count.
+# The menu's notice for each cause a guide of the kit's folder stayed sealed or the folder couldn't be used: the causes the
+# command line tells with cfmcp_kit_guides.lines_for, one notice for each, with its count.
 # debt: mirrors lines_for's choice of causes, so the menu and the command line can disagree | revisit: when both take one list of causes
 _KIT_FOLDER_NOTICE = {"other_code": "guides_other_code", "changed": "guides_changed", "damaged": "guides_unreadable",
                       "write_refused": "guides_write_refused", "cut_short": "guides_cut_short", "network": "guides_network",
@@ -335,7 +335,7 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
 
     steps.step("guides", "running")
     _go_on(steps, "decode_guides")
-    # S-35: the guide in the folder the buyer unzipped the kit into opens with this claim too, no decode step, whatever
+    # the guide in the folder the buyer unzipped the kit into opens with this claim too, no decode step, whatever
     # becomes of the installed copy's own. open_for never raises. The step's note is for the installed copy's own locked guides
     # alone (guides_locked); each cause the kit's folder has is a notice of its own, with its count (_kit_folder_notices).
     there = cfmcp_kit_guides.open_for(installed.plugin, installed.path)
@@ -381,7 +381,7 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
     answer = _NO_DOCK if dock is None else dock(product.plugin)
     if answer.get("restart_needed"):
         steps.notice("restart")
-    elif answer.get("reason") == "turned_off":  # a claim never changes the buyer's switch (S-34): installed, and off
+    elif answer.get("reason") == "turned_off":  # a claim never changes the buyer's switch: installed, and off
         steps.notice("turned_off_terminal_notice" if docked.off_via(product.plugin) == "terminal" else "turned_off_notice")
     elif not answer.get("docked"):
         reason = answer.get("reason")
@@ -392,7 +392,7 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
 
 
 def _keep_the_yes(product: products.Product) -> None:
-    """Every claim counts as the buyer's yes (S-34), so a start docks the product with no record of it. A claim never
+    """Every claim counts as the buyer's yes, so a start docks the product with no record of it. A claim never
     changes the buyer's switch, though: a product turned off stays off until the buyer turns it on in the menu, so a claim
     takes no off away and allow (by "claim") leaves one as it is. It keeps a yes of
     its own when it can (allow, by "claim", with the ledger's line first), which a claim run where no KeyRing is docked

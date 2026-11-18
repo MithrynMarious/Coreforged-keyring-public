@@ -175,7 +175,7 @@ def file_codes() -> dict[str, str]:
 
 
 def read_codes() -> dict[str, str]:
-    """The one place an Activation code is read (S-40): {product slug: code} for every product claimed here, in the order
+    """The one place an Activation code is read: {product slug: code} for every product claimed here, in the order
     they were claimed. The KeyRing's store holds each code and answers first. A code identity.json still holds, because the
     move onto the KeyRing hasn't happened yet or couldn't, answers for a product the store has none for, so a buyer whose
     store couldn't be written still has every code. The licence check at start, the guide unlock, each download and decode
@@ -239,7 +239,7 @@ def load_all_identities(write_back: bool = True) -> dict[str, dict]:
     write_back=False reads without migrating a legacy identity.json on disk, for a caller that must write nothing.
     As an unreadable file reads as empty, products that aren't an object read as none, and an entry that isn't an object
     gives way to the code the KeyRing holds for that product, so a hand-edited file can't end decode in a traceback.
-    Each entry carries its code as 'shard', put there from read_codes and kept in memory only (S-40)."""
+    Each entry carries its code as 'shard', put there from read_codes and kept in memory only."""
     return _identities_with_codes(write_back)
 
 
@@ -259,7 +259,7 @@ def _identities_with_codes(write_back: bool) -> dict[str, dict]:
 def first_claim() -> dict | None:
     """The first product claimed here as identity.json records it: its slug as 'product', and what isn't secret (the masked
     email, the time, the capabilities), or None. It reads the file and nothing of the KeyRing, and leaves out a code the file
-    still holds, so a start that logs the claim (the gateway's _load_identity) reads and decrypts no code (S-40). A legacy
+    still holds, so a start that logs the claim (the gateway's _load_identity) reads and decrypts no code. A legacy
     flat file is migrated to the products layout, as load_identity always did."""
     products = _read_identity_file().get("products")
     for slug, entry in (products.items() if isinstance(products, dict) else ()):
@@ -324,7 +324,7 @@ def _strip_codes_from_file(slugs) -> None:
 
 def migrate_codes_to_keyring() -> dict:
     """Move each Activation code identity.json still holds onto the KeyRing's store, then take it out of the file, so the
-    store alone keeps it (S-40). The gateway runs this at each start, and a claim runs it after its own write.
+    store alone keeps it. The gateway runs this at each start, and a claim runs it after its own write.
 
     The order is the safety. The store is written, then read back to see that it holds each code that was written, and
     only then does the file lose them, in one swap. A store that can't be written or read back (a newer KeyRing's, a replace
@@ -394,7 +394,7 @@ def claim_held_code(slugs) -> dict:
     the code held: a code that has gone is no_activation_code, and one that has become another is busy.
 
     When the KeyRing holds no code for the product, the code read was the copy in identity.json: the start's move onto the
-    KeyRing was refused (the store held open, read-only or locked), and S-40 keeps the code where it was until the move works.
+    KeyRing was refused (the store held open, read-only or locked), and the code stays where it was until the move works.
     The entry is then written with that copy beside the fresh facts, since it is the only copy, and the next start tries the
     move again. Where the KeyRing holds the code the entry is written without one. Either way the answer carries none.
     """
@@ -541,7 +541,7 @@ def _store_shard_on_keyring(shard: str, product: str):
     try:
         from coreforged_mcp.plugins.keyring.cfkr_crypto import decrypt_store, not_written_message, update_store
     except ImportError as e:
-        # The KeyRing alone keeps the code (S-40), so a claim with no KeyRing to keep it claims nothing.
+        # The KeyRing alone keeps the code, so a claim with no KeyRing to keep it claims nothing.
         raise ValueError("The KeyRing could not keep your Activation code, so nothing was claimed. "
                          "Write to corporate@coreforged.com.") from e
 
@@ -663,8 +663,8 @@ def _load_shards_from_keyring() -> dict[str, tuple[str, str]]:
 def claim(shard: str) -> dict:
     """Verify and store an identity shard.
 
-    Adds to the multi-product identity — does not overwrite other products. The code goes to the KeyRing's store alone
-    (S-40); identity.json keeps the product, the masked email, the time and the capabilities.
+    Adds to the multi-product identity — does not overwrite other products. The code goes to the KeyRing's store alone;
+    identity.json keeps the product, the masked email, the time and the capabilities.
     Returns the identity dict that was stored, which carries no code.
     Raises ValueError if the shard is invalid, if identity.json exists but can't
     be read, or if the keyring's existing store can't be read. Both reads happen

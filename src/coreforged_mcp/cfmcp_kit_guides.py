@@ -1,4 +1,4 @@
-"""A kit's guide, opened by the claim in the folder the buyer unzipped, with no `decode` step (UNBOXING-228 S-35).
+"""A kit's guide, opened by the claim in the folder the buyer unzipped, with no `decode` step.
 
 A kit's zip holds its guide beside plugin/: a root guide such as BPB_RefinedWisdom1.md and journey/*.md, sealed for the
 buyer. install-plugin installs plugin/ and nothing beside it, so the guide the buyer's agent reads sits in the folder the
@@ -23,7 +23,7 @@ reads only a regular file, so a pipe put in the manifest's or a guide's place ho
 reads or logs an Activation code or a key: the saved claim's records go to the decoder and no further, and every line it
 logs is a count or a code. The decoder stays the terminal's fallback.
 
-The saved code is read in one place, saved_claim. S-40 moves the codes into the KeyRing and changes that function alone;
+The saved code is read in one place, saved_claim. Moving the codes into the KeyRing changes that function alone;
 a test holds this module to it.
 """
 import hashlib
@@ -469,7 +469,7 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
 
 def saved_claim(plugin: str) -> list[tuple[str, str]]:
     """The only place this module gets the Activation code: the records, (code, product slug), this computer has saved for
-    ``plugin``'s product, from wherever the claim keeps them, or none. S-40 moves the codes into the KeyRing and changes
+    ``plugin``'s product, from wherever the claim keeps them, or none. Moving the codes into the KeyRing changes
     this function alone. Whoever calls it passes the records to the decoder and no further, and logs nothing of them."""
     return kit_signature.claimed_records_for(plugin)
 
