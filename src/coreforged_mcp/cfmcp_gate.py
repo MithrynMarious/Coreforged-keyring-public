@@ -1775,6 +1775,21 @@ APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you 
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
 
 
+# The owner's words are cleaned once, where walk_gate takes them in, so the journey, a log, a progress page and every kit that
+# copies them see the same words: ANSI escape sequences go, a line break or tab becomes one space (so no one-line log can be
+# split), any other control character goes, and the rest stays as typed.
+_ANSI_SEQUENCE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+_LINE_BREAKS = re.compile(r"[\t\n\r\x0b\x0c\u2028\u2029]+")
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _clean_words(text: object) -> str:
+    """The owner's words as intake keeps them: no escape sequence, no control character, line breaks and tabs as spaces."""
+    if not isinstance(text, str):
+        return ""
+    return _CONTROL_CHARACTERS.sub("", _LINE_BREAKS.sub(" ", _ANSI_SEQUENCE.sub("", text))).strip()
+
+
 def chat_allowed(check: Check) -> bool:
     """Whether the owner may answer this way in the chat: the channel is on (cfmcp_buyer.BUYER_SOURCES lists "chat"), the way
     allows it (Check.chat) and is one the buyer answers."""
@@ -1990,7 +2005,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
     start_idx = 0
     if start_path and start_path in gate.paths:
         start_idx = paths.index(start_path)
-    said = owner_words.strip() if isinstance(owner_words, str) else ""
+    said = _clean_words(owner_words)  # cleaned here, once, before it is capped, compared with the ask or kept
 
     for i in range(start_idx, len(paths)):
         path_name = paths[i]
