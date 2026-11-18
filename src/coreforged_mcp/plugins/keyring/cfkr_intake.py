@@ -862,12 +862,13 @@ def _name_is_on_the_ring(name: str, store_source: str) -> bool:
 def add_secret(name, value, *, service, grant, description=None) -> AddSecretResult:
     """Put a new key on the ring from the menu's form, and say whether it went. It makes the checks `keyring add` makes,
     in its order: a name the ring let go of, the old-DAM gate, the name, the caller and its principal, a declared name
-    and its service, the value (the name is not the key; a declared name's own check), and a name already on the ring.
+    and its service, a name already on the ring (refused before the value is looked at, as add refuses it before it asks
+    for one), then the value (the name is not the key; a declared name's own check).
     The value is read as `--from-file` reads one: trimmed, and it may run over several lines. A service left out is
     found as the command line finds it.
 
     It never replaces a key: a name on the ring is refused (``already_on_ring``), also when the same name lands between
-    the check and the write (the check is made again under the records' lock). A name the ring let go of is refused too
+    the check and the write (the check is made again under the records' lock, with the paths worked out again there; so are the names the ring let go of). A name the ring let go of is refused too
     (``was_removed``): putting one back takes a person at a real terminal and the name typed there, which a page is not.
     The key is committed as `add` commits one, with ``via`` "menu" in the ledger and the manifest, and it is listed and
     served at once (the server reads its paths on every call).
@@ -898,9 +899,6 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
                 or _MENU_CONTROL.search(description) or "\n" in description or "\r" in description):
             raise _Refusal("bad_description", limit=_DESCRIPTION_MAX)
         description = description.strip() or None
-    if not isinstance(value, str) or not value.strip():
-        raise _Refusal("bad_value")
-
     if name in _cmd_add_check("refused", _names_let_go):
         raise _Refusal("was_removed", name=name)
     _cmd_add_check("intake_closed", _intake_open, name)
@@ -918,6 +916,11 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
     if not _SERVICE.match(service) or service == "git-signing":
         raise _Refusal("bad_service")
 
+    # A name already on the ring is refused before the value is looked at, as add refuses it before it asks for one.
+    if _name_is_on_the_ring(name, _store_path()[0]):
+        raise _Refusal("already_on_ring", name=name)
+    if not isinstance(value, str) or not value.strip():
+        raise _Refusal("bad_value")
     text = value.strip()
     if _MENU_CONTROL.search(text):
         raise _Refusal("bad_value")
@@ -932,16 +935,19 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
             raise _Refusal("value_rejected", f"{e} Nothing was stored.") from None
 
     import cfkr_crypto as crypto
-    store_source, store_target = _store_path()
-    manifest_source, manifest_target = _state_path("secret_manifest.json")
-    perms_source, perms_target = _state_path("permissions.json")
-    if _name_is_on_the_ring(name, store_source):
-        raise _Refusal("already_on_ring", name=name)
-    # The records are read before the lock too, so a manifest or grants file that doesn't verify refuses before the
-    # lock is taken; and again under it, so nothing a removal took away while this waited is written back.
-    _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")
-    _permissions_with(_read_json(perms_source), principal, name)
+    # The records are read before the lock too, so a manifest or grants file that doesn't verify refuses before the lock
+    # is taken. What decides the write is worked out again under it.
+    _manifest_with(_read_json(_state_path("secret_manifest.json")[0]), name, service, description, declared, via="menu")
+    _permissions_with(_read_json(_state_path("permissions.json")[0]), principal, name)
     with crypto.records_lock():
+        # The paths too: on a ring with no store yet they point at the plugin folder's copy, so the store another writer
+        # has just made in the user folder would be missed and written over. The names the ring let go of are asked
+        # again for the same reason: one may have been removed while this waited.
+        store_source, store_target = _store_path()
+        manifest_source, manifest_target = _state_path("secret_manifest.json")
+        perms_source, perms_target = _state_path("permissions.json")
+        if name in _cmd_add_check("refused", _names_let_go):
+            raise _Refusal("was_removed", name=name)
         if _name_is_on_the_ring(name, store_source):  # the same name landed while this waited for the lock
             raise _Refusal("already_on_ring", name=name)
         manifest = _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")

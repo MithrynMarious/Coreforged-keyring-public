@@ -245,3 +245,60 @@ def test_every_reason_has_words_of_its_own_or_shows_the_checks():
     for reason in intake.ADD_REFUSALS:
         assert reason in intake.ADD_REFUSAL_DRAFT or reason in intake._SAYS_ITS_OWN, reason
     assert set(intake.ADD_REFUSAL_DRAFT) <= set(intake.ADD_REFUSALS)
+
+
+# --- the check under the lock reads what the commit will write; names let go are asked again there; a name first ------
+
+def _another_writer_first(monkeypatch, after_it):
+    """The first time add_secret takes the records lock, another writer gets in ahead of it and does ``after_it`` (a
+    callable returning what to remember). The guard is set before that writer runs, or its own lock would recurse."""
+    import contextlib
+    import cfkr_crypto as crypto
+    real, seen = crypto.records_lock, []
+
+    @contextlib.contextmanager
+    def lock(*args, **kwargs):
+        if not seen:
+            seen.append("entered")
+            seen.append(after_it())
+        with real(*args, **kwargs):
+            yield
+    monkeypatch.setattr(crypto, "records_lock", lock)
+    return seen
+
+
+def test_a_key_another_writer_makes_on_a_ring_with_no_store_yet_is_not_written_over(home, file_backend, tmp_path,
+                                                                                    monkeypatch):
+    other = _file(tmp_path, "other.txt", OTHER_PHRASE)
+    source, target = intake._store_path()
+    assert source != target and not Path(target).exists()  # a fresh ring: the store path still points at the plugin folder
+    seen = _another_writer_first(monkeypatch, lambda: intake.main(
+        ["add", "race-key", "--from-file", str(other), "--grant", "my-agent"]))
+    res = intake.add_secret("race-key", FAKE_PHRASE, service=None, grant="my-agent")
+    assert seen[1] == 0  # the other writer's add went in first
+    assert not res.ok and res.reason == "already_on_ring"
+    assert _stored("race-key") == OTHER_PHRASE  # and its key is the one the ring holds
+    assert [line["via"] for line in _ledger(home) if line.get("secret") == "race-key"] == ["file"]
+
+
+def test_a_name_removed_while_waiting_for_the_lock_is_refused_under_it(home, file_backend, tmp_path, monkeypatch):
+    control_signing.resign(require_terminal=False)
+    old = _file(tmp_path, "old.txt", "fake-old-value-0001")  # pragma: allowlist secret
+
+    def lands_and_goes():
+        assert intake.main(["add", "old-key", "--from-file", str(old), "--grant", "my-agent"]) == 0
+        return intake.main(["remove", "old-key"])
+    seen = _another_writer_first(monkeypatch, lands_and_goes)
+    res = intake.add_secret("old-key", FAKE_PHRASE, service="example", grant="my-agent")
+    assert seen[1] == 0  # the key came and went while add_secret waited, so the ring let the name go
+    assert not res.ok and res.reason == "was_removed"
+    assert _stored("old-key") is None
+
+
+@pytest.mark.parametrize("value", ["   ", "menu-key", "x" * (intake._MAX_BYTES + 1), "has a \x00 in it"],
+                         ids=["no value", "the name as the value", "too long", "a nul"])
+def test_a_name_on_the_ring_is_refused_before_the_value_is_looked_at(home, file_backend, value):
+    assert intake.add_secret("menu-key", FAKE_PHRASE, service="example", grant="my-agent").ok
+    res = intake.add_secret("menu-key", value, service="example", grant="my-agent")
+    assert not res.ok and res.reason == "already_on_ring"  # the refusal the owner sees is the same whatever was typed
+    assert _stored("menu-key") == FAKE_PHRASE
