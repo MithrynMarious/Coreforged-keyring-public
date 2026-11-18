@@ -89,6 +89,9 @@ class Gate:
     # changes to make first, and then the AI does the work, checks it and says what it did.
     kind: Literal["act", "approve"] = "act"
     proposal: str = ""
+    # For a question that acts on its answer (on_answer): what to tell the AI when the owner corrects that answer and the action
+    # cannot be taken back. A question without one takes its action back by running it for the new answer, as a correction does.
+    undo_note: str = ""
 
 # His own sentence, approved on 2026-11-03; added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
@@ -1043,21 +1046,28 @@ def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
 
 
 def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None,
-            value: str | None = None, path: str | None = None) -> None:
+            value: str | None = None, path: str | None = None) -> dict:
     """Record a channel's verdict where the gate keeps it: a question's answer in the buyer's store, a step's verdict
-    under the journey's "gate_verdicts". A way the buyer's own channel refuses goes to the gate's on_refused_way."""
+    under the journey's "gate_verdicts". A way the buyer's own channel refuses goes to the gate's on_refused_way. What comes
+    back is what the AI should hear besides the verdict: {}, or for the owner's chat answer to a question what _chat_answer found."""
     if gate.question:  # a refused ID records nothing, never a "no" in its place
         fallback = None if _asks_id(gate) else {"pass": "yes", "refuse": "no"}.get(verdict)
-        _record_answer(gate, value if value is not None else fallback, source)
-        return
+        answer = value if value is not None else fallback
+        if source == "chat" and answer is not None:
+            return _chat_answer(journey_path, gate, answer, words)
+        _record_answer(gate, answer, source)
+        if answer is not None:
+            _set_reading(journey_path, gate.step, None)  # another channel answered: the chat's last reading no longer stands
+        return {}
     _record_verdict(journey_path, gate.step, verdict, source, words=words)
     if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
         gate.on_refused_way(path, source)
+    return {}
 
 
 def _record_on(path: str, journey_path: str, gate: "Gate", verdict: str, source: str | None,
-               words: str | None = None) -> None:
-    _record(journey_path, gate, verdict, source, words=words, path=path)
+               words: str | None = None) -> dict:
+    return _record(journey_path, gate, verdict, source, words=words, path=path)
 
 
 def waiting_on_question(gate: "Gate", journey_state: dict) -> dict | None:
@@ -1458,6 +1468,8 @@ async def answer_from_buyer(
             if answer is not None and gate.question:  # a discovery question: its choice, never the buyer's words
                 verdict, value = read_question(gate, answer)
                 _record_answer(gate, value, "elicit")
+                if value is not None:
+                    _set_reading(journey_path, gate.step, None)
                 return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
                         "source": "elicit", "waiting": False}
             if answer is not None:
@@ -1475,11 +1487,15 @@ async def answer_from_buyer(
                 verdict, value = "pass", page_answer
             else:
                 verdict, value = read_question(gate, page_answer)
-            _record_answer(gate, value, via)
+            extra = {}
             if via == "chat" and value is not None:
-                _keep_words(journey_path, gate.step, proof)
-            return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
-                    "source": via, "waiting": False}
+                extra = _chat_answer(journey_path, gate, value, proof)
+            else:
+                _record_answer(gate, value, via)
+                if value is not None:
+                    _set_reading(journey_path, gate.step, None)
+            return _with_extras({"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+                                 "source": via, "waiting": False}, extra)
 
         if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
             failed = _typed_failure(path_name, journey_path, gate, check, page_answer, via)
@@ -1502,9 +1518,8 @@ async def answer_from_buyer(
             assumption = unclear_line(check, verdict, assumption)  # the way's own line
             if via == "chat":  # the reply goes to the AI, so it says how the words were read and never quotes them
                 assumption = _elicit_reply(verdict, check.expects, gate.question, check.again)
-            _record_on(path_name, journey_path, gate, verdict, via, words=proof if via == "chat" else page_answer)
-            return {"verdict": verdict, "assumption": assumption,
-                    "source": via, "waiting": False}
+            extra = _record_on(path_name, journey_path, gate, verdict, via, words=proof if via == "chat" else page_answer)
+            return _with_extras({"verdict": verdict, "assumption": assumption, "source": via, "waiting": False}, extra)
 
         if source == "tty":
             pass
@@ -1770,6 +1785,7 @@ READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Ca
 BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
 CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words or owner_reading: the owner answers on their "
                   "progress page or in their own terminal.")
+SAME_READING_DRAFT = "The owner already answered it this way, so nothing changed and nothing ran again."
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
@@ -1921,6 +1937,65 @@ def _keep_words(journey_path: str, step: str, words: str | None) -> None:
         pass
 
 
+def _last_reading(journey_path: str, step: str) -> str | None:
+    """The owner's last reading of a question, as the chat gave it, kept under the journey's gate_readings, else None."""
+    kept = read_journey(journey_path).get("gate_readings")
+    value = kept.get(step) if isinstance(kept, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _set_reading(journey_path: str, step: str, value: str | None) -> None:
+    """Keep the owner's last chat reading of a question, or forget it (None) when another channel has answered since."""
+    if value is None and _last_reading(journey_path, step) is None:
+        return
+
+    def _updater(state: dict) -> dict:
+        kept = state.get("gate_readings")
+        kept = dict(kept) if isinstance(kept, dict) else {}
+        if value is None:
+            kept.pop(step, None)
+        else:
+            kept[step] = value
+        if kept:
+            state["gate_readings"] = kept
+        else:
+            state.pop("gate_readings", None)
+        return state
+    try:
+        update_journey(journey_path, _updater)
+    except (OSError, JourneyLockBusy):
+        pass
+
+
+def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None) -> dict:
+    """The owner's chat answer to a question, recorded once. The same reading again changes nothing and runs no action. A
+    different one runs the action for the new answer, so the journey follows the owner's last answer; where the gate says the
+    action cannot be taken back (undo_note), the AI is told so. Returns {"unchanged": True}, {"undo_note": ...} or {}."""
+    prior = _last_reading(journey_path, gate.step)
+    if prior == value:
+        return {"unchanged": True}
+    _record_answer(gate, value, "chat")
+    _set_reading(journey_path, gate.step, value)
+    _keep_words(journey_path, gate.step, words)
+    if prior is not None and gate.on_answer is not None and gate.undo_note:
+        return {"undo_note": gate.undo_note}
+    return {}
+
+
+def _with_extras(result: dict, extra: dict | None) -> dict:
+    """``result`` with what _chat_answer found: a repeat says so, and a correction the action cannot take back carries the
+    gate's own note for the AI."""
+    if not extra:
+        return result
+    if extra.get("unchanged"):
+        result["unchanged"] = True
+        result["assumption"] = SAME_READING_DRAFT
+    if extra.get("undo_note"):
+        result["undo_note"] = extra["undo_note"]
+        result["assumption"] = f"{result.get('assumption') or ''} {extra['undo_note']}".strip()
+    return result
+
+
 def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
     """What the AI is handed when the owner has yet to answer: the exact question, how to take the answer, and the ask's id."""
     out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind, **_reading_help(gate)}
@@ -1988,6 +2063,10 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
 
     With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words or owner_reading comes back unclear with
     CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
+
+    An answer to a question that the owner gives twice in the chat the same way changes nothing the second time and runs no
+    action (``unchanged``). A different one is a correction: the question's action runs for the new answer, and if the gate
+    says it cannot be taken back (Gate.undo_note) the result carries that note for the AI.
     """
     if (owner_words is not None or owner_reading is not None) and "chat" not in _BUYER_SOURCES:
         return {"verdict": "unclear", "assumption": CHAT_OFF_DRAFT, "source": "chat", "waiting": False, "chat_off": True}
@@ -2207,6 +2286,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         say(f"\n  {asked_as(check)}\n")
         outcome, label = _ask_one(gate, check, ask, say)
         if outcome == "recorded":
+            _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
             say(f"  Recorded: {label}")
         elif outcome != "skipped":
