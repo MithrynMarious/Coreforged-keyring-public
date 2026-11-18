@@ -177,10 +177,10 @@ _UA_ID = re.compile(r"\b(UA-\d+-\d+)\b")
 _NUMBER = re.compile(r"\b(\d+)\b")
 
 
-# His ruling (2026-11-03): "only known words count". Release 1.5.4 is the floor: a reply it read as an answer reads the
-# same here. A reply reads as a new answer in three ways only: with its format taken away (a list marker or number such as
-# "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label, or, on a Yes/No choice question, as
-# one of the six answers he listed on 2026-11-17 (_LISTED_ANSWERS). No synonym counts: "keep going",
+# Only known words count. Release 1.5.4 is the floor for a typed reply on the page, at the terminal and in the app's form: a
+# reply it read as an answer reads the same here. A reply reads as a new answer in three ways only: with its format taken
+# away (a list marker or number such as "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label,
+# or, on a Yes/No choice question, as one of the six listed answers (_LISTED_ANSWERS). No synonym counts: "keep going",
 # "carry on", "go on", "keep", "fine" and "sounds good" are no yes, unless one is the question's own choice label. And a
 # reply that ends in "?", or that holds a hedge, a wait, a condition or a no, is asked again on every kind of question,
 # except a clear phrase such as "no problem" where 1.5.4 took it. (WP04, X-04, round 3)
@@ -846,7 +846,7 @@ def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool, bool] | Non
     return named, bool(cues), unknown, cues == [0] and words[0] == "but"
 
 
-# His word (2026-11-17): "Add the six as known words (Recommended)". On a Yes/No choice question these six replies are
+# The six known words. On a Yes/No choice question these six replies are
 # listed answers, read only as written once the format is taken away. They are not synonyms: "ok" and "sounds good" are
 # still asked again, and so is any other wording ("yes, please", "nope, thanks").
 _LISTED_ANSWERS = {"yes please": "yes", "yep, go ahead": "yes", "sure thanks": "yes", "nope": "no", "no thanks": "no",
@@ -854,7 +854,7 @@ _LISTED_ANSWERS = {"yes please": "yes", "yep, go ahead": "yes", "sure thanks": "
 
 
 def _listed_answer(said: str, choices: tuple) -> str | None:
-    """The choice one of his six listed answers names, or None. Only a Yes/No choice question takes them: one choice's
+    """The choice one of the six listed answers names, or None. Only a Yes/No choice question takes them: one choice's
     label says "Yes" first ("Yes", "Yes, add both") and one says "No" first ("No", "No, or not yet"). "later" takes the
     one choice whose label offers "not yet". An ExactOnly consent is never chosen this way."""
     meaning = _LISTED_ANSWERS.get(said)
@@ -882,7 +882,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
     as None, and so does any word the reader doesn't know. "I don't know" and "not sure" read unknown,
     unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label.
     Beyond release 1.5.4 it reads only format and the choices' own labels: a list marker ("1) yes", "A) Keep moving",
-    "b)") and one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, his
+    "b)") and one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, the
     six listed answers ("yes please", "nope", "later": _listed_answer). Any other yes word that isn't a choice's own word
     ("ok", "yep") is asked again, as 1.5.4 asked it, and so is a reply that ends in "?" ("yes?") or trails a lone "but"
     ("yes, but"), unless it is a choice's label word for word. (WP04, X-04, rounds 3 and 4)"""
@@ -904,7 +904,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
             return key
     listed = _listed_answer(re.sub(r"\s+", " ", _LIST_MARKER.sub("", raw, count=1).strip().rstrip(".!").strip()), choices)
     if listed is not None:
-        return listed  # one of his six listed answers, on a Yes/No choice question
+        return listed  # one of the six listed answers, on a Yes/No choice question
     if _QUESTION_END.search(raw):
         return None  # a question is asked again, unless it is a choice's own label, read above
     marked = _MARKER_ONLY.fullmatch(bare)
@@ -1761,9 +1761,9 @@ def chat_allowed(check: Check) -> bool:
 
 
 # The channels whose answer is given outside the AI app's own form: the owner's terminal, their words in the chat and the
-# browser page. A step passed through one of them is answered for the gate tool too. His word (2026-11-17): "Count it
-# everywhere (Recommended)", so a page pass counts on every channel, as a terminal or chat pass does. The S-07 tests that
-# pinned a second ask after a page pass keep their old lines until he says yes to their .proposed copies.
+# browser page. A step passed through one of them is answered for the gate tool too, so a page pass counts on every channel,
+# as a terminal or chat pass does. The S-07 tests that pinned a second ask after a page pass keep their old lines until
+# their .proposed copies are applied.
 _OUTSIDE_THE_FORM = frozenset({"tty", "chat", "page"})
 
 
