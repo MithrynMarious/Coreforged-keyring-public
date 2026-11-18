@@ -18,6 +18,7 @@
 <section id="add-product" class="card" data-state="ready">
 <h2>{{add_product}}</h2>
 <p class="lede">{{ready}}</p>
+<div id="waiting" class="waiting" hidden></div>
 <form id="shard-form" novalidate autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true" data-bwignore>
 <div class="field">
 <label for="shard">{{shard_label}}</label>
@@ -32,6 +33,15 @@
 </form>
 <p id="message" class="message" role="status"></p>
 <ul id="notices" class="notices" aria-live="polite"></ul>
+<div id="result" class="result" hidden>
+<p id="result-name" class="result-name"></p>
+<p id="result-line" class="result-line"></p>
+</div>
+<div class="actions"><button id="again" class="button button-primary" type="button" hidden></button></div>
+<div id="visit" class="visit" hidden>
+<h3 id="visit-heading" class="visit-heading"></h3>
+<ul id="visit-list" class="visit-list"></ul>
+</div>
 <ol id="steps" class="steps" hidden>
 <li id="step-identity" class="step" data-status="pending">
 <svg class="step-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="mark-shape" d="M12 2.75 21.25 12 12 21.25 2.75 12Z"/><path class="mark-core" d="M12 7.75 16.25 12 12 16.25 7.75 12Z"/><path class="mark-check" d="M8.3 12.35l2.55 2.55 4.85-5.2"/><path class="mark-bang" d="M12 7.4v5.4M12 16.4v.1"/><path class="mark-dash" d="M8.5 12h7"/></svg>
@@ -58,11 +68,42 @@
 <p id="expires" class="expires"></p>
 </section>
 
+<section id="bundle" class="card" hidden>
+<h2 id="bundle-heading"></h2>
+<p id="restart-line" class="restart-line" role="status" hidden></p>
+<ul id="bundle-list" class="bundle-list"></ul>
+</section>
+
 <section id="your-products" class="card">
 <h2>{{your_products}}</h2>
 <ul id="products" class="products"></ul>
 <p id="desktop-note" class="hint desktop-note" hidden>{{desktop_asks_once}}</p>
 <p id="standing-note" class="hint standing-note" hidden>{{standing_elsewhere}}</p>
+</section>
+
+<section id="key-card" class="card" hidden>
+<h2 id="key-heading"></h2>
+<p id="key-lede" class="lede"></p>
+<form id="key-form" novalidate autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true" data-bwignore>
+<div class="field">
+<label id="key-name-label" for="key-name"></label>
+<input id="key-name" type="text" maxlength="128" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+</div>
+<div class="field">
+<label id="key-service-label" for="key-service"></label>
+<input id="key-service" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+</div>
+<div class="field">
+<label id="key-grant-label" for="key-grant"></label>
+<input id="key-grant" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+</div>
+<div class="field">
+<label id="key-value-label" for="key-value"></label>
+<input id="key-value" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+</div>
+<div class="actions"><button id="key-send" class="button button-primary" type="submit"></button></div>
+</form>
+<p id="key-message" class="message" role="status"></p>
 </section>
 
 <section id="email-on-file" class="card">

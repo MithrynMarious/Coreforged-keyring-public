@@ -19,7 +19,12 @@
   // server's HEARTBEAT_S, and a test keeps the two equal. Each ask for the status says it is a tab's own, in the
   // header the server reads for that (its TAB_HEADER).
   const HEARTBEAT_MS = 3000;
+  // "hidden" says the browser has put this tab in the background. The server doesn't count a tab nobody can see as the menu
+  // being open, so opening the menu again shows a window the buyer can see, and that window's cookie retires this tab.
   const A_TABS_OWN = { "CoreForged-Tab": "1" };
+  const A_HIDDEN_TABS_OWN = { "CoreForged-Tab": "hidden" };
+  const tabsHeaders = () => (document.visibilityState === "hidden" ? A_HIDDEN_TABS_OWN : A_TABS_OWN);
+  const MAX_KEY_BYTES = 3000; // the server's MAX_KEY_BYTES: a longer key is refused here, before it is sent
 
   const byId = (id) => document.getElementById(id);
   const addProduct = byId("add-product");
@@ -44,6 +49,26 @@
   const newEmailField = byId("new-email");
   const saveButton = byId("save-email");
   const emailMessage = byId("email-message");
+  const waitingBox = byId("waiting");
+  const resultBox = byId("result");
+  const resultName = byId("result-name");
+  const resultLine = byId("result-line");
+  const againButton = byId("again");
+  const visitBox = byId("visit");
+  const visitList = byId("visit-list");
+  const bundleCard = byId("bundle");
+  const restartLine = byId("restart-line");
+  const bundleList = byId("bundle-list");
+  const keyCard = byId("key-card");
+  const keyForm = byId("key-form");
+  const keyName = byId("key-name");
+  const keyService = byId("key-service");
+  const keyGrant = byId("key-grant");
+  const keyValue = byId("key-value");
+  const keySend = byId("key-send");
+  const keyMessage = byId("key-message");
+  let shownVisit = ""; // the visit's list as shown, so a poll that brings the same one leaves it alone
+  let reopened = false; // the buyer pressed Add another product and the server took the page back to ready: its next closing time may be later, once
 
   let keptShard = null; // the shard last sent, while the claim may still need it
   let sentEmail = null; // the email sent with it
@@ -165,6 +190,7 @@
     if (!KEEPS_THE_SHARD.includes(state)) keptShard = null;
     checkedEmail = state === "email_check" ? sentEmail : null;
     addProduct.dataset.state = state; // for the stylesheet only
+    if (!ENDED.includes(state)) delete products.dataset.ended; // a page taken back to ready (Add another product) is live again
 
     let started = running || state === "done";
     const news = []; // each step whose status changed, for the screen reader's live region
@@ -213,10 +239,11 @@
     if (running || expired || ENDED.includes(state)) stopBeating();
     else beatSoon();
     if (status.reload === true && !expired) reloadOrRefresh();
+    showVisit(status);
   }
 
   async function refresh() {
-    const status = await ask("/status", [200], isStatus, { headers: A_TABS_OWN });
+    const status = await ask("/status", [200], isStatus, { headers: tabsHeaders() });
     if (status !== null) render(status);
   }
 
@@ -232,6 +259,9 @@
     canDock = answer.can_dock === true;
     canSwitch = answer.can_switch === true;
     standing = isObject(answer.standing) ? answer.standing : {};
+    showWaiting(answer.waiting);
+    showKeyCard(answer);
+    showBundle(answer);
     const owned = (product) => product.owned === true;
     const ordered = found.filter(owned).concat(found.filter((product) => !owned(product)));
     const focusedOn = actions.find((row) => row.button === document.activeElement);
@@ -263,6 +293,7 @@
       if (!text) continue;
       const part = document.createElement("span");
       part.className = name;
+      if (name === "product-name" && typeof product.name === "string") part.dataset.product = product.name; // the stylesheet colours it
       part.textContent = text;
       if (item.childNodes.length) item.append(" ");
       item.append(part);
@@ -541,7 +572,8 @@
   // The closing time only ever moves earlier: the earliest expires_at seen stands, whatever a later answer says.
   function setExpiry(iso) {
     const when = Date.parse(iso);
-    if (!Number.isFinite(when) || (expiresAt !== null && when >= expiresAt)) return;
+    if (!Number.isFinite(when) || (expiresAt !== null && when >= expiresAt && !reopened)) return;
+    reopened = false;
     expiresAt = when;
     const time = new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     expires.textContent = WORDS.closes_at.replace("{time}", time);
@@ -558,11 +590,11 @@
     stopPolling();
     stopBeating();
     clearTimeout(expiryTimer);
-    for (const field of [shardField, emailField, newEmailField]) {
+    for (const field of [shardField, emailField, newEmailField, keyName, keyService, keyGrant, keyValue]) {
       field.value = "";
       field.disabled = true;
     }
-    for (const button of [sendButton, saveButton, updateButton]) button.disabled = true;
+    for (const button of [sendButton, saveButton, updateButton, keySend, againButton]) button.disabled = true;
     quietActions();
     emailMessage.textContent = "";
     if (lastState !== "done" && lastState !== "too_many_tries") say(WORDS.expired);
@@ -615,6 +647,214 @@
     emailMessage.textContent = answer.message || "";
     if (answer.state === "saved") newEmailField.value = "";
     await refresh();
+  });
+
+  // --- The colour code, the visit and the key form. Their sentences are the draft ones in WORDS. ---
+  const D = WORDS;
+  const colourWord = (key) => (typeof key === "string" && D["colour_" + key]) || "";
+
+  // A product's name with its colour's name beside it, so the colour is never the only cue. The stylesheet colours it
+  // by data-product, the product's plugin name.
+  function chip(entry) {
+    const span = document.createElement("span");
+    span.className = "chip";
+    if (typeof entry.key === "string") span.dataset.product = entry.key;
+    const word = colourWord(entry.key);
+    span.textContent = String(entry.name) + (word ? " (" + word + ")" : "");
+    return span;
+  }
+
+  // "Waiting for: <product>", for each installed product no code has been claimed for.
+  function showWaiting(waiting) {
+    const list = Array.isArray(waiting) ? waiting.filter((entry) => isObject(entry) && typeof entry.name === "string") : [];
+    waitingBox.replaceChildren();
+    waitingBox.hidden = list.length === 0 || expired;
+    if (list.length === 0) return;
+    const [before, after] = D.waiting_for.split("{names}");
+    waitingBox.append(before);
+    list.forEach((entry, index) => {
+      if (index) waitingBox.append(", ");
+      waitingBox.append(chip(entry));
+    });
+    waitingBox.append(after || "");
+  }
+
+  // The finished claim's product, big and in its colour; a code that was claimed already or was for another product shows
+  // its words (the status message, above) with a dashed edge, since a warning is more than a colour. The button takes the
+  // page back to ready for the next code. Under it, what this visit has added, and the one restart.
+  function showVisit(status) {
+    const result = isObject(status.result) ? status.result : null;
+    const done = status.state === "done" && !expired;
+    resultBox.hidden = !(done && result);
+    againButton.hidden = !done;
+    if (done && result) {
+      resultBox.dataset.kind = result.already ? "already" : result.wrong ? "wrong" : "ok";
+      if (typeof result.key === "string") resultBox.dataset.product = result.key;
+      else delete resultBox.dataset.product;
+      const word = colourWord(result.key);
+      setText(resultName, String(result.name || "") + (word ? " (" + word + ")" : ""));
+      setText(resultLine, result.already || result.wrong ? "" : D.activated.replace("{product}", String(result.name || "")));
+    }
+    const claimed = Array.isArray(status.claimed) ? status.claimed.filter(isObject) : [];
+    visitBox.hidden = claimed.length === 0;
+    const shown = JSON.stringify(claimed.map((entry) => [entry.name, entry.key]));
+    if (shown !== shownVisit) {
+      shownVisit = shown;
+      visitList.replaceChildren(...claimed.map((entry) => {
+        const item = document.createElement("li");
+        item.append(chip(entry));
+        return item;
+      }));
+    }
+  }
+
+  againButton.addEventListener("click", async () => {
+    if (expired || againButton.disabled) return;
+    againButton.disabled = true;
+    const answer = await post("/again", {}, [200, 409, 410]);
+    againButton.disabled = expired;
+    if (answer === null) return;
+    reopened = answer.state === "ready";
+    await refresh();
+    await loadProducts();
+    if (!shardField.disabled) shardField.focus();
+  });
+
+  const joinNames = (names) => (names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0]);
+
+  // The one line about the restart. It names every product the restart brings in, once, never one line for each product.
+  // While products still wait for their codes it says to add them first, and for a client that already has the tools it
+  // says there is nothing to restart.
+  function restartWords(restart, waiting) {
+    if (!isObject(restart) || !Array.isArray(restart.products)) return "";
+    const names = restart.products.filter((name) => typeof name === "string" && name !== "");
+    if (names.length === 0) return "";
+    const said = restart.needed === true ? (waiting ? D.restart_when_ready : D.restart_now) : D.restart_not_needed;
+    return said.replace("{names}", joinNames(names));
+  }
+
+  // The bundle: each product in hand with its mark and colour, its state, and a button to its progress page when it has one.
+  function showBundle(answer) {
+    const rows = Array.isArray(answer.bundle) ? answer.bundle.filter((entry) => isObject(entry) && typeof entry.key === "string") : [];
+    bundleCard.hidden = rows.length === 0 || expired;
+    const words = restartWords(answer.restart, Array.isArray(answer.waiting) && answer.waiting.length > 0);
+    setText(restartLine, words);
+    restartLine.hidden = words === "";
+    bundleList.replaceChildren(...rows.map(bundleRow));
+  }
+
+  function bundleRow(entry) {
+    const item = document.createElement("li");
+    item.className = "bundle-row";
+    item.dataset.state = String(entry.state);
+    item.dataset.product = entry.key;
+    const mark = document.createElement("span");
+    mark.className = "product-mark";
+    mark.dataset.product = entry.key;
+    mark.ariaHidden = "true"; // the letters repeat the name beside them
+    mark.textContent = String(entry.mark || "");
+    const name = document.createElement("span");
+    name.className = "bundle-name";
+    name.textContent = String(entry.name || entry.key) + (typeof entry.colour === "string" && entry.colour ? " (" + entry.colour + ")" : "");
+    const state = document.createElement("span");
+    state.className = "bundle-state";
+    state.textContent = D["bundle_" + entry.state] || String(entry.state);
+    item.append(mark, " ", name, " ", state);
+    if (entry.progress === true) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button-quiet bundle-progress";
+      const label = document.createElement("span");
+      label.textContent = D.progress_open;
+      const whose = document.createElement("span");
+      whose.className = "visually-hidden";
+      whose.textContent = " " + String(entry.name || entry.key); // a screen reader hears whose page it opens
+      button.append(label, whose);
+      const result = document.createElement("span");
+      result.className = "bundle-result";
+      result.setAttribute?.("role", "status");
+      button.addEventListener("click", () => openProgress(entry.key, button, result));
+      item.append(" ", button, " ", result);
+    }
+    return item;
+  }
+
+  async function openProgress(key, button, result) {
+    if (expired || button.disabled) return;
+    button.disabled = true;
+    const answer = await post("/progress", { name: key }, [200, 409, 410]);
+    button.disabled = expired;
+    if (answer === null) return;
+    setText(result, answer.opened === true ? D.progress_opened : answer.error ? "" : D.progress_not_opened);
+  }
+
+  function showKeyCard(answer) {
+    keyCard.hidden = answer.can_add_key !== true || expired;
+    if (keyGrant.value === "" && isObject(answer.key_defaults) && typeof answer.key_defaults.grant === "string") {
+      keyGrant.value = answer.key_defaults.grant;
+    }
+  }
+
+  function tellKey(text, failed) {
+    setText(keyMessage, text);
+    if (failed) keyMessage.dataset.failed = "true";
+    else delete keyMessage.dataset.failed;
+  }
+
+  // What the server's answer says, as [the line, whether it is a failure]. The answer holds the key's name and a code, never
+  // the key.
+  function keyOutcome(answer) {
+    if (answer.added === true) return [answer.restart_needed === true ? D.key_added_restart : D.key_added, false];
+    if (answer.error === "ended") return ["", false];
+    if (answer.error === "busy") return [D.key_busy, true];
+    if (answer.error === "bad_request") return [D.key_bad_name, true];
+    const said = { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name, bad_grant: D.key_bad_name,
+                   bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
+                   was_removed: D.key_was_removed }[answer.code];
+    return [said || D.key_not_added, true];
+  }
+
+  // The key goes from this form to the page's own server in a POST body, and nowhere else: not into the address, the
+  // storage, the console or the page. It leaves the field before anything is sent, and lives only in this function until
+  // the send is made.
+  keyForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (expired || keySend.disabled) return;
+    const value = keyValue.value.trim();
+    keyValue.value = "";
+    const name = keyName.value.trim();
+    const service = keyService.value.trim();
+    const grant = keyGrant.value.trim();
+    if (!name || !grant || !value) {
+      tellKey(D.key_missing, true);
+      return;
+    }
+    if (new TextEncoder().encode(value).length > MAX_KEY_BYTES) {
+      tellKey(D.key_too_long, true);
+      return;
+    }
+    keySend.disabled = true;
+    tellKey(D.key_saving, false);
+    const body = { name, grant, value };
+    if (service) body.service = service;
+    const answer = await post("/key", body, [200, 400, 409, 410]);
+    keySend.disabled = expired;
+    if (answer === null) return;
+    tellKey(...keyOutcome(answer));
+    if (answer.added === true) {
+      keyName.value = "";
+      keyService.value = "";
+    }
+  });
+
+  for (const [id, key] of [["key-heading", "key_heading"], ["key-lede", "key_lede"], ["key-name-label", "key_name_label"],
+    ["key-service-label", "key_service_label"], ["key-grant-label", "key_grant_label"],
+    ["key-value-label", "key_value_label"], ["key-send", "key_send"], ["again", "add_another"],
+    ["visit-heading", "visit_heading"], ["bundle-heading", "bundle_heading"]]) {
+    byId(id).textContent = D[key];
+  }
+  document.addEventListener?.("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !expired) refresh(); // a tab the buyer comes back to says so at once
   });
 
   if (location.hash === "#email") {

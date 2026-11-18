@@ -569,3 +569,48 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   }
   .ornament-diamond, .ornament::before, .ornament::after { forced-color-adjust: none; background: CanvasText; }
 }
+
+/* The colour code, the visit and the key form: a draft look. A colour is a second cue: the product's name and its colour's
+   name are always in the text, and a warning has a dashed edge as well as its words. */
+[hidden] { display: none !important; }
+.product-name[data-product] { border-left: 0.4rem solid var(--product); padding-left: 0.5rem; }
+.chip {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-left: 0.4rem solid var(--product, GrayText);
+  background: color-mix(in srgb, var(--product, GrayText) 14%, Canvas);
+  color: CanvasText;
+  font-weight: 600;
+}
+.waiting { margin: 0.75rem 0; }
+.result {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--product, GrayText);
+  border-left-width: 0.6rem;
+  background: color-mix(in srgb, var(--product, GrayText) 12%, Canvas);
+  color: CanvasText;
+}
+.result[data-kind="already"], .result[data-kind="wrong"] { border-style: dashed; }
+.result-name { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.result-line { margin: 0.25rem 0 0; }
+.visit-heading { margin: 1rem 0 0.25rem; font-size: 1rem; }
+.visit-list { list-style: none; margin: 0; padding: 0; }
+.visit-list li { margin: 0.25rem 0; }
+#key-message[data-failed="true"] { font-weight: 600; }
+
+/* The bundle view. The shades, the data-product rules and the mark's badge are cfmcp_product_identity's, served after this. */
+.bundle-list { list-style: none; margin: 0; padding: 0; }
+.bundle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+  padding: 0.4rem 0.6rem;
+  border-left: 0.4rem solid var(--product, GrayText);
+  background: color-mix(in srgb, var(--product, GrayText) 10%, Canvas);
+  color: CanvasText;
+}
+.bundle-name { font-weight: 600; }
+.restart-line { margin: 0.5rem 0 0.75rem; font-weight: 600; }
