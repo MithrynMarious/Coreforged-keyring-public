@@ -299,8 +299,8 @@ def _check_package_signature(path: str, product: products.Product, record: tuple
     return None
 
 
-# The menu's notice for each cause a guide of the kit's folder stayed sealed (MG1 to MG3, M11b) or the folder couldn't be used (MG4
-# to MG6): the causes the command line tells with cfmcp_kit_guides.lines_for, one notice for each, with its count.
+# The menu's notice for each cause a guide of the kit's folder stayed sealed or the folder couldn't be used: the causes the
+# command line tells with cfmcp_kit_guides.lines_for, one notice for each, with its count.
 # debt: mirrors lines_for's choice of causes, so the menu and the command line can disagree | revisit: when both take one list of causes
 _KIT_FOLDER_NOTICE = {"other_code": "guides_other_code", "changed": "guides_changed", "damaged": "guides_unreadable",
                       "write_refused": "guides_write_refused", "cut_short": "guides_cut_short", "network": "guides_network",

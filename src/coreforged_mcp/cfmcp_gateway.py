@@ -3070,7 +3070,7 @@ _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, wit
                            "through the menu's address, the page's endpoints or agent_dock.json.")
 
 
-# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (G4).
+# What coreforged_dock tells the agent when the product isn't claimed on this computer yet.
 _NOT_CLAIMED = ("{name} isn't claimed on this computer yet. Tell the user to open their CoreForged menu and add the "
                 "Activation code from their purchase email there. Never ask for the code in the chat.")
 
@@ -3465,7 +3465,7 @@ def _the_agents_answer(name: str, answer: dict) -> dict:
         said.update(why=answer["why"], note=_needs_your_yes_note(name, answer["why"]))
     if answer["code"] == "turned_off":  # the menu is the only way back, and no terminal yes is offered
         said.update(note=_turned_off_note(name))
-    if answer["code"] == "not_claimed":  # G4: the menu is where the Activation code is added, and the chat never asks for it
+    if answer["code"] == "not_claimed":  # the menu is where the Activation code is added, and the chat never asks for it
         said.update(note=_NOT_CLAIMED.format(name=_product_name(name)))
     if answer.get("standing_yes"):  # the one-dock yes's spend ended every standing yes: the buyer is told why
         said["standing_yes"] = answer["standing_yes"]
