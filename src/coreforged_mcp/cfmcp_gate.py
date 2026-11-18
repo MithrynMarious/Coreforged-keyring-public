@@ -1790,6 +1790,8 @@ SAME_READING_DRAFT = "The owner already answered it this way, so nothing changed
 KEY_CUT_MARK_DRAFT = "[a key was here; it was not kept]"
 KEY_CUT_DRAFT = ("The owner's words held what looks like a key. It was cut out and not kept. Don't repeat it anywhere, and tell "
                  "the owner that a key goes in the KeyRing, never in the chat.")
+KEY_IN_VALUE_DRAFT = ("That reading has what looks like a key in it, so it was not used. Ask the owner again for the address "
+                      "without its key, and don't repeat the key.")
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
@@ -1932,6 +1934,10 @@ def _take_reading(gate: Gate, reading) -> str | dict:
                     "source": "chat", "waiting": False}
         return said
     if _asks_url(gate) or _asks_id(gate) or _asks_number(gate) or _asks_any_number(gate):
+        from coreforged_mcp.cfmcp_errors import _scrub
+        if _scrub(said) != said:  # a key inside the value: refused whole, never cut, so an address never arrives partly cut
+            return {"verdict": "unclear", "assumption": KEY_IN_VALUE_DRAFT, "source": "chat", "waiting": False,
+                    "key_in_reading": True}
         return said  # the value the owner gave: its shape is checked where it is read, and no word of theirs is
     ids = ("yes", "no", "revise") if gate.kind == "approve" else ("yes", "no", "not_yet")
     if said.lower() not in ids:  # a reading that is not the question's own never reaches a word reader
