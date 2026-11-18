@@ -374,6 +374,8 @@ BUNDLE_INSTALLED_DRAFT = "Installed. Waiting for its Activation code."
 BUNDLE_CLAIMED_DRAFT = "Activated. Not docked yet."
 BUNDLE_WAITING_RESTART_DRAFT = "Activated. It's ready after the restart."
 BUNDLE_READY_DRAFT = "Ready."
+# The pill of a row whose state line says the product is ready after the restart: the pill follows the line.
+PRODUCT_AFTER_RESTART_DRAFT = "After restart"
 PROGRESS_OPEN_DRAFT = "Open its progress page"
 PROGRESS_OPENED_DRAFT = "Opened in your browser."
 PROGRESS_NOT_OPENED_DRAFT = "CoreForged couldn't open it. Ask your AI assistant to open your progress page."
@@ -413,6 +415,7 @@ WORDS_DRAFT: dict[str, str] = {
     "restart_not_needed": RESTART_NOT_NEEDED_DRAFT, "bundle_heading": BUNDLE_HEADING_DRAFT,
     "bundle_installed": BUNDLE_INSTALLED_DRAFT, "bundle_claimed": BUNDLE_CLAIMED_DRAFT,
     "bundle_waiting_restart": BUNDLE_WAITING_RESTART_DRAFT, "bundle_ready": BUNDLE_READY_DRAFT,
+    "product_after_restart": PRODUCT_AFTER_RESTART_DRAFT,
     "progress_open": PROGRESS_OPEN_DRAFT, "progress_opened": PROGRESS_OPENED_DRAFT,
     "progress_not_opened": PROGRESS_NOT_OPENED_DRAFT, "agent_line_opened": AGENT_LINE_OPENED_DRAFT,
     "agent_line_email_opened": AGENT_LINE_EMAIL_OPENED_DRAFT, "key_was_removed": KEY_WAS_REMOVED_DRAFT,
