@@ -152,11 +152,9 @@ class _Finder(importlib.abc.MetaPathFinder):
 # --target`, and with a leftover in a checkout; pip itself removes what the old release listed. Nothing here deletes or
 # renames such a file: it is the owner's. STALE_FIX names `pipx reinstall`, not `pipx install --force`: --force keeps the
 # old venv and only replaces the files its RECORD lists, so a stray file survived it in 4 of 4 runs (pip and uv backends),
-# and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11). The product owner approved this
-# sentence on 2026-10-06 ("approved on all"). STALE_NOTICE says "an earlier release", not "an earlier KeyRing", because
-# the leftover files can be the gateway's own as well as the KeyRing's, and "can run", not "are used", because an old file
-# runs only on a route that imports the old name, and inside the gateway nothing does. The product owner
-# agreed that wording on 2026-10-06.
+# and a reinstall removed it in 5 of 5 (measured with pipx 1.17.11). STALE_NOTICE says "an earlier release", not "an
+# earlier KeyRing", because the leftover files can be the gateway's own as well as the KeyRing's, and "can run", not
+# "are used", because an old file runs only on a route that imports the old name, and inside the gateway nothing does.
 STALE_NOTICE = ("Files from an earlier release sit beside the current ones and can run in place of them, "
                 "without the current checks")
 STALE_FIX = "Delete those files, or reinstall the gateway with pipx reinstall coreforged-mcp."

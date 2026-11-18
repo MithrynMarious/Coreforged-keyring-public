@@ -305,8 +305,8 @@ def keep_record(archive: zipfile.ZipFile, plugin_dir: str) -> None:
 
 
 # The warning the gateway logs at docking and install-plugin prints at install when the buyer's copy of a plugin
-# docks in place of the one the gateway ships. Its wording is the product owner's, who approved it as written on
-# 2026-11-01 (cfmcp_plugin_copy holds only approved sentences, so it is said here).
+# docks in place of the one the gateway ships. Its wording is fixed buyer text; it is said here, not in
+# cfmcp_plugin_copy.
 def shadow_note(name: str, bundled: dict | None, installed: dict | None) -> str | None:
     """The warning that the installed copy of ``name`` replaces the one the gateway ships, or None when it doesn't
     (there is no pair of copies, or the bundled one docks, as the KeyRing's always does). Both doors that let an

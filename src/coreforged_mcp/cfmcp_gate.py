@@ -41,7 +41,7 @@ class Check:
     expects: tuple[Shape, ...] = ("yes",)
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
-    remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry his line once (3f, 3h)
+    remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry the remembered line once (3f, 3h)
     pause: str | None = None  # a first prompt the way asks before its own, such as the count's
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
@@ -96,16 +96,15 @@ class Gate:
     # AI with the owner's refusal in the chat, even when the walk moves on to another way.
     undo_note: str = ""
 
-# His own sentence, approved on 2026-11-03; added
-# only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
-# or the stop-Cloud question (a Check marked remembered; on stop-Cloud, approved on 2026-11-03, "Yes, there
-# too (Recommended)").
+# The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
+# terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
+# carries it too).
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will weaken your setup and may result in a substandard experience.")
 
 
 def asked_as(check: Check) -> str:
-    """The words a form, the page or the terminal asks with: the question's own, then his line once if it's marked
+    """The words a form, the page or the terminal asks with: the question's own, then the remembered line once if it's marked
     remembered (a discovery question, or stop-Cloud)."""
     return f"{check.buyer_does} {REMEMBERED_LINE}" if check.remembered else check.buyer_does
 
@@ -587,7 +586,7 @@ def _record_verdict(journey_path: str, step: str, verdict: str, source: str | No
 
     ``words`` is the buyer's own answer text, handed over by the channel they typed it in (elicit, page or tty). It is
     kept beside the verdict, under the journey's ``gate_words``, so the verdict entry itself stays {verdict, source}.
-    His decision (2026-11-03): the words stay in the buyer's journey file on their own computer, never in a log, a URL, an
+    The words stay in the buyer's journey file on their own computer, never in a log, a URL, an
     error's message or anything sent, so nothing here logs, raises or returns them. A product's own read has no words,
     so a verdict from any other source keeps none, and each verdict replaces the words of the one before it.
     """
@@ -651,8 +650,8 @@ def human_step_state(state: dict, step: str, gate: Gate | None) -> StepState:
 
 REOPENED = "reopened"  # the journey's reopen record, and the confirm's name on the gate tool, the page and the terminal
 
-# His words: he approved these four sentences first-hand on 2026-11-03, and a change to their words
-# goes back to him. The names keep _DRAFT because tests read them by name.
+# These four sentences are fixed buyer text, and a change to their words is a product decision.
+# The names keep _DRAFT because tests read them by name.
 WAITING_LINE_DRAFT = "This step is marked done. It counts once you answer its question."  # marked (6b)
 REOPEN_MESSAGE_DRAFT = ("Steps you finished before this update now need your own yes. "
                         "Confirm once, and each one counts.")
@@ -660,9 +659,9 @@ CONFIRM_QUESTION_DRAFT = ("Before this update, you finished: {steps}. Did you do
                           "or no.")
 NOTHING_TO_CONFIRM_DRAFT = "Nothing is waiting on your confirmation."
 
-# His words, approved first-hand on 2026-11-03 (his ruling on a review finding): an answer given through elicit is
-# answered in the AI app, so the reply says only how the answer was read and never quotes the buyer. The page and the
-# terminal keep read_yes's quoting lines, on the buyer's own screen. A change to their words goes back to him.
+# An answer given through elicit is answered in the AI app, so the reply says only how the answer was read and never
+# quotes the buyer. The page and the terminal keep read_yes's quoting lines, on the buyer's own screen. These words are
+# fixed buyer text: a change to them is a product decision.
 _ELICIT_REPLIES: dict[str, str] = {
     "pass": "I'm taking your answer as Done. Tell me if that's wrong.",
     "refuse": "I'm taking your answer as a no.",
@@ -671,8 +670,8 @@ _ELICIT_REPLIES: dict[str, str] = {
 }
 
 
-# His words, approved first-hand on 2026-11-03 ("Ask for the number (Recommended)"): a question that expects a number
-# asks for the number when the answer held none. Yes-or-no questions keep the unclear line above.
+# A question that expects a number asks for the number when the answer held none. Yes-or-no questions keep the unclear
+# line above.
 _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number do you see?"
 
 
@@ -700,7 +699,7 @@ def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, aga
 # own answer, a role the answer negates or excludes, or one role when it names two; asking again is the safe outcome.
 # The unknown phrases are read whole, with their own subject ("I'm not sure", "I do not know"), and taken out before
 # any role is looked for, so the "I'm" or "I do" in them never names Me.
-# His word first-hand (2026-11-03): "only known words count". A typed answer reads as a choice only when
+# Only known words count. A typed answer reads as a choice only when
 # every word in it is one the reader knows. Any other word, or any sign that isn't a word or a clause mark, asks again
 # with the numbered choices. The cue test was a list, so it failed closed only on the words it named.
 # Now the list holds the words that may pass, and everything else fails closed.
@@ -1181,8 +1180,8 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
 
 
 # --- A way's first prompt ---
-# His words, first-hand (2026-11-03): "Separate it with another question. "Do you see the dashboard?" Or a "we are
-# almost done" statement to force a pause", and on a count typed straight away, "A number counts too (Recommended)".
+# A pause is its own question, such as "Do you see the dashboard?", or a "we are almost done" statement that forces one,
+# and a count typed straight away counts too.
 # A way with a pause asks it first, on every channel. Its answer reads only yes, no or a number: a number is the count
 # itself, a yes moves to the way's own prompt, a bare no is not yet with the help line, and anything else asks again.
 # It never reads a refusal; refusals count only at the way's own prompt. Only a yes ends the pause.
@@ -1195,7 +1194,7 @@ def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
     return bool(check is not None and check.pause) and gate.step not in passed
 
 
-# His words first-hand: "only known words count" and "A number counts too (Recommended)". At the first
+# Only known words count, and a number counts too. At the first
 # prompt a number is the count only when the whole answer is shaped like one: the number alone, or with known count
 # words. A no, a not or another negation, a time word or "step" makes the answer not yet, with the help line, and any
 # other word asks again ("I waited 5 minutes, no dashboard" read as 5 users).
@@ -1292,7 +1291,7 @@ RESOLVED_DRAFT = {
     "dashboard_users": "Your number from the dashboard is on record, so I'm moving on.",
     "dashboard_pages": "You told me your dashboard shows those pages, so I'm moving on.",
     "bigquery_active": "You told me your BigQuery link shows Active, so I'm moving on.",
-    "no_consent_tool": "You confirmed your site uses no consent tool, so I'm moving on.",  # his words, 5b
+    "no_consent_tool": "You confirmed your site uses no consent tool, so I'm moving on.",  # fixed buyer text (5b)
     "cart_adds": "Your count of cart adds is on record, so I'm moving on.",
 }
 
@@ -1712,7 +1711,7 @@ def copy_failed_its_check(plugin: str) -> bool:
     return False
 
 
-# His approved line for when every way has been tried (2026-10-22).
+# The line for when every way has been tried.
 HUMAN_GUIDE_LINE = "None of the ways worked, so here's how to do this step by hand."
 
 
@@ -2252,7 +2251,7 @@ def failure_line(check: Check, condition: str, detail: str = "") -> str:
 
 
 # --- The buyer's GA4 measurement ID, as a discovery question's answer ---
-# His decision (the default): IDs read strictly. A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
+# IDs read strictly (the default). A G- ID passes; a UA- ID is no GA4 property, so nothing is recorded and
 # the buyer hears the plan's sentence 4; anything else, a GTM- container ID included, is asked again.
 _MEASUREMENT_ID = re.compile(r"\bG-([A-Z0-9]{4,14})\b", re.I)
 UA_ID_TYPED_DRAFT = ("That's a Universal Analytics ID. Universal Analytics no longer collects data, so we "
@@ -2276,7 +2275,7 @@ def _asks_any_number(gate: "Gate") -> bool:
 
 
 def _asks_clear_yes(gate: "Gate") -> bool:
-    """A question read strictly: only "yes" or "no" counts (his decision for consent)."""
+    """A question read strictly: only "yes" or "no" counts, as a consent does."""
     return any("clear_yes" in check.expects for check in gate.paths.values())
 
 

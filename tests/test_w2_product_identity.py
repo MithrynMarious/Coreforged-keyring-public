@@ -1,3 +1,4 @@
+# INTENT: code does say each product's mark on the menu and no colour name, which the table keeps; check expects the menu to say each colour by the table's name; spec says his words, 2026-11-18: "Only one swap on the colors. Businees plan gets the more commanding red/rose and Financial gets greens (money). Agree on removing the color name, carrying the look throuhout the pages amd on your other recommendation"
 """The shared identity of each product: one table that the menu and the progress pages both read."""
 import ast
 import re
@@ -77,6 +78,7 @@ def test_the_module_imports_nothing_from_the_gateway_so_any_page_can_read_it():
     assert imported <= {"__future__", "re", "dataclasses"}
 
 
-def test_the_menu_says_each_colour_by_the_tables_name():
+def test_the_menu_says_each_mark_by_the_tables_letters_and_no_colour_name_which_the_table_keeps():
     for one in table.identities():
-        assert page.WORDS[f"colour_{one.plugin}"] == one.colour_name
+        assert page.WORDS[f"mark_{one.plugin}"] == one.mark and f"colour_{one.plugin}" not in page.WORDS
+        assert one.colour_name, "the table keeps each colour's name for a place that shows no mark"

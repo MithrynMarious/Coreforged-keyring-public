@@ -34,7 +34,7 @@
 <p id="message" class="message" role="status"></p>
 <ul id="notices" class="notices" aria-live="polite"></ul>
 <div id="result" class="result" hidden>
-<p id="result-name" class="result-name"></p>
+<p class="result-name"><span id="result-mark" class="product-mark" aria-hidden="true" hidden></span> <span id="result-name"></span></p>
 <p id="result-line" class="result-line"></p>
 </div>
 <div class="actions"><button id="again" class="button button-primary" type="button" hidden></button></div>
@@ -68,14 +68,9 @@
 <p id="expires" class="expires"></p>
 </section>
 
-<section id="bundle" class="card" hidden>
+<section id="bundle" class="card">
 <h2 id="bundle-heading"></h2>
 <p id="restart-line" class="restart-line" role="status" hidden></p>
-<ul id="bundle-list" class="bundle-list"></ul>
-</section>
-
-<section id="your-products" class="card">
-<h2>{{your_products}}</h2>
 <ul id="products" class="products"></ul>
 <p id="desktop-note" class="hint desktop-note" hidden>{{desktop_asks_once}}</p>
 <p id="standing-note" class="hint standing-note" hidden>{{standing_elsewhere}}</p>

@@ -48,7 +48,7 @@ def cmd_dock_yes(args) -> int:
 def _add_dock_commands(sub) -> None:
     """dock, dock-allow and dock-revoke. --wait-for-enter, which only a window the menu opens passes, stays out of
     their help."""
-    # The help for dock, dock-allow and dock-revoke was approved on 2026-11-01.
+    # The help for dock, dock-allow and dock-revoke is fixed buyer text.
     for kind, text in (
             ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
             ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
@@ -328,7 +328,7 @@ _DESKTOP_CONFIG = "claude_desktop_config.json"
 _MARKER = ".user-data-left."
 _CLI_MODULE = "coreforged_mcp.cfmcp_cli"  # the package has no __main__.py, so this is the module `python -m` runs
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+# --- What a buyer or their agent reads. The wording is fixed. --
 INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
                 "<name> is " + ", ".join(CLIENTS[:-1]) + " or " + CLIENTS[-1] + ". The terminal commands, tools and "
                 "call, read .mcp.json, which plain init writes.")
@@ -345,7 +345,7 @@ INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. On
 INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
                          "table to it:")
 # A project's own file whose path leads outside the project folder, through a linked folder or file. Init writes
-# nothing, so a repo's link can't choose which of the owner's files gets the entry. His words, row 1 of the link
+# nothing, so a repo's link can't choose which of the owner's files gets the entry. The words are row 1 of the link
 # words sheet.
 INIT_OUTSIDE_PROJECT = ("{path} leads outside this project through a link, so init left it as it is. If the link is on "
                         "purpose, add this under \"{key}\" yourself:")
@@ -354,7 +354,7 @@ INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machin
 INIT_RELOAD = "Restart the program you use to access your AI, so it loads the gateway."
 INIT_RELOAD_DESKTOP = ("Restart the program you use to access your AI, so it loads the gateway: quit Claude Desktop "
                        "completely, then open it again.")
-# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is his, 2026-11-14). --
+# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is fixed buyer text). --
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
 INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
                       "place Claude Desktop keeps its config, and left {others} {as_is}.")
@@ -415,7 +415,7 @@ INIT_CALLER_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it 
                                 "add this line to its [mcp_servers.coreforged.env] table:")
 # --- init --loadout where the file already has a coreforged entry that starts the KeyRing alone: init sets the loadout
 # and the caller it declares in that entry, and nothing else. Any other entry is left as it is. The three lines below are
-# approved words, rows 5 to 7 of the init words sheet.
+# fixed buyer text, rows 5 to 7 of the init words sheet.
 INIT_LOADOUT_ADDED = ("Added the '{loadout}' loadout to the coreforged entry in {path}. Nothing else in the entry "
                       "changed.")
 INIT_LOADOUT_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as it "
@@ -427,7 +427,7 @@ INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as i
 INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
                               "Desktop may not find, so init changed its command to {command}{words}.")
 # A bare entry whose args are missing or aren't a list, where the only command init has is this Python with -m, which
-# needs a list to go in front of (UNBOXING-228 G-8). His wording, 2026-11-14 (S33-5).
+# needs a list to go in front of (UNBOXING-228 G-8, S33-5).
 INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which "
                                 "Claude Desktop may not find, and its \"args\" is missing or isn't a list, so init "
                                 "left it as it is. To open the file Claude Desktop reads, go to its Settings, then "
@@ -1304,7 +1304,7 @@ def _toml_entry(entry: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-# The line that names a loadout profile skipped for not being an object. The wording was approved on 2026-10-13.
+# The line that names a loadout profile skipped for not being an object. The wording is fixed.
 LOADOUT_SKIPPED = "The loadout '{name}' in {path} isn't a JSON object, so it was skipped."
 
 # Each profile skipped for not being an object, by (file, name), so it's named once per process however many loaders
@@ -1368,7 +1368,7 @@ def _loadout_caller(loadout: str) -> str | None:
     return caller
 
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+# --- What a buyer or their agent reads. The wording is fixed. --
 UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
 
 
@@ -1765,8 +1765,8 @@ def _key_typed_here(plugin_name, show=None):
     return typed.strip() or None
 
 
-# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
-# 2026-11-12). The shard is read as a licence key is (read_secret), hidden as it's typed, and is used for the check
+# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for. The shard is
+# read as a licence key is (read_secret), hidden as it's typed, and is used for the check
 # alone; nothing keeps it.
 SHARD_PROMPT = "Please enter the Activation code from your email"
 
@@ -2885,11 +2885,11 @@ def cmd_list_domains(args):
         print("\nNo user-added domains.")
 
 
-# What `keyring bind` does: the product owner's approved words for its README row, backticks dropped, which --help
-# reuses as he ruled. A change goes back to him; tests/test_up265_keyring_bind.py holds the words exactly.
+# What `keyring bind` does: the words of its README row, backticks dropped, which --help reuses. They are fixed buyer
+# text, so a change is a product decision; tests/test_up265_keyring_bind.py holds the words exactly.
 KEYRING_BIND_HELP = "Bind a secret to the hosts you name; add --custom for a service KeyRing does not know"
 
-# What `keyring unbind` does, in the product owner's approved words, which --help shows. A change goes back to him;
+# What `keyring unbind` does, in fixed buyer words, which --help shows. A change is a product decision;
 # tests/test_up265_keyring_bind.py holds the words exactly.
 KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name none to clear it"
 
@@ -3150,8 +3150,7 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     plugin.json version, the installed copy when the versions are equal, a version that can't be read counting as older,
     and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's never does, so a newer wizard
     is not left behind an older one. Docking doesn't follow the version: the installed copy docks, as it always did
-    (cfmcp_plugin_copy.dock_copy), because the product owner ruled the higher version wins at setup only, and the note
-    this prints says so.
+    (cfmcp_plugin_copy.dock_copy), because the higher version wins at setup only, and the note this prints says so.
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
     loaded by path. Either runs with a character the console can't encode printed as '?' (_replace_unencodable_output).

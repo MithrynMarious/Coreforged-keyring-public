@@ -1,11 +1,11 @@
 """The buyer's own facts: one store on the buyer's computer that every product they own reads.
 
-His decision (2026-11-03): "One shared buyer file", structured to grow. It holds what a product learned from the buyer, so
+One shared buyer file, structured to grow. It holds what a product learned from the buyer, so
 a later product, or a bundle, reads it instead of asking again: discovery's answers first, then a business plan's, and
 later patents or a logo brief, each a document of its own.
 
-The business plan's document is ``business-plan`` (PLAN). His decisions (2026-11-10): "Choices in the file, words by
-card", and "Any product the buyer owns" may write it. So it holds the plan's five choice answers and nothing else
+The business plan's document is ``business-plan`` (PLAN). Choices stay in the file, words go by
+card, and any product the buyer owns may write it. So it holds the plan's five choice answers and nothing else
 (PLAN_CHOICES): ``record`` takes there only those keys, each with one of its own choices, and no free text, brand term
 or competitor's name can enter it. The plan's words reach the other products by its Brand Card. Five products may read
 the document: the business plan, Paid Media, Financial Foundation, Digital Analytics and EOM. None reads it yet, and
@@ -45,7 +45,7 @@ docks runs in the gateway's own Python process, so a plugin that means to can op
 another product when it calls. This check keeps a product the buyer doesn't own from being served the buyer's facts
 through the gateway; it doesn't fence a plugin that sets out to read around it. An at-rest key wouldn't fence it
 either, because the key would sit in the same process. A product in a process of its own, which the gateway reaches
-as a proxied plugin with its own principal, is what would close it. His KILL line (2026-11-03): if a third-party
+as a proxied plugin with its own principal, is what would close it. The kill condition: if a third-party
 plugin is ever allowed to dock, each product runs in its own program before it ships.
 """
 from __future__ import annotations

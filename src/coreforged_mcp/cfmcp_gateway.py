@@ -30,8 +30,8 @@ install the current version, a free download.
 
 When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the installed copy
 docks whatever the versions say, so a zip the buyer installed keeps running (cfmcp_plugin_copy.dock_copy); the KeyRing
-is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (the
-product owner's ruling of 2026-10-06: setup only).
+is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead
+(setup only).
 
 Each native plugin but the KeyRing docks as a package of its own, with its folder kept off sys.path, so its modules
 never stand in for another's that share a name (_dock_native_plugin). Each plugin's tools keep names of their own: a
@@ -201,7 +201,7 @@ def _discover_plugins() -> dict[str, dict]:
     When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
     versions say, so an old zip keeps running with its upgrade notice, and the bundled
     KeyRing always, an installed one being ignored with a log line. `coreforged-mcp setup --plugin` chooses by version
-    instead (cfmcp_plugin_copy.choose_copy), by the product owner's ruling. Of two copies in the one folder
+    instead (cfmcp_plugin_copy.choose_copy). Of two copies in the one folder
     claiming one name, the later one listed is the one that counts, as it always was.
     """
     from coreforged_mcp.cfmcp_kit_signature import shadow_note
@@ -428,16 +428,13 @@ _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 # What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
 # name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
 # report the keys missing, and only the log said why. It names the fix, then sends the owner to the upgrade with the
-# notice's own download line, word for word, so the two can't drift apart. No internals. The product owner approved
-# this wording on 2026-10-06 ("The copy is fine") and asked that it send owners to their upgrade.
+# notice's own download line, word for word, so the two can't drift apart. No internals.
 _KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
                     "needs, so its tools report them missing until you update Digital Analytics Manager. "
                     + _DOWNLOAD)
 
 # Why updating DAM 0.1.x matters for the buyer's keys. It tells owners about a weakness in what they hold, so its words
-# are the product owner's, who approved them on 2026-10-06 ("Great draft. Approved", then "which keys it reads",
-# "approved, keep going", then with five other sentences, "approved on all"). A change to them goes back to the product
-# owner; tests/test_up265_s01_grace_docking.py holds them word for word.
+# are fixed buyer text: tests/test_up265_s01_grace_docking.py holds them word for word; change both together.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
     "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
@@ -2530,7 +2527,7 @@ def _standing_state(record: dict | None) -> dict:
 
 
 # The tool's name and its description. The sentence it gives the agent, from WORDS,
-# was approved on 2026-10-19.
+# is fixed text.
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu", product: str | None = None,
                              fresh: bool = False) -> dict:
@@ -3042,7 +3039,7 @@ def forget_the_no(plugin_name: str) -> None:
 
 
 # What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
-# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's wording was approved on 2026-11-01.
+# _DECLINED's and _NEEDS_YOUR_YES's wording is fixed buyer text.
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
                    "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
@@ -3060,7 +3057,7 @@ def _product_name(plugin_name: str) -> str:
     return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
 
 
-# What coreforged_dock tells the agent when the buyer turned the product off (S-34, his ruling of 2026-11-13; G2).
+# What coreforged_dock tells the agent when the buyer turned the product off (S-34; G2).
 _TURNED_OFF = ("{product} is turned off, so it stays undocked until the user turns it on in their CoreForged menu. "
                "The switch is theirs: don't dock it another way, don't ask them for a yes at a terminal, and don't "
                "turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
@@ -3073,7 +3070,7 @@ _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, wit
                            "through the menu's address, the page's endpoints or agent_dock.json.")
 
 
-# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (his sixth batch, G4).
+# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (G4).
 _NOT_CLAIMED = ("{name} isn't claimed on this computer yet. Tell the user to open their CoreForged menu and add the "
                 "Activation code from their purchase email there. Never ask for the code in the chat.")
 
@@ -3175,8 +3172,8 @@ def _the_switch_stamp() -> tuple[int, int] | None:
 async def _watch_the_switch() -> None:
     """For as long as the gateway serves (_serving): when the standing file changes, undock each docked product the buyer's
     switch now reads off, so `coreforged-mcp dock-revoke` typed in a terminal, a process of its own, takes the product's
-    tools out of this gateway's tool list as the menu's Off does (S-34, his ruling of 2026-11-13: "Off is really undock
-    until turned on"). The client is told once a coreforged_welcome call has recorded its session. A busy answer is looked
+    tools out of this gateway's tool list as the menu's Off does (S-34: Off is really undock
+    until turned on). The client is told once a coreforged_welcome call has recorded its session. A busy answer is looked
     at again on the next look; a file that can't be checked undocks nothing, since an off may or may not be in it, and
     every start reads it every product off all the same. Never raises, and nothing of the file is logged."""
     global _look_again
@@ -3354,8 +3351,8 @@ def _dock_if_on(plugin_name: str) -> str | None:
 
 
 def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
-    """The welcome page's switch for a product's On and Off (S-34; his rulings of 2026-11-13: "Off is really undock until
-    turned on"), in the page's thread, which calls this, since each can wait for the file's lock; on the event loop's
+    """The welcome page's switch for a product's On and Off (S-34: Off is really undock until
+    turned on), in the page's thread, which calls this, since each can wait for the file's lock; on the event loop's
     thread it raises RuntimeError. Only the gateway's page has it: the KeyRing docked here writes the ledger's line for
     each change, naming the product and how it was set.
 
@@ -3429,8 +3426,7 @@ def _switch_and_report(plugin_name: str, on: bool) -> dict:
 # The two tools' descriptions and what they answer are new surface an agent
 # reads. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
-# before each tool's first use, was approved on 2026-10-19.
-# Its middle, on the user's yes, was approved on 2026-11-01.
+# before each tool's first use, and its middle, on the user's yes, are fixed buyer text.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -3524,12 +3520,12 @@ async def coreforged_undock(ctx: Context, name: str) -> dict:
     return {"name": name, "undocked": not _docked_now(name), "code": answer["reason"]}
 
 
-# --- Claude claims and redocks with the codes the KeyRing holds (S-40, his ruling of 2026-11-14) ----------------------------
-# "If we put the activation codes/shards on the keyring then the LLM can reach them and activate, dock/undock/redock every
-# product as needed without needing the user." The gateway reads the code itself: Claude passes a product's name and sees
+# --- Claude claims and redocks with the codes the KeyRing holds (S-40) ---------------------------------------------------------
+# With the activation codes and shards on the KeyRing, the AI can reach them and activate, dock, undock and redock every
+# product as needed without needing the user. The gateway reads the code itself: Claude passes a product's name and sees
 # no code, in an answer, a log line or an error. A claim is the buyer's yes already (S-34: _standing_yes counts each product
 # that is claimed, installed and not switched off), so Claude's claim records the claim and gives no yes of its own.
-# Every sentence below is his (sixth batch), says "Activation code" where it names the code and says to write to corporate@coreforged.com.
+# Every sentence below is fixed buyer text, says "Activation code" where it names the code and says to write to corporate@coreforged.com.
 
 _CLAIM_NO_CODE = ("The KeyRing holds no Activation code for {product}, so nothing was claimed. The user adds it in their "
                   "CoreForged menu, or writes to corporate@coreforged.com.")

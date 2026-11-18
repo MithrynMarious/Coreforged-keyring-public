@@ -1,3 +1,4 @@
+# INTENT: code does give the menu one list in one card (id bundle) and no Your products card; check expects a section your-products headed "Your products"; spec says his words, 2026-11-18: "Only one swap on the colors. Businees plan gets the more commanding red/rose and Financial gets greens (money). Agree on removing the color name, carrying the look throuhout the pages amd on your other recommendation" and, on the page he decided, "One list in the menu, not two. The bundle view is the one list, with each product's version folded in."
 # INTENT: code does say your AI assistant, not Claude, in the success line the page shows when a claim is done; check expects that sentence to read 'Go back to Claude and say: Start my ...'; spec says product text says your AI assistant unless a step is client-specific, so the check reads 'Go back to your AI assistant and say: Start my ...'.
 # INTENT: code does take a request to the page's address with no cookie and answer it; check expects (request(), claim(), update() and status() here, which the other welcome-page tests import) to reach the page that way; spec says (the light guard, his choice of 2026-11-14) the address works once and every press carries the cookie, so the helper makes the browser's first visit, keeps its cookie, and sends every request to the page's own path with it. The second run adds: the helper knows every address the page has made, and in test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_once the third reply, made after the address was spent with no browser, carries a new unspent address (code did repeat the spent one). The two HTML-link asserts in test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style, the script's src and the stylesheet's href, moved from /<token> to /menu.
 """UNBOXING-228 S-16: the welcome page's server, the page and the contract it keeps open (cfmcp_welcome_page.py).
@@ -44,7 +45,7 @@ SECURITY = {
 }
 CONTRACT_IDS = ["add-product", "shard-form", "shard", "email-row", "email", "email-note", "send", "steps",
                 "step-identity", "step-download", "step-guides", "step-tools", "step-next", "message", "notices",
-                "expires", "your-products", "products", "email-on-file", "email-masked", "update-email", "email-form",
+                "expires", "bundle", "products", "email-on-file", "email-masked", "update-email", "email-form",
                 "new-email", "save-email", "email-message"]
 WORDS = page.WORDS
 _DEFAULT = object()
@@ -946,7 +947,8 @@ def test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style(
     ids = [dict(attrs)["id"] for _, attrs in parsed.tags if "id" in dict(attrs)]
     assert [i for i in CONTRACT_IDS if i not in ids] == [] and len(ids) == len(set(ids))
     elements = {dict(attrs)["id"]: (tag, dict(attrs)) for tag, attrs in parsed.tags if "id" in dict(attrs)}
-    assert [elements[i][0] for i in ("add-product", "your-products", "email-on-file")] == ["section"] * 3
+    assert [elements[i][0] for i in ("add-product", "bundle", "email-on-file")] == ["section"] * 3
+    assert "your-products" not in ids and "bundle-list" not in ids and "bundle-heading" in ids
     assert [elements[i][0] for i in ("notices", "products", "shard-form", "email-form")] == ["ul", "ul", "form", "form"]
     token = _token(url)
     assert [(attrs.get("src"), body) for attrs, body in parsed.scripts] == [(f"{page.PAGE_PATH}/app.js", "")]
@@ -959,7 +961,7 @@ def test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style(
             assert "javascript:" not in (value or "").lower() and "//" not in (value or ""), (tag, name, value)
     assert "{{" not in text and "}}" not in text
     assert "<title>CoreForged</title>" in text
-    for heading in ("Add a product", "Your products", "Your email"):
+    for heading in ("Add a product", "Your email"):  # the one list's heading is set by the script, from WORDS
         assert f"<h2>{heading}</h2>" in text
     assert WORDS["ready"] in text and WORDS["update_email"] in text and WORDS["email_label"] in text
     ignore = {"data-1p-ignore": None, "data-lpignore": "true", "data-bwignore": None, "data-form-type": "other"}

@@ -71,7 +71,7 @@ to the product's principal, as in `coreforged-mcp keyring add <name> --grant dam
 
 ## Your yes to a dock
 
-<!-- The wording of this section was approved on 2026-10-19. -->
+<!-- The wording of this section is fixed. -->
 
 A product docks only on your yes, and you give a new yes by typing y at a terminal. For one dock, you press Dock beside
 the product on your CoreForged menu, which opens a terminal window where you type y (or, when it can't open one, shows
