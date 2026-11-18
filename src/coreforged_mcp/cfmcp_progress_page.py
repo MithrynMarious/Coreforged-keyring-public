@@ -219,10 +219,10 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta name="color-scheme" content="light dark">', f"<title>{e(words['title'])}</title>",
-           f"<style>{STYLE}</style>", "</head><body>"]
-    if site or not unread:  # the running score on the left, the site on the right
+           f"<style>{STYLE}</style>", *identity_style(m), f"</head>{body_tag(m)}"]
+    if site or not unread or m.get("identity"):  # the running score on the left, the product's identity, the site on the right
         out.append('<header class="score">' + ("" if unread else f"<span>{e(words['score'].format(done=done, total=total))}</span>")
-                   + (f'<span class="site">{e(site)}</span>' if site else "") + "</header>")
+                   + identity_chip(m) + (f'<span class="site">{e(site)}</span>' if site else "") + "</header>")
     out += ['<main class="page">', '<article class="window"><div class="frame">',
             f'<div class="bar">{STAR}<h1>{e(words["title"])}</h1>{STAR}</div>', '<div class="inner">']
     if unread:
@@ -420,7 +420,7 @@ def phase_sections(namespace: dict, state: dict, status: dict) -> list[dict]:
     return sections
 
 
-def phase_model(namespace: dict, state: dict, status: dict) -> dict:
+def phase_model(namespace: dict, state: dict, status: dict, plugin: str | None = None) -> dict:
     """What a phased product's page shows. The next section holds the status's current step; with none, it is the first
     one neither done nor skipped."""
     sections = phase_sections(namespace, state, status)
@@ -439,15 +439,16 @@ def phase_model(namespace: dict, state: dict, status: dict) -> dict:
         if label:
             waiting.append(str(status["waiting_line"]))
     return {"sections": sections, "next": upcoming["id"] if upcoming else None, "tracker": [], "changes": [], "site": "",
-            "updated": date.today().isoformat(), "waiting": waiting, "site_logs": [], "unreadable": False}
+            "updated": date.today().isoformat(), "waiting": waiting, "site_logs": [], "unreadable": False,
+            "identity": identity_of(plugin) if plugin else None}
 
 
-def build_phase_page(namespace: dict, state: dict, status: dict, words: dict) -> str:
+def build_phase_page(namespace: dict, state: dict, status: dict, words: dict, plugin: str | None = None) -> str:
     """Write a phased product's page beside its journey file, and give back its path. The first time it makes the page it
     opens it in the owner's browser (open_page says when it won't)."""
     target = Path(namespace["JOURNEY_PATH"]).parent / PAGE_NAME
     first = not target.exists()
-    write_page(render(phase_model(namespace, state, status), words, PHASE_LABELS_DRAFT), target)
+    write_page(render(phase_model(namespace, state, status, plugin), words, PHASE_LABELS_DRAFT), target)
     if first:
         try:
             open_page(target)
@@ -458,7 +459,8 @@ def build_phase_page(namespace: dict, state: dict, status: dict, words: dict) ->
 
 def with_page(namespace: dict, state: dict, status: dict) -> dict:
     """The journey's status, with the path of the product's progress page in it, made from the same state the status was.
-    `namespace` is the journey module's own globals(); the page's content is the progress_page.py beside it. A page that
+    `namespace` holds the names the journey hands over (__file__, JOURNEY_PATH, PHASES, STEP_LABELS and _step_excluded); the
+    page's content is the progress_page.py beside it. A page that
     can't be built gives no path, and never changes the status."""
     try:
         spec = importlib.util.spec_from_file_location("_cf_kit_progress_page", Path(namespace["__file__"]).with_name("progress_page.py"))
@@ -468,3 +470,51 @@ def with_page(namespace: dict, state: dict, status: dict) -> dict:
     except Exception:
         path = None
     return {**status, "progress_page": path}
+
+
+# --- the product's identity: its colour and mark, in the page's header ---
+# DRAFT, until the product owner has seen the look. The identity itself (name, colour's name, shades, mark) is the gateway's
+# cfmcp_product_identity; a page without that module, or for a name it doesn't know, keeps the neutral look.
+IDENTITY_LINE_DRAFT = "{name} ({colour})"  # the product's name, written out beside its colour's name: colour is never the only cue
+IDENTITY_CSS_DRAFT = (".score{flex-wrap:wrap;row-gap:.25rem;border-bottom:4px solid var(--product)}\n"
+                      ".score .who{display:inline-flex;align-items:center;gap:.6rem;white-space:normal}\n"
+                      ".bar{border-bottom:4px solid var(--product)}\n")
+
+
+def identity_of(plugin) -> dict | None:
+    """The product's identity for the page's model: its plugin name, name, mark and colour's name, and the stylesheet that gives
+    the page its shades for a light and a dark scheme. None when the identity module isn't there (a gateway without it, or a page
+    loaded with no gateway on the path), or doesn't know the plugin: the page then has no colour and no mark."""
+    try:
+        from coreforged_mcp import cfmcp_product_identity as module
+        found = module.identity_for(plugin)
+        if found is None:
+            return None
+        card = {"plugin": found.plugin, "name": found.name, "mark": found.mark, "colour_name": found.colour_name, "css": module.css()}
+    except Exception:
+        return None
+    if not all(isinstance(value, str) and value for value in card.values()) or "<" in card["css"]:
+        return None
+    return card
+
+
+def identity_style(m: dict) -> list:
+    """The page's second stylesheet, only for a product with an identity: the module's shades and badge, then the edges."""
+    card = m.get("identity")
+    return [f"<style>{card['css']}{IDENTITY_CSS_DRAFT}</style>"] if card else []
+
+
+def body_tag(m: dict) -> str:
+    """The body, carrying the product's name for the stylesheet (data-product gives every element --product)."""
+    card = m.get("identity")
+    return f'<body data-product="{html.escape(card["plugin"], quote=True)}">' if card else "<body>"
+
+
+def identity_chip(m: dict) -> str:
+    """The header's mark and the product's name beside its colour's name, escaped; nothing for a product with no identity."""
+    card = m.get("identity")
+    if not card:
+        return ""
+    e = lambda value: html.escape(str(value), quote=True)
+    return (f'<span class="who"><span class="product-mark" data-product="{e(card["plugin"])}" aria-hidden="true">{e(card["mark"])}</span>'
+            f'{e(IDENTITY_LINE_DRAFT.format(name=card["name"], colour=card["colour_name"]))}</span>')
