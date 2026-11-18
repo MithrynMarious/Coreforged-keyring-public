@@ -573,30 +573,6 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 /* The colour code, the visit and the key form: a draft look. A colour is a second cue: the product's name and its colour's
    name are always in the text, and a warning has a dashed edge as well as its words. */
 [hidden] { display: none !important; }
-:root {
-  --product-keyring: #0f766e;
-  --product-digital-analytics: #b45309;
-  --product-paid-media: #1d4ed8;
-  --product-eom: #7e22ce;
-  --product-business-plan: #15803d;
-  --product-financial-foundation: #be123c;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --product-keyring: #2dd4bf;
-    --product-digital-analytics: #fbbf24;
-    --product-paid-media: #60a5fa;
-    --product-eom: #c084fc;
-    --product-business-plan: #4ade80;
-    --product-financial-foundation: #fb7185;
-  }
-}
-[data-product="keyring"] { --product: var(--product-keyring); }
-[data-product="digital-analytics"] { --product: var(--product-digital-analytics); }
-[data-product="paid-media"] { --product: var(--product-paid-media); }
-[data-product="eom"] { --product: var(--product-eom); }
-[data-product="business-plan"] { --product: var(--product-business-plan); }
-[data-product="financial-foundation"] { --product: var(--product-financial-foundation); }
 .product-name[data-product] { border-left: 0.4rem solid var(--product); padding-left: 0.5rem; }
 .chip {
   display: inline-block;
@@ -622,3 +598,19 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 .visit-list { list-style: none; margin: 0; padding: 0; }
 .visit-list li { margin: 0.25rem 0; }
 #key-message[data-failed="true"] { font-weight: 600; }
+
+/* The bundle view. The shades, the data-product rules and the mark's badge are cfmcp_product_identity's, served after this. */
+.bundle-list { list-style: none; margin: 0; padding: 0; }
+.bundle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+  padding: 0.4rem 0.6rem;
+  border-left: 0.4rem solid var(--product, GrayText);
+  background: color-mix(in srgb, var(--product, GrayText) 10%, Canvas);
+  color: CanvasText;
+}
+.bundle-name { font-weight: 600; }
+.restart-line { margin: 0.5rem 0 0.75rem; font-weight: 600; }

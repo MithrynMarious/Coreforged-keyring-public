@@ -316,13 +316,13 @@ def test_with_nothing_saying_what_is_claimed_the_done_page_says_what_it_always_d
 
 
 def test_every_product_has_a_colour_name_a_stylesheet_rule_and_a_shade_for_each_theme():
-    css = open(f"{page.PAGE_FOLDER}/app.css", encoding="utf-8").read()
-    assert set(page.PRODUCT_COLOURS_DRAFT) == set(NAMES), "every product in the table, the KeyRing too, has a colour"
-    assert len(set(page.PRODUCT_COLOURS_DRAFT.values())) == len(NAMES), "no two products share a colour"
-    for plugin, colour in page.PRODUCT_COLOURS_DRAFT.items():
-        assert page.WORDS[f"colour_{plugin}"] == colour
-        assert f'[data-product="{plugin}"] {{ --product: var(--product-{plugin}); }}' in css
-        assert len(re.findall(rf"--product-{re.escape(plugin)}: #[0-9a-f]{{6}};", css)) == 2, "a light shade and a dark one"
+    from coreforged_mcp import cfmcp_product_identity as table
+    served = Browser(page.open_page(open_browser=False)["url"]).send("GET", "/menu/app.css")[1].decode("utf-8")
+    assert table.css() in served, "the menu serves the shared stylesheet"
+    assert {one.plugin for one in table.identities()} == set(NAMES), "every product in the table, the KeyRing too, has a look"
+    for one in table.identities():
+        assert page.WORDS[f"colour_{one.plugin}"] == one.colour_name
+        assert f'[data-product="{one.plugin}"] {{' in served and served.count(f"--product-{one.plugin}:") == 2
 
 
 def test_every_new_line_the_buyer_reads_is_in_words_and_the_page_serves_with_them():
@@ -330,14 +330,15 @@ def test_every_new_line_the_buyer_reads_is_in_words_and_the_page_serves_with_the
     assert drafts and drafts <= set(page.WORDS.values()) and set(page.WORDS_DRAFT.values()) >= drafts
     opened = page.open_page(open_browser=False)
     served = Browser(opened["url"]).send("GET", "/menu")[1].decode("utf-8")
-    for element in ("waiting", "result", "again", "visit", "restart-once", "key-card", "key-form", "key-value", "key-send"):
+    for element in ("waiting", "result", "again", "visit", "bundle", "key-card", "key-form", "key-value", "key-send"):
         assert f'id="{element}"' in served
     assert "{{" not in served and "style=" not in served and "<script>" not in served
 
 
-def test_the_restart_line_names_one_restart_after_every_product_is_added():
-    words = page.WORDS["restart_once"]
-    assert "once" in words and "every product" in words and "Claude" not in words
+def test_the_restart_lines_say_once_and_name_the_products_and_never_name_a_client():
+    for key in ("restart_now", "restart_when_ready"):
+        assert "once" in page.WORDS[key] and "{names}" in page.WORDS[key] and "Claude" not in page.WORDS[key]
+    assert "{names}" in page.WORDS["restart_not_needed"] and "Claude" not in page.WORDS["restart_not_needed"]
 
 
 # --- the key form: the key goes to the local gateway only ---------------------------------------------------------------------------

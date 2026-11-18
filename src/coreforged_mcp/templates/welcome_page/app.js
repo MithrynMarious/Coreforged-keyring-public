@@ -56,7 +56,9 @@
   const againButton = byId("again");
   const visitBox = byId("visit");
   const visitList = byId("visit-list");
-  const restartOnce = byId("restart-once");
+  const bundleCard = byId("bundle");
+  const restartLine = byId("restart-line");
+  const bundleList = byId("bundle-list");
   const keyCard = byId("key-card");
   const keyForm = byId("key-form");
   const keyName = byId("key-name");
@@ -259,6 +261,7 @@
     standing = isObject(answer.standing) ? answer.standing : {};
     showWaiting(answer.waiting);
     showKeyCard(answer);
+    showBundle(answer);
     const owned = (product) => product.owned === true;
     const ordered = found.filter(owned).concat(found.filter((product) => !owned(product)));
     const focusedOn = actions.find((row) => row.button === document.activeElement);
@@ -703,7 +706,6 @@
         return item;
       }));
     }
-    restartOnce.hidden = !claimed.some((entry) => entry.docked === true);
   }
 
   againButton.addEventListener("click", async () => {
@@ -717,6 +719,74 @@
     await loadProducts();
     if (!shardField.disabled) shardField.focus();
   });
+
+  const joinNames = (names) => (names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0]);
+
+  // The one line about the restart. It names every product the restart brings in, once, never one line for each product.
+  // While products still wait for their codes it says to add them first, and for a client that already has the tools it
+  // says there is nothing to restart.
+  function restartWords(restart, waiting) {
+    if (!isObject(restart) || !Array.isArray(restart.products)) return "";
+    const names = restart.products.filter((name) => typeof name === "string" && name !== "");
+    if (names.length === 0) return "";
+    const said = restart.needed === true ? (waiting ? D.restart_when_ready : D.restart_now) : D.restart_not_needed;
+    return said.replace("{names}", joinNames(names));
+  }
+
+  // The bundle: each product in hand with its mark and colour, its state, and a button to its progress page when it has one.
+  function showBundle(answer) {
+    const rows = Array.isArray(answer.bundle) ? answer.bundle.filter((entry) => isObject(entry) && typeof entry.key === "string") : [];
+    bundleCard.hidden = rows.length === 0 || expired;
+    const words = restartWords(answer.restart, Array.isArray(answer.waiting) && answer.waiting.length > 0);
+    setText(restartLine, words);
+    restartLine.hidden = words === "";
+    bundleList.replaceChildren(...rows.map(bundleRow));
+  }
+
+  function bundleRow(entry) {
+    const item = document.createElement("li");
+    item.className = "bundle-row";
+    item.dataset.state = String(entry.state);
+    item.dataset.product = entry.key;
+    const mark = document.createElement("span");
+    mark.className = "product-mark";
+    mark.dataset.product = entry.key;
+    mark.ariaHidden = "true"; // the letters repeat the name beside them
+    mark.textContent = String(entry.mark || "");
+    const name = document.createElement("span");
+    name.className = "bundle-name";
+    name.textContent = String(entry.name || entry.key) + (typeof entry.colour === "string" && entry.colour ? " (" + entry.colour + ")" : "");
+    const state = document.createElement("span");
+    state.className = "bundle-state";
+    state.textContent = D["bundle_" + entry.state] || String(entry.state);
+    item.append(mark, " ", name, " ", state);
+    if (entry.progress === true) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button-quiet bundle-progress";
+      const label = document.createElement("span");
+      label.textContent = D.progress_open;
+      const whose = document.createElement("span");
+      whose.className = "visually-hidden";
+      whose.textContent = " " + String(entry.name || entry.key); // a screen reader hears whose page it opens
+      button.append(label, whose);
+      const result = document.createElement("span");
+      result.className = "bundle-result";
+      result.setAttribute?.("role", "status");
+      button.addEventListener("click", () => openProgress(entry.key, button, result));
+      item.append(" ", button, " ", result);
+    }
+    return item;
+  }
+
+  async function openProgress(key, button, result) {
+    if (expired || button.disabled) return;
+    button.disabled = true;
+    const answer = await post("/progress", { name: key }, [200, 409, 410]);
+    button.disabled = expired;
+    if (answer === null) return;
+    setText(result, answer.opened === true ? D.progress_opened : answer.error ? "" : D.progress_not_opened);
+  }
 
   function showKeyCard(answer) {
     keyCard.hidden = answer.can_add_key !== true || expired;
@@ -779,7 +849,7 @@
   for (const [id, key] of [["key-heading", "key_heading"], ["key-lede", "key_lede"], ["key-name-label", "key_name_label"],
     ["key-service-label", "key_service_label"], ["key-grant-label", "key_grant_label"],
     ["key-value-label", "key_value_label"], ["key-send", "key_send"], ["again", "add_another"],
-    ["visit-heading", "visit_heading"], ["restart-once", "restart_once"]]) {
+    ["visit-heading", "visit_heading"], ["bundle-heading", "bundle_heading"]]) {
     byId(id).textContent = D[key];
   }
   document.addEventListener?.("visibilitychange", () => {

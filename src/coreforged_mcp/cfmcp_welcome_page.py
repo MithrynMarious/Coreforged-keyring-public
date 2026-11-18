@@ -75,6 +75,13 @@ after the grace. Each finished claim is in /status: the product's name, whether 
 for another product than the one waited for, and whether it docked. The products still waiting are in /products. What is
 claimed comes from the claimed_products hook, else from the standing yes's list; with neither, nothing is known to wait.
 
+The menu is the bundle's front door. For a page that knows what is claimed, /products lists each product in hand as {"key",
+"name", "mark", "colour", "state", "progress"}, with the product's look from cfmcp_product_identity: state is installed,
+claimed, waiting_restart or ready. A product that docks while the gateway runs is noted for the process (note_brought_in,
+which the gateway's docks call too), and "restart" in /products says what one restart is for: every product waiting for it,
+named once, or, when the client acted on the gateway's notice (note_client_listed), that nothing needs restarting.
+POST /menu/progress opens a product's ~/.coreforged/<plugin>/progress.html in the buyer's browser, and nothing else.
+
 A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
 else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
@@ -105,6 +112,8 @@ import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
+
+from coreforged_mcp import cfmcp_product_identity as product_identity
 
 log = logging.getLogger("coreforged.welcome_page")
 
@@ -345,8 +354,19 @@ WRONG_PRODUCT_DRAFT = ("That code was for {product}, which isn't the product you
                        "{waiting}, use the Activation code from its email.")
 ADD_ANOTHER_DRAFT = "Add another product"
 ADDED_THIS_VISIT_DRAFT = "Added in this visit"
-RESTART_ONCE_DRAFT = ("When you've added every product, quit the program you use to access your AI completely and open it "
-                      "again, once. Your new products' tools are there after that.")
+RESTART_NOW_DRAFT = ("Restart once now: quit the program you use to access your AI completely and open it again. That "
+                     "brings in {names}.")
+RESTART_WHEN_READY_DRAFT = ("When you've added every product, restart once: quit the program you use to access your AI "
+                            "completely and open it again. That brings in {names}.")
+RESTART_NOT_NEEDED_DRAFT = "Your AI assistant already has the tools for {names}. There's nothing to restart."
+BUNDLE_HEADING_DRAFT = "Your bundle"
+BUNDLE_INSTALLED_DRAFT = "Installed. Waiting for its Activation code."
+BUNDLE_CLAIMED_DRAFT = "Activated. Not docked yet."
+BUNDLE_WAITING_RESTART_DRAFT = "Activated and docked. It's ready after the restart."
+BUNDLE_READY_DRAFT = "Ready."
+PROGRESS_OPEN_DRAFT = "Open its progress page"
+PROGRESS_OPENED_DRAFT = "Opened in your browser."
+PROGRESS_NOT_OPENED_DRAFT = "CoreForged couldn't open it. Ask your AI assistant to open your progress page."
 KEY_HEADING_DRAFT = "Add a key"
 KEY_LEDE_DRAFT = ("Paste a key from a service you use. It goes from this page to CoreForged on this computer, and nowhere "
                   "else. It never passes through your AI assistant.")
@@ -372,7 +392,13 @@ KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a 
 WORDS_DRAFT: dict[str, str] = {
     "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
     "wrong_product": WRONG_PRODUCT_DRAFT, "add_another": ADD_ANOTHER_DRAFT, "visit_heading": ADDED_THIS_VISIT_DRAFT,
-    "restart_once": RESTART_ONCE_DRAFT, "key_heading": KEY_HEADING_DRAFT, "key_lede": KEY_LEDE_DRAFT,
+    "restart_now": RESTART_NOW_DRAFT, "restart_when_ready": RESTART_WHEN_READY_DRAFT,
+    "restart_not_needed": RESTART_NOT_NEEDED_DRAFT, "bundle_heading": BUNDLE_HEADING_DRAFT,
+    "bundle_installed": BUNDLE_INSTALLED_DRAFT, "bundle_claimed": BUNDLE_CLAIMED_DRAFT,
+    "bundle_waiting_restart": BUNDLE_WAITING_RESTART_DRAFT, "bundle_ready": BUNDLE_READY_DRAFT,
+    "progress_open": PROGRESS_OPEN_DRAFT, "progress_opened": PROGRESS_OPENED_DRAFT,
+    "progress_not_opened": PROGRESS_NOT_OPENED_DRAFT,
+    "key_heading": KEY_HEADING_DRAFT, "key_lede": KEY_LEDE_DRAFT,
     "key_name_label": KEY_NAME_LABEL_DRAFT, "key_service_label": KEY_SERVICE_LABEL_DRAFT,
     "key_grant_label": KEY_GRANT_LABEL_DRAFT, "key_value_label": KEY_VALUE_LABEL_DRAFT, "key_send": KEY_SEND_DRAFT,
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
@@ -380,13 +406,9 @@ WORDS_DRAFT: dict[str, str] = {
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
     "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
-# Each product's colour, by its plugin's name: the colour's name, which the page says in words beside the product's name (a
-# colour is never the only cue), and the same names in app.css as data-product rules, which hold the shades. Draft.
-PRODUCT_COLOURS_DRAFT: dict[str, str] = {
-    "keyring": "teal", "digital-analytics": "amber", "paid-media": "blue", "eom": "purple", "business-plan": "green",
-    "financial-foundation": "rose",
-}
-WORDS_DRAFT.update({f"colour_{plugin}": colour for plugin, colour in PRODUCT_COLOURS_DRAFT.items()})
+# A product's colour, shades and mark are cfmcp_product_identity's: the page says the colour's name in words beside the
+# product's name, and serves the shades with its stylesheet (_page_files).
+WORDS_DRAFT.update({f"colour_{one.plugin}": one.colour_name for one in product_identity.identities()})
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -412,6 +434,7 @@ _STANDING_ROUTE = "/standing"
 _GATE_ROUTE = "/gate"
 _AGAIN_ROUTE = "/again"
 _KEY_ROUTE = "/key"
+_PROGRESS_ROUTE = "/progress"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
@@ -887,6 +910,75 @@ def _product_key(name: object) -> str | None:
         return None
 
 
+# --- What the menu knows of the client's tool list. ------------------------------------------------------------------------
+# A product that docks while the gateway runs changes the tool list under a client that listed its tools before. The gateway
+# tells the client, and a client that doesn't act on the notice needs one restart to see the product. What follows is kept
+# for the process, which a restart ends, and not for a page: the buyer may open the menu again before they restart.
+_brought_lock = threading.Lock()
+_brought_in: dict[str, float] = {}  # a plugin's name -> when it docked in this process, in the order they docked
+_client_has: set[str] = set()  # of those, the ones the client is known to have listed since
+
+
+def note_brought_in(plugin: object) -> None:
+    """``plugin`` docked in this process, so the client's tool list changed under it. The menu's own docks and its claims
+    call this, and the gateway's docks may too. The KeyRing, which comes with the gateway, and a name that isn't a product's
+    are ignored."""
+    if not isinstance(plugin, str) or product_identity.identity_for(plugin) is None or plugin in _bundled_plugins():
+        return
+    with _brought_lock:
+        _brought_in[plugin] = _clock()
+        _client_has.discard(plugin)
+
+
+def note_taken_out(plugin: object) -> None:
+    """``plugin`` undocked in this process: nothing waits for a restart on its account."""
+    if isinstance(plugin, str):
+        with _brought_lock:
+            _brought_in.pop(plugin, None)
+            _client_has.discard(plugin)
+
+
+def note_client_listed(plugins: object = None) -> None:
+    """The client asked for its tool list after the products named docked (every product brought in, with none named): it
+    acts on the gateway's notice, so they need no restart."""
+    with _brought_lock:
+        named = set(_brought_in) if plugins is None else {one for one in plugins if one in _brought_in}
+        _client_has.update(named)
+
+
+def reset_brought_in() -> None:
+    """Forget every product brought in: for the gateway as it stops, and for tests."""
+    with _brought_lock:
+        _brought_in.clear()
+        _client_has.clear()
+
+
+def restart_summary() -> dict | None:
+    """What a restart is for, or None when nothing was brought in: {"needed": whether any product brought in still waits for
+    one, "products": the names of those that do, or, when none does, of those the client already has}."""
+    with _brought_lock:
+        waiting = [one for one in _brought_in if one not in _client_has]
+        listed = [one for one in _brought_in if one in _client_has]
+    shown = waiting or listed
+    if not shown:
+        return None
+    return {"needed": bool(waiting), "products": [product_identity.identity_for(one).name for one in shown]}
+
+
+def _progress_path(plugin: object) -> str | None:
+    """The file of a product's progress page, ~/.coreforged/<plugin>/progress.html, when the product is one in the product
+    table and the file is there: a real file whose real path is inside the CoreForged folder. Nothing else has a path."""
+    if not (isinstance(plugin, str) and _PLUGIN_NAME.fullmatch(plugin) and product_identity.identity_for(plugin)):
+        return None
+    try:
+        from coreforged_mcp import cfmcp_identity
+        base = os.path.realpath(cfmcp_identity.COREFORGED_DIR)
+        path = os.path.realpath(os.path.join(base, plugin, "progress.html"))
+        return path if os.path.commonpath([base, path]) == base and os.path.isfile(path) else None
+    except (OSError, ValueError):
+        return None
+
+
 SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "
                  "opened your menu can change your product switches. If your menu still works in another tab, use "
                  "that one. If not, go back to Claude and say: Open my CoreForged menu.")
@@ -910,7 +1002,7 @@ def _page_files(base: str) -> dict[str, tuple[bytes, str]]:
     script = f"const WORDS = {json.dumps(WORDS)};\n{read('app.js')}".encode("utf-8")
     return {"": (page, "text/html; charset=utf-8"), "/": (page, "text/html; charset=utf-8"),
             "/app.js": (script, "text/javascript; charset=utf-8"),
-            "/app.css": (read("app.css").encode("utf-8"), "text/css; charset=utf-8")}
+            "/app.css": ((read("app.css") + "\n" + product_identity.css()).encode("utf-8"), "text/css; charset=utf-8")}
 
 
 class _Page:
@@ -1146,9 +1238,16 @@ class _Page:
         if self._add_key is not None:  # only then does the page offer the Add a key form
             answer["can_add_key"] = True
             answer["key_defaults"] = {"grant": _default_grant()}
-        waiting = self._waiting_for(answer["products"], self._claimed_set(standing))
+        claimed = self._claimed_set(standing)
+        waiting = self._waiting_for(answer["products"], claimed)
         if waiting:
             answer["waiting"] = waiting
+        bundle = self._bundle(answer["products"], claimed)
+        if bundle:
+            answer["bundle"] = bundle
+        restart = restart_summary()
+        if restart:
+            answer["restart"] = restart
         return 200, answer
 
     def _standing(self) -> dict:
@@ -1234,7 +1333,12 @@ class _Page:
         finally:
             with self._lock:
                 self._docking = False
-        return 200, _dock_outcome(name, answer)
+        outcome = _dock_outcome(name, answer)
+        if outcome.get("code") is None and outcome.get("docked") is True and route == "/dock":
+            note_brought_in(name)  # the client's tool list changed under it
+        elif outcome.get("code") is None and outcome.get("docked") is False and route == "/undock":
+            note_taken_out(name)
+        return 200, outcome
 
     def switch_standing_yes(self, name: str, on: bool) -> tuple[int, dict]:
         """Turn the user's standing yes for the product ``name`` on or off (``on``) through the switch_standing_yes
@@ -1440,6 +1544,51 @@ class _Page:
                 self._key_busy = False
         return 200, _key_outcome(fields.name, answer)
 
+    def open_progress(self, name: str) -> tuple[int, dict]:
+        """Open a product's progress page in the buyer's browser, by the launch the menu itself took: the file is
+        ~/.coreforged/<plugin>/progress.html for a plugin in the product table, and nothing else is ever opened. 410 once the
+        page has ended and 409 while a claim runs. It never takes a try, and it answers codes, never a path."""
+        with self._lock:
+            refusal = self._refusal(("expired", "too_many_tries"))
+            if refusal:
+                return refusal
+        path = _progress_path(name)
+        if path is None:
+            return 200, {"name": name if _PLUGIN_NAME.fullmatch(name) else None, "opened": False, "code": "no_page"}
+        from pathlib import Path
+        opened = _open_browser(Path(path).as_uri(), True)
+        return 200, {"name": name, "opened": opened is True, "code": None if opened is True else "not_opened"}
+
+    def _bundle(self, rows: list, claimed: set[str] | None) -> list[dict]:
+        """Each product the buyer has in hand, in the list's order, for the bundle view: those a licence is claimed for, and
+        those installed here that none is claimed for. {"key", "name", "mark", "colour", "state", "progress"}: state is
+        installed (waiting for its code), claimed (not docked), waiting_restart (docked since the client listed its tools) or
+        ready, and progress says whether the product's progress page is there. Nothing when it isn't known what is claimed."""
+        if claimed is None:
+            return []
+        bundled = _bundled_plugins()
+        with _brought_lock:
+            pending = {one for one in _brought_in if one not in _client_has}
+        shown = []
+        for row in rows:
+            key = row.get("name") if isinstance(row, dict) else None
+            look = product_identity.identity_for(key)
+            if look is None:
+                continue
+            owned = key in claimed
+            installed = row.get("source") == "user" and row.get("status") not in (None, "not_installed")
+            if not (owned or (installed and key not in bundled)):
+                continue
+            if not owned:
+                state = "installed"
+            elif row.get("status") == "docked":
+                state = "waiting_restart" if key in pending else "ready"
+            else:
+                state = "claimed"
+            shown.append({"key": key, "name": look.name, "mark": look.mark, "colour": look.colour_name, "state": state,
+                          "progress": _progress_path(key) is not None})
+        return shown
+
     def set_expect(self, expect: tuple[str, ...]) -> None:
         with self._lock:
             self._expect = tuple(expect)
@@ -1506,6 +1655,8 @@ class _Page:
             docked = (self._steps["tools"] == "done" and key not in _bundled_plugins()
                       and not {"restart", "turned_off_notice", "turned_off_terminal_notice"} & set(self._notices))
             self._visit.append({"name": self.product, "key": key, "docked": docked})
+            if docked and key:
+                note_brought_in(key)  # one restart brings in every product docked since the client last listed its tools
 
     def claim_running(self) -> bool:
         """Whether a claim is running on this page now: a try that has started and hasn't ended, in one of RUNNING's states."""
@@ -1637,7 +1788,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, page.status(True if shown == ["1"] else TAB_HIDDEN if shown == [TAB_HIDDEN] else False))
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE, _AGAIN_ROUTE, _KEY_ROUTE):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE, _AGAIN_ROUTE, _KEY_ROUTE,
+                       _PROGRESS_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -1679,6 +1831,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._json(*_gate_answer(payload))
         if route == _AGAIN_ROUTE:
             return self._json(*page.again()) if payload == {} else self._refuse(400, "bad_request")
+        if route == _PROGRESS_ROUTE:
+            name = _dock_fields(payload)
+            return self._json(*page.open_progress(name)) if name else self._refuse(400, "bad_request")
         if route == _KEY_ROUTE:
             key = _key_fields(payload)
             return self._json(*page.add_key(key)) if key else self._refuse(400, "bad_request")
@@ -1914,5 +2069,6 @@ def stop_page(reason: str = "stopped") -> None:
     global _page
     with _pages:
         page, _page = _page, None
+    reset_brought_in()
     if page is not None:
         page.stop(reason)
