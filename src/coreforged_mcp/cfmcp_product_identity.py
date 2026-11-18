@@ -2,7 +2,8 @@
 mark. The CoreForged menu reads it, and so do the progress pages, so a product looks the same wherever the buyer meets it.
 
 Everything here is a draft of the look, until the product owner approves it. Colour is never the only cue: a product is
-always named beside its colour's name, and its mark is letters.
+always named in words, and its mark is letters beside the name. A colour's name (colour_name) is for a place that shows
+no mark, such as a plain line of text; a page that shows the mark leaves it out, as the product owner decided.
 
 A page uses it in two steps. It serves css() with its own stylesheet, and it puts a product's plugin name on an element as
 data-product="<plugin>". That gives the element --product, the product's shade for the page's theme, and --on-product, the
@@ -28,7 +29,7 @@ class ProductIdentity:
     plugin: str  # the plugin's name, which a page carries as data-product
     name: str  # the product's name for the buyer, as the product table has it
     mark: str  # the letters of the badge: two or three capitals
-    colour_name: str  # said in words beside the product's name
+    colour_name: str  # said in words only where a place shows no mark; beside the mark it is left out
     light: str  # the shade on a light page: 3:1 or better against white, so it reads as an edge
     dark: str  # the shade on a dark page: 3:1 or better against black
     on_light: str  # the colour of the mark's letters on the light shade: 4.5:1 or better
@@ -42,8 +43,8 @@ PRODUCT_IDENTITIES_DRAFT: tuple[ProductIdentity, ...] = (
                     "#000000"),
     ProductIdentity("paid-media", "Paid Media Manager", "PMM", "blue", "#1d4ed8", "#60a5fa", "#ffffff", "#000000"),
     ProductIdentity("eom", "Engine Optimization Manager", "EOM", "purple", "#7e22ce", "#c084fc", "#ffffff", "#000000"),
-    ProductIdentity("business-plan", "Business Plan Builder", "BPB", "green", "#15803d", "#4ade80", "#ffffff", "#000000"),
-    ProductIdentity("financial-foundation", "Financial Foundation", "FF", "rose", "#be123c", "#fb7185", "#ffffff",
+    ProductIdentity("business-plan", "Business Plan Builder", "BPB", "rose", "#be123c", "#fb7185", "#ffffff", "#000000"),
+    ProductIdentity("financial-foundation", "Financial Foundation", "FF", "green", "#15803d", "#4ade80", "#ffffff",
                     "#000000"),
 )
 

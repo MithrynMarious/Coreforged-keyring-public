@@ -75,9 +75,10 @@ after the grace. Each finished claim is in /status: the product's name, whether 
 for another product than the one waited for, and whether it docked. The products still waiting are in /products. What is
 claimed comes from the claimed_products hook, else from the standing yes's list; with neither, nothing is known to wait.
 
-The menu is the bundle's front door. For a page that knows what is claimed, /products lists each product in hand as {"key",
-"name", "mark", "colour", "state", "progress"}, with the product's look from cfmcp_product_identity: state is installed,
-claimed, waiting_restart or ready. A product that docks while the gateway runs is noted for the process (note_brought_in,
+The menu is the bundle's front door, and its one list of products. For a page that knows what is claimed, /products lists
+each product in hand as {"key", "name", "mark", "state", "progress"}, with the product's look from cfmcp_product_identity:
+state is installed, claimed, waiting_restart or ready. The page folds each into the row of the product it names, beside the
+version, the status, Dock and Undock and the standing yes, and no row shows a colour's name beside its mark. A product that docks while the gateway runs is noted for the process (note_brought_in,
 which the gateway's docks call too), and "restart" in /products says what one restart is for: every product waiting for it,
 named once, or, when the client acted on the gateway's notice (note_client_listed), that nothing needs restarting.
 A start docks the KeyRing and each product that is claimed, installed here and switched on, so the same restart brings in
@@ -197,7 +198,6 @@ WORDS: dict[str, str] = {
     "send": "Send",
     "closes_at": "This page closes at {time}.",
     "page_gone": "This page has stopped answering. Go back to Claude and say: Open my CoreForged menu.",
-    "your_products": "Your products",
     "no_products": "No products yet.",
     # How the products list says each product stands, by the status the gateway gives it. The CLI's list says
     # installed, since nothing docks there. Both lists name every product in the catalog, and say not_installed for one
@@ -424,9 +424,10 @@ WORDS_DRAFT: dict[str, str] = {
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
     "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
-# A product's colour, shades and mark are cfmcp_product_identity's: the page says the colour's name in words beside the
-# product's name, and serves the shades with its stylesheet (_page_files).
-WORDS_DRAFT.update({f"colour_{one.plugin}": one.colour_name for one in product_identity.identities()})
+# A product's colour, shades and mark are cfmcp_product_identity's: the page draws the mark's letters beside the product's
+# name, in the product's colour, and serves the shades with its stylesheet (_page_files). It says no colour's name, since
+# the mark is shown wherever the name is; the colour's name stays in the identity module for a place with no mark.
+WORDS_DRAFT.update({f"mark_{one.plugin}": one.mark for one in product_identity.identities()})
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -1632,7 +1633,7 @@ class _Page:
 
     def _bundle(self, rows: list, claimed: set[str] | None, at_start: list[str] = ()) -> list[dict]:
         """Each product the buyer has in hand, in the list's order, for the bundle view: those a licence is claimed for, and
-        those installed here that none is claimed for. {"key", "name", "mark", "colour", "state", "progress"}: state is
+        those installed here that none is claimed for. {"key", "name", "mark", "state", "progress"}: state is
         installed (waiting for its code), claimed (not docked), waiting_restart (docked since the client listed its tools, or one the next start docks) or
         ready, and progress says whether the product's progress page is there. Nothing when it isn't known what is claimed."""
         if claimed is None:
@@ -1656,7 +1657,7 @@ class _Page:
                 state = "waiting_restart" if key in pending else "ready"
             else:
                 state = "waiting_restart" if key in at_start else "claimed"
-            shown.append({"key": key, "name": look.name, "mark": look.mark, "colour": look.colour_name, "state": state,
+            shown.append({"key": key, "name": look.name, "mark": look.mark, "state": state,
                           "progress": _progress_path(key) is not None})
         return shown
 
