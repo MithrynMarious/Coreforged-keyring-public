@@ -63,6 +63,23 @@ OPENING_S, until the tab first asks, so a burst of opens gives one window, and e
 An open after the tab has been quiet past TAB_OPEN_S, and any open of a new page, opens the browser again. The signal
 travels only in the /status answer, behind the cookie, and no route is added for it.
 
+A tab the browser has put in the background asks with the TAB_HEADER value "hidden" (TAB_HIDDEN). The server notes that ask
+nowhere, so a page whose only tab nobody can see isn't counted as open, and the next open_page launches a window the buyer
+can see. That window's first visit takes a new cookie, which retires the hidden tab's. open_page(fresh=True) does the same
+on purpose: it retires a live page, whatever its tabs, unless a claim is running on it. A finished page never counts as a tab.
+
+A finished page stays where the buyer is: POST /menu/again, from the Add another product button, takes a page in done back to
+ready, with its deadline restored to what its lifetime allows (never less than the grace), so one visit can take several
+codes. A page whose installed products aren't all claimed keeps its lifetime after a claim finishes, instead of closing
+after the grace. Each finished claim is in /status: the product's name, whether it was claimed already, whether the code was
+for another product than the one waited for, and whether it docked. The products still waiting are in /products. What is
+claimed comes from the claimed_products hook, else from the standing yes's list; with neither, nothing is known to wait.
+
+A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
+else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
+from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
+answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}.
+
 Every sentence the buyer reads is in WORDS, whose wording was approved on 2026-10-19. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
@@ -101,6 +118,7 @@ OPENING_S = 30  # seconds a launch the browser took counts as a tab opening, unt
 MAX_BODY = 4096  # bytes in a POST body
 PAGE_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "welcome_page")
 TAB_HEADER = "CoreForged-Tab"  # with the value "1", on each of the page's own asks for its status
+TAB_HIDDEN = "hidden"  # TAB_HEADER's value from a tab the browser has put in the background: it is not a page anyone can see
 # What browser_opened says for an open that leaves the browser alone, because the page is open in it already.
 REFRESHED = "not opened again: the menu was already open, and it has been refreshed"
 OPENING = "not opened again: the menu is already opening in the browser"
@@ -318,6 +336,59 @@ WORDS: dict[str, str] = {
                            "switch under the product."),
 }
 
+# --- New lines, draft until the product owner approves them. WORDS_DRAFT lists them, and WORDS holds them too. ---
+WAITING_FOR_DRAFT = "Waiting for: {names}"
+ACTIVATED_DRAFT = "{product} is activated."
+ALREADY_ACTIVATED_DRAFT = ("{product} is already activated on this computer. Looking to add a different product? Use the "
+                           "Activation code from that product's email.")
+WRONG_PRODUCT_DRAFT = ("That code was for {product}, which isn't the product you're waiting for ({waiting}). To add "
+                       "{waiting}, use the Activation code from its email.")
+ADD_ANOTHER_DRAFT = "Add another product"
+ADDED_THIS_VISIT_DRAFT = "Added in this visit"
+RESTART_ONCE_DRAFT = ("When you've added every product, quit the program you use to access your AI completely and open it "
+                      "again, once. Your new products' tools are there after that.")
+KEY_HEADING_DRAFT = "Add a key"
+KEY_LEDE_DRAFT = ("Paste a key from a service you use. It goes from this page to CoreForged on this computer, and nowhere "
+                  "else. It never passes through your AI assistant.")
+KEY_NAME_LABEL_DRAFT = "A name for the key"
+KEY_SERVICE_LABEL_DRAFT = "The service it is for (optional)"
+KEY_GRANT_LABEL_DRAFT = "Who may use it"
+KEY_VALUE_LABEL_DRAFT = "The key"
+KEY_SEND_DRAFT = "Add key"
+KEY_SAVING_DRAFT = "Adding it…"
+KEY_ADDED_DRAFT = "Added. The key is on this computer, encrypted. Your AI assistant can use it, and never sees it."
+KEY_ADDED_RESTART_DRAFT = ("Added. The key is on this computer, encrypted. Restart the program you use to access your AI so "
+                           "it picks the key up.")
+KEY_MISSING_DRAFT = "Add a name and the key, then press Add key."
+KEY_TOO_LONG_DRAFT = "That key is too long to add here. Add it in a terminal instead."
+KEY_EXISTS_DRAFT = ("A key with that name is already on this computer, so nothing changed. Pick another name, or replace it "
+                    "in a terminal.")
+KEY_BAD_NAME_DRAFT = ("Check the name, the service and who may use it: letters, numbers, dots, dashes and underscores only. "
+                      "Nothing was saved.")
+KEY_BAD_VALUE_DRAFT = "CoreForged can't store that as a key. Check it and try again. Nothing was saved."
+KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing was saved. Please try again in a moment."
+KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
+KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
+WORDS_DRAFT: dict[str, str] = {
+    "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
+    "wrong_product": WRONG_PRODUCT_DRAFT, "add_another": ADD_ANOTHER_DRAFT, "visit_heading": ADDED_THIS_VISIT_DRAFT,
+    "restart_once": RESTART_ONCE_DRAFT, "key_heading": KEY_HEADING_DRAFT, "key_lede": KEY_LEDE_DRAFT,
+    "key_name_label": KEY_NAME_LABEL_DRAFT, "key_service_label": KEY_SERVICE_LABEL_DRAFT,
+    "key_grant_label": KEY_GRANT_LABEL_DRAFT, "key_value_label": KEY_VALUE_LABEL_DRAFT, "key_send": KEY_SEND_DRAFT,
+    "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
+    "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
+    "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
+    "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
+}
+# Each product's colour, by its plugin's name: the colour's name, which the page says in words beside the product's name (a
+# colour is never the only cue), and the same names in app.css as data-product rules, which hold the shades. Draft.
+PRODUCT_COLOURS_DRAFT: dict[str, str] = {
+    "keyring": "teal", "digital-analytics": "amber", "paid-media": "blue", "eom": "purple", "business-plan": "green",
+    "financial-foundation": "rose",
+}
+WORDS_DRAFT.update({f"colour_{plugin}": colour for plugin, colour in PRODUCT_COLOURS_DRAFT.items()})
+WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
+
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
 STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
 RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
@@ -339,6 +410,8 @@ _PRODUCT_FIELDS = {"name": str, "display_name": str, "version": str, "status": s
 _DOCK_ROUTES = ("/dock", "/undock")
 _STANDING_ROUTE = "/standing"
 _GATE_ROUTE = "/gate"
+_AGAIN_ROUTE = "/again"
+_KEY_ROUTE = "/key"
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
@@ -443,6 +516,8 @@ UpdateEmail = Callable[[str, bool], dict]  # (email, confirm_email) -> {"state":
 DockProduct = Callable[[str], dict]  # a plugin's name -> {"docked": bool, "code": str | None, "restart_needed": bool}
 StandingYes = Callable[[], dict]  # -> {plugin name: {"on": bool, "since": str | None, "by": str | None}, ...}
 SwitchStandingYes = Callable[[str, bool], dict]  # (a plugin's name, on) -> {"on", "since", "by", "code": str | None}
+AddKey = Callable[[object], dict]  # (a KeyRequest) -> {"added": bool, "code": str | None, "restart_needed": bool}
+ClaimedProducts = Callable[[], object]  # -> the plugin names a licence is claimed for on this computer, as a set or a list
 
 
 def _no_pipeline(request: ClaimRequest, steps: Steps) -> None:
@@ -735,6 +810,83 @@ def _standing_outcome(name: str, answer: object) -> dict:
     return _standing_answer(name, None, "server_error")
 
 
+_KEY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_KEY_SERVICE = re.compile(r"[a-z][a-z0-9-]{0,63}")
+_KEY_GRANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MAX_KEY_BYTES = 3000  # a key's size: a POST body holds MAX_BODY, with the name, the service and the JSON around the key
+
+
+@dataclass(frozen=True)
+class KeyRequest:
+    """One key as the page's form sent it. The repr shows none of it, not the key and not the name beside it."""
+    name: str = field(repr=False)
+    service: str | None = field(repr=False)
+    grant: str = field(repr=False)
+    value: str = field(repr=False)
+
+
+def _key_fields(payload: dict | None) -> KeyRequest | None:
+    """A form's body as a KeyRequest, or None unless it is the four fields and nothing else, each of a shape the KeyRing's
+    own add takes after it. The key has its ends trimmed, holds no NUL and is at most MAX_KEY_BYTES."""
+    if payload is None or set(payload) - {"name", "service", "grant", "value"}:
+        return None
+    name, service, grant, value = (payload.get(k) for k in ("name", "service", "grant", "value"))
+    if not (isinstance(name, str) and _KEY_NAME.fullmatch(name) and isinstance(grant, str) and _KEY_GRANT.fullmatch(grant)):
+        return None
+    if not (service is None or (isinstance(service, str) and (service == "" or _KEY_SERVICE.fullmatch(service)))):
+        return None
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or "\x00" in value or len(value.encode("utf-8")) > MAX_KEY_BYTES:
+        return None
+    return KeyRequest(name, service or None, grant, value)
+
+
+def _key_answer(code: str | None, name: str | None, restart_needed: bool = False) -> dict:
+    """What POST /menu/key answers: the key's name when it is shaped like one, whether it was added, a code, and whether a
+    restart picks it up. Never the key, and never text from the hook."""
+    return {"name": name if isinstance(name, str) and _KEY_NAME.fullmatch(name) else None, "added": code is None,
+            "code": code, "restart_needed": restart_needed and code is None}
+
+
+def _key_outcome(name: str, answer: object) -> dict:
+    if not isinstance(answer, dict):
+        return _key_answer("not_added", name)
+    if answer.get("added") is True:
+        return _key_answer(None, name, answer.get("restart_needed") is True)
+    code = answer.get("code")
+    return _key_answer(code if isinstance(code, str) and _CODE.fullmatch(code) else "not_added", name)
+
+
+def _default_grant() -> str:
+    """The name the form offers for who may use a key: the caller the gateway runs as, else my-agent."""
+    for variable in ("COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER"):
+        shown = os.environ.get(variable, "").strip()
+        if _KEY_GRANT.fullmatch(shown):
+            return shown
+    return "my-agent"
+
+
+def _bundled_plugins() -> set[str]:
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        return {product.plugin for product in catalog() if product.bundled} or {"keyring"}
+    except Exception:
+        return {"keyring"}
+
+
+def _product_key(name: object) -> str | None:
+    """The plugin's name of the product the buyer knows as ``name``, or None for a name that isn't a product's."""
+    if not isinstance(name, str):
+        return None
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        return next((product.plugin for product in catalog() if name in (product.name, product.plugin)), None)
+    except Exception:
+        return None
+
+
 SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "
                  "opened your menu can change your product switches. If your menu still works in another tab, use "
                  "that one. If not, go back to Claude and say: Open my CoreForged menu.")
@@ -768,7 +920,9 @@ class _Page:
                  email_status: EmailStatus | None, update_email: UpdateEmail | None,
                  lifetime_s: float, tries: int, grace_s: float,
                  dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
-                 standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None):
+                 standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
+                 add_key: AddKey | None = None, claimed_products: ClaimedProducts | None = None,
+                 expect: tuple[str, ...] = ()):
         self._pipeline = pipeline or _no_pipeline
         self._list_products = list_products or _no_products
         self._email_status = email_status or _no_email_status
@@ -776,8 +930,16 @@ class _Page:
         self._dock_hooks = {"/dock": dock_product, "/undock": undock_product}
         self._standing_yes = standing_yes
         self._switch_standing_yes = switch_standing_yes
+        self._add_key = add_key
+        self._claimed_products = claimed_products
+        self._expect = tuple(expect)  # the plugins' names of the products a caller opened the menu for
+        self._key_busy = False  # a key is being added
+        self._visit: list[dict] = []  # the products finished since the page opened, in order: {"name", "key", "docked"}
+        self._result: dict | None = None  # the last claim's result, shown while the page is in done
+        self._before: set[str] | None = None  # the plugins claimed when the running claim began; None when nothing says
+        self._waiting: list[dict] = []  # the installed products no licence is claimed for when the running claim began
         self._hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
-                       switch_standing_yes)  # as passed, so open_page can tell a call that passes others (_same_hooks)
+                       switch_standing_yes, add_key, claimed_products)  # as passed, so open_page can tell a call that passes others (_same_hooks)
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)  # the page's address: a key that works once
         self._token = self.token.encode("ascii")
@@ -811,6 +973,7 @@ class _Page:
         self._reload = False  # a tab's next ask is told to reload
         self._deadline = _clock() + lifetime_s
         self._expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_s)
+        self._full_deadline, self._full_expires = self._deadline, self._expires  # what a finished page goes back to (again)
         self._server = _Server(self)
         self.port = self._server.server_address[1]
         self.host = f"{LOOPBACK}:{self.port}"
@@ -935,16 +1098,16 @@ class _Page:
             return {"url": self.url, "expires_at": _iso(self._expires), "state": self.state,
                     "tries_left": self.tries_left}
 
-    def status(self, tab: bool = False) -> dict:
+    def status(self, tab: bool | str = False) -> dict:
         """What GET /status answers. ``tab`` says the ask is a tab's own (it carries the TAB_HEADER): it is noted as a
         tab having the page open, and only its answer takes a waiting reload, once. Any other ask is told no reload."""
         email = self._email_block()
         with self._lock:
             self._expire_if_due()
             reload = False
-            if tab:
+            if tab is True:  # a visible tab; a hidden one (TAB_HIDDEN) is noted nowhere and takes no reload
                 self._asked_at, reload, self._reload = _clock(), self._reload, False
-            return {
+            answer = {
                 "state": self.state,
                 "steps": [{"id": step, "label": WORDS["step_" + step], "status": self._steps[step],
                            "note": WORDS[self._notes[step]] if self._notes[step] else None} for step in STEP_IDS],
@@ -957,6 +1120,11 @@ class _Page:
                 "email": email,
                 "reload": reload,
             }
+            if self._visit:
+                answer["claimed"] = [dict(entry) for entry in self._visit]
+            if self.state == "done" and self._result is not None:
+                answer["result"] = dict(self._result)
+            return answer
 
     def products(self) -> tuple[int, dict]:
         try:
@@ -975,6 +1143,12 @@ class _Page:
             answer["standing"] = standing
             if self._switch_standing_yes is not None:  # only then does the page offer the switches
                 answer["can_switch"] = True
+        if self._add_key is not None:  # only then does the page offer the Add a key form
+            answer["can_add_key"] = True
+            answer["key_defaults"] = {"grant": _default_grant()}
+        waiting = self._waiting_for(answer["products"], self._claimed_set(standing))
+        if waiting:
+            answer["waiting"] = waiting
         return 200, answer
 
     def _standing(self) -> dict:
@@ -1093,6 +1267,8 @@ class _Page:
         and no tab has asked since. Otherwise None: the caller launches, and the launch is noted now, so an open beside
         this one finds the page opening. The tab that launch opens loads afresh, so no reload waits for it."""
         with self._lock:
+            if self._stopped or self.state in _ENDED:  # a finished page's tab can't use it again, so it never counts
+                return None
             now = _clock()
             if self._asked_at is not None and now - self._asked_at <= TAB_OPEN_S:
                 self._reload = True
@@ -1164,7 +1340,9 @@ class _Page:
             if self._steps["next"] in ("pending", "running"):
                 self._steps["next"] = "done"
             self.state = "done"
-            self._close_soon()
+            self._note_the_result()
+            if not (self._result and self._result["waiting"]):  # a product still waits for its code: the page stays up
+                self._close_soon()
 
     def _ended(self, number: int) -> bool:
         with self._lock:
@@ -1176,6 +1354,7 @@ class _Page:
         """The pipeline, in its own thread. A try it leaves open, because it raised or returned without finishing,
         ends in server_error."""
         try:
+            self._note_what_is_claimed(steps._number)
             self._pipeline(request, steps)
         except Exception:  # its text can quote the shard or the email, so it is neither logged nor shown
             pass
@@ -1216,6 +1395,118 @@ class _Page:
             return 409, {"error": "busy", "state": self.state}
         return None
 
+    def again(self) -> tuple[int, dict]:
+        """Take a finished page back to ready, for another code: its steps, notices and result clear, its tries stay as they
+        are, and its deadline goes back to what its lifetime allows, never less than the grace. 410 once the page has ended
+        for good, and 409 while a claim, an email update or a dock runs. A page that is ready, or stopped short of done by a
+        refusal, is left as it is."""
+        with self._lock:
+            refusal = self._refusal(("expired", "too_many_tries"), docking_too=True)
+            if refusal:
+                return refusal
+            if _clock() >= self._deadline:  # a finished page past its time is ended, though its server hasn't stopped yet
+                return 410, {"error": "ended", "state": self.state}
+            if self.state == "done":
+                self._steps, self._notes = dict.fromkeys(STEP_IDS, "pending"), dict.fromkeys(STEP_IDS)
+                self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
+                self._notice_counts, self._result, self.state = {}, None, "ready"
+                self._deadline = max(self._full_deadline, _clock() + self._grace_s)
+                self._expires = max(self._full_expires, datetime.now(timezone.utc) + timedelta(seconds=self._grace_s))
+                self._changed.notify_all()
+            return 200, {"state": self.state}
+
+    def add_key(self, fields: KeyRequest) -> tuple[int, dict]:
+        """Add a key through the add_key hook, in the request's thread. 410 once the page has ended, 409 while a claim, an
+        email update or another key runs. It never takes a try and never changes the claim's state. Without the hook the
+        code is no_session, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
+        with self._lock:
+            refusal = self._refusal(("expired", "too_many_tries"))
+            if refusal:
+                return refusal
+            if _clock() >= self._deadline:  # a finished page past its time is ended, though its server hasn't stopped yet
+                return 410, {"error": "ended", "state": self.state}
+            if self._key_busy:
+                return 409, {"error": "busy", "state": self.state}
+            hook = self._add_key
+            if hook is None:
+                return 200, _key_answer("no_session", fields.name)
+            self._key_busy = True
+        try:
+            answer = hook(fields)
+        except Exception:  # its text can quote the key, so it goes nowhere
+            answer = None
+        finally:
+            with self._lock:
+                self._key_busy = False
+        return 200, _key_outcome(fields.name, answer)
+
+    def set_expect(self, expect: tuple[str, ...]) -> None:
+        with self._lock:
+            self._expect = tuple(expect)
+
+    def _claimed_set(self, standing: dict | None = None) -> set[str] | None:
+        """The plugins' names a licence is claimed for, from the claimed_products hook, else from the standing yes's list
+        (which names each claimed product but the KeyRing); None when neither is given or the hook fails. Runs unlocked."""
+        if self._claimed_products is not None:
+            try:
+                found = self._claimed_products()
+            except Exception:
+                return None
+            if not isinstance(found, (set, frozenset, list, tuple)):
+                return None
+            return {name for name in found if isinstance(name, str) and _PLUGIN_NAME.fullmatch(name)}
+        if self._standing_yes is not None:
+            return set(self._standing() if standing is None else standing)
+        return None
+
+    def _waiting_for(self, rows: list, claimed: set[str] | None) -> list[dict]:
+        """The products the menu waits for a code for: each one a caller opened it for, and each installed on this computer
+        (source user, not the KeyRing) that no licence is claimed for, as {"key", "name"}, in the list's order. Nothing
+        when it isn't known what is claimed."""
+        if claimed is None:
+            return []
+        bundled, waiting = _bundled_plugins(), []
+        for row in rows:
+            key = row.get("name") if isinstance(row, dict) else None
+            if not (isinstance(key, str) and _PLUGIN_NAME.fullmatch(key)) or key in claimed:
+                continue
+            installed = row.get("source") == "user" and row.get("status") not in (None, "not_installed")
+            if key in self._expect or (installed and key not in bundled):
+                shown = row.get("display_name")
+                waiting.append({"key": key, "name": shown if isinstance(shown, str) and shown else key})
+        return waiting
+
+    def _note_what_is_claimed(self, number: int) -> None:
+        """Before a claim's pipeline runs: which products were claimed, and which wait. A failure here never stops the claim."""
+        try:
+            try:
+                found = self._list_products()
+            except Exception:
+                found = []
+            rows = [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
+            claimed = self._claimed_set()
+            waiting = self._waiting_for(rows, claimed)
+        except Exception:
+            claimed, waiting = None, []
+        with self._lock:
+            if self._is_open(number):
+                self._before, self._waiting = claimed, waiting
+
+    def _note_the_result(self) -> None:
+        """When a claim finishes, under the lock: what it was for. already: the product was claimed before this claim, or
+        earlier in this visit. wrong: products wait, and this one isn't among them. waiting: the names still waiting."""
+        key = _product_key(self.product)
+        seen = {entry["key"] for entry in self._visit}
+        already = key is not None and (key in (self._before or set()) or key in seen)
+        waiting_keys = {entry["key"] for entry in self._waiting}
+        wrong = bool(self._waiting) and key is not None and key not in waiting_keys and not already
+        self._result = {"name": self.product, "key": key, "already": already, "wrong": wrong,
+                        "waiting": [entry["name"] for entry in self._waiting if entry["key"] != key]}
+        if self.product and not already:
+            docked = (self._steps["tools"] == "done" and key not in _bundled_plugins()
+                      and not {"restart", "turned_off_notice", "turned_off_terminal_notice"} & set(self._notices))
+            self._visit.append({"name": self.product, "key": key, "docked": docked})
+
     def claim_running(self) -> bool:
         """Whether a claim is running on this page now: a try that has started and hasn't ended, in one of RUNNING's states."""
         with self._lock:
@@ -1253,7 +1544,14 @@ class _Page:
         if self.state in RUNNING:
             return ""
         if self.state == "done":
-            return _fill(WORDS["done"], product=self.product) if self.product else WORDS["done_no_product"]
+            if not self.product:
+                return WORDS["done_no_product"]
+            result = self._result or {}
+            if result.get("already"):
+                return _fill(WORDS_DRAFT["already_activated"], product=self.product)
+            if result.get("wrong"):
+                return _fill(WORDS_DRAFT["wrong_product"], product=self.product, waiting=" and ".join(result["waiting"]))
+            return _fill(WORDS["done"], product=self.product)
         if self.state == "kit_refused" and self._kit_refusal:
             return self._kit_refusal
         return _fill(WORDS[self.state], masked=self._masked)
@@ -1335,10 +1633,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if route in page.files:
                 return self._send(200, *page.files[route])
             if route == "/status":
-                return self._json(200, page.status(self.headers.get_all(TAB_HEADER) == ["1"]))
+                shown = self.headers.get_all(TAB_HEADER)
+                return self._json(200, page.status(True if shown == ["1"] else TAB_HIDDEN if shown == [TAB_HIDDEN] else False))
             if route == "/products":
                 return self._json(*page.products())
-        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE):
+        elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE, _AGAIN_ROUTE, _KEY_ROUTE):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -1378,6 +1677,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
         if route == _GATE_ROUTE:
             return self._json(*_gate_answer(payload))
+        if route == _AGAIN_ROUTE:
+            return self._json(*page.again()) if payload == {} else self._refuse(400, "bad_request")
+        if route == _KEY_ROUTE:
+            key = _key_fields(payload)
+            return self._json(*page.add_key(key)) if key else self._refuse(400, "bad_request")
         fields = _email_fields(payload)
         return self._json(*page.update_email(*fields)) if fields else self._refuse(400, "bad_request")
 
@@ -1534,6 +1838,8 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
               email_status: EmailStatus | None = None, update_email: UpdateEmail | None = None,
               dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
               standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
+              add_key: AddKey | None = None, claimed_products: ClaimedProducts | None = None,
+              expect: tuple[str, ...] = (), fresh: bool = False,
               fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
               tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
     """Start the page, or find the live one, and open it in the buyer's browser, once.
@@ -1553,16 +1859,21 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     hooks, no email is on file and an update answers server_error. With both dock_product and undock_product the list
     offers Dock and Undock; without a hook, its route answers the code no_session. With standing_yes the list shows
     each product's standing yes that it names, and with switch_standing_yes as well each has a switch; without that
-    one, POST /standing answers the code no_session."""
+    one, POST /standing answers the code no_session. ``expect`` names, by plugin, the products the caller opened the menu for:
+    the page says it waits for them until a licence is claimed for each. ``fresh`` retires a live page, whatever tab has it
+    open, and starts a new one; a page a claim runs on is kept. With add_key the page offers its Add a key form, and
+    claimed_products says which plugins a licence is claimed for."""
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
     hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
-             switch_standing_yes)
+             switch_standing_yes, add_key, claimed_products)
     with _pages:
         page = _page
         summary = page.summary() if page is not None else None
         replace = summary is None or summary["state"] in _ENDED
+        if not replace and fresh and not page.claim_running():
+            replace = True  # the caller wants a menu of its own: the live page is retired, and a claim running on it never is
         if not replace and not _same_hooks(page._hooks, hooks):
             replace = not page.claim_running()  # a claim's code is claimed already: the page it runs on is never dropped
             if not replace:
@@ -1571,8 +1882,11 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
             if page is not None:
                 page.stop("a new page replaced it")
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
-                                 dock_product, undock_product, standing_yes, switch_standing_yes)
+                                 dock_product, undock_product, standing_yes, switch_standing_yes, add_key,
+                                 claimed_products, expect)
             summary = page.summary()
+        elif expect:
+            page.set_expect(expect)
         opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
     suffix = f"#{fragment}" if fragment else ""
     if opened is None:
