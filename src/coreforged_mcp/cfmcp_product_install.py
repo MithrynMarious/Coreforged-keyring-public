@@ -492,7 +492,7 @@ class BundleRefused(Exception):
 class BundleKit:
     """One kit zip of a bundle. ``path`` is the zip install-plugin reads, or None when the release zip couldn't give it
     up or must not be installed, and ``problem`` then says why (unsafe_name, encrypted, too_big, unreadable,
-    no_plugin, or duplicate, whose ``clash`` names the other zips for the same plugin). ``near`` is where the folder the
+    duplicate, whose ``clash`` names the other zips for the same plugin). ``near`` is where the folder the
     buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of."""
 
     name: str
@@ -650,19 +650,21 @@ def mark_duplicates(kits: list[BundleKit]) -> list[BundleKit]:
     return marked
 
 
-def holds_no_plugin(zip_path: str) -> bool:
-    """Is ``zip_path`` a zip that opens and has no plugin.json in it, such as the KeyRing's kit, which holds the gateway's
-    own wheel and its guides? install-plugin has nothing to install from it. A zip that can't be read isn't one:
-    install-plugin says what is wrong with that."""
-    try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            return not any(name.endswith("plugin.json") for name in zf.namelist())
-    except (OSError, ValueError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+KEYRING_KIT = "agent-keyring"  # the plugin the KeyRing's kit is signed for. It holds no plugin: the KeyRing comes with the gateway
+
+
+def is_keyring_kit(archive: zipfile.ZipFile) -> bool:
+    """Does the open zip give itself out as the KeyRing's kit: no plugin of its own, and a signed manifest that names
+    KEYRING_KIT? This only routes it. cfmcp_kit_signature.check_archive still has to verify it, as it verifies any kit, and
+    a zip it refuses is refused. A zip with no signature, or one signed for another plugin, is not this kit."""
+    entries = {info.orig_filename: info for info in archive.infolist()}
+    if not all(entry in entries for entry in SIGNATURE_ENTRIES):
         return False
-
-
-def mark_no_plugin(kits: list[BundleKit]) -> list[BundleKit]:
-    """``kits`` with each zip that holds no plugin (holds_no_plugin) set aside, with ``problem`` "no_plugin": it is
-    reported as having nothing to install, and is neither installed nor a failure."""
-    return [BundleKit(kit.name, None, kit.near, "no_plugin") if kit.path is not None and holds_no_plugin(kit.path) else kit
-            for kit in kits]
+    info = entries[SIGNATURE_ENTRIES[0]]
+    if info.file_size > MAX_MANIFEST_BYTES * 16 or is_encrypted(info):
+        return False
+    try:
+        manifest = json.loads(archive.read(info))
+    except (ValueError, RecursionError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("plugin") == KEYRING_KIT
