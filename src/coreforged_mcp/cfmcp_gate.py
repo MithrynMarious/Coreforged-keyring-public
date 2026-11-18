@@ -1347,6 +1347,7 @@ async def answer_from_buyer(
     *,
     page_answer: str | None = None,
     chat_answer: str | None = None,
+    chat_reading: str | None = None,
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
@@ -1370,8 +1371,12 @@ async def answer_from_buyer(
 
     check = gate.paths[path_name]
     via = "page"  # the channel a typed answer came through: the page's, or the chat's (WP04, X-01)
+    proof = None  # the owner's own words, kept as the proof of a chat answer; the AI's reading is the answer
     if chat_answer is not None and page_answer is None and chat_allowed(check):
-        page_answer, via = chat_answer, "chat"
+        proof, via = chat_answer, "chat"
+        page_answer = _take_reading(gate, chat_reading)  # the AI's reading, never the owner's words, is what is read
+        if isinstance(page_answer, dict):
+            return page_answer
     sources = check.sources if via == "page" or "page" in check.sources else (*check.sources, via)
     journey_state = read_journey(journey_path)
     paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
@@ -1448,8 +1453,13 @@ async def answer_from_buyer(
 
         if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)
                                                             or _asks_clear_yes(gate) or _asks_number(gate)):  # a choice, address or ID
-            verdict, value = read_question(gate, page_answer)
+            if via == "chat" and gate.choices:  # the AI named the choice by its id: no word of the owner's is read
+                verdict, value = "pass", page_answer
+            else:
+                verdict, value = read_question(gate, page_answer)
             _record_answer(gate, value, via)
+            if via == "chat" and value is not None:
+                _keep_words(journey_path, gate.step, proof)
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
                     "source": via, "waiting": False}
 
@@ -1474,7 +1484,7 @@ async def answer_from_buyer(
             assumption = unclear_line(check, verdict, assumption)  # the way's own line
             if via == "chat":  # the reply goes to the AI, so it says how the words were read and never quotes them
                 assumption = _elicit_reply(verdict, check.expects, gate.question, check.again)
-            _record_on(path_name, journey_path, gate, verdict, via, words=page_answer)
+            _record_on(path_name, journey_path, gate, verdict, via, words=proof if via == "chat" else page_answer)
             return {"verdict": verdict, "assumption": assumption,
                     "source": via, "waiting": False}
 
@@ -1733,8 +1743,13 @@ ECHO_DRAFT = "That repeats the question and is not an answer. Ask the owner agai
 TOO_LONG_DRAFT = ("That is too long to be the owner's answer to this question. Pass only their own reply, exactly as they "
                   "typed it.")
 CHAT_HOW_DRAFT = ("Ask the owner this question here in the chat, in these words. Then call this tool again with owner_words "
-                  "set to their reply, exactly as they typed it. Never answer for them, shorten it, or fill it in from a "
-                  "website, a search or a file. If it can't be read, ask again.")
+                  "set to their reply, exactly as they typed it, and owner_reading set to how you read it (what it takes is "
+                  "listed with the question). Say your reading back to the owner in one line. If they correct it, call again "
+                  "with their new words and your new reading. Never answer for them, shorten their words, or fill either in "
+                  "from a website, a search or a file.")
+READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Call again with the same owner_words and "
+                        "owner_reading set to how you read them. Don't ask the owner again.")
+BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
@@ -1813,9 +1828,58 @@ def _close_ask(journey_path: str, gate: Gate) -> None:
         pass
 
 
+def _reading_help(gate: Gate) -> dict:
+    """What the AI passes as owner_reading for this question: the id of a choice, yes, no or not_yet, or the value the owner gave.
+    The gateway reads none of the owner's words; it takes the AI's reading and checks that it is one the question takes."""
+    if gate.choices:
+        return {"choices": [{"id": str(key), "label": str(label)} for key, label in gate.choices],
+                "owner_reading": "the id of the choice you read the owner's words as"}
+    if gate.kind == "approve":
+        return {"owner_reading": "yes, no, or revise if the owner wants the proposal changed first"}
+    if _asks_url(gate) or _asks_id(gate) or _asks_number(gate) or _asks_any_number(gate):
+        return {"owner_reading": "the value the owner gave: the address, the Measurement ID or the number, as digits"}
+    return {"owner_reading": "yes, no or not_yet"}
+
+
+def _take_reading(gate: Gate, reading) -> str | dict:
+    """The AI's reading of the owner's words, as the plain value the readers below meet, or the result to hand back when there
+    is none or it is no choice this question has. No word of the owner's is read here, and no list of words decides."""
+    if not isinstance(reading, str) or not reading.strip():
+        return {"verdict": "unclear", "assumption": READING_NEEDED_DRAFT, "source": "chat", "waiting": False,
+                "reading_needed": True}
+    said = reading.strip()
+    if gate.choices:
+        keys = [str(key) for key, _label in gate.choices]
+        if said not in keys:
+            return {"verdict": "unclear", "assumption": f"{BAD_READING_DRAFT} Its ids are: {', '.join(keys)}.",
+                    "source": "chat", "waiting": False}
+        return said
+    if gate.kind == "approve" and said.lower() == "revise":
+        return {"verdict": "unclear", "assumption": APPROVE_REVISE_DRAFT, "source": "chat", "waiting": False, "revise": True}
+    return {"yes": "yes", "no": "no", "not_yet": "not yet"}.get(said.lower(), said)
+
+
+def _keep_words(journey_path: str, step: str, words: str | None) -> None:
+    """Keep the owner's words beside a question's answer, as a verdict keeps them: under the journey's gate_words, on their own computer."""
+    said = words.strip() if isinstance(words, str) else ""
+    if not said:
+        return
+
+    def _updater(state: dict) -> dict:
+        kept = state.get("gate_words")
+        if not isinstance(kept, dict):
+            kept = state["gate_words"] = {}
+        kept[step] = said
+        return state
+    try:
+        update_journey(journey_path, _updater)
+    except (OSError, JourneyLockBusy):
+        pass
+
+
 def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
     """What the AI is handed when the owner has yet to answer: the exact question, how to take the answer, and the ask's id."""
-    out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind}
+    out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind, **_reading_help(gate)}
     ask_id = _open_ask(journey_path, gate, ask_text)
     if ask_id:
         out["ask_id"] = ask_id
@@ -1853,7 +1917,8 @@ def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> di
     return None
 
 
-async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None) -> dict:
+async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
+                    owner_reading: str | None = None) -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
@@ -1870,8 +1935,10 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
     question for the AI to put to the owner, here, in its own message, and ``how_to_answer``. The AI then calls again with
     ``owner_words``, the owner's reply exactly as they typed it. Those words are taken only against a question this gateway
     asked (a call without them is what asks it), only if they are not the question's own text or longer than a plain
-    answer, and they are read, recorded with the source "chat" and kept in the journey's gate_words as a page's or the
-    terminal's are. The reply says how the words were read and never quotes them. An approve gate (Gate.kind) asks with its
+    answer. No word of theirs is read: the AI passes its reading of them as ``owner_reading`` (a choice's id, yes, no or
+    not_yet, or the value they gave), the words are kept as the proof in the journey's gate_words as a page's or the
+    terminal's are, and the reading is the answer, recorded with the source "chat". The reply says how the answer was
+    taken, for the AI to say back in one line, and never quotes the words. An approve gate (Gate.kind) asks with its
     proposal; a reply that is neither a yes nor a no comes back unclear with ``revise`` set, for the AI to change the
     proposal and ask again.
     """
@@ -1900,13 +1967,15 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
             if refused is not None:
                 refused["path"] = path_name
                 return refused
-        result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None)
+        result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None,
+                                         chat_reading=owner_reading)
         result["path"] = path_name
         if chat and result.get("waiting"):  # nothing answered yet: ask in the chat, where the owner is
             result.update(_chat_ask(journey_path, gate, _ask_text(gate, path_name, check, read_journey(journey_path))))
         elif result.get("source") == "chat":
             if result["verdict"] in ("pass", "refuse", "error"):
-                _close_ask(journey_path, gate)
+                if not gate.question:  # a question's ask stays open, so the owner's correction is a new answer
+                    _close_ask(journey_path, gate)
                 result["read_back"] = READ_BACK_DRAFT
             elif gate.kind == "approve" and result["verdict"] == "unclear":
                 result["revise"] = True
