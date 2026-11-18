@@ -2419,12 +2419,16 @@ _MENU_STATUS = {"docked": "docked", "failed": "failed", "license_failed": "licen
 
 def _welcome_hooks() -> dict:
     """What the welcome page runs for a claim, for the email on file and for its Dock and Undock buttons, by open_page's
-    names: pipeline, email_status and update_email (cfmcp_product_pipeline), and dock_product and undock_product. The
-    pipeline docks the product it installs here, at once."""
+    names: pipeline, email_status and update_email (cfmcp_product_pipeline), dock_product and undock_product,
+    claimed_products (the plugins a licence is claimed for, which tells the menu what it still waits for and which code
+    was used before) and add_key (the KeyRing's add, for the Add a key form). The pipeline docks the product it installs
+    here, at once."""
     from coreforged_mcp import cfmcp_product_pipeline as pipeline
+    from coreforged_mcp import cfmcp_welcome_page as welcome_page
     return {"pipeline": functools.partial(pipeline.run_claim, dock=dock_installed_product),
             "email_status": pipeline.email_status, "update_email": pipeline.update_email,
-            "dock_product": _dock_from_the_menu, "undock_product": _undock_from_the_menu}
+            "dock_product": _dock_from_the_menu, "undock_product": _undock_from_the_menu,
+            "claimed_products": _claimed_plugins, "add_key": welcome_page.keyring_add_key}
 
 
 def _display_name(name: str, manifest: dict) -> str:
@@ -2519,7 +2523,8 @@ def _standing_state(record: dict | None) -> dict:
 # The tool's name and its description. The sentence it gives the agent, from WORDS,
 # was approved on 2026-10-19.
 @gateway.tool()
-async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
+async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu", product: str | None = None,
+                             fresh: bool = False) -> dict:
     """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
     Activation code from their email, see their products, and update the email on file. Neither the Activation code nor
     the email ever passes through this tool: the buyer types them into the page, so don't ask for them in the
@@ -2527,18 +2532,26 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     show="email" opens the page at the email on file. Returns the page's address (url), whether the browser opened,
     when the page closes and its state, and tell_the_buyer, a sentence to give the buyer as it is. While the page is
     open, another call returns the same page and opens no second window: a tab that has it open is refreshed, and
-    browser_opened and tell_the_buyer say so."""
+    browser_opened and tell_the_buyer say so. product, the plugin's name of the product the buyer is adding (such as
+    business-plan), makes the menu say it is waiting for that product, and warn when a code for another is pasted. fresh=true
+    closes the menu that is open and opens a new one in a window the buyer can see: use it when they can't find the menu. A
+    menu a claim is running on is never closed. When the browser opened the menu, tell_the_buyer holds no address, since
+    the address works once and the browser has used it: it says to look for the CoreForged tab."""
     global _welcome_session
     _welcome_session = (asyncio.get_running_loop(), ctx.session)
     from coreforged_mcp import cfmcp_welcome_page as page
     fragment = "email" if show == "email" else None
+    from coreforged_mcp import cfmcp_product_identity as looks
+    expect = (product,) if looks.identity_for(product) is not None else ()
     # Starting the page binds a port, and a browser can take seconds to answer: the event loop goes on meanwhile. Only
     # this page gets the standing yes's switch, since only here is a KeyRing docked to keep its ledger lines.
     opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
                                      standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_and_report,
-                                     fragment=fragment)
+                                     expect=expect, fresh=fresh is True, fragment=fragment)
     if opened["browser_opened"] == page.REFRESHED:
         said = "agent_line_email_refreshed" if fragment else "agent_line_refreshed"
+    elif opened["browser_opened"] is True:
+        said = "agent_line_email_opened" if fragment else "agent_line_opened"
     else:
         said = "agent_line_email" if fragment else "agent_line"
     line = page.WORDS[said].replace("{url}", opened["url"])

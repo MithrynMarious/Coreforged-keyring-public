@@ -2333,10 +2333,14 @@ _KEYRING_PLUGIN = "keyring"
 def _welcome_hooks_for_cli() -> dict:
     """What the page runs for a claim and for the email on file, by open_page's names: pipeline, email_status and
     update_email (cfmcp_product_pipeline). The pipeline gets no dock, since nothing docks in this process: a product it
-    installs docks when the gateway next starts."""
+    installs docks when the gateway next starts. claimed_products and add_key are the gateway's: what is claimed, and the
+    KeyRing's add for the Add a key form."""
     from coreforged_mcp import cfmcp_product_pipeline as pipeline
+    from coreforged_mcp import cfmcp_welcome_page as welcome_page
+    from coreforged_mcp.cfmcp_identity import claimed_plugins
     return {"pipeline": pipeline.run_claim, "email_status": pipeline.email_status,
-            "update_email": pipeline.update_email}
+            "update_email": pipeline.update_email, "claimed_products": claimed_plugins,
+            "add_key": welcome_page.keyring_add_key}
 
 
 def _plugin_manifests(search_dir: str) -> dict[str, dict]:

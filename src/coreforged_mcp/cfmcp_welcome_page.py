@@ -367,6 +367,12 @@ BUNDLE_READY_DRAFT = "Ready."
 PROGRESS_OPEN_DRAFT = "Open its progress page"
 PROGRESS_OPENED_DRAFT = "Opened in your browser."
 PROGRESS_NOT_OPENED_DRAFT = "CoreForged couldn't open it. Ask your AI assistant to open your progress page."
+AGENT_LINE_OPENED_DRAFT = ("Your CoreForged menu is open in your browser: look for the CoreForged tab. To add a product, "
+                           "paste the Activation code from your email there.")
+AGENT_LINE_EMAIL_OPENED_DRAFT = ("Your CoreForged menu is open in your browser, at your email on file: look for the "
+                                 "CoreForged tab.")
+KEY_WAS_REMOVED_DRAFT = ("A key with that name was taken off this computer on purpose, and putting one back takes a terminal "
+                         "and the name typed there. Pick another name, or use a terminal.")
 KEY_HEADING_DRAFT = "Add a key"
 KEY_LEDE_DRAFT = ("Paste a key from a service you use. It goes from this page to CoreForged on this computer, and nowhere "
                   "else. It never passes through your AI assistant.")
@@ -397,7 +403,8 @@ WORDS_DRAFT: dict[str, str] = {
     "bundle_installed": BUNDLE_INSTALLED_DRAFT, "bundle_claimed": BUNDLE_CLAIMED_DRAFT,
     "bundle_waiting_restart": BUNDLE_WAITING_RESTART_DRAFT, "bundle_ready": BUNDLE_READY_DRAFT,
     "progress_open": PROGRESS_OPEN_DRAFT, "progress_opened": PROGRESS_OPENED_DRAFT,
-    "progress_not_opened": PROGRESS_NOT_OPENED_DRAFT,
+    "progress_not_opened": PROGRESS_NOT_OPENED_DRAFT, "agent_line_opened": AGENT_LINE_OPENED_DRAFT,
+    "agent_line_email_opened": AGENT_LINE_EMAIL_OPENED_DRAFT, "key_was_removed": KEY_WAS_REMOVED_DRAFT,
     "key_heading": KEY_HEADING_DRAFT, "key_lede": KEY_LEDE_DRAFT,
     "key_name_label": KEY_NAME_LABEL_DRAFT, "key_service_label": KEY_SERVICE_LABEL_DRAFT,
     "key_grant_label": KEY_GRANT_LABEL_DRAFT, "key_value_label": KEY_VALUE_LABEL_DRAFT, "key_send": KEY_SEND_DRAFT,
@@ -977,6 +984,44 @@ def _progress_path(plugin: object) -> str | None:
         return path if os.path.commonpath([base, path]) == base and os.path.isfile(path) else None
     except (OSError, ValueError):
         return None
+
+
+# What the KeyRing's add refuses with, as the codes the form words. Any other reason is not_added.
+_KEY_CODES = {"already_on_ring": "exists", "was_removed": "was_removed", "bad_name": "bad_name", "bad_grant": "bad_grant",
+              "bad_service": "bad_service", "bad_value": "bad_value", "bad_description": "bad_name"}
+
+
+def _keyring_intake():
+    """The KeyRing's intake module with its add_secret, where the KeyRing is docked in this process or its folder is beside
+    this module (the folder is put on the path, as docking does); None when it can't be had."""
+    import sys
+    for attempt in (0, 1):
+        try:
+            import cfkr_intake
+            return cfkr_intake if callable(getattr(cfkr_intake, "add_secret", None)) else None
+        except ImportError:
+            folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+            if attempt or not os.path.isdir(folder):
+                return None
+            if folder not in sys.path:
+                sys.path.append(folder)
+    return None
+
+
+def keyring_add_key(request: object) -> dict:
+    """The add_key hook for a page that runs where the KeyRing does: the KeyRing's add_secret, with its answer cut to a code.
+    It returns {"added", "code", "restart_needed"} and never the KeyRing's words, which could be built from what the form
+    sent, nor an exception's text. A page where the KeyRing can't be had answers no_session, and nothing is stored."""
+    intake = _keyring_intake()
+    if intake is None:
+        return {"added": False, "code": "no_session", "restart_needed": False}
+    try:
+        result = intake.add_secret(request.name, request.value, service=request.service, grant=request.grant)
+    except Exception:  # its text can quote the key
+        return {"added": False, "code": "not_added", "restart_needed": False}
+    if getattr(result, "ok", False) is True:
+        return {"added": True, "code": None, "restart_needed": False}
+    return {"added": False, "code": _KEY_CODES.get(getattr(result, "reason", None), "not_added"), "restart_needed": False}
 
 
 SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "

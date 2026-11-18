@@ -809,7 +809,8 @@
     if (answer.error === "busy") return [D.key_busy, true];
     if (answer.error === "bad_request") return [D.key_bad_name, true];
     const said = { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name, bad_grant: D.key_bad_name,
-                   bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session }[answer.code];
+                   bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
+                   was_removed: D.key_was_removed }[answer.code];
     return [said || D.key_not_added, true];
   }
 
