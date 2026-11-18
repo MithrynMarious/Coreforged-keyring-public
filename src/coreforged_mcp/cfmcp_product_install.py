@@ -491,13 +491,15 @@ class BundleRefused(Exception):
 @dataclass(frozen=True)
 class BundleKit:
     """One kit zip of a bundle. ``path`` is the zip install-plugin reads, or None when the release zip couldn't give it
-    up, and ``problem`` then says why (unsafe_name, encrypted, too_big or unreadable). ``near`` is where the folder the
+    up or must not be installed, and ``problem`` then says why (unsafe_name, encrypted, too_big, unreadable,
+    no_plugin, or duplicate, whose ``clash`` names the other zips for the same plugin). ``near`` is where the folder the
     buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of."""
 
     name: str
     path: str | None
     near: str | None = None
     problem: str | None = None
+    clash: tuple[str, ...] = ()
 
 
 def _by_name(name: str) -> tuple[str, str]:
@@ -604,3 +606,63 @@ def bundle_kits(path: str, scratch: str) -> list[BundleKit]:
     if not os.path.isfile(path):
         raise BundleRefused("not_found")
     return _kits_in_release(path, scratch)
+
+
+def kit_plugin_name(zip_path: str) -> str | None:
+    """The plugin install-plugin would install the kit zip at ``zip_path`` as: the "name" in the first plugin.json it
+    finds, else the zip's own file name. None when the zip can't be read as far as that, so install-plugin alone says what
+    is wrong with it."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            candidates = [name for name in zf.namelist() if name.endswith("plugin.json")]
+            if not candidates:
+                return None
+            info = zf.getinfo(candidates[0])
+            if info.file_size > MAX_MANIFEST_BYTES or is_encrypted(info):
+                return None
+            manifest = json.loads(zf.read(info))
+    except (OSError, ValueError, RecursionError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+            NotImplementedError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    name = manifest.get("name", os.path.basename(zip_path).replace(".zip", ""))
+    return name if isinstance(name, str) and name else None
+
+
+def mark_duplicates(kits: list[BundleKit]) -> list[BundleKit]:
+    """``kits`` with every zip that shares its plugin with another zip of the bundle held back, so a bundle can't quietly
+    put an older kit over a newer one: each such zip comes back unused, with ``problem`` "duplicate" and ``clash`` naming
+    the others, and none of them is installed. Plugins compare in any case, as Windows finds a folder. A zip whose plugin
+    can't be read is left for install-plugin to refuse."""
+    by_plugin: dict[str, list[int]] = {}
+    for at, kit in enumerate(kits):
+        if kit.path is not None:
+            plugin = kit_plugin_name(kit.path)
+            if plugin is not None:
+                by_plugin.setdefault(plugin.casefold(), []).append(at)
+    marked = list(kits)
+    for held in by_plugin.values():
+        if len(held) > 1:
+            for at in held:
+                marked[at] = BundleKit(kits[at].name, None, kits[at].near, "duplicate",
+                                       tuple(kits[other].name for other in held if other != at))
+    return marked
+
+
+def holds_no_plugin(zip_path: str) -> bool:
+    """Is ``zip_path`` a zip that opens and has no plugin.json in it, such as the KeyRing's kit, which holds the gateway's
+    own wheel and its guides? install-plugin has nothing to install from it. A zip that can't be read isn't one:
+    install-plugin says what is wrong with that."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            return not any(name.endswith("plugin.json") for name in zf.namelist())
+    except (OSError, ValueError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+        return False
+
+
+def mark_no_plugin(kits: list[BundleKit]) -> list[BundleKit]:
+    """``kits`` with each zip that holds no plugin (holds_no_plugin) set aside, with ``problem`` "no_plugin": it is
+    reported as having nothing to install, and is neither installed nor a failure."""
+    return [BundleKit(kit.name, None, kit.near, "no_plugin") if kit.path is not None and holds_no_plugin(kit.path) else kit
+            for kit in kits]
