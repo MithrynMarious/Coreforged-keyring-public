@@ -2036,7 +2036,7 @@ def cmd_install_plugin(args):
 
         shadow = _shadow_on_install(plugin_name, manifest_data, dest)
         if shadow and getattr(args, "in_bundle", False):  # a bundle replaces the gateway's copy on purpose
-            args.shadows = True
+            args.shadows = plugin_name
         elif shadow:
             print(shadow, file=sys.stderr)
 
@@ -2077,21 +2077,30 @@ INSTALL_BUNDLE_NONE_DRAFT = "No kit was installed."
 INSTALL_BUNDLE_KEYRING_DRAFT = "The KeyRing comes with the gateway, so there is no plugin to install."
 INSTALL_BUNDLE_OK_KEYRING_DRAFT = ("  {zip}: installed (the KeyRing comes with the gateway, so only its skills "
                                    "needed adding)")
-INSTALL_BUNDLE_OK_SHADOW_DRAFT = "  {zip}: installed (it is used in place of the copy that comes with the gateway)"
+INSTALL_BUNDLE_OK_SHADOW_DRAFT = ("  {zip}: installed (it is used in place of the copy that comes with the gateway; to go "
+                                  "back to that copy, delete the folder ~/.coreforged/plugins/{plugin})")
 INSTALL_BUNDLE_AGAIN_DRAFT = ("A kit that wasn't installed is as it was. Fix what its line says, then run coreforged-mcp "
-                              "install-plugin on that kit's zip.")
-INSTALL_BUNDLE_NEXT_DRAFT = ("Next: claim every kit in one visit to your CoreForged menu. Ask your AI assistant: Open my "
-                             "CoreForged menu. Then paste the Activation code or codes from your purchase email.\n"
-                             "When they're all claimed, restart the program you use to access your AI once. Every kit's "
-                             "tools arrive together.\n"
-                             "If your AI assistant can't open the menu, run coreforged-mcp init once, then restart the "
-                             "program you use to access your AI.")
+                              "install-bundle again, or coreforged-mcp install-plugin on that kit's zip.")
+INSTALL_BUNDLE_AGAIN_RELEASE_DRAFT = ("A kit that wasn't installed is as it was. Fix what its line says, then run "
+                                      "coreforged-mcp install-bundle again on the release zip. To leave out one of two zips "
+                                      "for the same plugin, unzip the release into a folder, delete the one you don't "
+                                      "want, and run install-bundle on that folder.")
+INSTALL_BUNDLE_NEXT_DRAFT = ("Next: do these in order, and restart only once, at the end.\n"
+                             "1. If your AI app doesn't list CoreForged yet, run coreforged-mcp init (it asks which app "
+                             "to set up), or coreforged-mcp init --client claude-desktop for Claude Desktop. Don't restart "
+                             "yet.\n"
+                             "2. Claim every kit in one visit to your CoreForged menu: ask your AI assistant: Open my "
+                             "CoreForged menu, or run coreforged-mcp claim to open it from this terminal. Paste the "
+                             "Activation code or codes from your purchase email there.\n"
+                             "3. Restart the program you use to access your AI, once. For Claude Desktop, quit it "
+                             "completely and open it again. Every kit's tools arrive together.")
 INSTALL_BUNDLE_REFUSED_DRAFT = {  # the whole bundle, said as install-plugin says a zip it can't use
     "not_found": "{name} was not found",
     "not_a_zip": "{name} isn't a folder or a zip that can be read: it's damaged or cut short",
     "unreadable": "{name} can't be read",
     "none": "{name} holds no kit zip",
     "too_many": "{name} holds more than {most} kit zips",
+    "too_many_entries": "{name} holds more than {entries} files, which is more than the installer reads",
     "too_big": "{name} holds kit zips that unpack to more than the installer allows ({mb} MB in all)",
     "disk": "{name}'s kit zips couldn't be unpacked here: the disk may be full, or another program may have the folder open",
 }
@@ -2112,7 +2121,6 @@ INSTALL_BUNDLE_ONE_KIT_PROMPT_DRAFT = ("None of those codes opens {product}. Ple
 
 
 _OK_KEYRING = object()  # the KeyRing's kit installed: its skills, and no plugin
-_OK_SHADOW = object()  # a kit installed that is used in place of the copy that comes with the gateway
 
 
 class _StderrCopy:
@@ -2224,7 +2232,8 @@ def _install_the_keyring_kit(zf, names, args, zip_shown) -> None:
 def _install_one_of_a_bundle(kit, args, codes):
     """Install one kit zip of a bundle through install-plugin itself, so it gets exactly install-plugin's checks: the
     kit signature, and the folder the buyer unzipped it into, remembered for its guides. None when it installed, a
-    sentinel (_OK_KEYRING, _OK_SHADOW) when it installed with a note for its line, else the text that says why it didn't.
+    sentinel (_OK_KEYRING) or ("shadow", plugin) when it installed with a note for its line, else the text that says why
+    it didn't.
     What a kit does can't stop the next one: its exit, and an error of its own, end only that kit. A person's Ctrl+C
     still ends the run. ``codes`` (_BundleCodes) holds the codes for sealed guides."""
     import argparse
@@ -2259,11 +2268,12 @@ def _install_one_of_a_bundle(kit, args, codes):
             why = INSTALL_BUNDLE_BROKE_DRAFT.format(kind=type(error).__name__)
             print(why, file=sys.stderr)
             return why
-        return _OK_KEYRING if getattr(one, "keyring_kit", False) else _OK_SHADOW if getattr(one, "shadows", False) else None
+        shadowed = getattr(one, "shadows", None)  # the plugin whose copy goes in place of the gateway's own
+        return _OK_KEYRING if getattr(one, "keyring_kit", False) else ("shadow", shadowed) if shadowed else None
     return None  # not reached: the second attempt always returns
 
 
-def _bundle_closing(results: list) -> None:
+def _bundle_closing(results: list, from_release: bool = False) -> None:
     """The lines install-bundle ends with: each zip's result, how many kits were installed, and, when any were, the one
     next step. It exits 1 when any kit wasn't installed, so a script can tell."""
     total = len(results)
@@ -2276,8 +2286,8 @@ def _bundle_closing(results: list) -> None:
             print(INSTALL_BUNDLE_FAILED_DRAFT.format(zip=_quoted(name), why=why))
         elif why is _OK_KEYRING:
             print(INSTALL_BUNDLE_OK_KEYRING_DRAFT.format(zip=_quoted(name)))
-        elif why is _OK_SHADOW:
-            print(INSTALL_BUNDLE_OK_SHADOW_DRAFT.format(zip=_quoted(name)))
+        elif isinstance(why, tuple):  # ("shadow", plugin): used in place of the gateway's own copy
+            print(INSTALL_BUNDLE_OK_SHADOW_DRAFT.format(zip=_quoted(name), plugin=why[1]))
         else:
             print(INSTALL_BUNDLE_OK_DRAFT.format(zip=_quoted(name)))
     if not installed:
@@ -2287,7 +2297,7 @@ def _bundle_closing(results: list) -> None:
     else:
         print(INSTALL_BUNDLE_ALL_DRAFT.format(total=total, kits=kits))
     if failed:
-        print(INSTALL_BUNDLE_AGAIN_DRAFT)
+        print(INSTALL_BUNDLE_AGAIN_RELEASE_DRAFT if from_release else INSTALL_BUNDLE_AGAIN_DRAFT)
     if installed:
         print(INSTALL_BUNDLE_NEXT_DRAFT)
     if failed:
@@ -2317,14 +2327,15 @@ def cmd_install_bundle(args):
             kits = package.bundle_kits(args.path, scratch)
         except package.BundleRefused as refused:
             _install_refused(INSTALL_BUNDLE_REFUSED_DRAFT[refused.code].format(
-                name=shown, most=package.MAX_BUNDLE_KITS, mb=package.MAX_UNPACKED_BYTES // 2**20))
+                name=shown, most=package.MAX_BUNDLE_KITS, mb=package.MAX_UNPACKED_BYTES // 2**20,
+                entries=package.MAX_ENTRIES))
         kits = package.mark_duplicates(kits)
         codes = _BundleCodes()
         results = []
         for number, kit in enumerate(kits, 1):
             print(INSTALL_BUNDLE_KIT_DRAFT.format(number=number, total=len(kits), zip=_quoted(kit.name)))
             results.append((kit.name, _install_one_of_a_bundle(kit, args, codes)))
-        _bundle_closing(results)
+        _bundle_closing(results, from_release=any(kit.near for kit in kits))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

@@ -480,8 +480,8 @@ MAX_BUNDLE_KITS = 64  # a bundle with more kit zips than any release holds is re
 
 
 class BundleRefused(Exception):
-    """A bundle that can't be used as a whole. ``code`` is one of not_found, not_a_zip, unreadable, none, too_many, too_big
-    and disk, and the message is the code alone, so it never carries a path."""
+    """A bundle that can't be used as a whole. ``code`` is one of not_found, not_a_zip, unreadable, none, too_many (kit zips),
+    too_many_entries, too_big and disk, and the message is the code alone, so it never carries a path."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -554,8 +554,8 @@ def _kits_in_release(path: str, scratch: str) -> list[BundleKit]:
     with archive as zf:
         entries = zf.infolist()
         if len(entries) > MAX_ENTRIES:
-            raise BundleRefused("too_many")
-        if any(info.filename.endswith("plugin.json") for info in entries):  # a kit zip itself, found as install-plugin does
+            raise BundleRefused("too_many_entries")
+        if any(info.filename.endswith("plugin.json") for info in entries) or is_keyring_kit(zf):  # a kit zip itself
             return [BundleKit(os.path.basename(path), path)]
         inside = sorted((info for info in entries
                          if not info.is_dir() and info.filename.casefold().endswith(".zip")
@@ -631,10 +631,11 @@ def kit_plugin_name(zip_path: str) -> str | None:
 
 
 def mark_duplicates(kits: list[BundleKit]) -> list[BundleKit]:
-    """``kits`` with every zip that shares its plugin with another zip of the bundle held back, so a bundle can't quietly
-    put an older kit over a newer one: each such zip comes back unused, with ``problem`` "duplicate" and ``clash`` naming
-    the others, and none of them is installed. Plugins compare in any case, as Windows finds a folder. A zip whose plugin
-    can't be read is left for install-plugin to refuse."""
+    """``kits`` with every zip that shares its plugin with another zip of the same bundle held back: each comes back
+    unused, with ``problem`` "duplicate" and ``clash`` naming the others, and none of them is installed. That keeps one
+    zip of the bundle from going over another. It looks inside the bundle only: install-plugin compares no versions, so a
+    kit of the bundle still goes over a copy that is already installed, older or newer. Plugins compare in any case, as
+    Windows finds a folder. A zip whose plugin can't be read is left for install-plugin to refuse."""
     by_plugin: dict[str, list[int]] = {}
     for at, kit in enumerate(kits):
         if kit.path is not None:
