@@ -184,36 +184,15 @@ _NUMBER = re.compile(r"\b(\d+)\b")
 
 
 # Only known words count. Release 1.5.4 is the floor for a typed reply on the page, at the terminal and in the app's form: a
-# reply it read as an answer reads the same here. A reply reads as a new answer in three ways only: with its format taken
-# away (a list marker or number such as "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label,
-# or, on a Yes/No choice question, as one of the six listed answers (_LISTED_ANSWERS). No synonym counts: "keep going",
-# "carry on", "go on", "keep", "fine" and "sounds good" are no yes, unless one is the question's own choice label. And a
-# reply that ends in "?", or that holds a hedge, a wait, a condition or a no, is asked again on every kind of question,
-# except a clear phrase such as "no problem" where 1.5.4 took it. (WP04, X-04, round 3)
+# reply it read as an answer reads the same here, and a yes is read as leniently as 1.5.4 read it, with one guard: a reply that
+# says "not yet" is never a yes. A reply reads as a new answer in three ways only: with its format taken away (a list marker or
+# number such as "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label, or, on a Yes/No choice
+# question, as one of the six listed answers (_LISTED_ANSWERS). No synonym counts: "keep going", "carry on", "go on", "keep",
+# "fine" and "sounds good" are no yes, unless one is the question's own choice label. (WP04, X-04, round A8)
 _LIST_MARKER = re.compile(r"^\s*(?:[\[(]?(?:\d{1,2}|[A-Za-z])\s*[.):\]]+|[-*\u2022\u2013\u2014])\s+(?=\S)")
 _MARKER_ONLY = re.compile(r"^[\[(]?(\d{1,2}|[a-z])[.):\]]+$")
 _QUESTION_END = re.compile(r"\?[\s.!?]*$")
 _REPLY_TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z]+)*")
-_HOLD_WORDS = frozenset((  # a hedge, a wait or a condition: a reply that holds one is asked again
-    "maybe perhaps possibly probably might guess think suppose unsure hopefully kinda sorta somewhat whatever depends "
-    "depending sometimes mostly partly partially almost nearly "
-    "wait waiting hold later yet tomorrow tonight soon shortly eventually someday sometime sec moment minute will gonna "
-    "if unless but except though although until till once provided providing assuming when whenever").split())
-_HOLD_PHRASES = (("for", "now"), ("kind", "of"), ("sort", "of"), ("as", "long", "as"))
-# The hold-back reader's own negations: a yes that holds one of them is asked again ("yes, no", "done, didn't work", "done,
-# without the tag"). It is not the count reader's list (_NEGATIONS, further down), which names "nothing" and "nobody"
-# because a count of nothing is no count; "done, nothing else" holds nothing back.
-_HELD_BACK_NEGATIONS = frozenset(
-    "no not nope nah never without dont didnt doesnt isnt wasnt arent werent cant couldnt wont wouldnt shouldnt hasnt "
-    "havent hadnt aint".split())
-# Clear phrases that hold a "no" but no doubt: "yes, no problem", "done, wasn't hard". They count wherever 1.5.4 took
-# the reply; they never make a yes of their own.
-_CLEAR_PHRASES = tuple(tuple(phrase.split()) for phrase in (
-    "no problem", "no problems", "no prob", "no probs", "no worries", "no worry", "no issue", "no issues", "no change",
-    "no changes", "no trouble", "no errors", "no error", "no doubt", "not a problem", "not an issue", "not hard",
-    "not difficult", "not bad", "wasnt hard", "wasnt difficult", "wasnt bad", "wasnt a problem", "was not hard",
-    "isnt hard", "dont worry", "do not worry", "why not", "without issue", "without issues", "without problem",
-    "without problems", "without trouble", "without error", "without errors"))
 
 
 def _reply_words(text: str) -> list[str]:
@@ -221,34 +200,11 @@ def _reply_words(text: str) -> list[str]:
     return [t.replace("'", "") for t in _REPLY_TOKEN.findall(text.translate(_APOSTROPHES).lower())]
 
 
-def _without_phrases(words: list[str], phrases: tuple) -> list[str]:
-    """The words left when every one of the phrases is taken out."""
-    out, at = [], 0
-    while at < len(words):
-        size = next((len(p) for p in phrases if tuple(words[at:at + len(p)]) == p), 0)
-        if size:
-            at += size
-        else:
-            out.append(words[at])
-            at += 1
-    return out
-
-
-def _held_back(text: str, verdict: str) -> bool:
-    """Whether a reply 1.5.4 read as ``verdict`` holds that answer back, so it is asked again: it ends in "?", or it
-    holds a hedge, a wait or a condition ("ok maybe", "yes if", "yes, later", "no, not yet"), or a yes holds a no
-    ("yes, no", "done, didn't work") or a no holds a yes ("no, ok"). A clear phrase ("yes, no problem") holds nothing
-    back. A wait word read whole ("not yet", "later") is its own answer."""
-    if _QUESTION_END.search(text.strip()):
-        return True
-    if verdict == "not_yet":
-        return False
-    words = _without_phrases(_reply_words(text), _CLEAR_PHRASES)
-    if any(w in _HOLD_WORDS for w in words) or len(_without_phrases(words, _HOLD_PHRASES)) != len(words):
-        return True
-    if verdict == "pass":
-        return any(w in _HELD_BACK_NEGATIONS for w in words)
-    return verdict == "refuse" and any(w in _YES_WORDS for w in words)
+def _says_not_yet(text: str) -> bool:
+    """Whether a reply says "not yet", in any spelling ("not yet", "NOT YET!", "not-yet", "not_yet", "notyet"). It is the one
+    guard on a yes: "ok, not yet" is 1.5.4's yes by its first word, and it is never a yes here."""
+    words = _reply_words(text)
+    return "notyet" in words or any(a == "not" and b == "yet" for a, b in zip(words, words[1:]))
 
 
 def _yes_as_released(lower: str) -> Verdict:
@@ -269,9 +225,9 @@ def read_yes(text: str) -> tuple[Verdict, str]:
     """Read a yes-shaped answer as release 1.5.4 read it, with its format taken away: 'yes.', 'Yes!', 'yes, done' and
     '1) yes' are yes, and 'yep, go ahead' is yes as 1.5.4 read it (three words or fewer that start with a yes word). A
     synonym 1.5.4 never read ('sounds good', 'keep going', 'fine') stays unclear, so 'ok so where is the button?' does
-    too. A reply that holds its answer back (_held_back: 'ok, not yet', 'yes, later', 'ok maybe', 'yes if', 'done?') is
-    unclear: it is asked again, and never recorded. When the reply and its unmarked form read differently, it is
-    unclear too."""
+    too. A reply that says 'not yet' ('ok, not yet') is never a yes: it is unclear, so it is asked again and never
+    recorded. That is the one guard; a hedge such as 'done, weren't ready' reads as 1.5.4 read it, as a yes. When the
+    reply and its unmarked form read differently, it is unclear too."""
     raw = text.strip()
     lower = raw.lower()
     if not lower:
@@ -281,7 +237,7 @@ def read_yes(text: str) -> tuple[Verdict, str]:
     if unmarked != lower:
         also = _yes_as_released(unmarked)
         verdict = also if verdict == "unclear" else (verdict if also in ("unclear", verdict) else "unclear")
-    if verdict != "unclear" and _held_back(unmarked, verdict):
+    if verdict == "pass" and _says_not_yet(unmarked):  # the one guard: "not yet" is never a yes
         verdict = "unclear"
     if verdict == "not_yet":
         return "not_yet", f"You said \"{raw}\", so I'm waiting."
