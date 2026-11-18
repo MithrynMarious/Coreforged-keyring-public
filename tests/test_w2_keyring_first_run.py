@@ -73,6 +73,7 @@ def test_init_makes_the_caller_standing_so_the_first_key_works(home, file_backen
     assert server.signed_callers()["standing"] == ["my-agent"]
     assert _add_first_key(tmp_path) == 0
     assert server.caller_refusal("my-agent") is None  # the first request is served: no set-caller
+    assert "first-key" in json.dumps(server.keyring_list_available(), default=str)  # and listed, with no restart
 
 
 def test_removing_the_last_key_leaves_the_standing_yes(home, file_backend, tmp_path, at_a_console, monkeypatch):
@@ -324,3 +325,110 @@ def test_the_paste_route_does_not_tell_the_person_to_finish_on_this_computer(cap
     intake._present_consent(True, False)("https://accounts.example/consent?x=1", 51234)
     out = capsys.readouterr().out
     assert "THIS computer" in out and "Try another way" in out  # the loopback route says where to finish, and the passkey hint
+
+
+# --- a cancel at Google is not a failed sign-in; a timeout or Ctrl+C still stops the next try; the port must match ---
+
+CANCEL = "Google answered 'access_denied' instead of a code"
+
+
+def test_a_cancel_google_reports_sets_no_stop_and_says_how_to_start_again(home, file_backend, tmp_path, at_a_console,
+                                                                          monkeypatch, capsys):
+    _client_on_the_ring(tmp_path)
+    at_a_console([])
+    calls = []
+    _flow_that(monkeypatch, [loopback.ConsentRefused(CANCEL, "access_denied"),
+                             loopback.Grant(refresh_token=GRANT_STAND_IN)], calls)
+    assert intake.main(BASE) == 1
+    err = capsys.readouterr().err
+    assert "nothing was stored" in err and "run the same command" in err and "Cancel" in err
+    assert "Stop here" not in err and "--diagnosis" not in err  # a cancel is not a failed sign-in
+    assert intake._read_attempts() == {}
+    assert intake.main(BASE) == 0 and len(calls) == 2  # the next try needs no diagnosis
+
+
+@pytest.mark.parametrize("outcome", [
+    pytest.param(loopback.ConsentRefused("Google answered 'invalid_scope' instead of a code", "invalid_scope"),
+                 id="another google error"),
+    pytest.param(loopback.NoAnswer(LATE), id="a timeout"),
+    pytest.param(KeyboardInterrupt(), id="ctrl+c"),
+])
+def test_a_timeout_ctrl_c_or_another_google_error_keeps_the_stop_and_says_why(
+        home, file_backend, tmp_path, at_a_console, monkeypatch, capsys, outcome):
+    _client_on_the_ring(tmp_path)
+    at_a_console([])
+    calls = []
+    _flow_that(monkeypatch, [outcome, loopback.Grant(refresh_token=GRANT_STAND_IN)], calls)
+    assert intake.main(BASE) == 1
+    err = capsys.readouterr().err
+    assert "stuck at Google's sign-in" in err and "--diagnosis" in err  # the reason is said plainly
+    assert "google-ads" in intake._read_attempts()
+    assert intake.main(BASE) == 1 and len(calls) == 1  # and the next try waits for a diagnosis
+
+
+def test_a_cancel_after_a_diagnosed_retry_clears_the_earlier_stop(home, file_backend, tmp_path, at_a_console,
+                                                                  monkeypatch):
+    _client_on_the_ring(tmp_path)
+    at_a_console([])
+    calls = []
+    _flow_that(monkeypatch, [loopback.NoAnswer(LATE), loopback.ConsentRefused(CANCEL, "access_denied"),
+                             loopback.Grant(refresh_token=GRANT_STAND_IN)], calls)
+    assert intake.main(BASE) == 1 and "google-ads" in intake._read_attempts()
+    cause = "the browser was on another computer so the answer never arrived"
+    assert intake.main(BASE + ["--diagnosis", cause]) == 1  # the retry reached Google's page, and the owner cancelled
+    assert intake._read_attempts() == {}  # a sign-in that reached the consent page worked, so the stop is gone
+    assert intake.main(BASE) == 0 and len(calls) == 3
+
+
+@pytest.mark.parametrize("code,cancelled", [("access_denied", True), ("invalid_scope", False)])
+def test_an_error_answer_on_the_pasted_route_is_a_refusal_that_knows_a_cancel(code, cancelled):
+    shown = []
+    with pytest.raises(loopback.ConsentRefused) as refused:
+        loopback.run(PROVIDER, CLIENT_ID, CLIENT_PHRASE, timeout=5, paste_only=True,
+                     present=lambda url, port: shown.append((url, port)),
+                     read_paste=_paste_of(shown, error=code, code=None))
+    assert refused.value.error == code and refused.value.owner_cancelled is cancelled
+
+
+def test_an_error_answer_to_the_listener_is_a_refusal_that_knows_a_cancel():
+    import http.client
+    import threading
+
+    def present(url, port):
+        state = _consent_state(url)
+
+        def knock():  # what the browser does when Google sends it back to this computer
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", f"/?state={state}&error=access_denied")
+                conn.getresponse().read()
+                conn.close()
+            except OSError:
+                pass
+        threading.Thread(target=knock, daemon=True).start()
+    with pytest.raises(loopback.ConsentRefused) as refused:
+        loopback.run(PROVIDER, CLIENT_ID, CLIENT_PHRASE, timeout=5, present=present)
+    assert refused.value.owner_cancelled is True and refused.value.error == "access_denied"
+
+
+def test_a_pasted_address_on_another_port_is_refused_and_the_right_one_lands(monkeypatch):
+    sent, shown = [], []
+    _token_endpoint(monkeypatch, sent)
+
+    def at(port_text, host="127.0.0.1"):
+        def read_paste():
+            url, port = shown[0]
+            return f"http://{host}{port_text(port)}/?state={_consent_state(url)}&code={CODE_STAND_IN}"
+        return read_paste
+    for other in (lambda p: f":{p + 1}", lambda p: ""):  # another port, and no port at all
+        shown.clear()
+        with pytest.raises(loopback.FlowError) as refused:
+            loopback.run(PROVIDER, CLIENT_ID, CLIENT_PHRASE, timeout=5, paste_only=True,
+                         present=lambda url, port: shown.append((url, port)), read_paste=at(other))
+        assert "port" in str(refused.value) and CODE_STAND_IN not in str(refused.value)
+    assert sent == []  # nothing was sent for either
+    shown.clear()
+    grant = loopback.run(PROVIDER, CLIENT_ID, CLIENT_PHRASE, timeout=5, paste_only=True,
+                         present=lambda url, port: shown.append((url, port)),
+                         read_paste=at(lambda p: f":{p}", "localhost"))
+    assert grant.refresh_token == GRANT_STAND_IN  # the redirect's own port, on localhost, lands

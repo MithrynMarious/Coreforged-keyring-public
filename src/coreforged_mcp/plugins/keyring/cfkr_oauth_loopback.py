@@ -68,6 +68,17 @@ class NoAnswer(FlowError):
     offer the person the pasted-address route instead of ending."""
 
 
+class ConsentRefused(FlowError):
+    """Google answered the consent with an error instead of a code. ``error`` is Google's own code (a short name such as
+    access_denied, or "an error" when it was not a name). ``owner_cancelled`` is True for access_denied: the person chose
+    Cancel on Google's consent page, which comes only after a sign-in that worked."""
+
+    def __init__(self, message: str, error: str):
+        super().__init__(message)
+        self.error = error
+        self.owner_cancelled = error == "access_denied"
+
+
 class TokenRefused(FlowError):
     """The token endpoint gave no usable access token. ``error`` names why, and neither
     it nor the message ever carries a value: Google's OAuth error code (invalid_grant,
@@ -190,6 +201,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                 "the browser's answer did not carry this run's state, so it was refused")
         if "error" in params:
             shown = params["error"] if _ERROR_CODE.fullmatch(params["error"]) else "an error"
+            server.refused = shown
             return self._finish(200, "error", f"Google answered '{shown}' instead of a code")
         code = params.get("code", "")
         if not code:
@@ -223,6 +235,7 @@ class _Listener(socketserver.TCPServer):
         self.expected_state = expected_state
         self.answered = False
         self.outcome: tuple[str, str] | None = None
+        self.refused: str | None = None  # Google's own error code, when its answer was an error
         super().__init__((LOOPBACK, 0), _Handler)
 
     def server_bind(self):
@@ -253,6 +266,8 @@ def wait_for_code(listener: _Listener, deadline: float) -> str:
         listener.handle_request()
     kind, value = listener.outcome or ("error", "the browser's answer could not be read")
     if kind != "code":
+        if listener.refused is not None:
+            raise ConsentRefused(value, listener.refused)
         raise FlowError(value)
     return value
 
@@ -460,12 +475,12 @@ def jwt_bearer_access_token(provider: Provider, assertion: str) -> AccessToken:
     return AccessToken(token=token, expires_in=min(lifetime, _MAX_LIFETIME))
 
 
-def code_from_pasted_address(text: str, expected_state: str) -> str:
+def code_from_pasted_address(text: str, expected_state: str, expected_port: int | None = None) -> str:
     """The code in the address a person copied from a browser's address bar after the consent, or FlowError.
 
     A browser on another computer follows Google's redirect to that computer's own 127.0.0.1, where nothing listens, so
     its page says it can't be reached. The address it ended on still holds the answer, and pasting it here is the same
-    answer the listener would have taken: it must be on 127.0.0.1 or localhost, and carry this run's state. The checks
+    answer the listener would have taken: it must be on 127.0.0.1 or localhost at the port the redirect named, and carry this run's state. The checks
     are the listener's. What was pasted is never printed, logged or returned in a message, and only the code leaves."""
     text = (text or "").strip().strip("\"'<>")
     if not text:
@@ -481,6 +496,13 @@ def code_from_pasted_address(text: str, expected_state: str) -> str:
     if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in (LOOPBACK, "localhost"):
         raise FlowError("what was pasted is not the address the browser ended on after the consent "
                         "(it starts http://127.0.0.1)")
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if expected_port is not None and port != expected_port:
+        raise FlowError("the pasted address is not the one this sign-in's redirect named (its port differs), so it was "
+                        "refused")
     params: dict[str, str] = {}
     for key, value in pairs:
         if key in params:
@@ -492,7 +514,7 @@ def code_from_pasted_address(text: str, expected_state: str) -> str:
                         "an earlier sign-in)")
     if "error" in params:
         shown = params["error"] if _ERROR_CODE.fullmatch(params["error"]) else "an error"
-        raise FlowError(f"Google answered '{shown}' instead of a code")
+        raise ConsentRefused(f"Google answered '{shown}' instead of a code", shown)
     code = params.get("code", "")
     if not code:
         raise FlowError("the pasted address carried no code")
@@ -533,7 +555,7 @@ def run(provider: Provider, client_id: str, client_secret: str, *, timeout: floa
                 if stopped is not None:
                     raise stopped
                 raise FlowError("no address was pasted")
-            code = code_from_pasted_address(pasted, state)
+            code = code_from_pasted_address(pasted, state, listener.port)
     finally:
         listener.server_close()
     return exchange_code(provider, client_id, client_secret, code, verifier, redirect_uri)

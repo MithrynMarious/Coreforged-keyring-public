@@ -98,9 +98,13 @@ OAUTH_PASTE_DRAFT = ("If your browser is on another computer (a virtual machine'
                      "and paste it here: nothing shows as you paste. Press Enter alone to give up.")
 OAUTH_DONE_DRAFT = ("Sign-in finished: Google's answer reached the KeyRing, and the refresh token is stored. No secret "
                     "was shown.")
-OAUTH_STOP_DRAFT = ("Stop here, and do not try again yet: repeated failed Google sign-ins can lock the account for days. "
-                    "Tell your AI assistant what happened and ask it to find out why. The next try needs its "
-                    "diagnosis: add --diagnosis \"what went wrong and what is different now\".")
+OAUTH_STOP_DRAFT = ("Stop here, and do not try again yet. If you were stuck at Google's sign-in (a passkey or security key it "
+                    "asked for, a page that would not load, no answer at all), trying again can lock the account: "
+                    "repeated failed Google sign-ins can lock a Google account for days. Tell your AI assistant what "
+                    "happened and ask it to find out why. The next try needs its diagnosis: add --diagnosis \"what went "
+                    "wrong and what is different now\".")
+OAUTH_CANCELLED_DRAFT = ("You chose Cancel on Google's page, so nothing was stored and nothing is blocked. To start again, "
+                         "run the same command and choose Allow.")
 OAUTH_BLOCKED_DRAFT = ("The last {provider} sign-in did not finish ({why}; {when}), so nothing was started. Repeated "
                        "failed Google sign-ins can lock the account for days: find out why it failed first. Read what "
                        "it said, tell the owner in chat what you found, then run the same command again with "
@@ -1132,6 +1136,9 @@ def cmd_oauth(args) -> int:
                                    present=_present_consent(no_browser, True) if paste else _present_consent(no_browser),
                                    login_hint=account, paste_only=paste, read_paste=_ask_for_the_pasted_address)
     except oauth_loopback.FlowError as e:
+        if getattr(e, "owner_cancelled", False):  # Cancel on Google's page comes after a sign-in that worked: no stop
+            _note_signed_in(args.provider)
+            raise IntakeError(f"{e}; nothing was stored. {OAUTH_CANCELLED_DRAFT}") from None
         _note_failed_sign_in(args.provider, str(e))
         raise IntakeError(f"{e}; nothing was stored. {OAUTH_STOP_DRAFT}") from None
     except KeyboardInterrupt:
