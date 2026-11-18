@@ -493,13 +493,16 @@ class BundleKit:
     """One kit zip of a bundle. ``path`` is the zip install-plugin reads, or None when the release zip couldn't give it
     up or must not be installed, and ``problem`` then says why (unsafe_name, encrypted, too_big, unreadable,
     duplicate, whose ``clash`` names the other zips for the same plugin). ``near`` is where the folder the
-    buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of."""
+    buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of.
+    ``where`` is the folder the zip sat in, inside the release zip or under the folder given, and "" at the top: it
+    tells two zips of one file name apart."""
 
     name: str
     path: str | None
     near: str | None = None
     problem: str | None = None
     clash: tuple[str, ...] = ()
+    where: str = ""
 
 
 def _by_name(name: str) -> tuple[str, str]:
@@ -536,7 +539,7 @@ def _kits_in_folder(folder: str) -> list[BundleKit]:
         raise BundleRefused("none")
     if len(zips) > MAX_BUNDLE_KITS:
         raise BundleRefused("too_many")
-    return [BundleKit(os.path.basename(path), path) for path in zips]
+    return [BundleKit(os.path.basename(path), path, where=_where_in(folder, path)) for path in zips]
 
 
 def _entry_name(info: zipfile.ZipInfo) -> str:
@@ -590,7 +593,8 @@ def _kits_in_release(path: str, scratch: str) -> list[BundleKit]:
                     problem = "unreadable"  # a size or checksum the zip states falsely, or a way of packing it can't read
                 except OSError:
                     raise BundleRefused("disk") from None
-            kits.append(BundleKit(name, None if problem else target, os.path.join(beside, name), problem))
+            kits.append(BundleKit(name, None if problem else target, os.path.join(beside, name), problem,
+                                  where=_entry_dir(info)))
         return kits
 
 
@@ -647,7 +651,8 @@ def mark_duplicates(kits: list[BundleKit]) -> list[BundleKit]:
         if len(held) > 1:
             for at in held:
                 marked[at] = BundleKit(kits[at].name, None, kits[at].near, "duplicate",
-                                       tuple(kits[other].name for other in held if other != at))
+                                       tuple(bundle_label(kits[other], kits) for other in held if other != at),
+                                       kits[at].where)
     return marked
 
 
@@ -669,3 +674,22 @@ def is_keyring_kit(archive: zipfile.ZipFile) -> bool:
     except (ValueError, RecursionError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
         return False
     return isinstance(manifest, dict) and manifest.get("plugin") == KEYRING_KIT
+
+
+def _where_in(folder: str, path: str) -> str:
+    """The folder under ``folder`` that the zip at ``path`` sits in, "/"-separated, or "" when it sits in ``folder``."""
+    rel = os.path.relpath(os.path.dirname(path), folder).replace("\\", "/")
+    return "" if rel == "." else rel
+
+
+def _entry_dir(info: zipfile.ZipInfo) -> str:
+    """The folder an entry of a release zip sits in, as the zip names it, or "" at the top."""
+    return info.filename.replace("\\", "/").rstrip("/").rpartition("/")[0]
+
+
+def bundle_label(kit: BundleKit, kits: list[BundleKit]) -> str:
+    """What a line calls ``kit``: its file name, and, when another zip of the bundle has the same file name, the folder it
+    sat in too (``eom-v1.5.4.zip in kits/a``), so each line says which one it is about."""
+    if kit.where and sum(1 for other in kits if other.name == kit.name) > 1:
+        return f"{kit.name} in {kit.where}"
+    return kit.name

@@ -2086,12 +2086,14 @@ INSTALL_BUNDLE_AGAIN_RELEASE_DRAFT = ("A kit that wasn't installed is as it was.
                                       "for the same plugin, unzip the release into a folder, delete the one you don't "
                                       "want, and run install-bundle on that folder.")
 INSTALL_BUNDLE_NEXT_DRAFT = ("Next: do these in order, and restart only once, at the end.\n"
-                             "1. If your AI app doesn't list CoreForged yet, run coreforged-mcp init (it asks which app "
-                             "to set up), or coreforged-mcp init --client claude-desktop for Claude Desktop. Don't restart "
-                             "yet.\n"
-                             "2. Claim every kit in one visit to your CoreForged menu: ask your AI assistant: Open my "
-                             "CoreForged menu, or run coreforged-mcp claim to open it from this terminal. Paste the "
-                             "Activation code or codes from your purchase email there.\n"
+                             "1. If your AI app doesn't list CoreForged yet, run coreforged-mcp init. For Claude "
+                             "Code, run it in your project folder, where it writes .mcp.json. For Claude Desktop, "
+                             "run coreforged-mcp init --client claude-desktop. Either way, init prints its own line "
+                             "about restarting. Don't restart yet. Step 3 is the only restart.\n"
+                             "2. Claim every kit in one visit to your CoreForged menu. If you ran init in step 1, "
+                             "run coreforged-mcp claim to open it from this terminal, because your AI app can't see "
+                             "CoreForged until the restart. If you didn't, ask your AI assistant: Open my CoreForged "
+                             "menu. Paste the Activation code or codes from your purchase email there.\n"
                              "3. Restart the program you use to access your AI, once. For Claude Desktop, quit it "
                              "completely and open it again. Every kit's tools arrive together.")
 INSTALL_BUNDLE_REFUSED_DRAFT = {  # the whole bundle, said as install-plugin says a zip it can't use
@@ -2333,8 +2335,9 @@ def cmd_install_bundle(args):
         codes = _BundleCodes()
         results = []
         for number, kit in enumerate(kits, 1):
-            print(INSTALL_BUNDLE_KIT_DRAFT.format(number=number, total=len(kits), zip=_quoted(kit.name)))
-            results.append((kit.name, _install_one_of_a_bundle(kit, args, codes)))
+            label = package.bundle_label(kit, kits)  # the file name, and its folder when two zips share the name
+            print(INSTALL_BUNDLE_KIT_DRAFT.format(number=number, total=len(kits), zip=_quoted(label)))
+            results.append((label, _install_one_of_a_bundle(kit, args, codes)))
         _bundle_closing(results, from_release=any(kit.near for kit in kits))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
