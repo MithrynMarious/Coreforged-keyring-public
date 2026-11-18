@@ -1786,6 +1786,9 @@ BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner
 CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words or owner_reading: the owner answers on their "
                   "progress page or in their own terminal.")
 SAME_READING_DRAFT = "The owner already answered it this way, so nothing changed and nothing ran again."
+KEY_CUT_MARK_DRAFT = "[a key was here; it was not kept]"
+KEY_CUT_DRAFT = ("The owner's words held what looks like a key. It was cut out and not kept. Don't repeat it anywhere, and tell "
+                 "the owner that a key goes in the KeyRing, never in the chat.")
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
@@ -1804,6 +1807,23 @@ def _clean_words(text: object) -> str:
     if not isinstance(text, str):
         return ""
     return _CONTROL_CHARACTERS.sub("", _LINE_BREAKS.sub(" ", _ANSI_SEQUENCE.sub("", text))).strip()
+
+
+# A key pasted into an answer is cut out where the words come in, after they are cleaned, and marked. The shapes are the gateway's own:
+# cfmcp_errors._scrub, the list the gateway cuts keys from error messages and logs with. A text past the scan limit is longer than
+# any plain answer, so it is refused as too long and never stored, scanned or not.
+_KEY_SCAN_LIMIT = 4000
+
+
+def _cut_keys(text: str) -> tuple[str, bool]:
+    """``text`` with every key shape in it cut out and marked with KEY_CUT_MARK_DRAFT, and whether any was."""
+    if not text or len(text) > _KEY_SCAN_LIMIT:
+        return text, False
+    from coreforged_mcp.cfmcp_errors import _scrub
+    cut = _scrub(text)
+    if cut == text:
+        return text, False
+    return cut.replace("[cut]", KEY_CUT_MARK_DRAFT), True
 
 
 def chat_allowed(check: Check) -> bool:
@@ -2038,6 +2058,21 @@ def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> di
 
 async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
                     owner_reading: str | None = None) -> dict:
+    """Try the gate's paths in order and record the verdict (_walk_gate says how). The owner's words are cleaned, and any key
+    shape is cut out of them, before anything reads, compares or keeps them; the result then carries ``key_cut`` and
+    KEY_CUT_DRAFT for the AI."""
+    key_cut = False
+    if isinstance(owner_words, str):
+        owner_words, key_cut = _cut_keys(_clean_words(owner_words))
+    result = await _walk_gate(ctx, gate, journey_path, start_path, owner_words=owner_words, owner_reading=owner_reading)
+    if key_cut:
+        result["key_cut"] = True
+        result["assumption"] = f"{result.get('assumption') or ''} {KEY_CUT_DRAFT}".strip()
+    return result
+
+
+async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
+                     owner_reading: str | None = None) -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
