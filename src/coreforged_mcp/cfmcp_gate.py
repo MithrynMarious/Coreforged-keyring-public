@@ -21,6 +21,7 @@ import os
 import shutil
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
@@ -1796,7 +1797,8 @@ READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they
 
 # The owner's words are cleaned once, where walk_gate takes them in, so the journey, a log, a progress page and every kit that
 # copies them see the same words: ANSI escape sequences go, a line break or tab becomes one space (so no one-line log can be
-# split), any other control character goes, and the rest stays as typed.
+# split), any other control character goes, and so does any Unicode format character (category Cf: a zero-width space, a bidi
+# override), which would hide a word from the echo guard or reverse what the proof shows. The rest stays as typed.
 _ANSI_SEQUENCE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 _LINE_BREAKS = re.compile(r"[\t\n\r\x0b\x0c\u2028\u2029]+")
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -1806,7 +1808,8 @@ def _clean_words(text: object) -> str:
     """The owner's words as intake keeps them: no escape sequence, no control character, line breaks and tabs as spaces."""
     if not isinstance(text, str):
         return ""
-    return _CONTROL_CHARACTERS.sub("", _LINE_BREAKS.sub(" ", _ANSI_SEQUENCE.sub("", text))).strip()
+    cleaned = _CONTROL_CHARACTERS.sub("", _LINE_BREAKS.sub(" ", _ANSI_SEQUENCE.sub("", text)))
+    return "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf").strip()
 
 
 # A key pasted into an answer is cut out where the words come in, after they are cleaned, and marked. The shapes are the gateway's own:
