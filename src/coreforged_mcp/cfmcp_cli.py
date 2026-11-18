@@ -47,7 +47,7 @@ def cmd_dock_yes(args) -> int:
 def _add_dock_commands(sub) -> None:
     """dock, dock-allow and dock-revoke. --wait-for-enter, which only a window the menu opens passes, stays out of
     their help."""
-    # The help for dock, dock-allow and dock-revoke was approved on 2026-11-01.
+    # The help for dock, dock-allow and dock-revoke is fixed buyer text.
     for kind, text in (
             ("dock", "Let an agent dock PRODUCT once, after you confirm here (a real terminal only)"),
             ("dock-allow", "Let an agent dock PRODUCT whenever a task needs it, for good or for a set time with --for "
@@ -286,7 +286,7 @@ _DESKTOP_CONFIG = "claude_desktop_config.json"
 _MARKER = ".user-data-left."
 _CLI_MODULE = "coreforged_mcp.cfmcp_cli"  # the package has no __main__.py, so this is the module `python -m` runs
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+# --- What a buyer or their agent reads. The wording is fixed. --
 INIT_CLIENTS = ("To write this entry where another client reads it, run: coreforged-mcp init --client <name>, where "
                 "<name> is " + ", ".join(CLIENTS[:-1]) + " or " + CLIENTS[-1] + ". The terminal commands, tools and "
                 "call, read .mcp.json, which plain init writes.")
@@ -373,7 +373,7 @@ INIT_CALLER_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it 
                                 "add this line to its [mcp_servers.coreforged.env] table:")
 # --- init --loadout where the file already has a coreforged entry that starts the KeyRing alone: init sets the loadout
 # and the caller it declares in that entry, and nothing else. Any other entry is left as it is. The three lines below are
-# approved words, rows 5 to 7 of the init words sheet.
+# fixed buyer text, rows 5 to 7 of the init words sheet.
 INIT_LOADOUT_ADDED = ("Added the '{loadout}' loadout to the coreforged entry in {path}. Nothing else in the entry "
                       "changed.")
 INIT_LOADOUT_CANT_EDIT = ("The coreforged entry in {path} is one init can't edit safely, so init left the file as it "
@@ -1262,7 +1262,7 @@ def _toml_entry(entry: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-# The line that names a loadout profile skipped for not being an object. The wording was approved on 2026-10-13.
+# The line that names a loadout profile skipped for not being an object. The wording is fixed.
 LOADOUT_SKIPPED = "The loadout '{name}' in {path} isn't a JSON object, so it was skipped."
 
 # Each profile skipped for not being an object, by (file, name), so it's named once per process however many loaders
@@ -1326,7 +1326,7 @@ def _loadout_caller(loadout: str) -> str | None:
     return caller
 
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. --
+# --- What a buyer or their agent reads. The wording is fixed. --
 UNKNOWN_LOADOUT = "No loadout named '{name}'. The loadouts installed are: {available}."
 
 
@@ -2789,8 +2789,7 @@ def _run_plugin_setup(plugin_name: str, auto: bool = False):
     plugin.json version, the installed copy when the versions are equal, a version that can't be read counting as older,
     and only the bundled copy for the KeyRing. That copy's setup runs, and the other copy's never does, so a newer wizard
     is not left behind an older one. Docking doesn't follow the version: the installed copy docks, as it always did
-    (cfmcp_plugin_copy.dock_copy), because the product owner ruled the higher version wins at setup only, and the note
-    this prints says so.
+    (cfmcp_plugin_copy.dock_copy), because the higher version wins at setup only, and the note this prints says so.
     A bundled plugin's setup imports as a package module. A plugin installed with install-plugin lives in
     ~/.coreforged/plugins/<dir>/, outside any package, so its setup.py is found there by the plugin's manifest name and
     loaded by path. Either runs with a character the console can't encode printed as '?' (_replace_unencodable_output).

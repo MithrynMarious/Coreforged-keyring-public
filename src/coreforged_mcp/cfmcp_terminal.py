@@ -72,10 +72,10 @@ STARTS_A_PROGRAM_WITH_A_KEY = "coreforged.com/starts-a-program-with-a-key"
 
 _KEYRING_MODULE = "_coreforged_plugin_keyring"  # the name the gateway gives the KeyRing when it docks it
 
-# --- What a buyer or their agent reads. The wording was approved on 2026-10-13. ----------------------------------
+# --- What a buyer or their agent reads. The wording is fixed. ----------------------------------------------------
 USING = "Using the coreforged entry in {path} (caller: {caller}, loadout: {loadout})."
 # When the entry's loadout isn't installed, the gateway starts with none, docking the KeyRing alone, and the line says
-# so. The wording was approved on 2026-10-19.
+# so. The wording is fixed.
 USING_DEFAULTS = ("Using the coreforged entry in {path} (caller: {caller}, loadout: none, because '{name}' isn't "
                   "installed, so a product docks when a task needs it).")
 NO_ENTRY = ("No coreforged entry found in a .mcp.json here or in any folder above. In your project folder, run: "
@@ -98,7 +98,7 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
-# yes, and of the sentence they end with, was approved on 2026-10-19. An
+# yes, and of the sentence they end with, is fixed. An
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
 # S-34. The line a person at `tools` or `call` reads when a product they turned off isn't docked.

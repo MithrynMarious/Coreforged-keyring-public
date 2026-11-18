@@ -112,7 +112,7 @@ def wait_for_enter() -> None:
         pass
 
 
-# Every line the window prints, its errors and WAIT_LINE were approved on 2026-11-01.
+# Every line the window prints, its errors and WAIT_LINE are fixed buyer text.
 def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_terminal=None, read=input) -> int:
     """One of KINDS, for ``plugin``: shown, then written on y at a real console. Returns the exit status."""
     from coreforged_mcp import cfmcp_docked as docked

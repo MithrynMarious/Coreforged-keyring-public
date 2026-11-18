@@ -30,8 +30,8 @@ install the current version, a free download.
 
 When the gateway carries a copy of a plugin and the buyer has installed one under the same name, the installed copy
 docks whatever the versions say, so a zip the buyer installed keeps running (cfmcp_plugin_copy.dock_copy); the KeyRing
-is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead (the
-product owner's ruling of 2026-10-06: setup only).
+is the exception, always the one the gateway carries. `coreforged-mcp setup --plugin` picks by version instead
+(setup only).
 
 Each native plugin but the KeyRing docks as a package of its own, with its folder kept off sys.path, so its modules
 never stand in for another's that share a name (_dock_native_plugin). Each plugin's tools keep names of their own: a
@@ -200,7 +200,7 @@ def _discover_plugins() -> dict[str, dict]:
     When both hold a copy of one plugin, cfmcp_plugin_copy.dock_copy says which docks: the installed one, whatever the
     versions say, so an old zip keeps running with its upgrade notice, and the bundled
     KeyRing always, an installed one being ignored with a log line. `coreforged-mcp setup --plugin` chooses by version
-    instead (cfmcp_plugin_copy.choose_copy), by the product owner's ruling. Of two copies in the one folder
+    instead (cfmcp_plugin_copy.choose_copy). Of two copies in the one folder
     claiming one name, the later one listed is the one that counts, as it always was.
     """
     from coreforged_mcp.cfmcp_kit_signature import shadow_note
@@ -427,16 +427,13 @@ _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 # What an out-of-date Digital Analytics Manager's coreforged_status entry says when another module already holds the
 # name that copy reads its keys by, so the KeyRing could not keep it and the copy gets that module instead: its tools
 # report the keys missing, and only the log said why. It names the fix, then sends the owner to the upgrade with the
-# notice's own download line, word for word, so the two can't drift apart. No internals. The product owner approved
-# this wording on 2026-10-06 ("The copy is fine") and asked that it send owners to their upgrade.
+# notice's own download line, word for word, so the two can't drift apart. No internals.
 _KEYS_UNREADABLE = ("{copy} can't read its keys because something else in this gateway already uses a name it "
                     "needs, so its tools report them missing until you update Digital Analytics Manager. "
                     + _DOWNLOAD)
 
 # Why updating DAM 0.1.x matters for the buyer's keys. It tells owners about a weakness in what they hold, so its words
-# are the product owner's, who approved them on 2026-10-06 ("Great draft. Approved", then "which keys it reads",
-# "approved, keep going", then with five other sentences, "approved on all"). A change to them goes back to the product
-# owner; tests/test_up265_s01_grace_docking.py holds them word for word.
+# are fixed buyer text: tests/test_up265_s01_grace_docking.py holds them word for word; change both together.
 _DAM_KEY_SAFETY = (
     "Updating matters for the safety of your keys. This copy unlocks the KeyRing itself, and with it "
     "every key you keep there, not only its own, and nothing checks or records which keys it reads. The "
@@ -2517,7 +2514,7 @@ def _standing_state(record: dict | None) -> dict:
 
 
 # The tool's name and its description. The sentence it gives the agent, from WORDS,
-# was approved on 2026-10-19.
+# is fixed text.
 @gateway.tool()
 async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "menu") -> dict:
     """Open the buyer's CoreForged menu in their browser: a page on their own computer where they add a product with the
@@ -3020,7 +3017,7 @@ def forget_the_no(plugin_name: str) -> None:
 
 
 # What coreforged_dock tells the agent when it doesn't dock. The yes is the person's, typed at a real terminal.
-# _DECLINED's wording was approved on 2026-10-19. _NEEDS_YOUR_YES's wording was approved on 2026-11-01.
+# _DECLINED's and _NEEDS_YOUR_YES's wording is fixed buyer text.
 _NEEDS_YOUR_YES = ("This task needs {product}, which docks only with the user's yes, and the yes is theirs to give at a "
                    "real terminal. On their CoreForged menu, which coreforged_welcome opens, they press Dock beside "
                    "it, which opens a terminal to confirm, or they run `coreforged-mcp dock <product>` in a terminal "
@@ -3407,8 +3404,7 @@ def _switch_and_report(plugin_name: str, on: bool) -> dict:
 # The two tools' descriptions and what they answer are new surface an agent
 # reads. Each changes the tool list and nothing of the buyer's, and doing it twice
 # changes nothing more. The last paragraph of coreforged_dock's description, on the question Claude Desktop asks
-# before each tool's first use, was approved on 2026-10-19.
-# Its middle, on the user's yes, was approved on 2026-11-01.
+# before each tool's first use, and its middle, on the user's yes, are fixed buyer text.
 _DOCKING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 

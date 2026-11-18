@@ -63,7 +63,7 @@ OPENING_S, until the tab first asks, so a burst of opens gives one window, and e
 An open after the tab has been quiet past TAB_OPEN_S, and any open of a new page, opens the browser again. The signal
 travels only in the /status answer, behind the cookie, and no route is added for it.
 
-Every sentence the buyer reads is in WORDS, whose wording was approved on 2026-10-19. LIFETIME_S, TRIES, GRACE_S,
+Every sentence the buyer reads is in WORDS, whose wording is fixed. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
 from __future__ import annotations
@@ -113,9 +113,9 @@ _CONNECTION_TIMEOUT = 10  # seconds a connection may sit without sending
 _SERVE_POLL_S = 0.2  # how soon the server notices it has been told to stop
 _clock = time.monotonic  # the page's limits run on this clock; the tests move it
 
-# --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
-# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
-# approved on 2026-11-01.
+# --- What the buyer reads. The wording is fixed. ---------------------------------------------------------------------
+# confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal are
+# fixed too.
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
     "ready": "Welcome to CoreForged. Paste your Activation code from your email below. It stays on this computer.",
@@ -129,7 +129,7 @@ WORDS: dict[str, str] = {
     "server_error": "CoreForged couldn't send your product just now. Please try again in a few minutes.",
     # A downloaded package the release key didn't sign as it stands. The page shows the refusal the claim gives
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
-    # words stand in only for a refusal that came without one. Added on the product owner's word.
+    # words stand in only for a refusal that came without one.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
                     "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
                     "your purchase email."),
