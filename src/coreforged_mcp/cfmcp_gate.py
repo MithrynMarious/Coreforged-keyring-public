@@ -1385,6 +1385,7 @@ async def answer_from_buyer(
     page_answer: str | None = None,
     chat_answer: str | None = None,
     chat_reading: str | None = None,
+    chat_quote: str | None = None,
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
@@ -1498,7 +1499,7 @@ async def answer_from_buyer(
                 verdict, value = read_question(gate, page_answer)
             extra = {}
             if via == "chat" and value is not None:
-                extra = _chat_answer(journey_path, gate, value, proof)
+                extra = _chat_answer(journey_path, gate, value, proof, chat_quote if value in consent_keys(gate) else None)
             else:
                 _record_answer(gate, value, via)
                 if value is not None:
@@ -1803,6 +1804,11 @@ KEY_IN_VALUE_DRAFT = ("That reading has what looks like a key in it, so it was n
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
+CONSENT_QUOTE_DRAFT = ("A yes here lets you act for the owner, so it needs their own consenting words. Call again with "
+                       "consent_quote set to the words they typed that say yes, copied exactly from owner_words. If they "
+                       "already said yes in their own words, don't ask them again: quote those.")
+CONSENT_QUOTE_HELP_DRAFT = ("pass it with a reading that is the consent: the owner's own words that say yes, copied exactly "
+                            "from owner_words")
 
 
 # The owner's words are cleaned once, where walk_gate takes them in, so the journey, a log, a progress page and every kit that
@@ -1980,6 +1986,31 @@ def _keep_words(journey_path: str, step: str, words: str | None) -> None:
         pass
 
 
+def _keep_quote(journey_path: str, step: str, quote: str | None) -> None:
+    """Keep the owner's consenting words beside the answer they support, under the journey's gate_quotes, on their own computer.
+    An answer that needs none (a no) clears the quote an earlier yes left, so the proof always matches the answer."""
+    said = quote.strip() if isinstance(quote, str) else ""
+
+    def _updater(state: dict) -> dict:
+        kept = state.get("gate_quotes")
+        kept = dict(kept) if isinstance(kept, dict) else {}
+        if said:
+            kept[step] = said
+        else:
+            kept.pop(step, None)
+        if kept:
+            state["gate_quotes"] = kept
+        else:
+            state.pop("gate_quotes", None)
+        return state
+    if not said and not isinstance(read_journey(journey_path).get("gate_quotes"), dict):
+        return
+    try:
+        update_journey(journey_path, _updater)
+    except (OSError, JourneyLockBusy):
+        pass
+
+
 def _last_reading(journey_path: str, step: str) -> str | None:
     """The owner's last reading of a question, as the chat gave it, kept under the journey's gate_readings, else None."""
     kept = read_journey(journey_path).get("gate_readings")
@@ -2003,6 +2034,14 @@ def _set_reading(journey_path: str, step: str, value: str | None) -> None:
             state["gate_readings"] = kept
         else:
             state.pop("gate_readings", None)
+        if value is None:  # another channel answered: the consenting words go with the reading they supported
+            quotes = state.get("gate_quotes")
+            if isinstance(quotes, dict) and step in quotes:
+                quotes = {k: v for k, v in quotes.items() if k != step}
+                if quotes:
+                    state["gate_quotes"] = quotes
+                else:
+                    state.pop("gate_quotes", None)
         return state
     try:
         update_journey(journey_path, _updater)
@@ -2010,7 +2049,7 @@ def _set_reading(journey_path: str, step: str, value: str | None) -> None:
         pass
 
 
-def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None) -> dict:
+def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None, quote: str | None = None) -> dict:
     """The owner's chat answer to a question, recorded once. The same reading again changes nothing and runs no action. A
     different one runs the action for the new answer, so the journey follows the owner's last answer; where the gate says the
     action cannot be taken back (undo_note), the AI is told so. Returns {"unchanged": True}, {"undo_note": ...} or {}."""
@@ -2020,6 +2059,7 @@ def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None) -
     _record_answer(gate, value, "chat")
     _set_reading(journey_path, gate.step, value)
     _keep_words(journey_path, gate.step, words)
+    _keep_quote(journey_path, gate.step, quote)
     if prior is not None and gate.on_answer is not None and gate.undo_note:
         return {"undo_note": gate.undo_note}
     return {}
@@ -2051,7 +2091,7 @@ def _noted(result: dict, note: str) -> dict:
 
 def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
     """What the AI is handed when the owner has yet to answer: the exact question, how to take the answer, and the ask's id."""
-    out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind, **_reading_help(gate)}
+    out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind, **_reading_help(gate), **_consent_help(gate)}
     ask_id = _open_ask(journey_path, gate, ask_text)
     if ask_id:
         out["ask_id"] = ask_id
@@ -2089,15 +2129,53 @@ def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> di
     return None
 
 
+def consent_keys(gate: Gate) -> tuple[str, ...]:
+    """The readings of this question that let the AI act for the owner: its choices marked ExactOnly, consent that can mean
+    nothing else, such as letting the AI use their browser. Empty for every other question."""
+    return tuple(str(key) for key, label in gate.choices if isinstance(label, ExactOnly))
+
+
+def needs_consent_quote(gate: Gate) -> bool:
+    """Whether a yes in the chat to this question needs the owner's consenting words quoted (consent_quote)."""
+    return bool(consent_keys(gate))
+
+
+def _consent_help(gate: Gate) -> dict:
+    """The line that tells the AI to pass consent_quote, for a question that takes one; nothing for any other."""
+    return {"consent_quote": CONSENT_QUOTE_HELP_DRAFT} if needs_consent_quote(gate) else {}
+
+
+def _consent_refusal(gate: Gate, reading, said: str, quote, ask_text: str) -> dict | None:
+    """When the AI reads a consenting yes (consent_keys) in the owner's chat words, the result to hand back unless it holds their own
+    consenting words as consent_quote, else None. The quote counts only when, after the same intake cleaning, it is in the owner's
+    words verbatim; it is not empty and not only the reading's id; and it is not the question's own text (the echo guard, which lets
+    a choice label through as the owner's own typing). Nothing is recorded when it is refused; a no, or any reading that is not
+    the consent, needs no quote."""
+    if not isinstance(reading, str) or reading.strip() not in consent_keys(gate):
+        return None
+    q = quote.strip() if isinstance(quote, str) else ""
+    if q and _plain(q) and _plain(q) != _plain(reading) and q in said and not _echoes(q, ask_text, gate.choices):
+        return None
+    return {"verdict": "unclear", "assumption": CONSENT_QUOTE_DRAFT, "source": "chat", "waiting": False,
+            "consent_quote_needed": True}
+
+
 async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
-                    owner_reading: str | None = None) -> dict:
+                    owner_reading: str | None = None, consent_quote: str | None = None) -> dict:
     """Try the gate's paths in order and record the verdict (_walk_gate says how). The owner's words are cleaned, and any key
     shape is cut out of them, before anything reads, compares or keeps them; the result then carries ``key_cut`` and
     KEY_CUT_DRAFT for the AI."""
     key_cut = False
     if isinstance(owner_words, str):
         owner_words, key_cut = _cut_keys(_clean_words(owner_words))
-    result = await _walk_gate(ctx, gate, journey_path, start_path, owner_words=owner_words, owner_reading=owner_reading)
+    quote = consent_quote  # cleaned and key-cut as the words are, so it can be found in them verbatim
+    if isinstance(consent_quote, str):
+        quote, quote_cut = _cut_keys(_clean_words(consent_quote))
+        key_cut = key_cut or quote_cut
+    elif consent_quote is not None:
+        quote = ""  # not text: no quote
+    result = await _walk_gate(ctx, gate, journey_path, start_path, owner_words=owner_words, owner_reading=owner_reading,
+                              consent_quote=quote)
     if key_cut:
         result["key_cut"] = True
         result["assumption"] = f"{result.get('assumption') or ''} {KEY_CUT_DRAFT}".strip()
@@ -2105,7 +2183,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
 
 
 async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
-                     owner_reading: str | None = None) -> dict:
+                     owner_reading: str | None = None, consent_quote: str | None = None) -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
@@ -2129,14 +2207,20 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     proposal; a reply that is neither a yes nor a no comes back unclear with ``revise`` set, for the AI to change the
     proposal and ask again.
 
-    With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words or owner_reading comes back unclear with
+    A yes that lets the AI act for the owner (a question with a consenting choice, ExactOnly, such as letting it use their
+    browser) also needs ``consent_quote``: the owner's own words that say yes, copied exactly. It counts only when it is in the
+    owner's cleaned words verbatim, is not empty or only the reading's id, and is not the question's own text (the echo guard).
+    It is kept under the journey's gate_quotes as the proof, with the words. A call that fails any of these comes back unclear
+    with CONSENT_QUOTE_DRAFT and nothing is recorded; a no needs no quote.
+
+    With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words, owner_reading or consent_quote comes back unclear with
     CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
 
     An answer to a question that the owner gives twice in the chat the same way changes nothing the second time and runs no
     action (``unchanged``). A different one is a correction: the question's action runs for the new answer, and if the gate
     says it cannot be taken back (Gate.undo_note) the result carries that note for the AI.
     """
-    if (owner_words is not None or owner_reading is not None) and "chat" not in _BUYER_SOURCES:
+    if (owner_words is not None or owner_reading is not None or consent_quote is not None) and "chat" not in _BUYER_SOURCES:
         return {"verdict": "unclear", "assumption": CHAT_OFF_DRAFT, "source": "chat", "waiting": False, "chat_off": True}
     state = read_journey(journey_path)
     if not start_path:
@@ -2160,12 +2244,14 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
         check = gate.paths[path_name]
         chat = chat_allowed(check)
         if said and chat:
-            refused = _chat_refusal(journey_path, gate, _ask_text(gate, path_name, check, state), said)
+            ask_text = _ask_text(gate, path_name, check, state)
+            refused = (_chat_refusal(journey_path, gate, ask_text, said)
+                       or _consent_refusal(gate, owner_reading, said, consent_quote, ask_text))
             if refused is not None:
                 refused["path"] = path_name
                 return refused
         result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None,
-                                         chat_reading=owner_reading)
+                                         chat_reading=owner_reading, chat_quote=consent_quote)
         result["path"] = path_name
         noted = result.get("undo_note") or noted
         if chat and result.get("waiting"):  # nothing answered yet: ask in the chat, where the owner is
