@@ -1,3 +1,4 @@
+# INTENT: code does say your AI assistant, not Claude, in the success line the page shows when a claim is done; check expects that sentence to read 'Go back to Claude and say: Start my ...'; spec says product text says your AI assistant unless a step is client-specific, so the check reads 'Go back to your AI assistant and say: Start my ...'.
 # INTENT: code does take a request to the page's address with no cookie and answer it; check expects (request(), claim(), update() and status() here, which the other welcome-page tests import) to reach the page that way; spec says (the light guard, his choice of 2026-11-14) the address works once and every press carries the cookie, so the helper makes the browser's first visit, keeps its cookie, and sends every request to the page's own path with it. The second run adds: the helper knows every address the page has made, and in test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_once the third reply, made after the address was spent with no browser, carries a new unspent address (code did repeat the spent one). The two HTML-link asserts in test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style, the script's src and the stylesheet's href, moved from /<token> to /menu.
 """UNBOXING-228 S-16: the welcome page's server, the page and the contract it keeps open (cfmcp_welcome_page.py).
 
@@ -472,7 +473,7 @@ def test_a_pipeline_that_runs_to_done_shows_the_product_and_every_claim_after_it
     url = page.open_page(pipeline=Recorder(script), grace_s=60)["url"]
     assert claim(url, {"shard": SHARD}).status == 202
     done = settled(url, "done")
-    assert done["message"] == "You're all set. Go back to Claude and say: Start my Digital Analytics setup."
+    assert done["message"] == "You're all set. Go back to your AI assistant and say: Start my Digital Analytics setup."
     assert done["product"] == "Digital Analytics" and done["notices"] == [WORDS["restart"]]
     assert [s["status"] for s in done["steps"]] == ["done"] * 5, "finish marks what to do next as done"
     closes = datetime.strptime(done["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
