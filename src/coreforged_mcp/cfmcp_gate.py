@@ -590,10 +590,28 @@ def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
 
 # --- answer_from_buyer: shared by docks and gates ---
 
-# The channels the buyer answers through. "chat" is the owner's own words typed in the AI chat and passed on as typed
+# The channels the buyer answers through are cfmcp_buyer.BUYER_SOURCES, read each time they are asked, so that one list is
+# the only switch: taking "chat" out of it turns the chat channel off here too (chat_allowed, which verdicts keep words,
+# which passes already_answered counts). "chat" is the owner's own words typed in the AI chat and passed on as typed
 # (walk_gate's owner_words). The gateway can't see the chat, so a chat answer is recorded as "chat", never as a channel
 # the gateway saw itself, and a reader that wants only those can leave it out (cfmcp_buyer.buyer_answer, with_source).
-_BUYER_SOURCES: frozenset[str] = frozenset({"elicit", "page", "tty", "chat"})
+class _BuyerChannels:
+    """A set of channel names that holds only those cfmcp_buyer.BUYER_SOURCES still lists. ``names`` narrows it to a few of
+    them; with none, it is the whole list."""
+
+    def __init__(self, names: tuple[str, ...] | None = None) -> None:
+        self._names = None if names is None else frozenset(names)
+
+    def __contains__(self, source: object) -> bool:
+        from coreforged_mcp import cfmcp_buyer
+        return source in cfmcp_buyer.BUYER_SOURCES and (self._names is None or source in self._names)
+
+    def __iter__(self):
+        from coreforged_mcp import cfmcp_buyer
+        return iter([s for s in cfmcp_buyer.BUYER_SOURCES if self._names is None or s in self._names])
+
+
+_BUYER_SOURCES = _BuyerChannels()
 
 
 def _record_verdict(journey_path: str, step: str, verdict: str, source: str | None,
@@ -1750,21 +1768,26 @@ CHAT_HOW_DRAFT = ("Ask the owner this question here in the chat, in these words.
 READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Call again with the same owner_words and "
                         "owner_reading set to how you read them. Don't ask the owner again.")
 BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
+CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words or owner_reading: the owner answers on their "
+                  "progress page or in their own terminal.")
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
 
 
 def chat_allowed(check: Check) -> bool:
-    """Whether the owner may answer this way in the chat: the way allows it (Check.chat) and is one the buyer answers."""
-    return bool(check.chat) and bool({"chat", "elicit", "page", "tty"} & set(check.sources))
+    """Whether the owner may answer this way in the chat: the channel is on (cfmcp_buyer.BUYER_SOURCES lists "chat"), the way
+    allows it (Check.chat) and is one the buyer answers."""
+    from coreforged_mcp import cfmcp_buyer
+    return ("chat" in cfmcp_buyer.BUYER_SOURCES and bool(check.chat)
+            and bool(set(cfmcp_buyer.BUYER_SOURCES) & set(check.sources)))
 
 
 # The channels whose answer is given outside the AI app's own form: the owner's terminal, their words in the chat and the
 # browser page. A step passed through one of them is answered for the gate tool too, so a page pass counts on every channel,
 # as a terminal or chat pass does. The S-07 tests that pinned a second ask after a page pass keep their old lines until
 # their .proposed copies are applied.
-_OUTSIDE_THE_FORM = frozenset({"tty", "chat", "page"})
+_OUTSIDE_THE_FORM = _BuyerChannels(("tty", "chat", "page"))
 
 
 def already_answered(gate: Gate, state: dict) -> dict | None:
@@ -1941,7 +1964,12 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
     taken, for the AI to say back in one line, and never quotes the words. An approve gate (Gate.kind) asks with its
     proposal; a reply that is neither a yes nor a no comes back unclear with ``revise`` set, for the AI to change the
     proposal and ask again.
+
+    With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words or owner_reading comes back unclear with
+    CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
     """
+    if (owner_words is not None or owner_reading is not None) and "chat" not in _BUYER_SOURCES:
+        return {"verdict": "unclear", "assumption": CHAT_OFF_DRAFT, "source": "chat", "waiting": False, "chat_off": True}
     state = read_journey(journey_path)
     if not start_path:
         waiting = waiting_on_question(gate, state)
