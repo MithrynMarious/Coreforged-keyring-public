@@ -1877,9 +1877,15 @@ def _take_reading(gate: Gate, reading) -> str | dict:
             return {"verdict": "unclear", "assumption": f"{BAD_READING_DRAFT} Its ids are: {', '.join(keys)}.",
                     "source": "chat", "waiting": False}
         return said
-    if gate.kind == "approve" and said.lower() == "revise":
+    if _asks_url(gate) or _asks_id(gate) or _asks_number(gate) or _asks_any_number(gate):
+        return said  # the value the owner gave: its shape is checked where it is read, and no word of theirs is
+    ids = ("yes", "no", "revise") if gate.kind == "approve" else ("yes", "no", "not_yet")
+    if said.lower() not in ids:  # a reading that is not the question's own never reaches a word reader
+        return {"verdict": "unclear", "assumption": f"{BAD_READING_DRAFT} Its ids are: {', '.join(ids)}.", "source": "chat",
+                "waiting": False}
+    if said.lower() == "revise":
         return {"verdict": "unclear", "assumption": APPROVE_REVISE_DRAFT, "source": "chat", "waiting": False, "revise": True}
-    return {"yes": "yes", "no": "no", "not_yet": "not yet"}.get(said.lower(), said)
+    return {"yes": "yes", "no": "no", "not_yet": "not yet"}[said.lower()]
 
 
 def _keep_words(journey_path: str, step: str, words: str | None) -> None:
@@ -2005,9 +2011,6 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
                 if not gate.question:  # a question's ask stays open, so the owner's correction is a new answer
                     _close_ask(journey_path, gate)
                 result["read_back"] = READ_BACK_DRAFT
-            elif gate.kind == "approve" and result["verdict"] == "unclear":
-                result["revise"] = True
-                result["assumption"] = APPROVE_REVISE_DRAFT
         said = ""  # the words went to this way; a later way is asked afresh
         if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
