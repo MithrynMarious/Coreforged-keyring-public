@@ -477,7 +477,7 @@ def with_page(namespace: dict, state: dict, status: dict) -> dict:
 
 
 # --- the product's identity: its colour and mark, through the page and in its header ---
-# DRAFT, until the product owner has seen the look. The identity itself (name, shades, mark) is the gateway's
+# DRAFT. The identity itself (name, shades, mark) is the gateway's
 # cfmcp_product_identity; a page without that module, or for a name it doesn't know, keeps the neutral look.
 IDENTITY_LINE_DRAFT = "{name}"  # the product's name, written out beside its mark: the name and the mark are the cues, not the colour
 # The product's colour runs through the page's frame, title bar, header band and accents (the medal, the done stones on the trail

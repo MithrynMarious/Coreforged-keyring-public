@@ -1,9 +1,9 @@
 """The look of each CoreForged product: its name, the name of its colour, its shades for a light page and a dark one, and its
 mark. The CoreForged menu reads it, and so do the progress pages, so a product looks the same wherever the buyer meets it.
 
-Everything here is a draft of the look, until the product owner approves it. Colour is never the only cue: a product is
-always named in words, and its mark is letters beside the name. A colour's name (colour_name) is for a place that shows
-no mark, such as a plain line of text; a page that shows the mark leaves it out, as the product owner decided.
+Everything here is a draft of the look. Colour is never the only cue: a product is always named in words, and its mark
+is letters beside the name. A colour's name (colour_name) is for a place that shows no mark, such as a plain line of
+text; a page that shows the mark leaves it out.
 
 A page uses it in two steps. It serves css() with its own stylesheet, and it puts a product's plugin name on an element as
 data-product="<plugin>". That gives the element --product, the product's shade for the page's theme, and --on-product, the
@@ -36,7 +36,7 @@ class ProductIdentity:
     on_dark: str  # the colour of the mark's letters on the dark shade: 4.5:1 or better
 
 
-# In the product table's order, the KeyRing first. Draft, for the product owner's look.
+# In the product table's order, the KeyRing first. A draft of the look.
 PRODUCT_IDENTITIES_DRAFT: tuple[ProductIdentity, ...] = (
     ProductIdentity("keyring", "CoreforgedMCP KeyRing", "KR", "teal", "#0f766e", "#2dd4bf", "#ffffff", "#000000"),
     ProductIdentity("digital-analytics", "Digital Analytics Manager", "DAM", "amber", "#b45309", "#fbbf24", "#ffffff",

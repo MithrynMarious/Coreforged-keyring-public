@@ -109,8 +109,8 @@ def setup_note(name: str, bundled: dict | None, installed: dict | None) -> str |
 
 # What a status says (coreforged_status and `coreforged-mcp status`, through cfmcp_gateway._out_of_date) of the copy the
 # buyer installed when it is the one in use and the gateway carries a higher version of the plugin: "A user-installed
-# {product} {X} is in use; this gateway bundles {Y}." The sentence is new in this release and ships only on the product
-# owner's yes. Like dock_note and setup_note it is said here, so neither door reads a version itself.
+# {product} {X} is in use; this gateway bundles {Y}." The sentence is new in this release. Like dock_note and
+# setup_note it is said here, so neither door reads a version itself.
 def bundled_note(name: str, bundled: dict | None, installed: dict | None, shown: str | None = None) -> str | None:
     """The sentence a status gives when the installed copy of ``name`` is the one that docks (dock_copy) and the gateway's
     own copy has the higher version, or None. ``shown`` is how the sentence names the plugin (the product's name where it has

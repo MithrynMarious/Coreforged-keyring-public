@@ -1,5 +1,5 @@
 // The CoreForged page's script. The server sends one line before this file, `const WORDS = {...};`: every sentence the
-// page shows, from the gateway's one dictionary of words, approved on 2026-10-19. Nothing here keeps anything in the
+// page shows, from the gateway's one dictionary of words, whose wording is fixed. Nothing here keeps anything in the
 // browser's storage, in a cookie or in the address, and the shard never goes into the page: after a send it is held in
 // a variable only while the claim may still need it, so the buyer can add or correct the email without pasting the
 // shard again.

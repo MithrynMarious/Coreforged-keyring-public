@@ -148,7 +148,7 @@ _clock = time.monotonic  # the page's limits run on this clock; the tests move i
 # --- What the buyer reads. The wording is fixed. ---------------------------------------------------------------------
 # confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal are
 # fixed too.
-# Changed from the 2026-10-19 wording, and draft until the product owner approves them. They say "your AI assistant", where
+# Changed from the 2026-10-19 wording, and drafts. They say "your AI assistant", where
 # the client isn't the point, and the notice no longer says whether to restart: the bundle's restart line is the one place
 # the menu says that, so it can't say there is nothing to restart while one is needed.
 DONE_DRAFT = "You're all set. Go back to your AI assistant and say: Start my {product} setup."
@@ -355,7 +355,7 @@ WORDS: dict[str, str] = {
                            "switch under the product."),
 }
 
-# --- New lines, draft until the product owner approves them. WORDS_DRAFT lists them, and WORDS holds them too. ---
+# --- New lines, drafts. WORDS_DRAFT lists them, and WORDS holds them too. ---
 WAITING_FOR_DRAFT = "Waiting for: {names}"
 ACTIVATED_DRAFT = "{product} is activated."
 ALREADY_ACTIVATED_DRAFT = ("{product} is already activated on this computer. Looking to add a different product? Use the "
