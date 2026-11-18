@@ -62,6 +62,7 @@ box-shadow:0 1.5rem 2.5rem -1.25rem var(--shadow),0 .25rem .75rem -.25rem var(--
 .bar h1{margin:0;font:700 var(--t-base)/1.2 var(--serif);letter-spacing:.05em}
 .bar svg{flex:none;width:.9rem;height:.9rem;fill:currentColor}
 .inner{padding:var(--pad)}
+.welcome{margin:0 0 .5rem;text-align:center;font:700 var(--t-xl)/1.15 var(--serif);letter-spacing:-.01em}
 .dateline p{margin:0 0 1.25rem;text-align:center;color:var(--muted);font-size:var(--t-sm)}
 .emblem{position:relative;isolation:isolate;width:7.5rem;margin:0 auto .75rem}
 .emblem::before{content:"";position:absolute;z-index:-1;inset:-1.75rem -2.5rem;background:radial-gradient(closest-side,var(--glow),transparent)}
@@ -234,6 +235,8 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
         latest = sections[newest[1]] if newest else None
         moment = ("cheer_all" if done == total else "cheer_first" if done == 1 else
                   "cheer_half" if done == (total + 1) // 2 else "cheer")
+        if not latest and words.get("welcome"):  # nothing finished yet: a welcome at the top of the card, above the count
+            out.append(f'<p class="welcome">{e(words["welcome"])}</p>')
         out += [f'<div class="dateline"><p>{e((site + ". " if site else "") + summary)}</p></div>',
                 '<div class="emblem">' + (MEDAL if latest else MEDAL_SOON) + SPARKS + "</div>"]
         if latest:
@@ -370,18 +373,18 @@ def phase_words_draft(product: str) -> dict:
         "where": "Where you stand", "standing": "{done} of {total} phases done, {skipped} skipped.",
         "next": "What's next",
         "next_text": "Phase {id}: {title}. To go on, tell your AI assistant: Go on with the next step.",
-        "guide": "Your set-up, phase by phase", "proof": "", "no_proof": "", "still_to_do": "Still to do:",
+        "guide": "Your set\u2011up, phase by phase", "proof": "", "no_proof": "", "still_to_do": "Still to do:",
         "waiting": "Waiting on you", "changes": "", "columns": (), "no_changes": "",
         "about": "About this page",
         "about_text": "This page is a file on your computer. Your AI assistant updates it as you go. It sends nothing "
                       "anywhere, and it shows none of your answers.",
         "unreadable": f"{product} couldn't read your progress, so it can't say how many phases are done.",
         "score": "Phases: {done} of {total}", "headed": "Phase {id}: {title} — {label}",
-        "start": "Welcome. Your set-up starts here.",
+        "welcome": "Welcome", "start": "Your set\u2011up starts here.",
         "start_text": f"Thank you for choosing {product}. Your first phase is ready when you are.",
         "cheer": "Another phase is done.", "cheer_first": "Your first phase is done.", "cheer_half": "Halfway there.",
         "cheer_all": "Every phase is done.", "latest": "Most recent: Phase {id}, {title}.",
-        "thanks": "Thank you for taking the time to do this properly.", "trail": "Your trail through the set-up",
+        "thanks": "Thank you for taking the time to do this properly.", "trail": "Your trail through the set\u2011up",
         "stone": "Phase {id}, {label}", "setup": "", "setup_count": "", "setup_note": ""}
 
 
