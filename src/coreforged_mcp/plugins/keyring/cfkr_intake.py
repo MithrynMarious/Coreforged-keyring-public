@@ -105,7 +105,7 @@ OAUTH_BLOCKED_DRAFT = ("The last {provider} sign-in did not finish ({why}; {when
                        "failed Google sign-ins can lock the account for days: find out why it failed first. Read what "
                        "it said, tell the owner in chat what you found, then run the same command again with "
                        "--diagnosis \"what went wrong and what is different now\".")
-_CLIENT_SECRET_WHAT = "the OAuth client's secret (its page in Google Cloud Console)"
+_CLIENT_SECRET_WHAT_DRAFT = "the OAuth client's secret (its page in Google Cloud Console)"
 _ACCOUNT_SHAPE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}")  # looks like an address; nothing stricter
 _ATTEMPTS_FILE = "oauth_attempts.json"
 
@@ -713,7 +713,7 @@ def cmd_add(args) -> int:
     perms_source, perms_target = _state_path("permissions.json")
     perms = _permissions_with(_read_json(perms_source), principal, name)
     if prompt:
-        value = _prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT if client_id else None)
+        value = _prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT if client_id else None)
         _refuse_the_name_as_the_key(name, value)
         if client_id:
             value = _oauth_client_json(client_id, value)
@@ -773,11 +773,15 @@ def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
     return min(candidates).isoformat() if candidates else None
 
 
-def _present_consent(no_browser: bool, account: str | None = None):
+def _present_consent(no_browser: bool, paste: bool = False):
     def present(url: str, port: int) -> None:
         print("Sign in with the Google account that manages the Ads accounts, and allow Google Ads access.")
-        print(OAUTH_THIS_COMPUTER_DRAFT)
         print(OAUTH_PASSKEY_DRAFT)
+        if paste:  # the answer comes back by paste, so the browser can be on any computer
+            print("Open this address in the browser you will sign in with; it can be on another computer:")
+            print(f"  {url}")
+            return
+        print(OAUTH_THIS_COMPUTER_DRAFT)
         print(f"Waiting for Google's answer on http://127.0.0.1:{port}/ (Ctrl+C: paste it from another computer's "
               "browser instead, or give up).")
         if not no_browser and oauth_loopback.open_browser(url):
@@ -785,8 +789,7 @@ def _present_consent(no_browser: bool, account: str | None = None):
             return
         # The address carries the client ID (the public half of the client), this run's state
         # and the PKCE challenge; never the client secret, the verifier or a token.
-        print("Open this address in a browser on this computer:" if not no_browser else
-              "Open this address in a browser:")
+        print("Open this address in a browser on this computer:")
         print(f"  {url}")
     return present
 
@@ -935,7 +938,7 @@ def cmd_oauth(args) -> int:
         token_host=client_decl.host, scope=gads.ADS_SCOPE, extra_auth_params=gads.EXTRA_AUTH_PARAMS)
     try:
         grant = oauth_loopback.run(provider, client["client_id"], client["client_secret"],
-                                   timeout=timeout, present=_present_consent(no_browser or paste, account),
+                                   timeout=timeout, present=_present_consent(no_browser, paste),
                                    login_hint=account, paste_only=paste, read_paste=_ask_for_the_pasted_address)
     except oauth_loopback.FlowError as e:
         _note_failed_sign_in(args.provider, str(e))

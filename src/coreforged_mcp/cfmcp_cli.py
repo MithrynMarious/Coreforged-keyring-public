@@ -144,7 +144,7 @@ def cmd_gate(args):
 
 INIT_STANDING_LEAD_DRAFT = ("One more answer, so the first key you add works with no other command: confirm this name, the "
                             "one your AI app launches as.")
-INIT_STANDING_NOT_YET = ("'{caller}' is not a standing caller yet. At a real terminal, run: coreforged-mcp keyring "
+INIT_STANDING_NOT_YET_DRAFT = ("'{caller}' is not a standing caller yet. At a real terminal, run: coreforged-mcp keyring "
                          "allow-caller {caller}. Until then, once a key is granted to it, a launch that names it gets none "
                          "of its keys.")
 
@@ -163,7 +163,7 @@ def cmd_init(args):
         return status
     print(INIT_STANDING_LEAD_DRAFT)
     if intake.standing_at_init(caller) != "standing":
-        print(INIT_STANDING_NOT_YET.format(caller=caller))
+        print(INIT_STANDING_NOT_YET_DRAFT.format(caller=caller))
     return status
 
 

@@ -314,3 +314,13 @@ def test_the_client_id_and_the_hidden_secret_go_together(home, file_backend, at_
 def test_the_client_id_is_only_for_the_oauth_client(home, file_backend, at_a_console):
     at_a_console([])
     assert intake.main(["add", "some-other-key", "--client-id", CLIENT_ID, "--prompt-secret", "--grant", "my-agent"]) == 1
+
+
+def test_the_paste_route_does_not_tell_the_person_to_finish_on_this_computer(capsys):
+    intake._present_consent(True, True)("https://accounts.example/consent?x=1", 51234)
+    out = capsys.readouterr().out
+    assert "THIS computer" not in out and "Waiting for Google" not in out
+    assert "another computer" in out and "Try another way" in out and "https://accounts.example/consent?x=1" in out
+    intake._present_consent(True, False)("https://accounts.example/consent?x=1", 51234)
+    out = capsys.readouterr().out
+    assert "THIS computer" in out and "Try another way" in out  # the loopback route says where to finish, and the passkey hint
