@@ -10,7 +10,8 @@ checklist file beside its journey files. The AI then runs one gateway tool, core
           manual section that covers it, and the AI goes back to the manual, not to the owner.
   status  says where the stage stands, and nothing about the stages after it.
 
-The kit's advance refuses a boxed stage until a recorded pass follows a recorded receipt (refusal). The box checks
+The kit's advance refuses a boxed stage until a recorded pass follows a recorded receipt that matches the manual as
+it is now (refusal). The box checks
 the AI's work against the product's method, never the owner's wording. Its checks look for the method's marks and
 don't grade prose. It makes no model call, and any AI assistant that can call a tool can use it.
 
@@ -51,6 +52,15 @@ MISSED_DO_DRAFT = "Go back to the manual sections the last check named, fix the 
 PASSED_DO_DRAFT = "The box has passed this step's work. Finish the step and advance it."
 SEALED_DRAFT = ("{rel} is still sealed, so the box can't read it and the step stays closed. The owner opens the "
                 "guides once with `coreforged-mcp claim`, and then the step opens.")
+
+
+STALE_DRAFT = ("The manual changed since it was handed over; open it again with {call}, so the work is checked "
+               "against the manual as it is now.")
+STALE_ERROR_DRAFT = ("Step {stage} runs in the stage box, and the manual changed since its work was checked; open "
+                     "it again so the work is checked against the manual as it is now.")
+STALE_DO_DRAFT = "The manual changed since it was handed over. Call {call} again."
+REOPENED_DRAFT = ("The step was opened again, or its receipt is gone, while this was checked. Open the step and "
+                  "check again.")
 
 
 class ChecklistError(ValueError):
@@ -348,13 +358,35 @@ def _has_receipt(entry: dict) -> bool:
             and bool(receipt["sections"]))
 
 
-def _released(entry: dict) -> bool:
+def _bound(entry: dict) -> bool:
     """A recorded pass that follows a recorded receipt: it names that receipt and was made at or after it."""
     if not _has_receipt(entry):
         return False
     passed = entry.get("pass")
     return (isinstance(passed, dict) and passed.get("receipt") == entry["receipt"]["id"]
             and isinstance(passed.get("at"), str) and passed["at"] >= entry["receipt"]["at"])
+
+
+def _current_sections(kit: Kit, stage_id: str) -> dict | None:
+    """The hash of each manual section the box would hand over now, by reference, or None when the stage or its
+    manual can't be read. A receipt matches the manual when its hashes are these."""
+    stage, _why = load_stage(kit, stage_id)
+    if stage is None:
+        return None
+    handed, _missing = _hand_over(kit, stage)
+    return {item["ref"]: item["sha256"] for item in handed} or None
+
+
+def _receipt_is_current(kit: Kit, stage_id: str, entry: dict) -> bool:
+    """Whether the receipt's hashes are those of the manual as it is now. A manual that can't be read now matches
+    nothing, and a section that has gone or come since the receipt makes it differ."""
+    current = _current_sections(kit, stage_id)
+    return current is not None and _has_receipt(entry) and current == entry["receipt"]["sections"]
+
+
+def _released(kit: Kit, stage_id: str, entry: dict) -> bool:
+    """A pass counts only when it follows its receipt and that receipt matches the manual as it is now."""
+    return _bound(entry) and _receipt_is_current(kit, stage_id, entry)
 
 
 def _write_entry(kit: Kit, stage_id: str, change: Callable) -> str | None:
@@ -388,12 +420,15 @@ def _call(kit: Kit, stage_id: str, action: str) -> str:
 
 def view(kit: Kit, stage_id: str, state: dict) -> dict:
     """Where a boxed stage stands and the one call to make next. Nothing of the manual, and nothing of the stages
-    after it: this is what a kit's status shows."""
+    after it: this is what a kit's status shows. A receipt that doesn't match the manual as it is now is stale: its
+    work, passed or not, was checked against another manual."""
     entry = _entry(state, stage_id)
-    if _released(entry):
-        return {"stage": stage_id, "state": "passed", "do": PASSED_DO_DRAFT}
     if not _has_receipt(entry):
         return {"stage": stage_id, "state": "closed", "do": CLOSED_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
+    if not _receipt_is_current(kit, stage_id, entry):
+        return {"stage": stage_id, "state": "stale", "do": STALE_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
+    if _bound(entry):
+        return {"stage": stage_id, "state": "passed", "do": PASSED_DO_DRAFT}
     last = entry.get("last_check")
     if isinstance(last, dict) and isinstance(last.get("missing"), list):
         return {"stage": stage_id, "state": "missed", "missing": [str(m) for m in last["missing"]][:20],
@@ -403,13 +438,17 @@ def view(kit: Kit, stage_id: str, state: dict) -> dict:
 
 def refusal(kit: Kit, stage_id: str, state: dict) -> dict | None:
     """What a kit's advance returns for a boxed step whose work hasn't passed the box, or None for a step that isn't
-    boxed or has been released. It reads the state it is given and takes no lock, so advance can call it holding
-    the journey's."""
-    if stage_id not in kit.boxed or _released(_entry(state, stage_id)):
+    boxed or has been released: its pass follows a receipt that matches the manual as it is now. It reads the state
+    it is given and the manual's files, and takes no lock, so advance can call it holding the journey's."""
+    if stage_id not in kit.boxed:
+        return None
+    shown = view(kit, stage_id, state)
+    if shown["state"] == "passed":
         return None
     return {
-        "error": f"Step {stage_id} runs in the stage box, and its work hasn't passed the box yet.",
-        "stage_box": view(kit, stage_id, state),
+        "error": (STALE_ERROR_DRAFT.format(stage=stage_id) if shown["state"] == "stale"
+                  else f"Step {stage_id} runs in the stage box, and its work hasn't passed the box yet."),
+        "stage_box": shown,
         "hint": f"Call {_call(kit, stage_id, 'open')} first. The box hands over the step's manual, checks the work "
                 f"against it, and releases the step only on a pass.",
     }
@@ -439,7 +478,7 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
               "manual": handed, "not_found": missing}
     if missing:
         result["note"] = "Part of the manual isn't here. Tell the owner which part, and use what was handed over."
-    if _released(_entry(state, stage_id)):
+    if _released(kit, stage_id, _entry(state, stage_id)):
         result.update(opened=True, passed=True, already_passed=True,
                       next="This step's work has already passed the box. The manual is here to read again.")
         return result
@@ -553,6 +592,10 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     if not _has_receipt(_entry(state, stage_id)):
         return {"error": f"Open the step first. The box checks work against the manual it has handed over, and "
                          f"nothing has been handed over for step {stage_id}.", "do": _call(kit, stage_id, "open")}
+    held = _entry(state, stage_id)
+    if not _receipt_is_current(kit, stage_id, held):  # the receipt is for a manual that has since changed
+        return {"error": STALE_DRAFT.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open")}
+    receipt_id = held["receipt"]["id"]
     text, why = _output_text(kit, output, output_path)
     if text is None:
         return {"error": why}
@@ -561,8 +604,8 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     at = _now()
 
     def record(entry: dict):
-        if not _has_receipt(entry):
-            return "The receipt for this step is gone. Open the step again."
+        if not _has_receipt(entry) or entry["receipt"]["id"] != receipt_id:
+            return REOPENED_DRAFT
         if result["passed"]:
             entry["pass"] = {"at": at, "receipt": entry["receipt"]["id"], "output_sha256": digest,
                              "chars": len(text), "points": result["count"]}
