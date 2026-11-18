@@ -601,7 +601,8 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   background: color-mix(in srgb, var(--product, GrayText) 12%, Canvas);
   color: CanvasText;
 }
-.result[data-kind="already"], .result[data-kind="wrong"] { border-style: dashed; }
+/* A warning's edge is dashed, and its wide left rule stays solid: dashes that thick read as a fault. */
+.result[data-kind="already"], .result[data-kind="wrong"] { border-style: dashed; border-left-style: solid; }
 .result-name { margin: 0; font-size: 1.6rem; font-weight: 700; }
 .result-name .product-mark { font-size: 1rem; vertical-align: middle; margin-right: 0.25rem; }
 .result-line { margin: 0.25rem 0 0; }

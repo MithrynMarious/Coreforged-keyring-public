@@ -293,8 +293,9 @@
     const parts = [
       ["product-name", product.display_name || product.name],
       ["product-version", product.version],
-      // The status in words where WORDS has some for it; any other shows as the gateway gave it.
-      ["product-status", WORDS["product_" + product.status] || product.status],
+      // The status in words where WORDS has some for it; any other shows as the gateway gave it. A product whose state line says
+      // it is ready after the restart says so here too, so the pill and the line under the name tell one story.
+      ["product-status", saysAfterRestart(entry, product) ? WORDS.product_after_restart : WORDS["product_" + product.status] || product.status],
       ["product-owned", notOwned ? WORDS.product_not_owned : ""],
       // Where the product stands in the bundle, for each product the bundle names.
       ["product-state", bundleWords(entry, product)],
@@ -688,6 +689,10 @@
   // What the bundle says of a product, in words. Ready is left out of a docked product's row, since its status already says Ready.
   const bundleWords = (entry, product) => (isObject(entry) && typeof entry.state === "string" && !(entry.state === "ready" && product.status === "docked")
     ? D["bundle_" + entry.state] || entry.state : "");
+  // Whether a product's state line says it is ready after the restart. A failure keeps its own pill: it is never hidden behind
+  // After restart, whatever the line says.
+  const FAILURES = ["failed", "license_failed", "blocked"];
+  const saysAfterRestart = (entry, product) => isObject(entry) && entry.state === "waiting_restart" && !FAILURES.includes(product.status);
   // The products the bundle names, each with its key.
   const inHand = (answer) => (Array.isArray(answer.bundle) ? answer.bundle.filter((entry) => isObject(entry) && typeof entry.key === "string") : []);
 
