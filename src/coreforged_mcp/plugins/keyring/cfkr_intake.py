@@ -733,9 +733,17 @@ def cmd_add(args) -> int:
             raise IntakeError(f"{e} Nothing was stored.") from None
 
     # The records are read again under their lock, after the prompt: writing back the copies read before it could
-    # restore a grant or an entry that a removal took away while the person typed.
+    # restore a grant or an entry that a removal took away while the person typed. So is everything that decides the
+    # write: the paths, because on a ring with no store yet they point at the plugin folder's copies while a writer that
+    # got in first has made the user folder's; and the name, which that writer may have taken.
     import cfkr_crypto as crypto
     with crypto.records_lock():
+        store_source, store_target = _store_path()
+        manifest_source, manifest_target = _state_path("secret_manifest.json")
+        perms_source, perms_target = _state_path("permissions.json")
+        replaced = _name_is_on_the_ring(name, store_source)
+        if replaced and not args.replace:
+            raise IntakeError(f"'{name}' is already on the ring; pass --replace to overwrite it.")
         manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
         perms = _permissions_with(_read_json(perms_source), principal, name)
         _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
