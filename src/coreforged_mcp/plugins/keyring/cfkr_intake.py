@@ -83,6 +83,36 @@ _OAUTH_TIMEOUT = (30, 1800)  # seconds a consent may take, least and most
 _TESTING_REFRESH_DAYS = 7  # Google: a consent screen in Testing issues 7-day refresh tokens
 _KEEP = object()
 
+# What a person reads while a Google sign-in is set up, stopped or finished (the words go to the owner's sheet).
+OAUTH_WHICH_ACCOUNT_DRAFT = (
+    "This sign-in needs a Google account that already has access to your Google Ads accounts. If you use more than one "
+    "Google account (one your AI assistant acts as, one for the business), choose the one that has that access.")
+OAUTH_ASK_ACCOUNT_DRAFT = "Which Google account will you sign in with? Type its address, or press Enter to stop: "
+OAUTH_SIGNING_IN_AS_DRAFT = "Signing in as {account}. Sign in with exactly that account, and no other."
+OAUTH_THIS_COMPUTER_DRAFT = ("Finish the sign-in in the browser on THIS computer: Google sends its answer back to this "
+                             "computer only.")
+OAUTH_PASSKEY_DRAFT = ('If Google asks for a passkey or security key this computer does not have, choose "Try another '
+                       'way".')
+OAUTH_PASTE_DRAFT = ("If your browser is on another computer (a virtual machine's host, a remote desktop), sign in "
+                     "there anyway. When its page says it can't be reached, copy the whole address from its address bar "
+                     "and paste it here: nothing shows as you paste. Press Enter alone to give up.")
+OAUTH_DONE_DRAFT = ("Sign-in finished: Google's answer reached the KeyRing, and the refresh token is stored. No secret "
+                    "was shown.")
+OAUTH_STOP_DRAFT = ("Stop here, and do not try again yet. If you were stuck at Google's sign-in (a passkey or security key it "
+                    "asked for, a page that would not load, no answer at all), trying again can lock the account: "
+                    "repeated failed Google sign-ins can lock a Google account for days. Tell your AI assistant what "
+                    "happened and ask it to find out why. The next try needs its diagnosis: add --diagnosis \"what went "
+                    "wrong and what is different now\".")
+OAUTH_CANCELLED_DRAFT = ("You chose Cancel on Google's page, so nothing was stored and nothing is blocked. To start again, "
+                         "run the same command and choose Allow.")
+OAUTH_BLOCKED_DRAFT = ("The last {provider} sign-in did not finish ({why}; {when}), so nothing was started. Repeated "
+                       "failed Google sign-ins can lock the account for days: find out why it failed first. Read what "
+                       "it said, tell the owner in chat what you found, then run the same command again with "
+                       "--diagnosis \"what went wrong and what is different now\".")
+_CLIENT_SECRET_WHAT_DRAFT = "the OAuth client's secret (its page in Google Cloud Console)"
+_ACCOUNT_SHAPE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}")  # looks like an address; nothing stricter
+_ATTEMPTS_FILE = "oauth_attempts.json"
+
 
 class IntakeError(Exception):
     """A refusal. Its message never carries the secret value."""
@@ -451,11 +481,11 @@ def _show_typing() -> bool:
     return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _prompt_hidden(name: str, declared) -> str:
+def _prompt_hidden(name: str, declared, what: str | None = None) -> str:
     """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
     but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
     hide input, getpass warns and would read with echo on; that warning is an error here."""
-    what = declared.label if declared is not None else "the value"
+    what = what or (declared.label if declared is not None else "the value")
     if _show_typing():
         _require_terminal(f"showing {what} as you type")
         print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
@@ -622,12 +652,33 @@ def _replace_needs_terminal(args) -> None:
     _gate_a_replace(str(getattr(args, "name", "NAME")), bool(getattr(args, "replace", False)), _add_command(args))
 
 
+def _oauth_client_json(client_id: str, secret: str) -> str:
+    """The Desktop app client JSON that --from-file takes, built from the client's ID and the secret typed at the hidden
+    prompt. The declaration's own check still runs on it, so a Web client or a malformed ID is refused as before."""
+    return json.dumps({"installed": {
+        "client_id": client_id.strip(), "client_secret": secret.strip(),
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",
+        "redirect_uris": ["http://localhost"]}}, separators=(",", ":"))
+
+
 def cmd_add(args) -> int:
     _replace_needs_terminal(args)
     _intake_open(args.name)
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
     prompt = bool(getattr(args, "prompt", False))
+    client_id = getattr(args, "client_id", None)
+    prompt_secret = bool(getattr(args, "prompt_secret", False))
+    if client_id is not None or prompt_secret:
+        # Google no longer offers a download of an existing OAuth client's JSON, so the client can also be added from its
+        # ID and its secret: the ID here, the secret at the hidden prompt.
+        if from_file or prompt or not (client_id and prompt_secret):
+            raise IntakeError("--client-id and --prompt-secret go together, in place of --from-file and --prompt: the "
+                              "client's ID on the command line, its secret at a hidden prompt.")
+        if args.name != _google_ads().OAUTH_CLIENT:
+            raise IntakeError(f"--client-id is for the Google Ads OAuth client, named {_google_ads().OAUTH_CLIENT}; "
+                              f"'{args.name}' takes its value from --from-file or --prompt.")
+        prompt = True  # the secret is typed at the hidden prompt, as --prompt types a value
     if bool(from_file) == prompt:
         raise IntakeError("give the value one way: --from-file PATH or --prompt.")
     if not _NAME.match(name):
@@ -666,8 +717,11 @@ def cmd_add(args) -> int:
     perms_source, perms_target = _state_path("permissions.json")
     perms = _permissions_with(_read_json(perms_source), principal, name)
     if prompt:
-        value = _prompt_hidden(name, declared)
+        value = (_prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT) if client_id
+                 else _prompt_hidden(name, declared))
         _refuse_the_name_as_the_key(name, value)
+        if client_id:
+            value = _oauth_client_json(client_id, value)
         if len(value.encode("utf-8", errors="replace")) > _MAX_BYTES:
             raise IntakeError(f"a KeyRing secret is at most {_MAX_BYTES} bytes; nothing was stored.")
         if declared is None:
@@ -679,9 +733,17 @@ def cmd_add(args) -> int:
             raise IntakeError(f"{e} Nothing was stored.") from None
 
     # The records are read again under their lock, after the prompt: writing back the copies read before it could
-    # restore a grant or an entry that a removal took away while the person typed.
+    # restore a grant or an entry that a removal took away while the person typed. So is everything that decides the
+    # write: the paths, because on a ring with no store yet they point at the plugin folder's copies while a writer that
+    # got in first has made the user folder's; and the name, which that writer may have taken.
     import cfkr_crypto as crypto
     with crypto.records_lock():
+        store_source, store_target = _store_path()
+        manifest_source, manifest_target = _state_path("secret_manifest.json")
+        perms_source, perms_target = _state_path("permissions.json")
+        replaced = _name_is_on_the_ring(name, store_source)
+        if replaced and not args.replace:
+            raise IntakeError(f"'{name}' is already on the ring; pass --replace to overwrite it.")
         manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
         perms = _permissions_with(_read_json(perms_source), principal, name)
         _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
@@ -710,6 +772,201 @@ def cmd_add(args) -> int:
     return 0
 
 
+# --- add_secret: a key from the menu --------------------------------------------------------------------------------
+
+# The reason a key was not stored, as add_secret gives it. A page can show its own words for each.
+ADD_REFUSALS = (
+    "bad_name", "bad_grant", "bad_service", "bad_description", "bad_value", "value_too_long", "value_is_a_name",
+    "value_rejected", "already_on_ring", "was_removed", "oauth_only", "declared_name", "service_mismatch",
+    "intake_closed", "refused", "failed")
+# What the menu shows when a key is not stored, by reason (the words go to the owner's sheet). {name} is the key's name,
+# which was checked to be one before it is shown, never the value.
+ADD_REFUSAL_DRAFT = {
+    "bad_name": "That is not a key name (letters, digits, '.', '_' and '-').",
+    "bad_grant": "That is not a caller a key can be granted to: a key goes to the named caller the gateway is launched "
+                 "as, never to 'default' or to a key's own name.",
+    "bad_service": "That is not a service name the KeyRing records.",
+    "bad_description": "A description is one line of at most {limit} characters.",
+    "bad_value": "The key is empty or holds characters that can't be part of a key, so nothing was stored.",
+    "value_too_long": "A KeyRing secret is at most {limit} bytes; nothing was stored.",
+    "value_is_a_name": "The key you gave matches the key's name or the caller's, so it is not a key. Copy the key "
+                       "itself. Nothing was stored.",
+    "already_on_ring": "'{name}' is already on the KeyRing, so it was not changed: a key is never replaced from the "
+                       "menu. To replace it, run coreforged-mcp keyring add {name} --replace --prompt --grant "
+                       "YOUR-CALLER at a terminal.",
+    "was_removed": "'{name}' was on this KeyRing before and was removed. Putting it back takes you at a real terminal, "
+                   "typing its name there: coreforged-mcp keyring add {name} --prompt --grant YOUR-CALLER. Nothing was "
+                   "stored.",
+    "oauth_only": "'{name}' is written only by `coreforged-mcp keyring oauth`; it is never typed in.",
+    "service_mismatch": "'{name}' is declared with service '{service}'; the service can't be changed.",
+    "failed": "Something went wrong while storing the key, so it may not be stored. Check the list of keys before you "
+              "try again.",
+}
+# The reasons whose words are the check's own (a declaration's expectation, the old-DAM gate's upgrade line, a control
+# file's refusal), shown with the value taken out of them.
+_SAYS_ITS_OWN = frozenset({"value_rejected", "declared_name", "intake_closed", "refused"})
+_MENU_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # every control character but tab, newline, return
+_DESCRIPTION_MAX = 200
+
+
+class AddSecretResult:
+    """What add_secret answers: whether the key was stored and, when it was not, why. It never holds the value, so its
+    repr and everything built from it (as_dict) can't show it. reason is one of ADD_REFUSALS; detail is the type of an
+    unexpected error, never its text; grant is the principal the key was granted to. A plain class, not a dataclass: this
+    module is also run under a name that is not in sys.modules, and a dataclass looks its module up there."""
+    __slots__ = ("ok", "reason", "message", "name", "service", "grant", "detail")
+    __hash__ = None
+
+    def __init__(self, ok: bool, reason: str | None = None, message: str = "", name: str | None = None,
+                 service: str | None = None, grant: str | None = None, detail: str | None = None):
+        self.ok, self.reason, self.message = ok, reason, message
+        self.name, self.service, self.grant, self.detail = name, service, grant, detail
+
+    def as_dict(self) -> dict:
+        return {field: getattr(self, field) for field in self.__slots__}
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, AddSecretResult) and self.as_dict() == other.as_dict()
+
+    def __repr__(self) -> str:
+        return "AddSecretResult(" + ", ".join(f"{field}={getattr(self, field)!r}" for field in self.__slots__) + ")"
+
+
+class _Refusal(Exception):
+    """A refusal inside add_secret, with its reason. It never leaves add_secret: the caller gets an AddSecretResult. Its
+    words are the reason's ADD_REFUSAL_DRAFT line, filled in with ``fields``, unless a check's own are given."""
+
+    def __init__(self, reason: str, message: str | None = None, **fields):
+        super().__init__(reason)
+        self.reason = reason
+        self.message = message if message is not None else ADD_REFUSAL_DRAFT[reason].format(**fields)
+
+
+def _without_the_value(text: str, value) -> str:
+    """``text`` with the value taken out of it, wherever a message from a check below might have quoted it."""
+    if not isinstance(value, str) or not value.strip():
+        return text
+    for shape in {value, value.strip()}:
+        if len(shape) >= 8:
+            text = text.replace(shape, "[the value]")
+        else:  # a short value is taken out only where it stands alone, so the message around it stays readable
+            text = re.sub(r"(?<![A-Za-z0-9])" + re.escape(shape) + r"(?![A-Za-z0-9])", "[the value]", text)
+    return text
+
+
+def _cmd_add_check(reason: str, check, *args, **fields):
+    """One of cmd_add's own checks, run as it runs it. Its refusal (an IntakeError) is ours, under ``reason``: in its own
+    words where that reason says so, else in the reason's line, which quotes nothing a person typed."""
+    try:
+        return check(*args)
+    except IntakeError as e:
+        raise _Refusal(reason, str(e) if reason in _SAYS_ITS_OWN else None, **fields) from None
+
+
+def _name_is_on_the_ring(name: str, store_source: str) -> bool:
+    return name in _load_store(store_source)
+
+
+def add_secret(name, value, *, service, grant, description=None) -> AddSecretResult:
+    """Put a new key on the ring from the menu's form, and say whether it went. It makes the checks `keyring add` makes,
+    in its order: a name the ring let go of, the old-DAM gate, the name, the caller and its principal, a declared name
+    and its service, a name already on the ring (refused before the value is looked at, as add refuses it before it asks
+    for one), then the value (the name is not the key; a declared name's own check).
+    The value is read as `--from-file` reads one: trimmed, and it may run over several lines. A service left out is
+    found as the command line finds it.
+
+    It never replaces a key: a name on the ring is refused (``already_on_ring``), also when the same name lands between
+    the check and the write (the check is made again under the records' lock, with the paths worked out again there; so are the names the ring let go of). A name the ring let go of is refused too
+    (``was_removed``): putting one back takes a person at a real terminal and the name typed there, which a page is not.
+    The key is committed as `add` commits one, with ``via`` "menu" in the ledger and the manifest, and it is listed and
+    served at once (the server reads its paths on every call).
+
+    Nothing leaves here that holds the value: it is in no log line, no refusal, no repr and no exception message. A
+    check's own words are scrubbed of it, an error nobody planned for is named by its type alone (``failed``), and
+    nothing is printed. The answer is an AddSecretResult; this never raises for a refusal or a failed write."""
+    try:
+        return _add_secret(name, value, service, grant, description)
+    except _Refusal as r:
+        return AddSecretResult(False, r.reason, _without_the_value(r.message, value))
+    except IntakeError as e:  # a refusal from a step no check above names: the one the command line would give
+        return AddSecretResult(False, "refused", _without_the_value(str(e), value))
+    except Exception as e:  # never its text: an error from a write can quote what it was handed
+        return AddSecretResult(False, "failed", ADD_REFUSAL_DRAFT["failed"], detail=type(e).__name__)
+
+
+def _add_secret(name, value, service, grant, description) -> AddSecretResult:
+    if not (isinstance(name, str) and _NAME.match(name)):
+        raise _Refusal("bad_name")
+    if not (isinstance(grant, str) and _CALLER.match(grant)):
+        raise _Refusal("bad_grant")
+    if service is not None and not isinstance(service, str):
+        raise _Refusal("bad_service")
+    service = service.strip() if service else None
+    if description is not None:
+        if (not isinstance(description, str) or len(description) > _DESCRIPTION_MAX
+                or _MENU_CONTROL.search(description) or "\n" in description or "\r" in description):
+            raise _Refusal("bad_description", limit=_DESCRIPTION_MAX)
+        description = description.strip() or None
+    if name in _cmd_add_check("refused", _names_let_go):
+        raise _Refusal("was_removed", name=name)
+    _cmd_add_check("intake_closed", _intake_open, name)
+    principal = _cmd_add_check("bad_grant", _grant_principal, grant, name)
+    declared = _cmd_add_check("declared_name", _declaration, name)
+    if declared is not None and not declared.typed:
+        raise _Refusal("oauth_only", name=name)
+    uses = _cli_services_for(name)
+    if declared is not None:
+        if service and service != declared.service:
+            raise _Refusal("service_mismatch", name=name, service=declared.service)
+        service = declared.service
+    else:
+        service = service or (uses[0] if uses else "unknown")
+    if not _SERVICE.match(service) or service == "git-signing":
+        raise _Refusal("bad_service")
+
+    # A name already on the ring is refused before the value is looked at, as add refuses it before it asks for one.
+    if _name_is_on_the_ring(name, _store_path()[0]):
+        raise _Refusal("already_on_ring", name=name)
+    if not isinstance(value, str) or not value.strip():
+        raise _Refusal("bad_value")
+    text = value.strip()
+    if _MENU_CONTROL.search(text):
+        raise _Refusal("bad_value")
+    if len(text.encode("utf-8", errors="replace")) > _MAX_BYTES:
+        raise _Refusal("value_too_long", limit=_MAX_BYTES)
+    if any(_same_name(text, other) for other in (name, grant, principal)):
+        raise _Refusal("value_is_a_name")
+    if declared is not None:
+        try:
+            text = declared.validate(text)
+        except ValueError as e:
+            raise _Refusal("value_rejected", f"{e} Nothing was stored.") from None
+
+    import cfkr_crypto as crypto
+    # The records are read before the lock too, so a manifest or grants file that doesn't verify refuses before the lock
+    # is taken. What decides the write is worked out again under it.
+    _manifest_with(_read_json(_state_path("secret_manifest.json")[0]), name, service, description, declared, via="menu")
+    _permissions_with(_read_json(_state_path("permissions.json")[0]), principal, name)
+    with crypto.records_lock():
+        # The paths too: on a ring with no store yet they point at the plugin folder's copy, so the store another writer
+        # has just made in the user folder would be missed and written over. The names the ring let go of are asked
+        # again for the same reason: one may have been removed while this waited.
+        store_source, store_target = _store_path()
+        manifest_source, manifest_target = _state_path("secret_manifest.json")
+        perms_source, perms_target = _state_path("permissions.json")
+        if name in _cmd_add_check("refused", _names_let_go):
+            raise _Refusal("was_removed", name=name)
+        if _name_is_on_the_ring(name, store_source):  # the same name landed while this waited for the lock
+            raise _Refusal("already_on_ring", name=name)
+        manifest = _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")
+        perms = _permissions_with(_read_json(perms_source), principal, name)
+        _commit(store_target, {name: text}, [(manifest_target, manifest), (perms_target, perms)],
+                {"status": "added", "agent": "intake", "secret": name, "service": service, "via": "menu",
+                 "grant": principal}, seed=store_source)
+    return AddSecretResult(True, None, f"Stored '{name}' (encrypted) and granted it to '{principal}'.", name, service,
+                           principal)
+
+
 # --- keyring oauth -------------------------------------------------------------------
 
 def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
@@ -724,11 +981,17 @@ def _refresh_expiry(testing: bool, lifetime: int | None) -> str | None:
     return min(candidates).isoformat() if candidates else None
 
 
-def _present_consent(no_browser: bool):
+def _present_consent(no_browser: bool, paste: bool = False):
     def present(url: str, port: int) -> None:
-        print("Sign in with the Google account that manages the Ads accounts, and allow "
-              "Google Ads access.")
-        print(f"Waiting for Google's answer on http://127.0.0.1:{port}/ (Ctrl+C cancels).")
+        print("Sign in with the Google account that manages the Ads accounts, and allow Google Ads access.")
+        print(OAUTH_PASSKEY_DRAFT)
+        if paste:  # the answer comes back by paste, so the browser can be on any computer
+            print("Open this address in the browser you will sign in with; it can be on another computer:")
+            print(f"  {url}")
+            return
+        print(OAUTH_THIS_COMPUTER_DRAFT)
+        print(f"Waiting for Google's answer on http://127.0.0.1:{port}/ (Ctrl+C: paste it from another computer's "
+              "browser instead, or give up).")
         if not no_browser and oauth_loopback.open_browser(url):
             print("Google's consent page is opening in your browser.")
             return
@@ -737,6 +1000,96 @@ def _present_consent(no_browser: bool):
         print("Open this address in a browser on this computer:")
         print(f"  {url}")
     return present
+
+
+def _ask_for_the_pasted_address() -> str | None:
+    """The address a person pastes after a consent finished in a browser on another computer, or None when nobody can be
+    asked or they give up. It is read hidden: it holds Google's one-time answer, which is never shown, logged or echoed."""
+    if sys.stdin is not sys.__stdin__ or not _stdin_is_terminal():
+        return None
+    print(OAUTH_PASTE_DRAFT)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("  address (hidden): ")
+    except (getpass.GetPassWarning, EOFError, KeyboardInterrupt, OSError):
+        return None
+
+
+def _which_google_account(named: str | None) -> str | None:
+    """The Google account this sign-in is for, asked once and plainly before anything starts: the account that has access
+    to the Ads accounts, which may not be the one the business logs in with. It is given with --account (the AI assistant
+    asks the owner in chat first) or typed here. Whatever address the person gives is taken if it looks like one: this
+    checks that someone answered, never what the answer is. Google is asked to open on that account (login_hint), so a
+    second account isn't signed in by mistake. None when no answer could be read at the console: the sign-in then goes
+    ahead without naming one."""
+    print(OAUTH_WHICH_ACCOUNT_DRAFT)
+    if named is None:
+        named = _console_answer(OAUTH_ASK_ACCOUNT_DRAFT)
+        if named is None:
+            return None
+        if not named.strip():
+            raise IntakeError("you stopped, so nothing was started.")
+    named = named.strip()
+    if not _ACCOUNT_SHAPE.fullmatch(named):
+        raise IntakeError("that is not a Google account address (like name@example.com), so nothing was started. Run "
+                          "the command again with --account and the address you will sign in with.")
+    print(OAUTH_SIGNING_IN_AS_DRAFT.format(account=named))
+    return named
+
+
+def _attempts_path() -> str:
+    return os.path.join(user_keyring_dir(), _ATTEMPTS_FILE)
+
+
+def _read_attempts() -> dict:
+    try:
+        with open(_attempts_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_attempts(doc: dict) -> None:
+    """Best effort: the record only slows the next try, so a folder that can't be written never blocks a sign-in."""
+    path = _attempts_path()
+    try:
+        if doc:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(doc, f, indent=2)
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _note_failed_sign_in(provider: str, why: str) -> None:
+    """Remember that a sign-in did not finish, and why in words the flow itself wrote (never a code or a token)."""
+    doc = _read_attempts()
+    doc[provider] = {"failed_at": _now().isoformat(timespec="seconds"), "why": why[:200]}
+    _write_attempts(doc)
+
+
+def _note_signed_in(provider: str) -> None:
+    doc = _read_attempts()
+    if doc.pop(provider, None) is not None:
+        _write_attempts(doc)
+
+
+def _stop_after_a_failed_sign_in(provider: str, diagnosis) -> None:
+    """After one sign-in that did not finish, the next one waits for a diagnosis: Google locks an account that fails to
+    sign in again and again, and a retry made without knowing why only adds to it. The diagnosis is the AI assistant's
+    own work, given with --diagnosis once it has read what went wrong and told the owner. This checks that one was
+    given (a few words), never what it says; it is not stored or printed. A sign-in that finishes clears the stop."""
+    last = _read_attempts().get(provider)
+    if not isinstance(last, dict):
+        return
+    if isinstance(diagnosis, str) and len(diagnosis.split()) >= 3:
+        return
+    raise IntakeError(OAUTH_BLOCKED_DRAFT.format(provider=provider, why=last.get("why", "no reason was recorded"),
+                                                 when=last.get("failed_at", "earlier")))
 
 
 def cmd_oauth(args) -> int:
@@ -754,6 +1107,7 @@ def cmd_oauth(args) -> int:
         raise IntakeError(f"--timeout is a whole number of seconds from {_OAUTH_TIMEOUT[0]} "
                           f"to {_OAUTH_TIMEOUT[1]}.")
     _require_terminal("keyring oauth")
+    _stop_after_a_failed_sign_in(args.provider, getattr(args, "diagnosis", None))
 
     client_decl = gads.declared(gads.OAUTH_CLIENT)
     token_decl = gads.declared(gads.REFRESH_TOKEN)
@@ -785,20 +1139,30 @@ def cmd_oauth(args) -> int:
                     f"{gads.REFRESH_TOKEN}, and press Enter. To stop, press Enter alone: "),
                    gads.REFRESH_TOKEN, "nothing was stored")
 
+    account = _which_google_account(getattr(args, "account", None))
+    paste = bool(getattr(args, "paste", False))
     provider = oauth_loopback.Provider(
         name=args.provider, auth_endpoint=gads.AUTH_ENDPOINT, token_endpoint=gads.TOKEN_ENDPOINT,
         token_host=client_decl.host, scope=gads.ADS_SCOPE, extra_auth_params=gads.EXTRA_AUTH_PARAMS)
     try:
         grant = oauth_loopback.run(provider, client["client_id"], client["client_secret"],
-                                   timeout=timeout, present=_present_consent(no_browser))
+                                   timeout=timeout,
+                                   present=_present_consent(no_browser, True) if paste else _present_consent(no_browser),
+                                   login_hint=account, paste_only=paste, read_paste=_ask_for_the_pasted_address)
     except oauth_loopback.FlowError as e:
-        raise IntakeError(f"{e}; nothing was stored.") from None
+        if getattr(e, "owner_cancelled", False):  # Cancel on Google's page comes after a sign-in that worked: no stop
+            _note_signed_in(args.provider)
+            raise IntakeError(f"{e}; nothing was stored. {OAUTH_CANCELLED_DRAFT}") from None
+        _note_failed_sign_in(args.provider, str(e))
+        raise IntakeError(f"{e}; nothing was stored. {OAUTH_STOP_DRAFT}") from None
     except KeyboardInterrupt:
-        raise IntakeError("cancelled; nothing was stored.") from None
+        _note_failed_sign_in(args.provider, "cancelled")
+        raise IntakeError(f"cancelled; nothing was stored. {OAUTH_STOP_DRAFT}") from None
     try:
         token = token_decl.validate(grant.refresh_token)
     except ValueError as e:
-        raise IntakeError(f"{e} Nothing was stored.") from None
+        _note_failed_sign_in(args.provider, "Google's answer held no usable refresh token")
+        raise IntakeError(f"{e} Nothing was stored. {OAUTH_STOP_DRAFT}") from None
     expires = _refresh_expiry(testing, grant.refresh_token_expires_in)
 
     # The consent took minutes; read the ring again right before writing it. The refresh token
@@ -819,6 +1183,8 @@ def cmd_oauth(args) -> int:
         _commit(store_target, {gads.REFRESH_TOKEN: token},
                 [(manifest_target, manifest), (perms_target, perms)], entry, seed=store_source)
 
+    _note_signed_in(args.provider)
+    print(OAUTH_DONE_DRAFT)
     print(f"{'replaced' if replaced else 'added'} '{gads.REFRESH_TOKEN}' in the KeyRing store "
           f"(encrypted): {store_target}")
     alias = f" (the launch name '{args.grant}' maps to it)" if principal != args.grant else ""
@@ -1198,6 +1564,22 @@ run_allow_caller = _under_records_lock(cmd_allow_caller, _CALLER_ASKS["allow-cal
 run_revoke_caller = _under_records_lock(cmd_revoke_caller, _CALLER_ASKS["revoke-caller"])
 
 
+def standing_at_init(caller: str) -> str:
+    """`init --caller` at a real terminal: make ``caller`` a standing caller in the same command, so the first key granted
+    to it works with no second command (allow-caller). It asks what allow-caller asks, after the same terminal check, so
+    nothing makes a caller standing without a person typing its name. With no person at a terminal (a pipe, an agent's
+    shell, a test runner) nothing is asked or changed. Returns "standing", "not asked" (no terminal) or "declined" (asked,
+    and the person stopped or typed something else, or a signed control file has changed). Removing the caller's last key
+    never undoes this: the standing record is the caller file's, and removal only edits the grants."""
+    if not _stdin_is_terminal():
+        return "not asked"
+    try:
+        run_allow_caller(argparse.Namespace(name=caller, duration=None))
+    except IntakeError:
+        return "declined"
+    return "standing"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m coreforged_mcp.plugins.keyring.intake",
@@ -1210,6 +1592,10 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--from-file", help="file holding the value (UTF-8 text)")
     source.add_argument("--prompt", action="store_true",
                         help="type or paste the value at a hidden prompt (a real terminal only)")
+    source.add_argument("--prompt-secret", action="store_true",
+                        help="with --client-id: type or paste the OAuth client's secret at a hidden prompt")
+    add.add_argument("--client-id", help="the Google Ads OAuth client's ID, for a client Google no longer lets you "
+                                         "download as JSON (its secret goes at the --prompt-secret prompt)")
     add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
     add.add_argument("--service", help="service recorded in the manifest (default: the CLI "
                                        "adapter that uses this secret, else 'unknown')")
@@ -1225,6 +1611,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="seconds to wait for the consent (30-1800, default 300)")
     oauth.add_argument("--no-browser", action="store_true",
                        help="print the consent address instead of opening a browser")
+    oauth.add_argument("--account", help="the Google account you will sign in with (asked here when left out)")
+    oauth.add_argument("--paste", action="store_true",
+                       help="finish in a browser on another computer: sign in there, then paste the address it ends on")
+    oauth.add_argument("--diagnosis", help="after a sign-in that did not finish: what went wrong and what is different now")
     oauth.set_defaults(func=cmd_oauth)
     remove = sub.add_parser("remove", help="remove one secret from the ring by its exact name")
     remove.add_argument("name", help="the exact name of the secret to remove; patterns are never accepted")

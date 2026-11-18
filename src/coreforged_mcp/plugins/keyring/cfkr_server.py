@@ -142,6 +142,42 @@ MANIFEST_PATH = _resolve_path("secret_manifest.json")
 PERMISSIONS_PATH = _resolve_path("permissions.json")
 LEDGER_PATH = os.path.join(_USER_KEYRING_DIR, "checkout_ledger.jsonl")
 
+# --- the three file paths, read on every call -----------------------------------------------------------------------
+# A fresh install has no copy of the manifest, the grants or the store in the user keyring folder until the first
+# `keyring add` writes one, so paths resolved once, at start, sit on the package's empty templates and never see that
+# first key until the gateway restarts. Each name below is resolved again when it is read, and moves to the user
+# folder's copy as soon as that copy exists, so the first key is listed and served with no restart. A path that
+# something else has set (a test, or code that repoints the module) is left as it is: only a value this module put
+# there is replaced.
+_OWN_PATHS = {"SECRETS_PATH": SECRETS_PATH, "MANIFEST_PATH": MANIFEST_PATH, "PERMISSIONS_PATH": PERMISSIONS_PATH}
+_PATH_FILES = {"MANIFEST_PATH": "secret_manifest.json", "PERMISSIONS_PATH": "permissions.json"}
+
+
+def _current_path(name: str) -> str:
+    held = globals()[name]
+    if held != _OWN_PATHS.get(name):
+        return held
+    if name == "SECRETS_PATH":
+        fresh = os.environ.get("KEYRING_SECRET_STORE", _resolve_path(".secrets.json"))
+    else:
+        fresh = _resolve_path(_PATH_FILES[name])
+    if fresh != held:
+        globals()[name] = _OWN_PATHS[name] = fresh
+    return fresh
+
+
+def _manifest_path() -> str:
+    return _current_path("MANIFEST_PATH")
+
+
+def _permissions_path() -> str:
+    return _current_path("PERMISSIONS_PATH")
+
+
+def _secrets_path() -> str:
+    return _current_path("SECRETS_PATH")
+# --- end of the live paths --------------------------------------------------------------------------------------------
+
 mcp = FastMCP(
     "keyring",
     instructions=(
@@ -167,7 +203,7 @@ def keep_old_names() -> tuple[str, ...]:
 def _control_identity(path: str) -> str | None:
     """The signed-control identity of ``path`` when it is one of the signed control files, else None.
     The paths are read from the module globals on each call, so a test that repoints one is matched."""
-    for identity, const in (("permissions.json", PERMISSIONS_PATH), ("secret_manifest.json", MANIFEST_PATH)):
+    for identity, const in (("permissions.json", _permissions_path()), ("secret_manifest.json", _manifest_path())):
         if path == const:
             return identity
     return None
@@ -197,23 +233,23 @@ def _load_secrets() -> dict:
     catch (e.g. keyring_run_cli's `except Exception` -> refuse()) surfaces
     something a buyer can act on, never a raw cryptography/json traceback.
     """
-    if not os.path.exists(SECRETS_PATH):
+    if not os.path.exists(_secrets_path()):
         return {}
     try:
-        migrate_to_encrypted(SECRETS_PATH)
-        with open(SECRETS_PATH, encoding="utf-8") as f:
+        migrate_to_encrypted(_secrets_path())
+        with open(_secrets_path(), encoding="utf-8") as f:
             raw = f.read()
         return decrypt_store(raw)
     except StoreVersionError as e:
         # A newer KeyRing wrote it: the remedy is the update, never the master key.
-        raise StoreVersionError(f"the KeyRing store at '{SECRETS_PATH}' could not be read: {e}") from None
+        raise StoreVersionError(f"the KeyRing store at '{_secrets_path()}' could not be read: {e}") from None
     except StoreWriteRefused as e:
         # migrate_to_encrypted couldn't take the store's lock: another KeyRing process is writing it. The
         # master key isn't the problem, so nobody is sent to it.
-        raise StoreDecryptError(f"the KeyRing store at '{SECRETS_PATH}' could not be read just now: {e}") from None
+        raise StoreDecryptError(f"the KeyRing store at '{_secrets_path()}' could not be read just now: {e}") from None
     except Exception as e:
         raise StoreDecryptError(
-            f"the KeyRing store at '{SECRETS_PATH}' could not be read "
+            f"the KeyRing store at '{_secrets_path()}' could not be read "
             f"({type(e).__name__}: {e}); its master key could not be loaded"
         ) from None
 
@@ -286,7 +322,7 @@ def _may_use(caller_id: str | None, secret_name, perms: dict) -> bool:
 
 
 def _check_permission(caller_id: str | None, secret_name: str) -> bool:
-    return _may_use(caller_id, secret_name, _load_json(PERMISSIONS_PATH))
+    return _may_use(caller_id, secret_name, _load_json(_permissions_path()))
 
 
 def _granted_by_name(caller_id: str | None, secret_name: str) -> bool:
@@ -297,7 +333,7 @@ def _granted_by_name(caller_id: str | None, secret_name: str) -> bool:
     and _default's own entries never grant a product's key."""
     if caller_id is None or (_is_product(caller_id) and not cfmcp_principal.is_docked(caller_id)):
         return False
-    perms = _load_json(PERMISSIONS_PATH)
+    perms = _load_json(_permissions_path())
     own = perms.get(caller_id)
     if not (isinstance(own, list) and secret_name in own):
         return False
@@ -550,7 +586,7 @@ def _has_forbidden_chars(text) -> bool:
 
 
 def _manifest_entry(secret_name: str) -> dict:
-    secrets = _load_json(MANIFEST_PATH).get("secrets", {})
+    secrets = _load_json(_manifest_path()).get("secrets", {})
     base = secret_name.split(":", 1)[0]
     if isinstance(secrets, dict):
         entry = secrets.get(base)
@@ -694,7 +730,7 @@ def _ran_out(until) -> bool:
 
 
 def _holds_grants(caller: str) -> bool:
-    own = _load_json(PERMISSIONS_PATH).get(caller)
+    own = _load_json(_permissions_path()).get(caller)
     return isinstance(own, list) and bool(own)
 
 
@@ -783,7 +819,7 @@ _PRODUCT_KEY = "'{name}' is {product}'s key, so this call can't use it. Use it t
 def _permission_refusal(caller_id: str | None, secret_name) -> str:
     """Why ``caller_id`` may not use ``secret_name``. When it is a product's key and the caller isn't that product, the
     words name the product and its tools (PRODUCT_TOOLS) as the way to use it, and never the key's value."""
-    owners = _owners(secret_name, _load_json(PERMISSIONS_PATH)) if _managed() else []
+    owners = _owners(secret_name, _load_json(_permissions_path())) if _managed() else []
     if owners and caller_id not in owners:
         try:
             found = PRODUCT_TOOLS(owners[0]) if callable(PRODUCT_TOOLS) else None
@@ -826,14 +862,14 @@ def keyring_list_available(agent_id: str | None = None) -> dict:
         agent_id: Accepted for compatibility but ignored for the access decision;
                   identity comes from the launch configuration.
     """
-    manifest = _load_json(MANIFEST_PATH)
+    manifest = _load_json(_manifest_path())
     secrets = manifest.get("secrets", {})
 
     # Access is decided by the launch identity, or the call's principal, never by the agent_id
     # argument: a caller could otherwise pass agent_id="_admin" and enumerate every secret.
     #
     caller = _caller()
-    perms = _load_json(PERMISSIONS_PATH)
+    perms = _load_json(_permissions_path())
 
     available = {}
     today = date.today()
@@ -904,9 +940,9 @@ def declared_name_states(names) -> dict:
             states[name] = "missing"
         else:
             states[name] = "granted" if _check_permission(caller, name) else "not_granted"
-    running = {"secret_manifest.json": (MANIFEST_PATH, _resolve_path("secret_manifest.json")),
-               "permissions.json": (PERMISSIONS_PATH, _resolve_path("permissions.json")),
-               "store": (SECRETS_PATH, os.environ.get("KEYRING_SECRET_STORE", _resolve_path(".secrets.json")))}
+    running = {"secret_manifest.json": (_manifest_path(), _resolve_path("secret_manifest.json")),
+               "permissions.json": (_permissions_path(), _resolve_path("permissions.json")),
+               "store": (_secrets_path(), os.environ.get("KEYRING_SECRET_STORE", _resolve_path(".secrets.json")))}
     stale = sorted(f for f, (started, now) in running.items() if not _same_path(started, now))
     return {"caller": caller, "names": states, "restart_needed": bool(stale), "stale_files": stale}
 
@@ -2100,7 +2136,7 @@ def keyring_usage(service: str) -> dict:
     Args:
         service: Service name (e.g. 'supabase', 'stripe', 'github').
     """
-    manifest = _load_json(MANIFEST_PATH)
+    manifest = _load_json(_manifest_path())
     secrets = manifest.get("secrets", {})
 
     matching_keys = {
@@ -2202,8 +2238,8 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
                           "A wildcard or default grant covers using a secret, not removing it.")
         return refuse("permission_denied", _permission_refusal(caller, name))
     try:
-        done = cfkr_remove.remove_secret(name, store=SECRETS_PATH, manifest=MANIFEST_PATH,
-                                         permissions=PERMISSIONS_PATH, ledger=LEDGER_PATH,
+        done = cfkr_remove.remove_secret(name, store=_secrets_path(), manifest=_manifest_path(),
+                                         permissions=_permissions_path(), ledger=LEDGER_PATH,
                                          agent=caller, via="tool")
     except cfkr_remove.RemoveIncomplete as e:
         # Part of it is already off the ring, and remove_secret has ledgered what: a denial line would be untrue.
