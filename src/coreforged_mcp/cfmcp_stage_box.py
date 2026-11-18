@@ -49,6 +49,8 @@ CLOSED_DO_DRAFT = "Call {call}: it hands over this step's manual before you make
 OPEN_DO_DRAFT = "Make this step's work from the manual, then call {call} with it."
 MISSED_DO_DRAFT = "Go back to the manual sections the last check named, fix the work, and call {call} again."
 PASSED_DO_DRAFT = "The box has passed this step's work. Finish the step and advance it."
+SEALED_DRAFT = ("{rel} is still sealed, so the box can't read it and the step stays closed. The owner opens the "
+                "guides once with `coreforged-mcp claim`, and then the step opens.")
 
 
 class ChecklistError(ValueError):
@@ -229,6 +231,15 @@ def _read_text(path: str, limit: int = MAX_FILE_BYTES) -> str | None:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _sealed(text: str) -> bool:
+    """Whether ``text`` is a guide the download sealed for its buyer and the claim hasn't opened yet."""
+    try:
+        from coreforged_mcp import cfmcp_guidebook_decode as decode
+    except ImportError:
+        return False
+    return bool(decode.WHOLE_FILE_ENVELOPE_V3.match(text) or decode.WHOLE_FILE_ENVELOPE.match(text))
+
+
 def load_stage(kit: Kit, stage_id: str) -> tuple:
     """(Stage, None), or (None, why) when the step isn't boxed or its checklist can't be read."""
     if stage_id not in kit.boxed:
@@ -242,6 +253,9 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
         text = _read_text(path, MAX_CHECKLIST_BYTES)
         if text is None:
             why = f"{rel} can't be read here, so the step stays closed."
+            continue
+        if _sealed(text):
+            why = SEALED_DRAFT.format(rel=rel)
             continue
         try:
             stages = parse_checklist(text)
@@ -305,6 +319,9 @@ def _hand_over(kit: Kit, stage: Stage) -> tuple:
             missing.append({"ref": ref, "why": f"{rel} isn't in this kit's folders here."})
             continue
         text = _read_text(path)
+        if text is not None and _sealed(text):
+            missing.append({"ref": ref, "why": SEALED_DRAFT.format(rel=rel), "sealed": True})
+            continue
         body = None if text is None else _section(text, heading)
         if body is None:
             missing.append({"ref": ref, "why": "that section can't be read here. The guide may still be sealed: "
@@ -414,7 +431,10 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
                          f"step's manual when the journey reaches the step.", "waiting_on": waits}
     handed, missing = _hand_over(kit, stage)
     if not handed:
-        return {"error": "This step's manual can't be read here, so the step stays closed.", "not_found": missing}
+        sealed = [m for m in missing if m.get("sealed")]
+        why = (sealed[0]["why"] if sealed and len(sealed) == len(missing)
+               else "This step's manual can't be read here, so the step stays closed.")
+        return {"error": why, "not_found": missing}
     result = {"stage": stage_id, "title": stage.title, "output_wanted": stage.output,
               "manual": handed, "not_found": missing}
     if missing:
