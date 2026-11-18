@@ -1915,17 +1915,23 @@ def _close_ask(journey_path: str, gate: Gate) -> None:
         pass
 
 
+READING_CHOICE_DRAFT = "the id of the choice you read the owner's words as"
+READING_APPROVE_DRAFT = "yes, no, or revise if the owner wants the proposal changed first"
+READING_VALUE_DRAFT = "the value the owner gave: the address, the Measurement ID or the number, as digits"
+READING_YES_NO_DRAFT = "yes, no or not_yet"
+
+
 def _reading_help(gate: Gate) -> dict:
     """What the AI passes as owner_reading for this question: the id of a choice, yes, no or not_yet, or the value the owner gave.
     The gateway reads none of the owner's words; it takes the AI's reading and checks that it is one the question takes."""
     if gate.choices:
         return {"choices": [{"id": str(key), "label": str(label)} for key, label in gate.choices],
-                "owner_reading": "the id of the choice you read the owner's words as"}
+                "owner_reading": READING_CHOICE_DRAFT}
     if gate.kind == "approve":
-        return {"owner_reading": "yes, no, or revise if the owner wants the proposal changed first"}
+        return {"owner_reading": READING_APPROVE_DRAFT}
     if _asks_url(gate) or _asks_id(gate) or _asks_number(gate) or _asks_any_number(gate):
-        return {"owner_reading": "the value the owner gave: the address, the Measurement ID or the number, as digits"}
-    return {"owner_reading": "yes, no or not_yet"}
+        return {"owner_reading": READING_VALUE_DRAFT}
+    return {"owner_reading": READING_YES_NO_DRAFT}
 
 
 def _take_reading(gate: Gate, reading) -> str | dict:
@@ -2315,6 +2321,15 @@ def _ask_one(gate: Gate, check: Check, ask, say) -> tuple[str, str]:
     return "not_read", ""
 
 
+SITTING_NOT_A_TERMINAL_DRAFT = "This is yours to answer. Open your own terminal or PowerShell and run the same command there."
+SITTING_NO_QUESTIONS_DRAFT = "error: {product!r} has no questions to answer here."
+SITTING_RECORDED_ONE_DRAFT = "  Recorded: {label}"
+SITTING_RECORDED_HEAD_DRAFT = "Recorded in this sitting:"
+SITTING_NOT_RECORDED_HEAD_DRAFT = "Not recorded:"
+ALREADY_ANSWERED_LINE_DRAFT = "Already answered: {label}."
+LEFT_AS_IT_IS_DRAFT = "Left as it is."
+
+
 def run_sitting(product: str, ask=None, say=None) -> int:
     """`coreforged-mcp gate <product> --all`: every open question of the product, asked in one sitting at the owner's own
     terminal, each answer read back as it is recorded, and one closing line at the end (X-06). ``ask`` and ``say`` are the
@@ -2325,7 +2340,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
     say = say or print
     if ask is None:
         if not terminal._at_a_terminal():
-            print("This is yours to answer. Open your own terminal or PowerShell and run the same command there.",
+            print(SITTING_NOT_A_TERMINAL_DRAFT,
                   file=sys.stderr)
             return 1
 
@@ -2333,7 +2348,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             return asyncio.run(terminal._ask_the_terminal(prompt, 300.0))
     kit = gate_kit(product)
     if kit is None:
-        print(f"error: {product!r} has no questions to answer here.", file=sys.stderr)
+        print(SITTING_NO_QUESTIONS_DRAFT.format(product=product), file=sys.stderr)
         return 1
     _spec, journey = kit
     questions = journey.QUESTIONS if isinstance(getattr(journey, "QUESTIONS", None), dict) else {}
@@ -2352,7 +2367,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         if outcome == "recorded":
             _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
-            say(f"  Recorded: {label}")
+            say(SITTING_RECORDED_ONE_DRAFT.format(label=label))
         elif outcome != "skipped":
             failed.append((name, {"not_read": SITTING_NOT_READ_DRAFT, "lost": SITTING_LOST_DRAFT,
                                   "timeout": SITTING_NO_REPLY_DRAFT}[outcome]))
@@ -2360,11 +2375,11 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             break
     say("")
     if recorded:
-        say("Recorded in this sitting:")
+        say(SITTING_RECORDED_HEAD_DRAFT)
         for name, label in recorded:
             say(f"  {name}: {label}")
     if failed:
-        say("Not recorded:")
+        say(SITTING_NOT_RECORDED_HEAD_DRAFT)
         for name, why in failed:
             say(f"  {name}: {why}")
     say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
@@ -2389,9 +2404,9 @@ def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
         def ask(prompt: str):
             return asyncio.run(terminal._ask_the_terminal(prompt, 300.0))
     say = say or print
-    say(f"Already answered: {label}.")
+    say(ALREADY_ANSWERED_LINE_DRAFT.format(label=label))
     reply = ask(CHANGE_DRAFT)
     if reply is not None and read_yes(reply)[0] == "pass":
         return False
-    say("Left as it is.")
+    say(LEFT_AS_IT_IS_DRAFT)
     return True

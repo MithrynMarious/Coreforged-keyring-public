@@ -137,6 +137,11 @@ def cmd_call(args):
         return run_call(args.tool, args.arguments)
 
 
+GATE_NAME_THE_STEP_DRAFT = "Name the step to answer, or add --all to answer every open question in one sitting."
+GATE_STEP_HELP_DRAFT = "Which step: the question's name your agent gives you, or sign_off"
+GATE_ALL_HELP_DRAFT = "Answer every open question of the product in one sitting"
+
+
 def cmd_gate(args):
     """Ask a gate question at the terminal, behind _at_a_terminal(). This is the owner's fallback: the AI asks in the chat
     first (WP04). With --all, every open question of the product in one sitting, each answer read back and one closing
@@ -145,7 +150,7 @@ def cmd_gate(args):
         from coreforged_mcp.cfmcp_gate import run_sitting
         return run_sitting(args.product)
     if not args.gate:
-        print("Name the step to answer, or add --all to answer every open question in one sitting.", file=sys.stderr)
+        print(GATE_NAME_THE_STEP_DRAFT, file=sys.stderr)
         return 2
     from coreforged_mcp.cfmcp_gate import keeps_answer
     from coreforged_mcp.cfmcp_terminal import run_gate
@@ -3704,9 +3709,9 @@ def main():
 
     gate_parser.format_help = _gate_help
     gate_parser.add_argument("gate", nargs="?", default=None,
-                             help="Which step: the question's name your agent gives you, or sign_off")
+                             help=GATE_STEP_HELP_DRAFT)
     gate_parser.add_argument("--all", action="store_true",
-                             help="Answer every open question of the product in one sitting")
+                             help=GATE_ALL_HELP_DRAFT)
     gate_parser.add_argument("path", nargs="?", default=None,
                              help="Which way, if the step has more than one. Leave it out if you're not sure.")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
