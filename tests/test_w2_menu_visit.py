@@ -1,3 +1,4 @@
+# INTENT: code does give the page each product's mark letters and no colour name; check expects page.WORDS to say a colour_<plugin> name for every product; spec says his words, 2026-11-18: "Only one swap on the colors. Businees plan gets the more commanding red/rose and Financial gets greens (money). Agree on removing the color name, carrying the look throuhout the pages amd on your other recommendation"
 """The CoreForged menu, wave 2: a finished or hidden page never locks out the next menu, one visit takes several codes, the
 menu names and colours the product being claimed, and a key is added from the menu without leaving the computer.
 
@@ -321,7 +322,7 @@ def test_every_product_has_a_colour_name_a_stylesheet_rule_and_a_shade_for_each_
     assert table.css() in served, "the menu serves the shared stylesheet"
     assert {one.plugin for one in table.identities()} == set(NAMES), "every product in the table, the KeyRing too, has a look"
     for one in table.identities():
-        assert page.WORDS[f"colour_{one.plugin}"] == one.colour_name
+        assert page.WORDS[f"mark_{one.plugin}"] == one.mark and f"colour_{one.plugin}" not in page.WORDS
         assert f'[data-product="{one.plugin}"] {{' in served and served.count(f"--product-{one.plugin}:") == 2
 
 
