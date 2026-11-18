@@ -2101,16 +2101,24 @@ def _consent_help(gate: Gate) -> dict:
     return {"consent_quote": CONSENT_QUOTE_HELP_DRAFT} if needs_consent_quote(gate) else {}
 
 
+_WORD_CHAR = r"[\w'\u2019]"  # a letter, a digit or an apostrophe: "don't" is one word, so "t" is no word of it
+
+
+def _whole_words_in(quote: str, words: str) -> bool:
+    """Whether the quote is in the words verbatim and starts and ends on a word edge: "yes" is in "yes, please", and "y" is not."""
+    return re.search(rf"(?<!{_WORD_CHAR}){re.escape(quote)}(?!{_WORD_CHAR})", words) is not None
+
+
 def _consent_refusal(gate: Gate, reading, said: str, quote, ask_text: str) -> dict | None:
     """When the AI reads a consenting yes (consent_keys) in the owner's chat words, the result to hand back unless it holds their own
     consenting words as consent_quote, else None. The quote counts only when, after the same intake cleaning, it is in the owner's
-    words verbatim; it is not empty and not only the reading's id; and it is not the question's own text (the echo guard, which lets
-    a choice label through as the owner's own typing). Nothing is recorded when it is refused; a no, or any reading that is not
-    the consent, needs no quote."""
+    words verbatim, on whole words; it is not empty; and it is not the question's own text (the echo guard, which lets a choice
+    label through as the owner's own typing). A bare "yes", typed by the owner and quoted as "yes", is their own clear words.
+    Nothing is recorded when it is refused; a no, or any reading that is not the consent, needs no quote."""
     if not isinstance(reading, str) or reading.strip() not in consent_keys(gate):
         return None
     q = quote.strip() if isinstance(quote, str) else ""
-    if q and _plain(q) and _plain(q) != _plain(reading) and q in said and not _echoes(q, ask_text, gate.choices):
+    if q and _plain(q) and _whole_words_in(q, said) and not _echoes(q, ask_text, gate.choices):
         return None
     return {"verdict": "unclear", "assumption": CONSENT_QUOTE_DRAFT, "source": "chat", "waiting": False,
             "consent_quote_needed": True}
@@ -2165,7 +2173,8 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
 
     A yes that lets the AI act for the owner (a question with a consenting choice, ExactOnly, such as letting it use their
     browser) also needs ``consent_quote``: the owner's own words that say yes, copied exactly. It counts only when it is in the
-    owner's cleaned words verbatim, is not empty or only the reading's id, and is not the question's own text (the echo guard).
+    owner's cleaned words verbatim, on whole words, is not empty, and is not the question's own text (the echo guard). The
+    owner's bare "yes", quoted as "yes", counts.
     It is kept under the journey's gate_quotes as the proof, with the words. A call that fails any of these comes back unclear
     with CONSENT_QUOTE_DRAFT and nothing is recorded; a no needs no quote.
 
