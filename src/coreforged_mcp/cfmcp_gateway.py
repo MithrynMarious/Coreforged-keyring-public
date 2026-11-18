@@ -96,6 +96,7 @@ from mcp.types import ToolAnnotations
 from coreforged_mcp import __version__ as GATEWAY_VERSION  # the one place the version is written
 from coreforged_mcp import cfmcp_principal  # by this one name, as the KeyRing imports it: one variable
 from coreforged_mcp import cfmcp_errors
+from coreforged_mcp import cfmcp_stage_box
 
 logging.basicConfig(
     stream=sys.stderr, level=logging.INFO,
@@ -2349,6 +2350,14 @@ def coreforged_loadout_info() -> dict:
         "message": "No loadout active. Using default plugins.",
         "available_loadouts": available,
     }
+
+
+@gateway.tool(name=cfmcp_stage_box.TOOL_NAME, description=cfmcp_stage_box.TOOL_DOC,
+              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                                          openWorldHint=False))
+def coreforged_stage_box(kit: str, stage: str, action: str = "open", output: str = "", output_path: str = "") -> dict:
+    """The stage box, as the gateway's tool: cfmcp_stage_box.run does the work."""
+    return cfmcp_stage_box.run(kit, stage, action, output, output_path)
 
 
 @gateway.tool()
