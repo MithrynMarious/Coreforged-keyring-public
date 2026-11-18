@@ -142,7 +142,32 @@ def cmd_gate(args):
     return run_gate(args.product, args.gate, args.path or "default")
 
 
+INIT_STANDING_LEAD_DRAFT = ("One more answer, so the first key you add works with no other command: confirm this name, the "
+                            "one your AI app launches as.")
+INIT_STANDING_NOT_YET = ("'{caller}' is not a standing caller yet. At a real terminal, run: coreforged-mcp keyring "
+                         "allow-caller {caller}. Until then, once a key is granted to it, a launch that names it gets none "
+                         "of its keys.")
+
+
 def cmd_init(args):
+    """init, and then, with --caller at a real terminal, the one question that makes the caller standing, so the first
+    key granted to it works with no second command (cfkr_intake.standing_at_init). With no person at a terminal nothing is
+    asked and init does what it always has. --print writes nothing, so it asks nothing."""
+    status = _cmd_init_files(args)
+    caller = getattr(args, "caller", None)
+    if status or not caller or getattr(args, "print_only", False):
+        return status
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "plugins", "keyring"))
+    import cfkr_intake as intake
+    if not intake._stdin_is_terminal():
+        return status
+    print(INIT_STANDING_LEAD_DRAFT)
+    if intake.standing_at_init(caller) != "standing":
+        print(INIT_STANDING_NOT_YET.format(caller=caller))
+    return status
+
+
+def _cmd_init_files(args):
     """Initialize CoreforgedMCP config for this project: .mcp.json, as always, and a line naming the other clients init
     can write for. With --client or --print, the entry goes where that client reads it (_init_client).
 
@@ -2587,6 +2612,9 @@ def _cmd_keyring_oauth(args):
         testing=args.testing,
         timeout=args.timeout,
         no_browser=args.no_browser,
+        account=getattr(args, "account", None),
+        paste=getattr(args, "paste", False),
+        diagnosis=getattr(args, "diagnosis", None),
     ))
 
 
@@ -2743,6 +2771,8 @@ def _cmd_keyring_add(args):
         name=args.name,
         from_file=args.from_file,
         prompt=args.prompt,
+        client_id=getattr(args, "client_id", None),
+        prompt_secret=getattr(args, "prompt_secret", False),
         grant=args.grant,
         service=args.service,
         description=args.description,
@@ -3442,6 +3472,14 @@ def main():
         help="type or paste the value at a hidden prompt; run it yourself in PowerShell, cmd or "
              "macOS Terminal, never through an agent's shell",
     )
+    keyring_source.add_argument(
+        "--prompt-secret", action="store_true",
+        help="with --client-id: type or paste the OAuth client's secret at a hidden prompt",
+    )
+    keyring_add.add_argument(
+        "--client-id",
+        help="the Google Ads OAuth client's ID, for a client Google no longer lets you download as JSON",
+    )
     keyring_add.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
     keyring_add.add_argument("--service", help="service recorded in the manifest (default: inferred, else 'unknown')")
     keyring_add.add_argument("--description", help="description recorded in the manifest")
@@ -3459,6 +3497,12 @@ def main():
                                help="seconds to wait for the consent (30-1800, default 300)")
     keyring_oauth.add_argument("--no-browser", action="store_true",
                                help="print the consent address instead of opening a browser")
+    keyring_oauth.add_argument("--account", help="the Google account you will sign in with (asked when left out)")
+    keyring_oauth.add_argument("--paste", action="store_true",
+                               help="finish in a browser on another computer: sign in there, then paste the address "
+                                    "it ends on")
+    keyring_oauth.add_argument("--diagnosis",
+                               help="after a sign-in that did not finish: what went wrong and what is different now")
     keyring_remove = keyring_sub.add_parser(
         "remove", help="Remove one secret from the KeyRing by its exact name (value, manifest entry and grants)"
     )

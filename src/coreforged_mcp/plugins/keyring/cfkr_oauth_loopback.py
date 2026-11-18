@@ -63,6 +63,11 @@ class FlowError(Exception):
     """The flow stopped. The message never carries a code, verifier, secret or token."""
 
 
+class NoAnswer(FlowError):
+    """Nothing came back from the browser before the time ran out. A FlowError like any other, named so the flow can
+    offer the person the pasted-address route instead of ending."""
+
+
 class TokenRefused(FlowError):
     """The token endpoint gave no usable access token. ``error`` names why, and neither
     it nor the message ever carries a value: Google's OAuth error code (invalid_grant,
@@ -114,10 +119,13 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def consent_url(provider: Provider, client_id: str, redirect_uri: str, state: str, challenge: str) -> str:
+def consent_url(provider: Provider, client_id: str, redirect_uri: str, state: str, challenge: str,
+                login_hint: str | None = None) -> str:
     query = [("client_id", client_id), ("redirect_uri", redirect_uri), ("response_type", "code"),
              ("scope", provider.scope), ("state", state), ("code_challenge", challenge),
              ("code_challenge_method", "S256"), *provider.extra_auth_params]
+    if login_hint:  # opens Google's page on the account the person named, so a second account isn't signed in by mistake
+        query.append(("login_hint", login_hint))
     return f"{provider.auth_endpoint}?{urllib.parse.urlencode(query)}"
 
 
@@ -240,7 +248,7 @@ def wait_for_code(listener: _Listener, deadline: float) -> str:
     while not listener.answered:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise FlowError("no answer came back from the browser in time")
+            raise NoAnswer("no answer came back from the browser in time")
         listener.timeout = min(_POLL_SECONDS, remaining)
         listener.handle_request()
     kind, value = listener.outcome or ("error", "the browser's answer could not be read")
@@ -452,18 +460,80 @@ def jwt_bearer_access_token(provider: Provider, assertion: str) -> AccessToken:
     return AccessToken(token=token, expires_in=min(lifetime, _MAX_LIFETIME))
 
 
+def code_from_pasted_address(text: str, expected_state: str) -> str:
+    """The code in the address a person copied from a browser's address bar after the consent, or FlowError.
+
+    A browser on another computer follows Google's redirect to that computer's own 127.0.0.1, where nothing listens, so
+    its page says it can't be reached. The address it ended on still holds the answer, and pasting it here is the same
+    answer the listener would have taken: it must be on 127.0.0.1 or localhost, and carry this run's state. The checks
+    are the listener's. What was pasted is never printed, logged or returned in a message, and only the code leaves."""
+    text = (text or "").strip().strip("\"'<>")
+    if not text:
+        raise FlowError("no address was pasted")
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        parts = urllib.parse.urlsplit(text)
+        pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True,
+                                       max_num_fields=_MAX_FIELDS)
+    except ValueError:
+        raise FlowError("what was pasted is not an address with Google's answer in it") from None
+    if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in (LOOPBACK, "localhost"):
+        raise FlowError("what was pasted is not the address the browser ended on after the consent "
+                        "(it starts http://127.0.0.1)")
+    params: dict[str, str] = {}
+    for key, value in pairs:
+        if key in params:
+            raise FlowError("the pasted address repeated a parameter")
+        params[key] = value
+    state = params.get("state", "")
+    if not hmac.compare_digest(state.encode("utf-8"), expected_state.encode("ascii")):
+        raise FlowError("the pasted address did not carry this run's state, so it was refused (it may be from "
+                        "an earlier sign-in)")
+    if "error" in params:
+        shown = params["error"] if _ERROR_CODE.fullmatch(params["error"]) else "an error"
+        raise FlowError(f"Google answered '{shown}' instead of a code")
+    code = params.get("code", "")
+    if not code:
+        raise FlowError("the pasted address carried no code")
+    return code
+
+
 def run(provider: Provider, client_id: str, client_secret: str, *, timeout: float,
-        present: Callable[[str, int], None]) -> Grant:
+        present: Callable[[str, int], None], login_hint: str | None = None, paste_only: bool = False,
+        read_paste: Callable[[], str | None] | None = None) -> Grant:
     """Run the consent and return the grant. ``present(url, port)`` shows the consent page
-    to the person at the terminal: it opens the browser or prints the address."""
+    to the person at the terminal: it opens the browser or prints the address.
+
+    The answer comes back one of two ways. A browser on this computer follows Google's redirect to the listener here. A
+    browser on another computer (a virtual machine's host, a remote desktop) follows it to that computer's own
+    127.0.0.1, but the address it ends on still holds the answer, and ``read_paste`` is how the person hands it back: it
+    is asked when no answer has come in time or the person pressed Ctrl+C, and straight away with ``paste_only``. It
+    returns the pasted text, or None for none. The same state, challenge and verifier serve both routes, so it is one
+    sign-in. With no ``read_paste`` the flow ends as it always did. ``login_hint`` names the account Google opens on."""
     state = secrets.token_urlsafe(32)
     verifier, challenge = pkce_pair()
     listener = _Listener(state)
     try:
         redirect_uri = f"http://{LOOPBACK}:{listener.port}/"
         deadline = time.monotonic() + timeout
-        present(consent_url(provider, client_id, redirect_uri, state, challenge), listener.port)
-        code = wait_for_code(listener, deadline)
+        present(consent_url(provider, client_id, redirect_uri, state, challenge, login_hint), listener.port)
+        code = None
+        stopped: BaseException | None = None
+        if not paste_only:
+            try:
+                code = wait_for_code(listener, deadline)
+            except (NoAnswer, KeyboardInterrupt) as e:
+                if read_paste is None:
+                    raise
+                stopped = e
+        if code is None:
+            pasted = read_paste() if read_paste is not None else None
+            if not (pasted or "").strip():
+                if stopped is not None:
+                    raise stopped
+                raise FlowError("no address was pasted")
+            code = code_from_pasted_address(pasted, state)
     finally:
         listener.server_close()
     return exchange_code(provider, client_id, client_secret, code, verifier, redirect_uri)
