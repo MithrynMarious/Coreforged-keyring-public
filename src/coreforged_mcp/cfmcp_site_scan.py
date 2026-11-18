@@ -5,8 +5,8 @@ the buyer's terminal, which can't import its own files. A product passes its own
 `creds`, which PageSpeed's lab run and Realtime need. With no door, the scan reads the HTML alone, and Realtime is no
 answer. The scan never touches the KeyRing itself: the door adds the key, and nothing here sees, logs or returns it.
 
-The scan reads two things: the site's HTML, and the requests PageSpeed's lab run makes (his decision, "PageSpeed plus
-HTML (Recommended)"). Its URL comes only from the buyer's own answer, never from an AI argument.
+The scan reads two things: the site's HTML, and the requests PageSpeed's lab run makes. Its URL comes only from the buyer's
+own answer, never from an AI argument.
 
 A read fails the gate only on a failure it positively sees, and passes it only on proof that's the buyer's own.
 Anything less is "unknown", and the buyer is asked. The scan's result is one of:

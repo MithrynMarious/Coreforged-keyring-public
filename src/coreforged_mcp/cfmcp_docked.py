@@ -317,7 +317,7 @@ def clear_held() -> list[str]:
                           for name, record in carried.items()
                           if record["by"] == OFF or record.get("was_off")}  # the buyer's offs stand under a clear (S-34)
                 try:
-                    # "Keep every product off" (his ruling for a file that can't be checked): a clear writes every product off,
+                    # A file that can't be checked keeps every product off: a clear writes every product off,
                     # signed, as a damaged file reads, and the offs it carries keep their kinds. The file is never removed, so
                     # an off somebody edited out of it is not lost, and a later deletion reads as vanished.
                     switch = {**_all_off(), **switch}
@@ -644,7 +644,7 @@ def off_via(plugin_name: str, wait: float | None = 0.5) -> str:
 
 def turn_off(name: str, by: str, *, over_held: bool = False) -> bool:
     """The buyer's switch turning ``name``'s standing yes off, a product's plugin name: its record becomes an off record
-    (OFF). Off is undock until turned on (S-34, his ruling of 2026-11-13): a start doesn't dock the product, the running
+    (OFF). Off is undock until turned on (S-34): a start doesn't dock the product, the running
     gateway undocks it (the menu's Off at once, a `dock-revoke` through the gateway's watch), and Claude's dock of it is
     refused, with no yes asked for. It only takes power away, so any caller may, and its line in the ledger
     (standing_yes_off, by ``by``) comes after the write and is no condition of it, as disallow's does. A write that fails

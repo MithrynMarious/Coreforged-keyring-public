@@ -3038,7 +3038,7 @@ def _product_name(plugin_name: str) -> str:
     return next((product.name for product in _PRODUCTS.values() if product.plugin == plugin_name), plugin_name)
 
 
-# What coreforged_dock tells the agent when the buyer turned the product off (S-34, his ruling of 2026-11-13; G2).
+# What coreforged_dock tells the agent when the buyer turned the product off (S-34; G2).
 _TURNED_OFF = ("{product} is turned off, so it stays undocked until the user turns it on in their CoreForged menu. "
                "The switch is theirs: don't dock it another way, don't ask them for a yes at a terminal, and don't "
                "turn it on yourself, whether through the menu's address, the page's endpoints or agent_dock.json.")
@@ -3051,7 +3051,7 @@ _TURNED_OFF_IN_TERMINAL = ("The user turned {product} off in their terminal, wit
                            "through the menu's address, the page's endpoints or agent_dock.json.")
 
 
-# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (his sixth batch, G4).
+# What coreforged_dock tells the agent when the product isn't claimed on this computer yet (G4).
 _NOT_CLAIMED = ("{name} isn't claimed on this computer yet. Tell the user to open their CoreForged menu and add the "
                 "Activation code from their purchase email there. Never ask for the code in the chat.")
 
@@ -3153,8 +3153,8 @@ def _the_switch_stamp() -> tuple[int, int] | None:
 async def _watch_the_switch() -> None:
     """For as long as the gateway serves (_serving): when the standing file changes, undock each docked product the buyer's
     switch now reads off, so `coreforged-mcp dock-revoke` typed in a terminal, a process of its own, takes the product's
-    tools out of this gateway's tool list as the menu's Off does (S-34, his ruling of 2026-11-13: "Off is really undock
-    until turned on"). The client is told once a coreforged_welcome call has recorded its session. A busy answer is looked
+    tools out of this gateway's tool list as the menu's Off does (S-34: Off is really undock
+    until turned on). The client is told once a coreforged_welcome call has recorded its session. A busy answer is looked
     at again on the next look; a file that can't be checked undocks nothing, since an off may or may not be in it, and
     every start reads it every product off all the same. Never raises, and nothing of the file is logged."""
     global _look_again
@@ -3332,8 +3332,8 @@ def _dock_if_on(plugin_name: str) -> str | None:
 
 
 def _switch_from_the_menu(plugin_name: str, on: bool) -> dict:
-    """The welcome page's switch for a product's On and Off (S-34; his rulings of 2026-11-13: "Off is really undock until
-    turned on"), in the page's thread, which calls this, since each can wait for the file's lock; on the event loop's
+    """The welcome page's switch for a product's On and Off (S-34: Off is really undock until
+    turned on), in the page's thread, which calls this, since each can wait for the file's lock; on the event loop's
     thread it raises RuntimeError. Only the gateway's page has it: the KeyRing docked here writes the ledger's line for
     each change, naming the product and how it was set.
 
@@ -3502,12 +3502,12 @@ async def coreforged_undock(ctx: Context, name: str) -> dict:
     return {"name": name, "undocked": not _docked_now(name), "code": answer["reason"]}
 
 
-# --- Claude claims and redocks with the codes the KeyRing holds (S-40, his ruling of 2026-11-14) ----------------------------
-# "If we put the activation codes/shards on the keyring then the LLM can reach them and activate, dock/undock/redock every
-# product as needed without needing the user." The gateway reads the code itself: Claude passes a product's name and sees
+# --- Claude claims and redocks with the codes the KeyRing holds (S-40) ---------------------------------------------------------
+# With the activation codes and shards on the KeyRing, the AI can reach them and activate, dock, undock and redock every
+# product as needed without needing the user. The gateway reads the code itself: Claude passes a product's name and sees
 # no code, in an answer, a log line or an error. A claim is the buyer's yes already (S-34: _standing_yes counts each product
 # that is claimed, installed and not switched off), so Claude's claim records the claim and gives no yes of its own.
-# Every sentence below is his (sixth batch), says "Activation code" where it names the code and says to write to corporate@coreforged.com.
+# Every sentence below is fixed buyer text, says "Activation code" where it names the code and says to write to corporate@coreforged.com.
 
 _CLAIM_NO_CODE = ("The KeyRing holds no Activation code for {product}, so nothing was claimed. The user adds it in their "
                   "CoreForged menu, or writes to corporate@coreforged.com.")

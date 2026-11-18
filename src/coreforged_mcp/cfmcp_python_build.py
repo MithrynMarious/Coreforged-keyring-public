@@ -6,7 +6,7 @@ on ARM runs through its own emulation, and pip gets cryptography's x64 build. pi
 platform, which sysconfig.get_platform() names, so the note checks that, not the machine underneath."""
 import sysconfig
 
-# Buyer text, word for word as he approved it.
+# Buyer text, word for word: a change to its words is a product decision.
 _X64_NOTE = ("This Python is the ARM64 build, and the gateway's encryption library has no current release for it, so "
              "the gateway is likely running an old version with known security problems. Install the standard 64-bit "
              "(x64) Python, which Windows runs through its built-in emulation: {command}")

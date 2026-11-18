@@ -281,7 +281,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is his, 2026-11-14).
+    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is fixed buyer text).
     "standing_off_switch": "Off. Your system can't use or access it until you turn it on here.",
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
                                "here to use it."),
@@ -676,7 +676,7 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
-            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then his line once
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then the remembered line once
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
         early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere

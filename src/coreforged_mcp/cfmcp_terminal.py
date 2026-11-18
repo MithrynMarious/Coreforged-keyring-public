@@ -760,7 +760,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                                                unclear_line)
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
-        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries his line
+        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries the remembered line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
@@ -855,7 +855,7 @@ def _confirm_at_terminal(product: str, gates: dict) -> int:
         print('That counts. Now go back to your AI chat and say "carry on".')
         return 0
     if result["verdict"] == "refuse":
-        print("\nGot it. Those steps stay waiting until you confirm them.")  # his words, 2026-11-03
+        print("\nGot it. Those steps stay waiting until you confirm them.")  # what the buyer hears when they refuse
     elif result["verdict"] == "not_yet":
         print("\nNot yet. Run this again when it's ready.")
     else:

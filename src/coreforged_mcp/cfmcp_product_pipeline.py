@@ -393,8 +393,8 @@ def _make_ready(product: products.Product, steps: Steps, dock: Dock | None) -> N
 
 def _keep_the_yes(product: products.Product) -> None:
     """Every claim counts as the buyer's yes (S-34), so a start docks the product with no record of it. A claim never
-    changes the buyer's switch, though: a product turned off stays off until the buyer turns it on in the menu (his
-    ruling of 2026-11-13), so a claim takes no off away and allow (by "claim") leaves one as it is. It keeps a yes of
+    changes the buyer's switch, though: a product turned off stays off until the buyer turns it on in the menu, so a claim
+    takes no off away and allow (by "claim") leaves one as it is. It keeps a yes of
     its own when it can (allow, by "claim", with the ledger's line first), which a claim run where no KeyRing is docked
     can't write: that claim stands all the same. The log names the code and nothing else."""
     for step, work in (("kept no standing yes", lambda: docked.allow(product.plugin, "claim")),):

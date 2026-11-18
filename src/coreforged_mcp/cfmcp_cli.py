@@ -303,7 +303,7 @@ INIT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as it is. On
 INIT_NOT_WRITTEN_TOML = ("{path} couldn't be written to, so init left it as it is. Once you can write to it, add this "
                          "table to it:")
 # A project's own file whose path leads outside the project folder, through a linked folder or file. Init writes
-# nothing, so a repo's link can't choose which of the owner's files gets the entry. His words, row 1 of the link
+# nothing, so a repo's link can't choose which of the owner's files gets the entry. The words are row 1 of the link
 # words sheet.
 INIT_OUTSIDE_PROJECT = ("{path} leads outside this project through a link, so init left it as it is. If the link is on "
                         "purpose, add this under \"{key}\" yourself:")
@@ -312,7 +312,7 @@ INIT_MACHINE_WIDE = "This client reads one CoreForged entry for the whole machin
 INIT_RELOAD = "Restart the program you use to access your AI, so it loads the gateway."
 INIT_RELOAD_DESKTOP = ("Restart the program you use to access your AI, so it loads the gateway: quit Claude Desktop "
                        "completely, then open it again.")
-# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is his, 2026-11-14). --
+# --- init --client claude-desktop's own lines (UNBOXING-228 S-33; the wording is fixed buyer text). --
 # After "Added CoreforgedMCP to {chosen}", when a config in another of Claude Desktop's folders was passed over.
 INIT_DESKTOP_CHOSE = ("Claude Desktop has more than one config file on this machine. Init wrote {chosen}, the newest "
                       "place Claude Desktop keeps its config, and left {others} {as_is}.")
@@ -385,7 +385,7 @@ INIT_LOADOUT_NOT_WRITTEN = ("{path} couldn't be written to, so init left it as i
 INIT_DESKTOP_COMMAND_FIXED = ("The coreforged entry in {path} started coreforged-mcp by its bare name, which Claude "
                               "Desktop may not find, so init changed its command to {command}{words}.")
 # A bare entry whose args are missing or aren't a list, where the only command init has is this Python with -m, which
-# needs a list to go in front of (UNBOXING-228 G-8). His wording, 2026-11-14 (S33-5).
+# needs a list to go in front of (UNBOXING-228 G-8, S33-5).
 INIT_DESKTOP_ARGS_NOT_A_LIST = ("The coreforged entry in {path} starts coreforged-mcp by its bare name, which "
                                 "Claude Desktop may not find, and its \"args\" is missing or isn't a list, so init "
                                 "left it as it is. To open the file Claude Desktop reads, go to its Settings, then "
@@ -1723,8 +1723,8 @@ def _key_typed_here(plugin_name, show=None):
     return typed.strip() or None
 
 
-# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for (his words,
-# 2026-11-12). The shard is read as a licence key is (read_secret), hidden as it's typed, and is used for the check
+# install-plugin's question when a kit's guides are sealed for a buyer this computer has no claim for. The shard is
+# read as a licence key is (read_secret), hidden as it's typed, and is used for the check
 # alone; nothing keeps it.
 SHARD_PROMPT = "Please enter the Activation code from your email"
 
@@ -2529,11 +2529,11 @@ def cmd_list_domains(args):
         print("\nNo user-added domains.")
 
 
-# What `keyring bind` does: the product owner's approved words for its README row, backticks dropped, which --help
-# reuses as he ruled. A change goes back to him; tests/test_up265_keyring_bind.py holds the words exactly.
+# What `keyring bind` does: the words of its README row, backticks dropped, which --help reuses. They are fixed buyer
+# text, so a change is a product decision; tests/test_up265_keyring_bind.py holds the words exactly.
 KEYRING_BIND_HELP = "Bind a secret to the hosts you name; add --custom for a service KeyRing does not know"
 
-# What `keyring unbind` does, in the product owner's approved words, which --help shows. A change goes back to him;
+# What `keyring unbind` does, in fixed buyer words, which --help shows. A change is a product decision;
 # tests/test_up265_keyring_bind.py holds the words exactly.
 KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name none to clear it"
 
