@@ -28,7 +28,7 @@ _LOCK_WAIT = 10.0
 _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
-Source = Literal["read", "elicit", "page", "tty"]
+Source = Literal["read", "elicit", "page", "tty", "chat"]
 Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number"]
 
 
@@ -46,6 +46,9 @@ class Check:
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
     again: str | None = None  # the way's own ask-again line, for an unclear count
     fails_on_lines: tuple = ()  # (condition, sentence) pairs: the way's own failure lines, first
+    # WP04 (X-01): whether the owner may answer this way in the chat, in their own words (source "chat"). On for any
+    # way the buyer answers (elicit, page or tty); a way that only reads the product never takes it. Off, none does.
+    chat: bool = True
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,11 @@ class Gate:
     # "discovery". The business plan's choice questions name "business-plan" (cfmcp_buyer.PLAN), which takes only its own
     # keys and choices, so an answer to one is recorded where every product the buyer owns can read it.
     document: str = "discovery"
+    # WP04 (X-03). "act" is a step only the owner can do (a sign-in, 2FA, a popup click, publishing): they do it, then say
+    # so. "approve" is one the AI can do once the owner says yes: its ask shows ``proposal`` and takes a yes, or the
+    # changes to make first, and then the AI does the work, checks it and says what it did.
+    kind: Literal["act", "approve"] = "act"
+    proposal: str = ""
 
 # His own sentence, approved on 2026-11-03; added
 # only the closing period. It goes once on every form, page prompt and terminal prompt that asks a discovery question
@@ -120,6 +128,7 @@ _OBSERVABLE_BY_SOURCE: dict[Source, frozenset[str]] = {
     "elicit": frozenset({"ua_id"}),
     "page": frozenset({"ua_id"}),
     "tty": frozenset({"ua_id"}),
+    "chat": frozenset({"ua_id"}),
 }
 
 
@@ -168,21 +177,107 @@ _UA_ID = re.compile(r"\b(UA-\d+-\d+)\b")
 _NUMBER = re.compile(r"\b(\d+)\b")
 
 
+# His ruling (2026-11-03): "only known words count". Release 1.5.4 is the floor: a reply it read as an answer reads the
+# same here. A reply reads as a new answer in three ways only: with its format taken away (a list marker or number such as
+# "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label, or, on a Yes/No choice question, as
+# one of the six answers he listed on 2026-11-17 (_LISTED_ANSWERS). No synonym counts: "keep going",
+# "carry on", "go on", "keep", "fine" and "sounds good" are no yes, unless one is the question's own choice label. And a
+# reply that ends in "?", or that holds a hedge, a wait, a condition or a no, is asked again on every kind of question,
+# except a clear phrase such as "no problem" where 1.5.4 took it. (WP04, X-04, round 3)
+_LIST_MARKER = re.compile(r"^\s*(?:[\[(]?(?:\d{1,2}|[A-Za-z])\s*[.):\]]+|[-*\u2022\u2013\u2014])\s+(?=\S)")
+_MARKER_ONLY = re.compile(r"^[\[(]?(\d{1,2}|[a-z])[.):\]]+$")
+_QUESTION_END = re.compile(r"\?[\s.!?]*$")
+_REPLY_TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z]+)*")
+_HOLD_WORDS = frozenset((  # a hedge, a wait or a condition: a reply that holds one is asked again
+    "maybe perhaps possibly probably might guess think suppose unsure hopefully kinda sorta somewhat whatever depends "
+    "depending sometimes mostly partly partially almost nearly "
+    "wait waiting hold later yet tomorrow tonight soon shortly eventually someday sometime sec moment minute will gonna "
+    "if unless but except though although until till once provided providing assuming when whenever").split())
+_HOLD_PHRASES = (("for", "now"), ("kind", "of"), ("sort", "of"), ("as", "long", "as"))
+_NEGATIONS = frozenset(
+    "no not nope nah never without dont didnt doesnt isnt wasnt arent werent cant couldnt wont wouldnt shouldnt hasnt "
+    "havent hadnt aint".split())
+# Clear phrases that hold a "no" but no doubt: "yes, no problem", "done, wasn't hard". They count wherever 1.5.4 took
+# the reply; they never make a yes of their own.
+_CLEAR_PHRASES = tuple(tuple(phrase.split()) for phrase in (
+    "no problem", "no problems", "no prob", "no probs", "no worries", "no worry", "no issue", "no issues", "no change",
+    "no changes", "no trouble", "no errors", "no error", "no doubt", "not a problem", "not an issue", "not hard",
+    "not difficult", "not bad", "wasnt hard", "wasnt difficult", "wasnt bad", "wasnt a problem", "was not hard",
+    "isnt hard", "dont worry", "do not worry", "why not"))
+
+
+def _reply_words(text: str) -> list[str]:
+    """A reply's words, lowercased, with the apostrophe of a contraction dropped ("wasn't" is "wasnt")."""
+    return [t.replace("'", "") for t in _REPLY_TOKEN.findall(text.translate(_APOSTROPHES).lower())]
+
+
+def _without_phrases(words: list[str], phrases: tuple) -> list[str]:
+    """The words left when every one of the phrases is taken out."""
+    out, at = [], 0
+    while at < len(words):
+        size = next((len(p) for p in phrases if tuple(words[at:at + len(p)]) == p), 0)
+        if size:
+            at += size
+        else:
+            out.append(words[at])
+            at += 1
+    return out
+
+
+def _held_back(text: str, verdict: str) -> bool:
+    """Whether a reply 1.5.4 read as ``verdict`` holds that answer back, so it is asked again: it ends in "?", or it
+    holds a hedge, a wait or a condition ("ok maybe", "yes if", "yes, later", "no, not yet"), or a yes holds a no
+    ("yes, no", "done, didn't work") or a no holds a yes ("no, ok"). A clear phrase ("yes, no problem") holds nothing
+    back. A wait word read whole ("not yet", "later") is its own answer."""
+    if _QUESTION_END.search(text.strip()):
+        return True
+    if verdict == "not_yet":
+        return False
+    words = _without_phrases(_reply_words(text), _CLEAR_PHRASES)
+    if any(w in _HOLD_WORDS for w in words) or len(_without_phrases(words, _HOLD_PHRASES)) != len(words):
+        return True
+    if verdict == "pass":
+        return any(w in _NEGATIONS for w in words)
+    return verdict == "refuse" and any(w in _YES_WORDS for w in words)
+
+
+def _yes_as_released(lower: str) -> Verdict:
+    """The verdict release 1.5.4 gave a reply, already stripped and lowercased: a wait word, a no or a yes word, or a
+    reply of three words or fewer that starts with a no or a yes word."""
+    bare = re.sub(r"[.,!?;:]+$", "", lower).strip()
+    words = re.split(r"[\s,;:]+", bare)
+    if lower in _WAIT_WORDS or bare in _WAIT_WORDS:
+        return "not_yet"
+    if bare in _NO_WORDS or (len(words) <= 3 and words[0] in _NO_WORDS):
+        return "refuse"
+    if bare in _YES_WORDS or (len(words) <= 3 and words[0] in _YES_WORDS):
+        return "pass"
+    return "unclear"
+
+
 def read_yes(text: str) -> tuple[Verdict, str]:
-    """Read a yes-shaped answer. Strips trailing punctuation so 'yes.', 'Yes!' and
-    'yes, done' match. Multi-word text must start with a yes/no word AND have at most
-    three words, so 'ok so where is the button?' stays unclear."""
+    """Read a yes-shaped answer as release 1.5.4 read it, with its format taken away: 'yes.', 'Yes!', 'yes, done' and
+    '1) yes' are yes, and 'yep, go ahead' is yes as 1.5.4 read it (three words or fewer that start with a yes word). A
+    synonym 1.5.4 never read ('sounds good', 'keep going', 'fine') stays unclear, so 'ok so where is the button?' does
+    too. A reply that holds its answer back (_held_back: 'ok, not yet', 'yes, later', 'ok maybe', 'yes if', 'done?') is
+    unclear: it is asked again, and never recorded. When the reply and its unmarked form read differently, it is
+    unclear too."""
     raw = text.strip()
     lower = raw.lower()
     if not lower:
         return "not_yet", ""
-    bare = re.sub(r"[.,!?;:]+$", "", lower).strip()
-    words = re.split(r"[\s,;:]+", bare)
-    if lower in _WAIT_WORDS or bare in _WAIT_WORDS:
+    verdict = _yes_as_released(lower)
+    unmarked = _LIST_MARKER.sub("", lower, count=1).strip()  # the marker labels the answer; it is not a word of it
+    if unmarked != lower:
+        also = _yes_as_released(unmarked)
+        verdict = also if verdict == "unclear" else (verdict if also in ("unclear", verdict) else "unclear")
+    if verdict != "unclear" and _held_back(unmarked, verdict):
+        verdict = "unclear"
+    if verdict == "not_yet":
         return "not_yet", f"You said \"{raw}\", so I'm waiting."
-    if bare in _NO_WORDS or (len(words) <= 3 and words[0] in _NO_WORDS):
+    if verdict == "refuse":
         return "refuse", f"You said \"{raw}\", so I'm taking that as a no."
-    if bare in _YES_WORDS or (len(words) <= 3 and words[0] in _YES_WORDS):
+    if verdict == "pass":
         return "pass", f"You typed '{raw}', so I'm taking that as Done. Tell me if that's wrong."
     return "unclear", f"You typed '{raw}'. Did you mean yes or no?"
 
@@ -325,7 +420,7 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
             verdict = _read_within(check, journey_state)  # with a deadline
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
-                if source in ("elicit", "page", "tty"):
+                if source in _BUYER_SOURCES:
                     return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
                             "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
                 verdict = "not_yet"
@@ -495,7 +590,10 @@ def update_journey(path: str, updater: Callable[[dict], dict]) -> dict:
 
 # --- answer_from_buyer: shared by docks and gates ---
 
-_BUYER_SOURCES: frozenset[str] = frozenset({"elicit", "page", "tty"})
+# The channels the buyer answers through. "chat" is the owner's own words typed in the AI chat and passed on as typed
+# (walk_gate's owner_words). The gateway can't see the chat, so a chat answer is recorded as "chat", never as a channel
+# the gateway saw itself, and a reader that wants only those can leave it out (cfmcp_buyer.buyer_answer, with_source).
+_BUYER_SOURCES: frozenset[str] = frozenset({"elicit", "page", "tty", "chat"})
 
 
 def _record_verdict(journey_path: str, step: str, verdict: str, source: str | None,
@@ -748,12 +846,46 @@ def _read_clause(clause: str, known: dict) -> tuple[set, bool, bool, bool] | Non
     return named, bool(cues), unknown, cues == [0] and words[0] == "but"
 
 
+# His word (2026-11-17): "Add the six as known words (Recommended)". On a Yes/No choice question these six replies are
+# listed answers, read only as written once the format is taken away. They are not synonyms: "ok" and "sounds good" are
+# still asked again, and so is any other wording ("yes, please", "nope, thanks").
+_LISTED_ANSWERS = {"yes please": "yes", "yep, go ahead": "yes", "sure thanks": "yes", "nope": "no", "no thanks": "no",
+                   "later": "not yet"}
+
+
+def _listed_answer(said: str, choices: tuple) -> str | None:
+    """The choice one of his six listed answers names, or None. Only a Yes/No choice question takes them: one choice's
+    label says "Yes" first ("Yes", "Yes, add both") and one says "No" first ("No", "No, or not yet"). "later" takes the
+    one choice whose label offers "not yet". An ExactOnly consent is never chosen this way."""
+    meaning = _LISTED_ANSWERS.get(said)
+    if meaning is None:
+        return None
+    says: dict[str, list] = {"yes": [], "no": [], "not yet": []}
+    for key, label in choices:
+        if isinstance(label, ExactOnly):
+            continue
+        parts = [p.strip(" .!?") for p in re.split(r",|\bor\b", str(label).translate(_APOSTROPHES).casefold())]
+        parts = [p for p in parts if p]
+        if parts and parts[0] in ("yes", "no"):
+            says[parts[0]].append(key)
+        if "not yet" in parts:
+            says["not yet"].append(key)
+    if len(says["yes"]) != 1 or len(says["no"]) != 1 or len(says[meaning]) != 1:
+        return None
+    return says[meaning][0]
+
+
 def read_choice(text: str, choices: tuple) -> str | None:
     """The choice's key a typed answer names, or None, which asks again: its number, its label, or, when every word
     in it is one the reader knows, the one choice named by the last clause that names one with no cue (a negation or
     an exclusion), when no clause after it undoes it and none before it names another. A clause that names two reads
     as None, and so does any word the reader doesn't know. "I don't know" and "not sure" read unknown,
-    unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label."""
+    unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label.
+    Beyond release 1.5.4 it reads only format and the choices' own labels: a list marker ("1) yes", "A) Keep moving",
+    "b)") and one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, his
+    six listed answers ("yes please", "nope", "later": _listed_answer). Any other yes word that isn't a choice's own word
+    ("ok", "yep") is asked again, as 1.5.4 asked it, and so is a reply that ends in "?" ("yes?") or trails a lone "but"
+    ("yes, but"), unless it is a choice's label word for word. (WP04, X-04, rounds 3 and 4)"""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     exact = tuple(key for key, label in choices if isinstance(label, ExactOnly))
@@ -770,10 +902,36 @@ def read_choice(text: str, choices: tuple) -> str | None:
         names = {label.casefold(), label.casefold().rstrip(".")} | (set() if key in exact else {key})
         if raw in names or bare in names:
             return key
+    listed = _listed_answer(re.sub(r"\s+", " ", _LIST_MARKER.sub("", raw, count=1).strip().rstrip(".!").strip()), choices)
+    if listed is not None:
+        return listed  # one of his six listed answers, on a Yes/No choice question
+    if _QUESTION_END.search(raw):
+        return None  # a question is asked again, unless it is a choice's own label, read above
+    marked = _MARKER_ONLY.fullmatch(bare)
+    if marked:  # a bare "1)", "(b)" or "a.": the choice at that place
+        token = marked.group(1)
+        place = int(token) if token.isdigit() else ord(token) - 96
+        return keys[place - 1] if 1 <= place <= len(keys) else None
+    unmarked = _LIST_MARKER.sub("", raw, count=1)
+    if unmarked != raw:  # "1) yes", "A) keep moving": the marker labels the answer; the rest is read alone and fails closed
+        return read_choice(unmarked, choices)
+    said = re.sub(r"[.!?]+$", "", raw).strip()
+    parts: dict[str, set] = {}
+    for key, label in choices:  # one of a label's own alternatives: "not yet" for "No, or not yet"
+        if key in exact:
+            continue
+        for part in re.split(r",|\bor\b", label.casefold()):
+            part = part.strip(" .!?")
+            if part:
+                parts.setdefault(part, set()).add(key)
+    if len(parts.get(said, ())) == 1:
+        return next(iter(parts[said]))
     known = _lexicon(tuple(choices), exact)
     reads = []
     for clause in _CLAUSES.split(raw):
         if clause.strip():
+            if _TOKEN.findall(clause) == ["but"]:
+                return None  # a lone "but" holds the answer back: "yes, but" is asked again
             read = _read_clause(clause, known)
             if read is None:
                 return None
@@ -798,6 +956,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
         if i > at and cue and (not other or role in other):
             return None  # a later clause undoes it ("Me? No.") or names it again with a cue
     return None if role in exact else role  # an ExactOnly choice reads only by its number or its exact label
+
 
 def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
     """A discovery question's answer as (verdict, value): a choice question reads one of its choices, and a yes-or-no
@@ -1187,6 +1346,7 @@ async def answer_from_buyer(
     journey_path: str,
     *,
     page_answer: str | None = None,
+    chat_answer: str | None = None,
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
@@ -1199,7 +1359,9 @@ async def answer_from_buyer(
     This is the single entry point for both the gateway's gate tool and the
     welcome page's POST handler. The agent never passes the buyer's answer text:
     ``page_answer`` is for the page route alone, no tool takes it, and a path that
-    doesn't declare ``page`` among its sources ignores it.
+    doesn't declare ``page`` among its sources ignores it. ``chat_answer`` is the owner's words typed in the chat, which
+    walk_gate hands over as owner_words once the gateway has asked the question; for a path that allows it
+    (chat_allowed) it is read as a page answer is and recorded with the source "chat".
     """
     if path_name not in gate.paths:
         return {"verdict": "error",
@@ -1207,15 +1369,19 @@ async def answer_from_buyer(
                 "source": None, "waiting": False}
 
     check = gate.paths[path_name]
+    via = "page"  # the channel a typed answer came through: the page's, or the chat's (WP04, X-01)
+    if chat_answer is not None and page_answer is None and chat_allowed(check):
+        page_answer, via = chat_answer, "chat"
+    sources = check.sources if via == "page" or "page" in check.sources else (*check.sources, via)
     journey_state = read_journey(journey_path)
     paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
 
-    for source in check.sources:
+    for source in sources:
         if source == "read" and check.passes is not None:
             verdict = await _read_off_loop(check, journey_state)  # off the loop
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
-                if source in ("elicit", "page", "tty"):
+                if source in _BUYER_SOURCES:
                     _record_on(path_name, journey_path, gate, "pass", source)
                     return {"verdict": "pass", "source": source, "waiting": False, "resolved": kind,
                             "assumption": RESOLVED_DRAFT.get(why, RESOLVED_DRAFT["published"])}
@@ -1238,6 +1404,9 @@ async def answer_from_buyer(
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
                 # not_yet falls through to the next source
+
+        if source == "elicit" and via == "chat":  # they answered in the chat: the form is never asked on top of it
+            continue
 
         if source == "elicit" and paused:  # the first prompt; a yes asks the way's own next, and a number is the count
             answer = await _try_elicit(ctx, pause_check(check))
@@ -1280,32 +1449,34 @@ async def answer_from_buyer(
         if source == "page" and page_answer is not None and (gate.choices or _asks_url(gate) or _asks_id(gate)
                                                             or _asks_clear_yes(gate) or _asks_number(gate)):  # a choice, address or ID
             verdict, value = read_question(gate, page_answer)
-            _record_answer(gate, value, "page")
+            _record_answer(gate, value, via)
             return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
-                    "source": "page", "waiting": False}
+                    "source": via, "waiting": False}
 
         if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
-            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, "page")
+            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, via)
             if failed:
                 return failed
             reading = read_pause(page_answer)
             if reading == "yes":
-                pause_passed(journey_path, gate, "page")
-                return {"verdict": "not_yet", "assumption": check.buyer_does, "source": "page", "waiting": True}
+                pause_passed(journey_path, gate, via)
+                return {"verdict": "not_yet", "assumption": check.buyer_does, "source": via, "waiting": True}
             if reading == "no":
-                return {"verdict": "not_yet", "assumption": check.pause_help, "source": "page", "waiting": False}
+                return {"verdict": "not_yet", "assumption": check.pause_help, "source": via, "waiting": False}
             if reading == "unclear":  # its own question again, never the count's line or a refusal's
                 return {"verdict": "unclear", "assumption": check.pause_again or check.pause,
-                        "source": "page", "waiting": False}
+                        "source": via, "waiting": False}
         if source == "page" and page_answer is not None:
-            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, "page")
+            failed = _typed_failure(path_name, journey_path, gate, check, page_answer, via)
             if failed:
                 return failed
             verdict, assumption = read_answer(page_answer, check.expects)
             assumption = unclear_line(check, verdict, assumption)  # the way's own line
-            _record_on(path_name, journey_path, gate, verdict, "page", words=page_answer)
+            if via == "chat":  # the reply goes to the AI, so it says how the words were read and never quotes them
+                assumption = _elicit_reply(verdict, check.expects, gate.question, check.again)
+            _record_on(path_name, journey_path, gate, verdict, via, words=page_answer)
             return {"verdict": verdict, "assumption": assumption,
-                    "source": "page", "waiting": False}
+                    "source": via, "waiting": False}
 
         if source == "tty":
             pass
@@ -1547,8 +1718,142 @@ def _route_to_the_guide(journey_path: str, gate: Gate) -> None:
     update_journey(journey_path, _updater)
 
 
-async def walk_gate(ctx, gate: Gate, journey_path: str,
-                    start_path: str = "") -> dict:
+# --- The owner's answer, asked and taken in the chat (WP04: X-01, X-02, X-03, X-07) ---
+# The gateway can't see the chat. What it can do is ask the question itself, take the owner's words only against a question it
+# asked (the handshake: a gate_asks entry for the step, written when the question is handed to the AI), refuse words that
+# repeat the question or run past a plain answer's length, read them as it reads a page answer, never quote them back,
+# and keep them in the owner's own journey file (gate_words) with the source "chat". It can't tell the owner's typing from an
+# AI that passes invented words after asking: that stays the AI's honesty, and the record shows where each answer came from.
+CHAT_ASKS = "gate_asks"
+_CHAT_MAX_CHARS = 600
+ALREADY_GIVEN_DRAFT = "You already answered this, and it counts. It is not asked again."
+NO_ASK_YET_DRAFT = ("I haven't asked the owner this yet, so I took no answer for it. Ask them now, in the chat, then call "
+                    "again with what they say.")
+ECHO_DRAFT = "That repeats the question and is not an answer. Ask the owner again, and pass only what they type in reply."
+TOO_LONG_DRAFT = ("That is too long to be the owner's answer to this question. Pass only their own reply, exactly as they "
+                  "typed it.")
+CHAT_HOW_DRAFT = ("Ask the owner this question here in the chat, in these words. Then call this tool again with owner_words "
+                  "set to their reply, exactly as they typed it. Never answer for them, shorten it, or fill it in from a "
+                  "website, a search or a file. If it can't be read, ask again.")
+APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
+APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
+READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
+
+
+def chat_allowed(check: Check) -> bool:
+    """Whether the owner may answer this way in the chat: the way allows it (Check.chat) and is one the buyer answers."""
+    return bool(check.chat) and bool({"chat", "elicit", "page", "tty"} & set(check.sources))
+
+
+# The channels whose answer is given outside the AI app's own form: the owner's terminal, their words in the chat and the
+# browser page. A step passed through one of them is answered for the gate tool too. His word (2026-11-17): "Count it
+# everywhere (Recommended)", so a page pass counts on every channel, as a terminal or chat pass does. The S-07 tests that
+# pinned a second ask after a page pass keep their old lines until he says yes to their .proposed copies.
+_OUTSIDE_THE_FORM = frozenset({"tty", "chat", "page"})
+
+
+def already_answered(gate: Gate, state: dict) -> dict | None:
+    """The result for a step gate the owner has already passed at their terminal, in the chat or on the browser page, read
+    from the journey itself (X-07: gate_check and journey_advance read one record), else None. A pass the product read gave
+    is read again, the AI app's own form's pass asks as it always did, and a question's answer is the buyer's store's,
+    which the product reads."""
+    if gate.question:
+        return None
+    verdicts = state.get("gate_verdicts") if isinstance(state, dict) else None
+    recorded = verdicts.get(gate.step) if isinstance(verdicts, dict) else None
+    if isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM:
+        return {"verdict": "pass", "source": recorded["source"], "waiting": False, "already_given": True,
+                "assumption": ALREADY_GIVEN_DRAFT}
+    return None
+
+
+def _ask_text(gate: Gate, path_name: str, check: Check, state: dict) -> str:
+    """The words the owner is asked with in the chat: an approve gate's proposal and what to reply, else the way's first
+    prompt while it stands, else the question as a form asks it."""
+    if gate.kind == "approve":
+        return f"{gate.proposal or asked_as(check)} {APPROVE_TAIL_DRAFT}"
+    if not gate.question and pause_pending(gate, path_name, state):
+        return check.pause
+    return asked_as(check)
+
+
+def _digest(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _open_ask(journey_path: str, gate: Gate, text: str) -> str | None:
+    """Write the open ask for the gate's step, and its id, to the journey. None if it can't be written."""
+    import secrets
+    ask_id = secrets.token_hex(3)
+
+    def _updater(state: dict) -> dict:
+        asks = state.get(CHAT_ASKS) if isinstance(state.get(CHAT_ASKS), dict) else {}
+        asks[gate.step] = {"id": ask_id, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "digest": _digest(text)}
+        state[CHAT_ASKS] = asks
+        return state
+    try:
+        update_journey(journey_path, _updater)
+    except (OSError, JourneyLockBusy):
+        return None
+    return ask_id
+
+
+def _close_ask(journey_path: str, gate: Gate) -> None:
+    def _updater(state: dict) -> dict:
+        asks = state.get(CHAT_ASKS)
+        if isinstance(asks, dict):
+            asks.pop(gate.step, None)
+            if not asks:
+                del state[CHAT_ASKS]
+        return state
+    try:
+        update_journey(journey_path, _updater)
+    except (OSError, JourneyLockBusy):
+        pass
+
+
+def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
+    """What the AI is handed when the owner has yet to answer: the exact question, how to take the answer, and the ask's id."""
+    out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind}
+    ask_id = _open_ask(journey_path, gate, ask_text)
+    if ask_id:
+        out["ask_id"] = ask_id
+    return out
+
+
+def _plain(text: str) -> str:
+    """The text's letters and digits only, in lower case, one space between words."""
+    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _echoes(said: str, asked: str, choices: tuple = ()) -> bool:
+    """Whether the words are the question's own text, or a run of it, which is the AI's and never the owner's. A reply
+    that is one of the question's own choice labels, with its case, a list marker and trailing punctuation taken away,
+    is the owner's answer and never an echo: the ask tells them to type those words ("Type a number or the words:
+    1. You may use my browser ..."), and the page and the terminal take them (X-01). Any other run of the ask, its prose
+    or its list of choices, is still an echo."""
+    if choices and _plain(_LIST_MARKER.sub("", said.strip(), count=1)) in {_plain(str(label)) for _key, label in choices}:
+        return False
+    a, b = _plain(said), _plain(asked)
+    return len(a) >= 16 and (a in b or b in a)
+
+
+def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> dict | None:
+    """Why the words handed over as the owner's are not taken now, as a result to hand back, or None when they may be read."""
+    asks = read_journey(journey_path).get(CHAT_ASKS)
+    ask = asks.get(gate.step) if isinstance(asks, dict) else None
+    if not (isinstance(ask, dict) and ask.get("digest") == _digest(ask_text)):
+        return {"verdict": "not_yet", "assumption": NO_ASK_YET_DRAFT, "source": None, "waiting": True,
+                **_chat_ask(journey_path, gate, ask_text)}
+    if len(said) > _CHAT_MAX_CHARS:
+        return {"verdict": "unclear", "assumption": TOO_LONG_DRAFT, "source": "chat", "waiting": False}
+    if _echoes(said, ask_text, gate.choices):
+        return {"verdict": "unclear", "assumption": ECHO_DRAFT, "source": "chat", "waiting": False}
+    return None
+
+
+async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None) -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
@@ -1557,23 +1862,56 @@ async def walk_gate(ctx, gate: Gate, journey_path: str,
 
     When ``start_path`` is empty, the path is resolved from the journey state's
     ``active_paths`` (the buyer's discovery answers). The caller never chooses the path.
+
+    A step the buyer's own channel has already passed comes back as passed, from the journey's own record
+    (``already_given``), so the gate tool and the journey agree (X-07).
+
+    The owner answers in the chat (X-01, X-02). While nothing is answered, a waiting result carries ``ask``: the exact
+    question for the AI to put to the owner, here, in its own message, and ``how_to_answer``. The AI then calls again with
+    ``owner_words``, the owner's reply exactly as they typed it. Those words are taken only against a question this gateway
+    asked (a call without them is what asks it), only if they are not the question's own text or longer than a plain
+    answer, and they are read, recorded with the source "chat" and kept in the journey's gate_words as a page's or the
+    terminal's are. The reply says how the words were read and never quotes them. An approve gate (Gate.kind) asks with its
+    proposal; a reply that is neither a yes nor a no comes back unclear with ``revise`` set, for the AI to change the
+    proposal and ask again.
     """
+    state = read_journey(journey_path)
     if not start_path:
-        journey_state = read_journey(journey_path)
-        waiting = waiting_on_question(gate, journey_state)
+        waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the way follows an answer the buyer hasn't given: ask that, never default
             return waiting
-        start_path = resolve_gate_path(gate, journey_state)
+        start_path = resolve_gate_path(gate, state)
+    settled = already_answered(gate, state)
+    if settled is not None:
+        return settled
 
     paths = list(gate.paths)
     start_idx = 0
     if start_path and start_path in gate.paths:
         start_idx = paths.index(start_path)
+    said = owner_words.strip() if isinstance(owner_words, str) else ""
 
     for i in range(start_idx, len(paths)):
         path_name = paths[i]
-        result = await answer_from_buyer(ctx, gate, path_name, journey_path)
+        check = gate.paths[path_name]
+        chat = chat_allowed(check)
+        if said and chat:
+            refused = _chat_refusal(journey_path, gate, _ask_text(gate, path_name, check, state), said)
+            if refused is not None:
+                refused["path"] = path_name
+                return refused
+        result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None)
         result["path"] = path_name
+        if chat and result.get("waiting"):  # nothing answered yet: ask in the chat, where the owner is
+            result.update(_chat_ask(journey_path, gate, _ask_text(gate, path_name, check, read_journey(journey_path))))
+        elif result.get("source") == "chat":
+            if result["verdict"] in ("pass", "refuse", "error"):
+                _close_ask(journey_path, gate)
+                result["read_back"] = READ_BACK_DRAFT
+            elif gate.kind == "approve" and result["verdict"] == "unclear":
+                result["revise"] = True
+                result["assumption"] = APPROVE_REVISE_DRAFT
+        said = ""  # the words went to this way; a later way is asked afresh
         if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
                 result["stage_after"] = gate.stage_after
@@ -1644,3 +1982,157 @@ def read_measurement_id(text: str) -> tuple[Verdict, str | None]:
         if len(body) == 10 or any(c.isdigit() for c in body):
             return "pass", f"G-{body}"
     return "unclear", None
+
+
+# --- gate <product> --all: every open question in one sitting (WP04, X-06) ---
+SITTING_DONE_DRAFT = 'That is every open question. Go back to your AI chat and say "carry on".'
+SITTING_PARTIAL_DRAFT = ("Some answers were not recorded (listed above). Run the same command again to answer them, then go "
+                         'back to your AI chat and say "carry on".')
+SITTING_NONE_DRAFT = "{name} has no open questions for you right now."
+SITTING_NOT_READ_DRAFT = "I couldn't read that, so nothing was recorded for this question."
+SITTING_LOST_DRAFT = "It didn't save. Nothing was recorded for this question."
+SITTING_NO_REPLY_DRAFT = "No answer came in time, so nothing was recorded."
+CHANGE_DRAFT = "Change it? (yes or no) "
+
+
+def answered_label(gate: Gate) -> str | None:
+    """The owner's recorded answer to a question, in the product's own words, when their own channel recorded one, else None."""
+    if not gate.question or not gate.owner:
+        return None
+    try:
+        from coreforged_mcp.cfmcp_buyer import buyer_answer
+        value = buyer_answer(gate.owner, gate.document, gate.step)
+    except Exception:
+        return None
+    if value is None:
+        return None
+    return str(dict(gate.choices).get(value, value)) if gate.choices else str(value)
+
+
+def _open_question_names(journey, questions: dict, state: dict) -> list[str]:
+    """The questions still waiting on the owner: the journey's own list where it keeps one, else those with no answer."""
+    from coreforged_mcp.cfmcp_buyer import buyer_answer
+    for attr, wants_state in (("waiting_on_owner", False), ("_waiting_on_owner", False), ("_asking", True)):
+        fn = getattr(journey, attr, None)
+        if not callable(fn):
+            continue
+        try:
+            listed = fn(state) if wants_state else fn()
+        except Exception:
+            continue
+        if isinstance(listed, (list, tuple)):
+            names = []
+            for item in listed:
+                if isinstance(item, dict):
+                    item = next((item[k] for k in ("id", "name", "gate", "question") if isinstance(item.get(k), str)), None)
+                if isinstance(item, str) and item in questions:
+                    names.append(item)
+            if names or not listed:
+                return names
+    return [n for n, g in questions.items() if buyer_answer(g.owner, g.document, g.step) is None]
+
+
+def _ask_one(gate: Gate, check: Check, ask, say) -> tuple[str, str]:
+    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, timeout."""
+    for _attempt in range(2):
+        reply = ask("  > ")
+        if reply is None:
+            return "timeout", ""
+        if not reply.strip():
+            return "skipped", ""
+        verdict, value = read_question(gate, reply)
+        stored = value
+        if stored is None and not _asks_id(gate):
+            stored = {"pass": "yes", "refuse": "no"}.get(verdict)
+        if stored is None:
+            say("  " + question_reply(gate, verdict, value))
+            continue
+        try:
+            _record_answer(gate, stored, "tty")
+        except Exception:
+            return "lost", ""
+        if gate.on_answer is None and answered_label(gate) is None:
+            return "lost", ""  # written and not on record: say so, never "recorded"
+        return "recorded", str(dict(gate.choices).get(stored, stored)) if gate.choices else str(stored)
+    return "not_read", ""
+
+
+def run_sitting(product: str, ask=None, say=None) -> int:
+    """`coreforged-mcp gate <product> --all`: every open question of the product, asked in one sitting at the owner's own
+    terminal, each answer read back as it is recorded, and one closing line at the end (X-06). ``ask`` and ``say`` are the
+    terminal's input and output, given so a test can stand in for them. Returns 0 when every open question was recorded."""
+    import asyncio
+    import sys
+    from coreforged_mcp import cfmcp_terminal as terminal
+    say = say or print
+    if ask is None:
+        if not terminal._at_a_terminal():
+            print("This is yours to answer. Open your own terminal or PowerShell and run the same command there.",
+                  file=sys.stderr)
+            return 1
+
+        def ask(prompt: str):
+            return asyncio.run(terminal._ask_the_terminal(prompt, 300.0))
+    kit = gate_kit(product)
+    if kit is None:
+        print(f"error: {product!r} has no questions to answer here.", file=sys.stderr)
+        return 1
+    _spec, journey = kit
+    questions = journey.QUESTIONS if isinstance(getattr(journey, "QUESTIONS", None), dict) else {}
+    todo = _open_question_names(journey, questions, read_journey(journey.JOURNEY_PATH))
+    if not todo:
+        say(SITTING_NONE_DRAFT.format(name=terminal._display_name(product)))
+        return 0
+    recorded, failed = [], []
+    for name in todo:
+        gate = questions[name]
+        check = next((c for c in gate.paths.values() if "tty" in c.sources), None)
+        if check is None:
+            continue
+        say(f"\n  {asked_as(check)}\n")
+        outcome, label = _ask_one(gate, check, ask, say)
+        if outcome == "recorded":
+            recorded.append((name, label))
+            say(f"  Recorded: {label}")
+        elif outcome != "skipped":
+            failed.append((name, {"not_read": SITTING_NOT_READ_DRAFT, "lost": SITTING_LOST_DRAFT,
+                                  "timeout": SITTING_NO_REPLY_DRAFT}[outcome]))
+        if outcome == "timeout":
+            break
+    say("")
+    if recorded:
+        say("Recorded in this sitting:")
+        for name, label in recorded:
+            say(f"  {name}: {label}")
+    if failed:
+        say("Not recorded:")
+        for name, why in failed:
+            say(f"  {name}: {why}")
+    say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
+    return 0 if not failed else 1
+
+
+def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
+    """`gate <product> <question>` for a question the owner already answered: says what is on record ("Already answered:
+    ...") and asks whether to change it. True when the owner leaves it as it is, so nothing is asked again; False for a
+    question with no answer, a step, or an owner who says to change it (X-06)."""
+    from coreforged_mcp import cfmcp_terminal as terminal
+    kit = gate_kit(product)
+    questions = getattr(kit[1], "QUESTIONS", None) if kit else None
+    gate = questions.get(name) if isinstance(questions, dict) else None
+    label = answered_label(gate) if gate is not None else None
+    if label is None:
+        return False
+    if ask is None:
+        if not terminal._at_a_terminal():
+            return False
+
+        def ask(prompt: str):
+            return asyncio.run(terminal._ask_the_terminal(prompt, 300.0))
+    say = say or print
+    say(f"Already answered: {label}.")
+    reply = ask(CHANGE_DRAFT)
+    if reply is not None and read_yes(reply)[0] == "pass":
+        return False
+    say("Left as it is.")
+    return True

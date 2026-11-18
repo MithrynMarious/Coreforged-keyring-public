@@ -82,7 +82,9 @@ PLAN_CHOICES: dict[str, tuple[str, ...]] = {
     "seeking_funding": ("yes", "no"),
 }
 
-BUYER_SOURCES = ("elicit", "page", "tty")  # the buyer's own channels
+BUYER_SOURCES = ("elicit", "page", "tty", "chat")  # the buyer's own channels; "chat" is their words typed in the AI chat,
+# passed on as typed (cfmcp_gate.walk_gate's owner_words). The gateway can't see the chat, so a reader that wants only a
+# channel the gateway saw itself can leave it out: facts_for(with_source=True) says which one each fact came through.
 # Every source ``record`` takes: the buyer's own channels, and "scan", a product's own record that is not the buyer's
 # (DAM's site scan clears what it found, so each asks again). A caller that records with another source adds it here.
 RECORD_SOURCES = (*BUYER_SOURCES, "scan")
