@@ -351,9 +351,10 @@ def page_line(path) -> str:
 
 
 def open_page(path) -> bool:
-    """Open the page in the owner's browser, unless a test run or CFMCP_NO_BROWSER (or EOM's EOM_NO_BROWSER) says not to.
-    Building the page never opens it."""
-    if os.environ.get("CFMCP_NO_BROWSER") or os.environ.get("EOM_NO_BROWSER") or os.environ.get("PYTEST_CURRENT_TEST"):
+    """Open the page in the owner's browser, unless a test run or COREFORGED_NO_BROWSER (the one switch every page honours,
+    with the older CFMCP_NO_BROWSER and EOM's EOM_NO_BROWSER) says not to. Building the page never opens it."""
+    if (os.environ.get("COREFORGED_NO_BROWSER") or os.environ.get("CFMCP_NO_BROWSER") or os.environ.get("EOM_NO_BROWSER")
+            or os.environ.get("PYTEST_CURRENT_TEST")):
         return False
     if "pytest" in sys.modules:
         return False
