@@ -713,7 +713,8 @@ def cmd_add(args) -> int:
     perms_source, perms_target = _state_path("permissions.json")
     perms = _permissions_with(_read_json(perms_source), principal, name)
     if prompt:
-        value = _prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT if client_id else None)
+        value = (_prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT) if client_id
+                 else _prompt_hidden(name, declared))
         _refuse_the_name_as_the_key(name, value)
         if client_id:
             value = _oauth_client_json(client_id, value)
@@ -938,7 +939,8 @@ def cmd_oauth(args) -> int:
         token_host=client_decl.host, scope=gads.ADS_SCOPE, extra_auth_params=gads.EXTRA_AUTH_PARAMS)
     try:
         grant = oauth_loopback.run(provider, client["client_id"], client["client_secret"],
-                                   timeout=timeout, present=_present_consent(no_browser, paste),
+                                   timeout=timeout,
+                                   present=_present_consent(no_browser, True) if paste else _present_consent(no_browser),
                                    login_hint=account, paste_only=paste, read_paste=_ask_for_the_pasted_address)
     except oauth_loopback.FlowError as e:
         _note_failed_sign_in(args.provider, str(e))
