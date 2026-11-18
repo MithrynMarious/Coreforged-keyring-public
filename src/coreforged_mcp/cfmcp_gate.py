@@ -200,7 +200,10 @@ _HOLD_WORDS = frozenset((  # a hedge, a wait or a condition: a reply that holds 
     "wait waiting hold later yet tomorrow tonight soon shortly eventually someday sometime sec moment minute will gonna "
     "if unless but except though although until till once provided providing assuming when whenever").split())
 _HOLD_PHRASES = (("for", "now"), ("kind", "of"), ("sort", "of"), ("as", "long", "as"))
-_NEGATIONS = frozenset(
+# The hold-back reader's own negations: a yes that holds one of them is asked again ("yes, no", "done, didn't work", "done,
+# without the tag"). It is not the count reader's list (_NEGATIONS, further down), which names "nothing" and "nobody"
+# because a count of nothing is no count; "done, nothing else" holds nothing back.
+_HELD_BACK_NEGATIONS = frozenset(
     "no not nope nah never without dont didnt doesnt isnt wasnt arent werent cant couldnt wont wouldnt shouldnt hasnt "
     "havent hadnt aint".split())
 # Clear phrases that hold a "no" but no doubt: "yes, no problem", "done, wasn't hard". They count wherever 1.5.4 took
@@ -209,7 +212,8 @@ _CLEAR_PHRASES = tuple(tuple(phrase.split()) for phrase in (
     "no problem", "no problems", "no prob", "no probs", "no worries", "no worry", "no issue", "no issues", "no change",
     "no changes", "no trouble", "no errors", "no error", "no doubt", "not a problem", "not an issue", "not hard",
     "not difficult", "not bad", "wasnt hard", "wasnt difficult", "wasnt bad", "wasnt a problem", "was not hard",
-    "isnt hard", "dont worry", "do not worry", "why not"))
+    "isnt hard", "dont worry", "do not worry", "why not", "without issue", "without issues", "without problem",
+    "without problems", "without trouble", "without error", "without errors"))
 
 
 def _reply_words(text: str) -> list[str]:
@@ -243,7 +247,7 @@ def _held_back(text: str, verdict: str) -> bool:
     if any(w in _HOLD_WORDS for w in words) or len(_without_phrases(words, _HOLD_PHRASES)) != len(words):
         return True
     if verdict == "pass":
-        return any(w in _NEGATIONS for w in words)
+        return any(w in _HELD_BACK_NEGATIONS for w in words)
     return verdict == "refuse" and any(w in _YES_WORDS for w in words)
 
 
