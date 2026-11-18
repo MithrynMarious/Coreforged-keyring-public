@@ -190,7 +190,6 @@ _NUMBER = re.compile(r"\b(\d+)\b")
 # "fine" and "sounds good" are no yes, unless one is the question's own choice label. (WP04, X-04, round A8)
 _LIST_MARKER = re.compile(r"^\s*(?:[\[(]?(?:\d{1,2}|[A-Za-z])\s*[.):\]]+|[-*\u2022\u2013\u2014])\s+(?=\S)")
 _MARKER_ONLY = re.compile(r"^[\[(]?(\d{1,2}|[a-z])[.):\]]+$")
-_QUESTION_END = re.compile(r"\?[\s.!?]*$")
 _REPLY_TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z]+)*")
 
 
@@ -864,11 +863,11 @@ def read_choice(text: str, choices: tuple) -> str | None:
     an exclusion), when no clause after it undoes it and none before it names another. A clause that names two reads
     as None, and so does any word the reader doesn't know. "I don't know" and "not sure" read unknown,
     unless the answer also names a role. An ExactOnly choice reads only by its number or its exact label.
-    Beyond release 1.5.4 it reads only format and the choices' own labels: a list marker ("1) yes", "A) Keep moving",
-    "b)") and one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, the
-    six listed answers ("yes please", "nope", "later": _listed_answer). Any other yes word that isn't a choice's own word
-    ("ok", "yep") is asked again, as 1.5.4 asked it, and so is a reply that ends in "?" ("yes?") or trails a lone "but"
-    ("yes, but"), unless it is a choice's label word for word. (WP04, X-04, rounds 3 and 4)"""
+    Beyond release 1.5.4 it reads only format and the choices' own labels: a list marker before an answer ("A) Keep moving",
+    "b)"), one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, the six
+    listed answers (_listed_answer). A question mark after an answer, or a trailing "but", holds nothing back: those
+    read as 1.5.4 read them. Any other yes word that isn't a choice's own word, such as ok or yep, is asked again, as
+    1.5.4 asked it. (WP04, X-04, rounds 3, 4 and A8b)"""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     exact = tuple(key for key, label in choices if isinstance(label, ExactOnly))
@@ -888,8 +887,6 @@ def read_choice(text: str, choices: tuple) -> str | None:
     listed = _listed_answer(re.sub(r"\s+", " ", _LIST_MARKER.sub("", raw, count=1).strip().rstrip(".!").strip()), choices)
     if listed is not None:
         return listed  # one of the six listed answers, on a Yes/No choice question
-    if _QUESTION_END.search(raw):
-        return None  # a question is asked again, unless it is a choice's own label, read above
     marked = _MARKER_ONLY.fullmatch(bare)
     if marked:  # a bare "1)", "(b)" or "a.": the choice at that place
         token = marked.group(1)
@@ -898,7 +895,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
     unmarked = _LIST_MARKER.sub("", raw, count=1)
     if unmarked != raw:  # "1) yes", "A) keep moving": the marker labels the answer; the rest is read alone and fails closed
         return read_choice(unmarked, choices)
-    said = re.sub(r"[.!?]+$", "", raw).strip()
+    said = re.sub(r"[.!]+$", "", raw).strip()  # a "?" stays on: "no?" reads by its words, as 1.5.4 read it
     parts: dict[str, set] = {}
     for key, label in choices:  # one of a label's own alternatives: "not yet" for "No, or not yet"
         if key in exact:
@@ -913,8 +910,6 @@ def read_choice(text: str, choices: tuple) -> str | None:
     reads = []
     for clause in _CLAUSES.split(raw):
         if clause.strip():
-            if _TOKEN.findall(clause) == ["but"]:
-                return None  # a lone "but" holds the answer back: "yes, but" is asked again
             read = _read_clause(clause, known)
             if read is None:
                 return None
@@ -1759,6 +1754,8 @@ KEY_IN_VALUE_DRAFT = ("That reading has what looks like a key in it, so it was n
 APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
+CONSENT_READ_BACK_DRAFT = ("Tell the owner in one line how it was recorded, and that they can change it. Show their whole words "
+                           "beside the quote: You said '{words}'; I read it as {reading}, quoting '{quote}'.")
 CONSENT_QUOTE_DRAFT = ("A yes here lets you act for the owner, so it needs their own consenting words. Call again with "
                        "consent_quote set to the words they typed that say yes, copied exactly from owner_words. If they "
                        "already said yes in their own words, don't ask them again: quote those.")
@@ -2108,19 +2105,39 @@ def _whole_words_in(quote: str, words: str) -> bool:
     return re.search(rf"(?<!{_WORD_CHAR}){re.escape(quote)}(?!{_WORD_CHAR})", words) is not None
 
 
+def _without_marks(words: str) -> str:
+    """The owner's words with each key-cut mark taken out. The mark is the gateway's own text, never the owner's, so a quote is
+    found only in the words around it: a control character stands where the mark was, which no quote can hold or span."""
+    return words.replace(KEY_CUT_MARK_DRAFT, "\x00")
+
+
 def _consent_refusal(gate: Gate, reading, said: str, quote, ask_text: str) -> dict | None:
     """When the AI reads a consenting yes (consent_keys) in the owner's chat words, the result to hand back unless it holds their own
     consenting words as consent_quote, else None. The quote counts only when, after the same intake cleaning, it is in the owner's
     words verbatim, on whole words; it is not empty; and it is not the question's own text (the echo guard, which lets a choice
     label through as the owner's own typing). A bare "yes", typed by the owner and quoted as "yes", is their own clear words.
-    Nothing is recorded when it is refused; a no, or any reading that is not the consent, needs no quote."""
+    The gateway's own key-cut mark is never their words: a quote that holds a mark, or is found only inside one, is refused,
+    so the mark, or the key it replaced, can't consent. Nothing is recorded when it is refused; a no, or any reading that is
+    not the consent, needs no quote."""
     if not isinstance(reading, str) or reading.strip() not in consent_keys(gate):
         return None
     q = quote.strip() if isinstance(quote, str) else ""
-    if q and _plain(q) and _whole_words_in(q, said) and not _echoes(q, ask_text, gate.choices):
+    if (q and KEY_CUT_MARK_DRAFT not in q and _plain(q) and _whole_words_in(q, _without_marks(said))
+            and not _echoes(q, ask_text, gate.choices)):
         return None
     return {"verdict": "unclear", "assumption": CONSENT_QUOTE_DRAFT, "source": "chat", "waiting": False,
             "consent_quote_needed": True}
+
+
+def _read_back(gate: Gate, result: dict, reading, quote, words: str) -> str:
+    """The line the AI hears to say back how a chat answer was recorded. For a consent yes (a reading in consent_keys, with its
+    quote) it shows the owner's whole words beside the quote, so a misreading is plain at once: the words "no thanks", read as
+    yes on the quote "thanks", come back as "You said 'no thanks'; I read it as yes, quoting 'thanks'". Any other answer gets
+    READ_BACK_DRAFT."""
+    if (result.get("verdict") == "pass" and isinstance(reading, str) and reading.strip() in consent_keys(gate)
+            and isinstance(quote, str) and quote.strip()):
+        return CONSENT_READ_BACK_DRAFT.format(words=words, reading=reading.strip(), quote=quote.strip())
+    return READ_BACK_DRAFT
 
 
 async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
@@ -2166,7 +2183,8 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     answer. No word of theirs is read: the AI passes its reading of them as ``owner_reading`` (a choice's id, yes, no or
     not_yet, or the value they gave), the words are kept as the proof in the journey's gate_words as a page's or the
     terminal's are, and the reading is the answer, recorded with the source "chat". The reply says how the answer was
-    taken, for the AI to say back in one line, and never quotes the words. An approve gate (Gate.kind) asks with its
+    taken, for the AI to say back in one line, and never quotes the words, except in a consent yes's read-back (below). An
+    approve gate (Gate.kind) asks with its
     proposal; a reply that is neither a yes nor a no comes back unclear with ``revise`` set, for the AI to change the
     proposal and ask again.
 
@@ -2175,7 +2193,9 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     owner's cleaned words verbatim, on whole words, is not empty, and is not the question's own text (the echo guard). The
     owner's bare "yes", quoted as "yes", counts.
     It is kept under the journey's gate_quotes as the proof, with the words. A call that fails any of these comes back unclear
-    with CONSENT_QUOTE_DRAFT and nothing is recorded; a no needs no quote.
+    with CONSENT_QUOTE_DRAFT and nothing is recorded; a no needs no quote. The gateway's own key-cut mark is never the owner's
+    words, so a quote that holds one, or is found only inside one, fails too. A consent yes comes back with
+    CONSENT_READ_BACK_DRAFT as its read_back, which shows the owner's whole words beside the quote.
 
     With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words, owner_reading or consent_quote comes back unclear with
     CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
@@ -2201,6 +2221,7 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     if start_path and start_path in gate.paths:
         start_idx = paths.index(start_path)
     said = _clean_words(owner_words)  # cleaned here, once, before it is capped, compared with the ask or kept
+    heard = said  # the whole of them, for a consent yes's read-back: said is spent on the first way
     noted = ""  # a refusal's note for the AI, carried to the result the walk ends with
 
     for i in range(start_idx, len(paths)):
@@ -2224,7 +2245,7 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
             if result["verdict"] in ("pass", "refuse", "error"):
                 if not gate.question:  # a question's ask stays open, so the owner's correction is a new answer
                     _close_ask(journey_path, gate)
-                result["read_back"] = READ_BACK_DRAFT
+                result["read_back"] = _read_back(gate, result, owner_reading, consent_quote, heard)
         said = ""  # the words went to this way; a later way is asked afresh
         if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
