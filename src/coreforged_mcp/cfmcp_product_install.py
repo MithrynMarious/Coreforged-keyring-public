@@ -38,6 +38,7 @@ import shutil
 import stat
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 
 log = logging.getLogger("coreforged.products")
@@ -468,3 +469,138 @@ def _swap(staging: str, dest: str, previous: str) -> None:
         shutil.rmtree(previous, ignore_errors=True)
         if os.path.lexists(previous):
             log.warning("The earlier copy of %s could not be removed. It is at %s", os.path.basename(dest), previous)
+
+
+# --- The bundle installer: which kit zips a release zip or a folder holds ----------------------------------------------
+# `coreforged-mcp install-bundle` installs each kit zip of a bundle one by one, through install-plugin. This part only
+# finds the zips and installs nothing. A folder's zips are used where they lie. A release zip's are unpacked one at a time
+# into a scratch folder that the caller makes and removes.
+
+MAX_BUNDLE_KITS = 64  # a bundle with more kit zips than any release holds is refused as a whole, never cut short
+
+
+class BundleRefused(Exception):
+    """A bundle that can't be used as a whole. ``code`` is one of not_found, not_a_zip, unreadable, none, too_many, too_big
+    and disk, and the message is the code alone, so it never carries a path."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BundleKit:
+    """One kit zip of a bundle. ``path`` is the zip install-plugin reads, or None when the release zip couldn't give it
+    up, and ``problem`` then says why (unsafe_name, encrypted, too_big or unreadable). ``near`` is where the folder the
+    buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of."""
+
+    name: str
+    path: str | None
+    near: str | None = None
+    problem: str | None = None
+
+
+def _by_name(name: str) -> tuple[str, str]:
+    return name.casefold(), name
+
+
+def _zips_in(folder: str, strict: bool) -> list[str]:
+    """The .zip files directly in ``folder``, by name, leaving out hidden ones (a copy's "._" companion, for one). A
+    folder that can't be listed is refused when ``strict``, and holds none otherwise."""
+    try:
+        names = sorted(os.listdir(folder), key=_by_name)
+    except OSError:
+        if strict:
+            raise BundleRefused("unreadable") from None
+        return []
+    return [os.path.join(folder, name) for name in names
+            if name.casefold().endswith(".zip") and not name.startswith(".")
+            and os.path.isfile(os.path.join(folder, name))]
+
+
+def _kits_in_folder(folder: str) -> list[BundleKit]:
+    zips = _zips_in(folder, strict=True)
+    if not zips:  # an unzipped release keeps its kits one folder down
+        try:
+            inner = sorted(os.listdir(folder), key=_by_name)
+        except OSError:
+            raise BundleRefused("unreadable") from None
+        for name in inner:
+            if os.path.isdir(os.path.join(folder, name)):
+                zips += _zips_in(os.path.join(folder, name), strict=False)
+            if len(zips) > MAX_BUNDLE_KITS:
+                break
+    if not zips:
+        raise BundleRefused("none")
+    if len(zips) > MAX_BUNDLE_KITS:
+        raise BundleRefused("too_many")
+    return [BundleKit(os.path.basename(path), path) for path in zips]
+
+
+def _entry_name(info: zipfile.ZipInfo) -> str:
+    """The file name an entry of a release zip is kept under: its last part, however the zip separates its parts."""
+    return info.filename.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _kits_in_release(path: str, scratch: str) -> list[BundleKit]:
+    try:
+        archive = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):
+        raise BundleRefused("not_a_zip") from None
+    except OSError:
+        raise BundleRefused("unreadable") from None
+    with archive as zf:
+        entries = zf.infolist()
+        if len(entries) > MAX_ENTRIES:
+            raise BundleRefused("too_many")
+        if any(info.filename.endswith("plugin.json") for info in entries):  # a kit zip itself, found as install-plugin does
+            return [BundleKit(os.path.basename(path), path)]
+        inside = sorted((info for info in entries
+                         if not info.is_dir() and info.filename.casefold().endswith(".zip")
+                         and not _entry_name(info).startswith(".") and "__MACOSX" not in info.filename.split("/")),
+                        key=lambda info: (_by_name(_entry_name(info)), info.filename))
+        if not inside:
+            raise BundleRefused("none")
+        if len(inside) > MAX_BUNDLE_KITS:
+            raise BundleRefused("too_many")
+        beside = os.path.dirname(os.path.abspath(path))
+        kits, unpacked = [], 0
+        for number, info in enumerate(inside, 1):
+            name = _entry_name(info)
+            problem = ("unsafe_name" if unsafe_name(name) else "encrypted" if is_encrypted(info)
+                       else "too_big" if info.file_size > MAX_PACKAGE_BYTES else None)
+            target = os.path.join(scratch, f"{number:02d}", name)
+            if problem is None:
+                try:
+                    os.makedirs(os.path.dirname(target))
+                    size = 0
+                    with zf.open(info) as source, open(target, "wb") as out:
+                        while chunk := source.read(_CHUNK):
+                            size += len(chunk)
+                            unpacked += len(chunk)
+                            if unpacked > MAX_UNPACKED_BYTES:
+                                raise BundleRefused("too_big")
+                            if size > MAX_PACKAGE_BYTES:
+                                problem = "too_big"
+                                break
+                            out.write(chunk)
+                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError, RuntimeError, NotImplementedError):
+                    problem = "unreadable"  # a size or checksum the zip states falsely, or a way of packing it can't read
+                except OSError:
+                    raise BundleRefused("disk") from None
+            kits.append(BundleKit(name, None if problem else target, os.path.join(beside, name), problem))
+        return kits
+
+
+def bundle_kits(path: str, scratch: str) -> list[BundleKit]:
+    """The kit zips ``path`` holds, in the order they install. A folder gives the .zip files in it, or, when it holds
+    none, the ones in the folders one level down (an unzipped release keeps its kits in one), each used where it lies. A
+    zip with a plugin.json in it is a kit itself, and a bundle of one. Any other zip is a release zip: each .zip inside
+    it is unpacked into a folder of its own under ``scratch``, which the caller makes and removes. A kit zip that can't
+    be unpacked from it comes back with ``problem`` set, so one bad kit costs only itself. What is wrong with the bundle
+    as a whole raises BundleRefused."""
+    if os.path.isdir(path):
+        return _kits_in_folder(path)
+    if not os.path.isfile(path):
+        raise BundleRefused("not_found")
+    return _kits_in_release(path, scratch)

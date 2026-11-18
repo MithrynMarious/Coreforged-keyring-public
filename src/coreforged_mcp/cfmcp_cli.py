@@ -2023,13 +2023,170 @@ def cmd_install_plugin(args):
     is_a_kit = _kit_signature.is_kit(plugin_name)
     if is_a_kit:  # S-35: the guide in the folder the buyer unzipped opens with their claim
         from coreforged_mcp import cfmcp_kit_guides
-        for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(args.path, plugin_name, dest)):
+        near = getattr(args, "guides_near", None) or args.path  # a kit unpacked from a release zip: look beside that zip
+        for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(near, plugin_name, dest)):
             print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
         print(line, file=sys.stderr)
-    print(_install_plugin_next(plugin_name, is_a_kit))
+    if not getattr(args, "in_bundle", False):  # install-bundle ends once, with the one next step for every kit
+        print(_install_plugin_next(plugin_name, is_a_kit))
+
+
+# --- install-bundle: every kit in a release zip or a folder of kit zips, each by install-plugin's own checks ------------
+
+# What install-bundle says. All of it is draft wording, for the buyer's sheet.
+INSTALL_BUNDLE_HELP_DRAFT = ("Install every kit in a release zip, or in a folder of kit zips, one after another. A kit "
+                             "that can't be installed stops nothing else")
+INSTALL_BUNDLE_PATH_HELP_DRAFT = "A release .zip that holds kit .zip files, or a folder of kit .zip files"
+INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT = "Don't install the kits' bundled skills/*.md to ~/.claude/skills/"
+INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT = ("Replace a skill already in ~/.claude/skills/ that has the same name as one of "
+                                            "a kit's")
+INSTALL_BUNDLE_KIT_DRAFT = "Kit {number} of {total}: {zip}"
+INSTALL_BUNDLE_OK_DRAFT = "  {zip}: installed"
+INSTALL_BUNDLE_FAILED_DRAFT = "  {zip}: NOT installed. {why}"
+INSTALL_BUNDLE_ALL_DRAFT = "Installed all {total} {kits}."
+INSTALL_BUNDLE_SOME_DRAFT = "Installed {ok} of {total} {kits}."
+INSTALL_BUNDLE_NONE_DRAFT = "No kit was installed."
+INSTALL_BUNDLE_AGAIN_DRAFT = ("A kit that wasn't installed is as it was. Fix what its line says, then run coreforged-mcp "
+                              "install-plugin on that kit's zip.")
+INSTALL_BUNDLE_NEXT_DRAFT = ("Next: claim every kit in one visit to your CoreForged menu. Ask your AI assistant: Open my "
+                             "CoreForged menu. Then paste the Activation code or codes from your purchase email.\n"
+                             "When they're all claimed, restart the program you use to access your AI once. Every kit's "
+                             "tools arrive together.\n"
+                             "If your AI assistant can't open the menu, run coreforged-mcp init once, then restart the "
+                             "program you use to access your AI.")
+INSTALL_BUNDLE_REFUSED_DRAFT = {  # the whole bundle, said as install-plugin says a zip it can't use
+    "not_found": "{name} was not found",
+    "not_a_zip": "{name} isn't a folder or a zip that can be read: it's damaged or cut short",
+    "unreadable": "{name} can't be read",
+    "none": "{name} holds no kit zip",
+    "too_many": "{name} holds more than {most} kit zips",
+    "too_big": "{name} holds kit zips that unpack to more than the installer allows ({mb} MB in all)",
+    "disk": "{name}'s kit zips couldn't be unpacked here: the disk may be full, or another program may have the folder open",
+}
+INSTALL_BUNDLE_PROBLEM_DRAFT = {  # one kit zip the release zip couldn't give up
+    "unsafe_name": "Rejected: its name isn't a file name this computer can use. Nothing was installed.",
+    "encrypted": "Rejected: it is encrypted inside the release zip. Nothing was installed.",
+    "too_big": "Rejected: it is over {mb} MB. Nothing was installed.",
+    "unreadable": "Rejected: it can't be read from the release zip: it's damaged or cut short. Nothing was installed.",
+}
+INSTALL_BUNDLE_NO_REASON_DRAFT = "install-plugin refused it and gave no reason."
+INSTALL_BUNDLE_BROKE_DRAFT = "Error: install-plugin stopped on an unexpected {kind}. Nothing was installed."
+
+
+class _StderrCopy:
+    """Passes what is written to ``stream`` straight on, and keeps a copy, so a kit's own refusal can be named again in
+    the closing lines."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.seen = []
+
+    def write(self, text):
+        self.seen.append(text)
+        return self._stream.write(text)
+
+    def flush(self):
+        self._stream.flush()
+
+    def __getattr__(self, name):  # isatty, encoding and the rest are the stream's own
+        return getattr(self._stream, name)
+
+
+def _first_line(seen: list) -> str:
+    """The first line a kit's refusal wrote, cut at 300 characters, or "" when it wrote none."""
+    for line in "".join(seen).splitlines():
+        if line.strip():
+            return line.strip()[:300]
+    return ""
+
+
+def _install_one_of_a_bundle(kit, args) -> str | None:
+    """Install one kit zip of a bundle through install-plugin itself, so it gets exactly install-plugin's checks: the
+    kit signature, and the folder the buyer unzipped it into, remembered for its guides. None when it installed, else the
+    line that says why it didn't. What a kit does can't stop the next one: its exit, and an error of its own, end only
+    that kit. A person's Ctrl+C still ends the run."""
+    import argparse
+    import contextlib
+
+    from coreforged_mcp import cfmcp_product_install as package
+
+    if kit.path is None:  # the release zip couldn't give it up
+        why = INSTALL_BUNDLE_PROBLEM_DRAFT.get(kit.problem, INSTALL_BUNDLE_PROBLEM_DRAFT["unreadable"]).format(
+            mb=package.MAX_PACKAGE_BYTES // 2**20)
+        print(why, file=sys.stderr)
+        return why
+    one = argparse.Namespace(path=kit.path, key=None, show=None, in_bundle=True, guides_near=kit.near,
+                             no_skills=bool(getattr(args, "no_skills", False)),
+                             replace_skills=bool(getattr(args, "replace_skills", False)))
+    copy = _StderrCopy(sys.stderr)
+    try:
+        with contextlib.redirect_stderr(copy):
+            cmd_install_plugin(one)
+    except SystemExit as stopped:
+        if stopped.code in (None, 0):
+            return None
+        return _first_line(copy.seen) or INSTALL_BUNDLE_NO_REASON_DRAFT
+    except Exception as error:  # a kit that breaks install-plugin costs only itself
+        why = INSTALL_BUNDLE_BROKE_DRAFT.format(kind=type(error).__name__)
+        print(why, file=sys.stderr)
+        return why
+    return None
+
+
+def _bundle_closing(results: list) -> None:
+    """The lines install-bundle ends with: each kit's result, how many were installed, and, when any were, the one next
+    step. It exits 1 when any kit wasn't installed, so a script can tell."""
+    total = len(results)
+    failed = [(name, why) for name, why in results if why]
+    installed = total - len(failed)
+    kits = "kit" if total == 1 else "kits"
+    print()
+    for name, why in results:
+        print(INSTALL_BUNDLE_FAILED_DRAFT.format(zip=_quoted(name), why=why) if why
+              else INSTALL_BUNDLE_OK_DRAFT.format(zip=_quoted(name)))
+    if not installed:
+        print(INSTALL_BUNDLE_NONE_DRAFT)
+    elif failed:
+        print(INSTALL_BUNDLE_SOME_DRAFT.format(ok=installed, total=total, kits=kits))
+    else:
+        print(INSTALL_BUNDLE_ALL_DRAFT.format(total=total, kits=kits))
+    if failed:
+        print(INSTALL_BUNDLE_AGAIN_DRAFT)
+    if installed:
+        print(INSTALL_BUNDLE_NEXT_DRAFT)
+    if failed:
+        sys.exit(1)
+
+
+def cmd_install_bundle(args):
+    """Install every kit in a release zip or a folder of kit zips, one after another. Each goes through install-plugin
+    itself (cmd_install_plugin), so it gets the checks install-plugin makes: the kit signature, and the folder the buyer
+    unzipped it into remembered for its guides. A kit that fails stops nothing else, and the closing lines name each
+    kit's result and give the one next step. It restarts nothing: the buyer claims every kit in one visit to the menu and
+    restarts once. A release zip's kits are unpacked into a scratch folder that is removed at the end."""
+    import shutil
+    import tempfile
+
+    from coreforged_mcp import cfmcp_product_install as package
+
+    shown = _quoted(os.path.basename(os.path.normpath(args.path)) or "the path you gave")
+    scratch = tempfile.mkdtemp(prefix="coreforged-bundle-")
+    try:
+        try:
+            kits = package.bundle_kits(args.path, scratch)
+        except package.BundleRefused as refused:
+            _install_refused(INSTALL_BUNDLE_REFUSED_DRAFT[refused.code].format(
+                name=shown, most=package.MAX_BUNDLE_KITS, mb=package.MAX_UNPACKED_BYTES // 2**20))
+        results = []
+        for number, kit in enumerate(kits, 1):
+            print(INSTALL_BUNDLE_KIT_DRAFT.format(number=number, total=len(kits), zip=_quoted(kit.name)))
+            results.append((kit.name, _install_one_of_a_bundle(kit, args)))
+        _bundle_closing(results)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 try:
@@ -3382,6 +3539,10 @@ def main():
         "--replace-skills", action="store_true",
         help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
     )
+    install_bundle = sub.add_parser("install-bundle", help=INSTALL_BUNDLE_HELP_DRAFT)
+    install_bundle.add_argument("path", help=INSTALL_BUNDLE_PATH_HELP_DRAFT)
+    install_bundle.add_argument("--no-skills", action="store_true", help=INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT)
+    install_bundle.add_argument("--replace-skills", action="store_true", help=INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT)
 
     claim_parser = sub.add_parser("claim", help="Claim an Activation code from your activation page; with no Activation code, "
                                                 "open your CoreForged menu")
@@ -3572,6 +3733,7 @@ def main():
         "setup": cmd_setup,
         "passthrough": cmd_passthrough,
         "install-plugin": cmd_install_plugin,
+        "install-bundle": cmd_install_bundle,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
         **dict.fromkeys(_WELCOME_NAMES, cmd_welcome),
