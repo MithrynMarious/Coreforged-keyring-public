@@ -38,6 +38,7 @@ import shutil
 import stat
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 
 log = logging.getLogger("coreforged.products")
@@ -468,3 +469,227 @@ def _swap(staging: str, dest: str, previous: str) -> None:
         shutil.rmtree(previous, ignore_errors=True)
         if os.path.lexists(previous):
             log.warning("The earlier copy of %s could not be removed. It is at %s", os.path.basename(dest), previous)
+
+
+# --- The bundle installer: which kit zips a release zip or a folder holds ----------------------------------------------
+# `coreforged-mcp install-bundle` installs each kit zip of a bundle one by one, through install-plugin. This part only
+# finds the zips and installs nothing. A folder's zips are used where they lie. A release zip's are unpacked one at a time
+# into a scratch folder that the caller makes and removes.
+
+MAX_BUNDLE_KITS = 64  # a bundle with more kit zips than any release holds is refused as a whole, never cut short
+
+
+class BundleRefused(Exception):
+    """A bundle that can't be used as a whole. ``code`` is one of not_found, not_a_zip, unreadable, none, too_many (kit zips),
+    too_many_entries, too_big and disk, and the message is the code alone, so it never carries a path."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BundleKit:
+    """One kit zip of a bundle. ``path`` is the zip install-plugin reads, or None when the release zip couldn't give it
+    up or must not be installed, and ``problem`` then says why (unsafe_name, encrypted, too_big, unreadable,
+    duplicate, whose ``clash`` names the other zips for the same plugin). ``near`` is where the folder the
+    buyer unzipped the kit into is looked for when that isn't beside ``path``: beside the release zip it came out of.
+    ``where`` is the folder the zip sat in, inside the release zip or under the folder given, and "" at the top: it
+    tells two zips of one file name apart."""
+
+    name: str
+    path: str | None
+    near: str | None = None
+    problem: str | None = None
+    clash: tuple[str, ...] = ()
+    where: str = ""
+
+
+def _by_name(name: str) -> tuple[str, str]:
+    return name.casefold(), name
+
+
+def _zips_in(folder: str, strict: bool) -> list[str]:
+    """The .zip files directly in ``folder``, by name, leaving out hidden ones (a copy's "._" companion, for one). A
+    folder that can't be listed is refused when ``strict``, and holds none otherwise."""
+    try:
+        names = sorted(os.listdir(folder), key=_by_name)
+    except OSError:
+        if strict:
+            raise BundleRefused("unreadable") from None
+        return []
+    return [os.path.join(folder, name) for name in names
+            if name.casefold().endswith(".zip") and not name.startswith(".")
+            and os.path.isfile(os.path.join(folder, name))]
+
+
+def _kits_in_folder(folder: str) -> list[BundleKit]:
+    zips = _zips_in(folder, strict=True)
+    if not zips:  # an unzipped release keeps its kits one folder down
+        try:
+            inner = sorted(os.listdir(folder), key=_by_name)
+        except OSError:
+            raise BundleRefused("unreadable") from None
+        for name in inner:
+            if os.path.isdir(os.path.join(folder, name)):
+                zips += _zips_in(os.path.join(folder, name), strict=False)
+            if len(zips) > MAX_BUNDLE_KITS:
+                break
+    if not zips:
+        raise BundleRefused("none")
+    if len(zips) > MAX_BUNDLE_KITS:
+        raise BundleRefused("too_many")
+    return [BundleKit(os.path.basename(path), path, where=_where_in(folder, path)) for path in zips]
+
+
+def _entry_name(info: zipfile.ZipInfo) -> str:
+    """The file name an entry of a release zip is kept under: its last part, however the zip separates its parts."""
+    return info.filename.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _kits_in_release(path: str, scratch: str) -> list[BundleKit]:
+    try:
+        archive = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):
+        raise BundleRefused("not_a_zip") from None
+    except OSError:
+        raise BundleRefused("unreadable") from None
+    with archive as zf:
+        entries = zf.infolist()
+        if len(entries) > MAX_ENTRIES:
+            raise BundleRefused("too_many_entries")
+        if any(info.filename.endswith("plugin.json") for info in entries) or is_keyring_kit(zf):  # a kit zip itself
+            return [BundleKit(os.path.basename(path), path)]
+        inside = sorted((info for info in entries
+                         if not info.is_dir() and info.filename.casefold().endswith(".zip")
+                         and not _entry_name(info).startswith(".") and "__MACOSX" not in info.filename.split("/")),
+                        key=lambda info: (_by_name(_entry_name(info)), info.filename))
+        if not inside:
+            raise BundleRefused("none")
+        if len(inside) > MAX_BUNDLE_KITS:
+            raise BundleRefused("too_many")
+        beside = os.path.dirname(os.path.abspath(path))
+        kits, unpacked = [], 0
+        for number, info in enumerate(inside, 1):
+            name = _entry_name(info)
+            problem = ("unsafe_name" if unsafe_name(name) else "encrypted" if is_encrypted(info)
+                       else "too_big" if info.file_size > MAX_PACKAGE_BYTES else None)
+            target = os.path.join(scratch, f"{number:02d}", name)
+            if problem is None:
+                try:
+                    os.makedirs(os.path.dirname(target))
+                    size = 0
+                    with zf.open(info) as source, open(target, "wb") as out:
+                        while chunk := source.read(_CHUNK):
+                            size += len(chunk)
+                            unpacked += len(chunk)
+                            if unpacked > MAX_UNPACKED_BYTES:
+                                raise BundleRefused("too_big")
+                            if size > MAX_PACKAGE_BYTES:
+                                problem = "too_big"
+                                break
+                            out.write(chunk)
+                except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError, RuntimeError, NotImplementedError):
+                    problem = "unreadable"  # a size or checksum the zip states falsely, or a way of packing it can't read
+                except OSError:
+                    raise BundleRefused("disk") from None
+            kits.append(BundleKit(name, None if problem else target, os.path.join(beside, name), problem,
+                                  where=_entry_dir(info)))
+        return kits
+
+
+def bundle_kits(path: str, scratch: str) -> list[BundleKit]:
+    """The kit zips ``path`` holds, in the order they install. A folder gives the .zip files in it, or, when it holds
+    none, the ones in the folders one level down (an unzipped release keeps its kits in one), each used where it lies. A
+    zip with a plugin.json in it is a kit itself, and a bundle of one. Any other zip is a release zip: each .zip inside
+    it is unpacked into a folder of its own under ``scratch``, which the caller makes and removes. A kit zip that can't
+    be unpacked from it comes back with ``problem`` set, so one bad kit costs only itself. What is wrong with the bundle
+    as a whole raises BundleRefused."""
+    if os.path.isdir(path):
+        return _kits_in_folder(path)
+    if not os.path.isfile(path):
+        raise BundleRefused("not_found")
+    return _kits_in_release(path, scratch)
+
+
+def kit_plugin_name(zip_path: str) -> str | None:
+    """The plugin install-plugin would install the kit zip at ``zip_path`` as: the "name" in the first plugin.json it
+    finds, else the zip's own file name. None when the zip can't be read as far as that, so install-plugin alone says what
+    is wrong with it."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            candidates = [name for name in zf.namelist() if name.endswith("plugin.json")]
+            if not candidates:
+                return None
+            info = zf.getinfo(candidates[0])
+            if info.file_size > MAX_MANIFEST_BYTES or is_encrypted(info):
+                return None
+            manifest = json.loads(zf.read(info))
+    except (OSError, ValueError, RecursionError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+            NotImplementedError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    name = manifest.get("name", os.path.basename(zip_path).replace(".zip", ""))
+    return name if isinstance(name, str) and name else None
+
+
+def mark_duplicates(kits: list[BundleKit]) -> list[BundleKit]:
+    """``kits`` with every zip that shares its plugin with another zip of the same bundle held back: each comes back
+    unused, with ``problem`` "duplicate" and ``clash`` naming the others, and none of them is installed. That keeps one
+    zip of the bundle from going over another. It looks inside the bundle only: install-plugin compares no versions, so a
+    kit of the bundle still goes over a copy that is already installed, older or newer. Plugins compare in any case, as
+    Windows finds a folder. A zip whose plugin can't be read is left for install-plugin to refuse."""
+    by_plugin: dict[str, list[int]] = {}
+    for at, kit in enumerate(kits):
+        if kit.path is not None:
+            plugin = kit_plugin_name(kit.path)
+            if plugin is not None:
+                by_plugin.setdefault(plugin.casefold(), []).append(at)
+    marked = list(kits)
+    for held in by_plugin.values():
+        if len(held) > 1:
+            for at in held:
+                marked[at] = BundleKit(kits[at].name, None, kits[at].near, "duplicate",
+                                       tuple(bundle_label(kits[other], kits) for other in held if other != at),
+                                       kits[at].where)
+    return marked
+
+
+KEYRING_KIT = "agent-keyring"  # the plugin the KeyRing's kit is signed for. It holds no plugin: the KeyRing comes with the gateway
+
+
+def is_keyring_kit(archive: zipfile.ZipFile) -> bool:
+    """Does the open zip give itself out as the KeyRing's kit: no plugin of its own, and a signed manifest that names
+    KEYRING_KIT? This only routes it. cfmcp_kit_signature.check_archive still has to verify it, as it verifies any kit, and
+    a zip it refuses is refused. A zip with no signature, or one signed for another plugin, is not this kit."""
+    entries = {info.orig_filename: info for info in archive.infolist()}
+    if not all(entry in entries for entry in SIGNATURE_ENTRIES):
+        return False
+    info = entries[SIGNATURE_ENTRIES[0]]
+    if info.file_size > MAX_MANIFEST_BYTES * 16 or is_encrypted(info):
+        return False
+    try:
+        manifest = json.loads(archive.read(info))
+    except (ValueError, RecursionError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("plugin") == KEYRING_KIT
+
+
+def _where_in(folder: str, path: str) -> str:
+    """The folder under ``folder`` that the zip at ``path`` sits in, "/"-separated, or "" when it sits in ``folder``."""
+    rel = os.path.relpath(os.path.dirname(path), folder).replace("\\", "/")
+    return "" if rel == "." else rel
+
+
+def _entry_dir(info: zipfile.ZipInfo) -> str:
+    """The folder an entry of a release zip sits in, as the zip names it, or "" at the top."""
+    return info.filename.replace("\\", "/").rstrip("/").rpartition("/")[0]
+
+
+def bundle_label(kit: BundleKit, kits: list[BundleKit]) -> str:
+    """What a line calls ``kit``: its file name, and, when another zip of the bundle has the same file name, the folder it
+    sat in too (``eom-v1.5.4.zip in kits/a``), so each line says which one it is about."""
+    if kit.where and sum(1 for other in kits if other.name == kit.name) > 1:
+        return f"{kit.name} in {kit.where}"
+    return kit.name

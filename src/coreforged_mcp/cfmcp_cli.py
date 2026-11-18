@@ -19,8 +19,9 @@ _CALLER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
 _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # Commands whose stdout is the answer an agent reads. The first-run welcome would print ahead of it, and be marked
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
-# init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included.
-_KEEPS_STDOUT_CLEAN = ("run", "tools", "call")
+# init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included. install-bundle is
+# here too: its closing lines give the one next step, and the welcome's own would come before them.
+_KEEPS_STDOUT_CLEAN = ("run", "tools", "call", "install-bundle")
 # Commands that start by giving, on the error stream, the note for an ARM64 Python on Windows (cfmcp_python_build). It
 # is a warning: the command goes on.
 _SHOWS_THE_X64_NOTE = ("claim", "status", "run")
@@ -1754,7 +1755,7 @@ def _key_typed_here(plugin_name, show=None):
 SHARD_PROMPT = "Please enter the Activation code from your email"
 
 
-def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
+def _sealed_guide_records(plugin_name: str, bundle=None) -> list[tuple[str, str]]:
     """The records install-plugin opens a sealed guide with: the buyer's claimed ones for the kit's product, else the
     shard they type from their purchase email, under each slug the product sells under. It's asked only where a person
     is at the terminal and no product's own code runs this, and read hidden unless they chose to see it (--show's
@@ -1767,6 +1768,8 @@ def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
     records = kit_signature.claimed_records_for(plugin_name)
     if records or not _at_a_terminal() or _a_products_own_call():
         return records
+    if bundle is not None:  # install-bundle asks once for every kit, and each code is tried on each kit
+        return bundle.records_for(plugin_name)
     try:
         typed = read_secret(f"{SHARD_PROMPT}: ")
     except SecretInputError as e:
@@ -1774,6 +1777,58 @@ def _sealed_guide_records(plugin_name: str) -> list[tuple[str, str]]:
         return []
     shard = typed.strip() if isinstance(typed, str) else ""
     return [(shard, slug) for slug in products.slugs_for(str(plugin_name).casefold())] if shard else []
+
+
+def _plan_skills(zf, names, args, skills_dir) -> list:
+    """The skills in the open zip ``zf`` to install: each name is checked, and none already in ``skills_dir`` is
+    replaced unless the person asked. A skill that can't be installed ends the run with exit 1, before anything is
+    written. Used by install-plugin, and by install-bundle for the KeyRing's kit."""
+    import zipfile
+    import zlib
+
+    skills = []
+    if not getattr(args, "no_skills", False):
+        for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
+            try:
+                skill_text = zf.read(member).decode("utf-8")
+            except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
+                _zip_refused(member, _FALSE_ENTRY)
+            except UnicodeDecodeError:  # a skill is UTF-8 text
+                _zip_refused(member, "isn't UTF-8 text")
+            skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
+            if _not_one_folder(skill_name):
+                spaces = _hidden_spaces(skill_name)
+                _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
+                                 "which isn't one folder name in the skills folder"
+                                 + (f" ({spaces})" if spaces else ""))
+            folder = os.path.join(skills_dir, skill_name)
+            if os.path.lexists(folder) and not os.path.isdir(folder):
+                _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
+            skills.append((skill_name, folder, skill_text))
+        if len({name.casefold() for name, _, _ in skills}) < len(skills):
+            _install_refused("two of the plugin's skills have the same name")
+        taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
+        if taken and not getattr(args, "replace_skills", False):
+            named = ", ".join(_quoted(name, 80) for name in taken)
+            print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
+                  file=sys.stderr)
+            print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
+                  "without its skills.", file=sys.stderr)
+            sys.exit(1)
+    return skills
+
+
+def _land_skills(skills: list):
+    """Write each skill ``_plan_skills`` returned. Returns the folders that landed, how many didn't, and why each
+    didn't."""
+    skills_installed, skills_not_installed, skills_why = [], 0, []
+    for skill_name, _folder, skill_text in skills:  # each one checked before anything was written
+        landed = _install_skill(skill_name, skill_text, skills_why)
+        if landed is None:
+            skills_not_installed += 1
+        elif landed not in skills_installed:  # each folder once, as it lands on disk
+            skills_installed.append(landed)
+    return skills_installed, skills_not_installed, skills_why
 
 
 def cmd_install_plugin(args):
@@ -1830,6 +1885,8 @@ def cmd_install_plugin(args):
         names = zf.namelist()
         manifest_candidates = [n for n in names if n.endswith("plugin.json")]
         if not manifest_candidates:
+            if getattr(args, "in_bundle", False) and package.is_keyring_kit(zf):
+                return _install_the_keyring_kit(zf, names, args, zip_shown)  # install-plugin alone refuses it
             print("Error: no plugin.json found in archive", file=sys.stderr)
             sys.exit(1)
 
@@ -1861,7 +1918,8 @@ def cmd_install_plugin(args):
             print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched
             try:  # a guide the download sealed opens with the buyer's record, read or asked for only if one is sealed
-                kit_signature.check_archive(zf, plugin_name, claimed=lambda: _sealed_guide_records(plugin_name))
+                kit_signature.check_archive(
+                    zf, plugin_name, claimed=lambda: _sealed_guide_records(plugin_name, getattr(args, "bundle_codes", None)))
             except kit_signature.KitRefused as refused:
                 print(kit_signature.install_refusal(zip_shown, plugin_name, refused.code), file=sys.stderr)
                 sys.exit(1)
@@ -1883,36 +1941,7 @@ def cmd_install_plugin(args):
                 sys.exit(1)
             members.append((member, rel))
 
-        # The skills: each name is checked, and none already there is replaced unless the person asked.
-        skills = []
-        if not getattr(args, "no_skills", False):
-            for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
-                try:
-                    skill_text = zf.read(member).decode("utf-8")
-                except (zipfile.BadZipFile, zlib.error, EOFError):  # a size or checksum the zip states falsely
-                    _zip_refused(member, _FALSE_ENTRY)
-                except UnicodeDecodeError:  # a skill is UTF-8 text
-                    _zip_refused(member, "isn't UTF-8 text")
-                skill_name = _skill_name_from_frontmatter(skill_text) or os.path.splitext(os.path.basename(member))[0]
-                if _not_one_folder(skill_name):
-                    spaces = _hidden_spaces(skill_name)
-                    _install_refused(f"the skill in {_quoted(member, 80)} is named {_quoted(skill_name, 80)}, "
-                                     "which isn't one folder name in the skills folder"
-                                     + (f" ({spaces})" if spaces else ""))
-                folder = os.path.join(skills_dir, skill_name)
-                if os.path.lexists(folder) and not os.path.isdir(folder):
-                    _install_refused(f"{_quoted(skill_name, 80)} in the skills folder is a file, not a skill's folder")
-                skills.append((skill_name, folder, skill_text))
-            if len({name.casefold() for name, _, _ in skills}) < len(skills):
-                _install_refused("two of the plugin's skills have the same name")
-            taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
-            if taken and not getattr(args, "replace_skills", False):
-                named = ", ".join(_quoted(name, 80) for name in taken)
-                print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
-                      file=sys.stderr)
-                print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
-                      "without its skills.", file=sys.stderr)
-                sys.exit(1)
+        skills = _plan_skills(zf, names, args, skills_dir)
 
         if manifest_data.get("license_required", False) and not args.key:
             args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))
@@ -2031,16 +2060,12 @@ def cmd_install_plugin(args):
             shutil.rmtree(staging, ignore_errors=True)
 
         shadow = _shadow_on_install(plugin_name, manifest_data, dest)
-        if shadow:
+        if shadow and getattr(args, "in_bundle", False):  # a bundle replaces the gateway's copy on purpose
+            args.shadows = plugin_name
+        elif shadow:
             print(shadow, file=sys.stderr)
 
-        skills_installed, skills_not_installed, skills_why = [], 0, []
-        for skill_name, _folder, skill_text in skills:  # each one checked above, before anything was written
-            landed = _install_skill(skill_name, skill_text, skills_why)
-            if landed is None:
-                skills_not_installed += 1
-            elif landed not in skills_installed:  # each folder once, as it lands on disk
-                skills_installed.append(landed)
+        skills_installed, skills_not_installed, skills_why = _land_skills(skills)
 
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
@@ -2048,13 +2073,299 @@ def cmd_install_plugin(args):
     is_a_kit = _kit_signature.is_kit(plugin_name)
     if is_a_kit:  # S-35: the guide in the folder the buyer unzipped opens with their claim
         from coreforged_mcp import cfmcp_kit_guides
-        for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(args.path, plugin_name, dest)):
+        near = getattr(args, "guides_near", None) or args.path  # a kit unpacked from a release zip: look beside that zip
+        for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.after_install(near, plugin_name, dest)):
             print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
         print(line, file=sys.stderr)
-    print(_install_plugin_next(plugin_name, is_a_kit))
+    if not getattr(args, "in_bundle", False):  # install-bundle ends once, with the one next step for every kit
+        print(_install_plugin_next(plugin_name, is_a_kit))
+
+
+# --- install-bundle: every kit in a release zip or a folder of kit zips, each by install-plugin's own checks ------------
+
+# What install-bundle says. All of it is draft wording, for the buyer's sheet.
+INSTALL_BUNDLE_HELP_DRAFT = ("Install every kit in a release zip, or in a folder of kit zips, one after another. A kit "
+                             "that can't be installed stops nothing else")
+INSTALL_BUNDLE_PATH_HELP_DRAFT = "A release .zip that holds kit .zip files, or a folder of kit .zip files"
+INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT = "Don't install the kits' bundled skills/*.md to ~/.claude/skills/"
+INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT = ("Replace a skill already in ~/.claude/skills/ that has the same name as one of "
+                                            "a kit's")
+INSTALL_BUNDLE_KIT_DRAFT = "Kit {number} of {total}: {zip}"
+INSTALL_BUNDLE_OK_DRAFT = "  {zip}: installed"
+INSTALL_BUNDLE_FAILED_DRAFT = "  {zip}: NOT installed. {why}"
+INSTALL_BUNDLE_ALL_DRAFT = "Installed all {total} {kits}."
+INSTALL_BUNDLE_SOME_DRAFT = "Installed {ok} of {total} {kits}."
+INSTALL_BUNDLE_NONE_DRAFT = "No kit was installed."
+INSTALL_BUNDLE_KEYRING_DRAFT = "The KeyRing comes with the gateway, so there is no plugin to install."
+INSTALL_BUNDLE_OK_KEYRING_DRAFT = ("  {zip}: installed (the KeyRing comes with the gateway, so only its skills "
+                                   "needed adding)")
+INSTALL_BUNDLE_OK_SHADOW_DRAFT = ("  {zip}: installed (it is used in place of the copy that comes with the gateway; to go "
+                                  "back to that copy, delete the folder ~/.coreforged/plugins/{plugin})")
+INSTALL_BUNDLE_AGAIN_DRAFT = ("A kit that wasn't installed is as it was. Fix what its line says, then run coreforged-mcp "
+                              "install-bundle again, or coreforged-mcp install-plugin on that kit's zip.")
+INSTALL_BUNDLE_AGAIN_RELEASE_DRAFT = ("A kit that wasn't installed is as it was. Fix what its line says, then run "
+                                      "coreforged-mcp install-bundle again on the release zip. To leave out one of two zips "
+                                      "for the same plugin, unzip the release into a folder, delete the one you don't "
+                                      "want, and run install-bundle on that folder.")
+INSTALL_BUNDLE_NEXT_DRAFT = ("Next: do these in order, and restart only once, at the end.\n"
+                             "1. If your AI app doesn't list CoreForged yet, run coreforged-mcp init. For Claude "
+                             "Code, run it in your project folder, where it writes .mcp.json. For Claude Desktop, "
+                             "run coreforged-mcp init --client claude-desktop. Either way, init prints its own line "
+                             "about restarting. Don't restart yet. Step 3 is the only restart.\n"
+                             "2. Claim every kit in one visit to your CoreForged menu. If you ran init in step 1, "
+                             "run coreforged-mcp claim to open it from this terminal, because your AI app can't see "
+                             "CoreForged until the restart. If you didn't, ask your AI assistant: Open my CoreForged "
+                             "menu. Paste the Activation code or codes from your purchase email there.\n"
+                             "3. Restart the program you use to access your AI, once. For Claude Desktop, quit it "
+                             "completely and open it again. Every kit's tools arrive together.")
+INSTALL_BUNDLE_REFUSED_DRAFT = {  # the whole bundle, said as install-plugin says a zip it can't use
+    "not_found": "{name} was not found",
+    "not_a_zip": "{name} isn't a folder or a zip that can be read: it's damaged or cut short",
+    "unreadable": "{name} can't be read",
+    "none": "{name} holds no kit zip",
+    "too_many": "{name} holds more than {most} kit zips",
+    "too_many_entries": "{name} holds more than {entries} files, which is more than the installer reads",
+    "too_big": "{name} holds kit zips that unpack to more than the installer allows ({mb} MB in all)",
+    "disk": "{name}'s kit zips couldn't be unpacked here: the disk may be full, or another program may have the folder open",
+}
+INSTALL_BUNDLE_PROBLEM_DRAFT = {  # one kit zip the release zip couldn't give up
+    "unsafe_name": "Rejected: its name isn't a file name this computer can use. Nothing was installed.",
+    "encrypted": "Rejected: it is encrypted inside the release zip. Nothing was installed.",
+    "too_big": "Rejected: it is over {mb} MB. Nothing was installed.",
+    "duplicate": ("Rejected: it and {others} install the same plugin, so none of them was installed. Keep one "
+                  "and run install-bundle again."),
+    "unreadable": "Rejected: it can't be read from the release zip: it's damaged or cut short. Nothing was installed.",
+}
+INSTALL_BUNDLE_NO_REASON_DRAFT = "install-plugin refused it and gave no reason."
+INSTALL_BUNDLE_BROKE_DRAFT = "Error: install-plugin stopped on an unexpected {kind}. Nothing was installed."
+INSTALL_BUNDLE_CODES_PROMPT_DRAFT = ("Please enter your Activation codes from your email, all on one line with a "
+                                     "space between them: ")  # asked once, and only if a kit's guides are sealed
+INSTALL_BUNDLE_ONE_KIT_PROMPT_DRAFT = ("None of those codes opens {product}. Please enter its Activation code, "
+                                       "or press Enter to leave it out: ")
+
+
+_OK_KEYRING = object()  # the KeyRing's kit installed: its skills, and no plugin
+
+
+class _StderrCopy:
+    """Passes what is written to ``stream`` straight on, and keeps a copy, so a kit's own refusal can be named again in
+    the closing lines."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.seen = []
+
+    def write(self, text):
+        self.seen.append(text)
+        return self._stream.write(text)
+
+    def flush(self):
+        self._stream.flush()
+
+    def __getattr__(self, name):  # isatty, encoding and the rest are the stream's own
+        return getattr(self._stream, name)
+
+
+def _first_line(seen: list) -> str:
+    """The first line a kit's refusal wrote, cut at 300 characters, or "" when it wrote none."""
+    for line in "".join(seen).splitlines():
+        if line.strip():
+            return line.strip()[:300]
+    return ""
+
+
+_MOST_CODES = 24  # a paste of more codes than any bundle holds is cut here
+_LONGEST_CODE = 256
+
+
+def _codes_typed_here(prompt: str) -> list[str]:
+    """The Activation codes a person types or pastes at ``prompt``, hidden as they are typed: one line, with a space (or a
+    comma) between codes. Whatever is already pasted behind that line is dropped, so it can't answer the next question or
+    land in the shell, and a kit it was meant for is asked about alone. Where the terminal can't hide typing, its own
+    advice is printed and there are none. No code is ever printed."""
+    from coreforged_mcp.cfmcp_terminal import _dropped_before_asking
+
+    try:
+        typed = read_secret(prompt)
+    except SecretInputError as e:
+        print(f"  {e}", file=sys.stderr)
+        return []
+    _dropped_before_asking()  # what is left of a pasted block; failing to drop it is no reason to stop
+    pieces = re.split(r"[\s,;]+", typed.strip()) if isinstance(typed, str) else []
+    return [piece for piece in pieces if piece and len(piece) <= _LONGEST_CODE][:_MOST_CODES]
+
+
+class _BundleCodes:
+    """The Activation codes one install-bundle run has been given, and the one question it puts for them. A kit whose
+    guides are sealed for the buyer, with no claim saved on this computer, needs a code to open them. The person pastes
+    every code at once, the first time a kit needs one; each code is tried on every kit that needs one, and only a kit
+    none of them opens is asked about again (ask_for). The codes live in this object for the run and nowhere else: they are
+    never printed, logged or written, and install-plugin keeps nothing of them."""
+
+    def __init__(self):
+        self._codes: list[str] = []
+        self._asked = False
+        self.needed: str | None = None  # the plugin whose check was last given these codes
+
+    def records_for(self, plugin_name) -> list[tuple[str, str]]:
+        """The (code, product slug) records for ``plugin_name``'s check, asking for the codes the first time any kit needs
+        them."""
+        from coreforged_mcp import cfmcp_product_install as products
+
+        self.needed = str(plugin_name).casefold()
+        if not self._asked:
+            self._asked = True
+            self._codes = _codes_typed_here(INSTALL_BUNDLE_CODES_PROMPT_DRAFT)
+        return [(code, slug) for code in self._codes for slug in products.slugs_for(self.needed)]
+
+    def ask_for(self, plugin_name) -> bool:
+        """Ask once for the code of one kit that none of the pasted codes opened, and keep what is typed for the rest of
+        this run. True when something was typed."""
+        from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+        typed = _codes_typed_here(INSTALL_BUNDLE_ONE_KIT_PROMPT_DRAFT.format(product=kit_signature.shown(plugin_name)))
+        self._codes += [code for code in typed if code not in self._codes]
+        return bool(typed)
+
+
+def _install_the_keyring_kit(zf, names, args, zip_shown) -> None:
+    """install-bundle's way of installing the KeyRing's kit, which is signed but holds no plugin, because the KeyRing comes
+    with the gateway. The kit is checked as install-plugin checks a kit (cfmcp_kit_signature.check_archive, with the
+    bundle's codes for a sealed guide) and refused when it fails, before anything is written. Then its skills are installed
+    as install-plugin installs a kit's, and nothing else is: its guide stays in the folder the buyer unzipped, and its wheel
+    is the gateway that is already running."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    from coreforged_mcp import cfmcp_product_install as package
+
+    skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
+    try:
+        kit_signature.check_archive(
+            zf, package.KEYRING_KIT, claimed=lambda: _sealed_guide_records("keyring", getattr(args, "bundle_codes", None)))
+    except kit_signature.KitRefused as refused:
+        print(kit_signature.install_refusal(zip_shown, package.KEYRING_KIT, refused.code), file=sys.stderr)
+        sys.exit(1)
+    skills_installed, skills_not_installed, skills_why = _land_skills(_plan_skills(zf, names, args, skills_dir))
+    print(INSTALL_BUNDLE_KEYRING_DRAFT)
+    if skills_installed or skills_not_installed:
+        print(_skills_line(skills_installed, skills_not_installed))
+    for line in skills_why:  # each skill that wasn't installed, and why
+        print(line, file=sys.stderr)
+    args.keyring_kit = True
+
+
+def _install_one_of_a_bundle(kit, args, codes):
+    """Install one kit zip of a bundle through install-plugin itself, so it gets exactly install-plugin's checks: the
+    kit signature, and the folder the buyer unzipped it into, remembered for its guides. None when it installed, a
+    sentinel (_OK_KEYRING) or ("shadow", plugin) when it installed with a note for its line, else the text that says why
+    it didn't.
+    What a kit does can't stop the next one: its exit, and an error of its own, end only that kit. A person's Ctrl+C
+    still ends the run. ``codes`` (_BundleCodes) holds the codes for sealed guides."""
+    import argparse
+    import contextlib
+
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    from coreforged_mcp import cfmcp_product_install as package
+
+    if kit.path is None:  # the release zip couldn't give it up, or another zip in the bundle is for the same plugin
+        why = INSTALL_BUNDLE_PROBLEM_DRAFT.get(kit.problem, INSTALL_BUNDLE_PROBLEM_DRAFT["unreadable"]).format(
+            mb=package.MAX_PACKAGE_BYTES // 2**20, others=", ".join(_quoted(name) for name in kit.clash))
+        print(why, file=sys.stderr)
+        return why
+    for attempt in (1, 2):
+        one = argparse.Namespace(path=kit.path, key=None, show=None, in_bundle=True, guides_near=kit.near,
+                                 bundle_codes=codes, no_skills=bool(getattr(args, "no_skills", False)),
+                                 replace_skills=bool(getattr(args, "replace_skills", False)))
+        codes.needed = None
+        copy = _StderrCopy(sys.stderr)
+        try:
+            with contextlib.redirect_stderr(copy):
+                cmd_install_plugin(one)
+        except SystemExit as stopped:
+            if stopped.code in (None, 0):
+                return None
+            # The codes were tried on this kit and none opened its guides: ask for its own, once, and try it again.
+            if (attempt == 1 and codes.needed and kit_signature.REASONS["altered"] in "".join(copy.seen)
+                    and codes.ask_for(codes.needed)):
+                continue
+            return _first_line(copy.seen) or INSTALL_BUNDLE_NO_REASON_DRAFT
+        except Exception as error:  # a kit that breaks install-plugin costs only itself
+            why = INSTALL_BUNDLE_BROKE_DRAFT.format(kind=type(error).__name__)
+            print(why, file=sys.stderr)
+            return why
+        shadowed = getattr(one, "shadows", None)  # the plugin whose copy goes in place of the gateway's own
+        return _OK_KEYRING if getattr(one, "keyring_kit", False) else ("shadow", shadowed) if shadowed else None
+    return None  # not reached: the second attempt always returns
+
+
+def _bundle_closing(results: list, from_release: bool = False) -> None:
+    """The lines install-bundle ends with: each zip's result, how many kits were installed, and, when any were, the one
+    next step. It exits 1 when any kit wasn't installed, so a script can tell."""
+    total = len(results)
+    failed = [(name, why) for name, why in results if isinstance(why, str)]
+    installed = total - len(failed)
+    kits = "kit" if total == 1 else "kits"
+    print()
+    for name, why in results:
+        if isinstance(why, str):
+            print(INSTALL_BUNDLE_FAILED_DRAFT.format(zip=_quoted(name), why=why))
+        elif why is _OK_KEYRING:
+            print(INSTALL_BUNDLE_OK_KEYRING_DRAFT.format(zip=_quoted(name)))
+        elif isinstance(why, tuple):  # ("shadow", plugin): used in place of the gateway's own copy
+            print(INSTALL_BUNDLE_OK_SHADOW_DRAFT.format(zip=_quoted(name), plugin=why[1]))
+        else:
+            print(INSTALL_BUNDLE_OK_DRAFT.format(zip=_quoted(name)))
+    if not installed:
+        print(INSTALL_BUNDLE_NONE_DRAFT)
+    elif failed:
+        print(INSTALL_BUNDLE_SOME_DRAFT.format(ok=installed, total=total, kits=kits))
+    else:
+        print(INSTALL_BUNDLE_ALL_DRAFT.format(total=total, kits=kits))
+    if failed:
+        print(INSTALL_BUNDLE_AGAIN_RELEASE_DRAFT if from_release else INSTALL_BUNDLE_AGAIN_DRAFT)
+    if installed:
+        print(INSTALL_BUNDLE_NEXT_DRAFT)
+    if failed:
+        sys.exit(1)
+
+
+def cmd_install_bundle(args):
+    """Install every kit in a release zip or a folder of kit zips, one after another. Each goes through install-plugin
+    itself (cmd_install_plugin), so it gets the checks install-plugin makes: the kit signature, and the folder the buyer
+    unzipped it into remembered for its guides. A kit that fails stops nothing else, and the closing lines name each
+    kit's result and give the one next step. It restarts nothing: the buyer claims every kit in one visit to the menu and
+    restarts once. A release zip's kits are unpacked into a scratch folder that is removed at the end. Two zips for
+    one plugin are both held back, and neither is installed. The KeyRing's kit holds no plugin, because the KeyRing
+    comes with the gateway: it is recognised by its verified signed manifest, and only its skills are added. When a
+    kit's guides are sealed for the buyer and no claim
+    is saved here, a person at the terminal is asked once for every code (_BundleCodes), and asked again only for a
+    kit none of them opens."""
+    import shutil
+    import tempfile
+
+    from coreforged_mcp import cfmcp_product_install as package
+
+    shown = _quoted(os.path.basename(os.path.normpath(args.path)) or "the path you gave")
+    scratch = tempfile.mkdtemp(prefix="coreforged-bundle-")
+    try:
+        try:
+            kits = package.bundle_kits(args.path, scratch)
+        except package.BundleRefused as refused:
+            _install_refused(INSTALL_BUNDLE_REFUSED_DRAFT[refused.code].format(
+                name=shown, most=package.MAX_BUNDLE_KITS, mb=package.MAX_UNPACKED_BYTES // 2**20,
+                entries=package.MAX_ENTRIES))
+        kits = package.mark_duplicates(kits)
+        codes = _BundleCodes()
+        results = []
+        for number, kit in enumerate(kits, 1):
+            label = package.bundle_label(kit, kits)  # the file name, and its folder when two zips share the name
+            print(INSTALL_BUNDLE_KIT_DRAFT.format(number=number, total=len(kits), zip=_quoted(label)))
+            results.append((label, _install_one_of_a_bundle(kit, args, codes)))
+        _bundle_closing(results, from_release=any(kit.near for kit in kits))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 try:
@@ -3412,6 +3723,10 @@ def main():
         "--replace-skills", action="store_true",
         help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
     )
+    install_bundle = sub.add_parser("install-bundle", help=INSTALL_BUNDLE_HELP_DRAFT)
+    install_bundle.add_argument("path", help=INSTALL_BUNDLE_PATH_HELP_DRAFT)
+    install_bundle.add_argument("--no-skills", action="store_true", help=INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT)
+    install_bundle.add_argument("--replace-skills", action="store_true", help=INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT)
 
     claim_parser = sub.add_parser("claim", help="Claim an Activation code from your activation page; with no Activation code, "
                                                 "open your CoreForged menu")
@@ -3616,6 +3931,7 @@ def main():
         "setup": cmd_setup,
         "passthrough": cmd_passthrough,
         "install-plugin": cmd_install_plugin,
+        "install-bundle": cmd_install_bundle,
         "claim": cmd_claim,
         "unclaim": cmd_unclaim,
         **dict.fromkeys(_WELCOME_NAMES, cmd_welcome),
