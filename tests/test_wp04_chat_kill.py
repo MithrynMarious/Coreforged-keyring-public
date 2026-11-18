@@ -87,3 +87,12 @@ def test_a_chat_pass_from_before_the_switch_answers_nothing_while_it_is_off(home
     assert walk(step_gate(), jp)["already_given"] is True  # control: with the channel on, it counts
     monkeypatch.setattr(cfmcp_buyer, "BUYER_SOURCES", tuple(s for s in cfmcp_buyer.BUYER_SOURCES if s != "chat"))
     assert "already_given" not in walk(step_gate(), jp)
+
+
+def test_the_forms_own_answer_still_passes_with_chat_off(home, chat_off, monkeypatch):
+    async def elicited(ctx, check):
+        return "yes"
+
+    monkeypatch.setattr(g, "_try_elicit", elicited)  # the AI app's own form, answered
+    out = walk(step_gate(), str(home / "j.json"))
+    assert out["verdict"] == "pass" and out["source"] == "elicit"
