@@ -376,6 +376,8 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 .product-name { display: flex; align-items: center; gap: 0.5rem; }
 .product-name .product-mark, .chip .product-mark { order: -1; flex: none; }
 .product-state { grid-column: 3; grid-row: 2; font-size: 0.8125rem; color: var(--muted); }
+/* Beside "Not owned" the line has a row of its own, so the two never share a cell. */
+.product-owned ~ .product-state { grid-column: 2 / 4; grid-row: 3; }
 .product-status {
   grid-column: 4;
   grid-row: 1 / 3;
@@ -489,6 +491,7 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   .product-action { grid-column: 2 / 4; grid-row: 4; justify-self: start; margin-top: 0.5rem; }
   .product-result { grid-column: 2 / 4; grid-row: 5; }
   .product-standing { grid-column: 2 / 4; grid-row: 6; }
+  .product-owned ~ .product-state { grid-row: auto; }
   .bundle-progress { grid-column: 2 / 4; grid-row: 7; }
   .bundle-result { grid-column: 2 / 4; grid-row: 8; }
 }
