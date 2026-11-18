@@ -143,6 +143,12 @@ _clock = time.monotonic  # the page's limits run on this clock; the tests move i
 # --- What the buyer reads. The wording was approved on 2026-10-19. ---------------------------------------------------
 # confirm_in_terminal, run_in_terminal, waiting_for_terminal, terminal_wait_over and standing_on_terminal were
 # approved on 2026-11-01.
+# Changed from the 2026-10-19 wording, and draft until the product owner approves them. They say "your AI assistant", where
+# the client isn't the point, and the notice no longer says whether to restart: the bundle's restart line is the one place
+# the menu says that, so it can't say there is nothing to restart while one is needed.
+DONE_DRAFT = "You're all set. Go back to your AI assistant and say: Start my {product} setup."
+DONE_NO_PRODUCT_DRAFT = "You're all set. Go back to your AI assistant to carry on."
+DOCKS_WHEN_NEEDED_DRAFT = "Your product is installed. Your AI assistant docks it when a task needs it."
 WORDS: dict[str, str] = {
     # One per state, carried in /status's "message". The sending and running states have none: the steps show.
     "ready": "Welcome to CoreForged. Paste your Activation code from your email below. It stays on this computer.",
@@ -168,10 +174,10 @@ WORDS: dict[str, str] = {
     "expired": "This page has expired. Go back to Claude and say: Open my CoreForged menu.",
     "too_many_tries": ("That's too many tries for one page. Go back to Claude and ask it to open your CoreForged "
                        "menu again."),
-    "done": "You're all set. Go back to Claude and say: Start my {product} setup.",
-    "done_no_product": "You're all set. Go back to Claude to carry on.",
+    "done": DONE_DRAFT,
+    "done_no_product": DONE_NO_PRODUCT_DRAFT,
     # Shown under the message, as notices, without ending the try.
-    "restart": "Your product is installed. Claude docks it when a task needs it, so there's nothing to restart.",
+    "restart": DOCKS_WHEN_NEEDED_DRAFT,
     "email_not_saved": "This computer couldn't keep your email safely, so CoreForged will ask for it each time.",
     # The email row and the email on file.
     "email_label": "The email you bought with",
@@ -396,6 +402,7 @@ KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing wa
 KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
 WORDS_DRAFT: dict[str, str] = {
+    "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
     "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
     "wrong_product": WRONG_PRODUCT_DRAFT, "add_another": ADD_ANOTHER_DRAFT, "visit_heading": ADDED_THIS_VISIT_DRAFT,
     "restart_now": RESTART_NOW_DRAFT, "restart_when_ready": RESTART_WHEN_READY_DRAFT,
