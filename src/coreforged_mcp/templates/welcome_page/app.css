@@ -371,6 +371,11 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 }
 .product-name { grid-column: 2 / 4; grid-row: 1; font-weight: 600; overflow-wrap: anywhere; }
 .product-version { grid-column: 2; grid-row: 2; font-size: 0.8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The mark's badge is a child of the name, after its text, and leads it on the screen. The line the bundle gives a product
+   (where it stands) sits under the name, beside the version. */
+.product-name { display: flex; align-items: center; gap: 0.5rem; }
+.product-name .product-mark, .chip .product-mark { order: -1; flex: none; }
+.product-state { grid-column: 3; grid-row: 2; font-size: 0.8125rem; color: var(--muted); }
 .product-status {
   grid-column: 4;
   grid-row: 1 / 3;
@@ -484,13 +489,15 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   .product-action { grid-column: 2 / 4; grid-row: 4; justify-self: start; margin-top: 0.5rem; }
   .product-result { grid-column: 2 / 4; grid-row: 5; }
   .product-standing { grid-column: 2 / 4; grid-row: 6; }
+  .bundle-progress { grid-column: 2 / 4; grid-row: 7; }
+  .bundle-result { grid-column: 2 / 4; grid-row: 8; }
 }
 
 /* --- Motion, only for those who haven't asked for less --------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: no-preference) {
   .card { animation: cf-rise 0.45s ease-out both; }
-  #your-products { animation-delay: 0.06s; }
+  #bundle { animation-delay: 0.06s; }
   #email-on-file { animation-delay: 0.12s; }
   .steps, .message:not(:empty), .notices li, #email-form { animation: cf-rise 0.3s ease-out both; }
 
@@ -573,11 +580,11 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 /* The colour code, the visit and the key form: a draft look. A colour is a second cue: the product's name and its colour's
    name are always in the text, and a warning has a dashed edge as well as its words. */
 [hidden] { display: none !important; }
-.product-name[data-product] { border-left: 0.4rem solid var(--product); padding-left: 0.5rem; }
 .chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   padding: 0.1rem 0.5rem;
-  border-left: 0.4rem solid var(--product, GrayText);
   background: color-mix(in srgb, var(--product, GrayText) 14%, Canvas);
   color: CanvasText;
   font-weight: 600;
@@ -593,24 +600,15 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 }
 .result[data-kind="already"], .result[data-kind="wrong"] { border-style: dashed; }
 .result-name { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.result-name .product-mark { font-size: 1rem; vertical-align: middle; margin-right: 0.25rem; }
 .result-line { margin: 0.25rem 0 0; }
 .visit-heading { margin: 1rem 0 0.25rem; font-size: 1rem; }
 .visit-list { list-style: none; margin: 0; padding: 0; }
 .visit-list li { margin: 0.25rem 0; }
 #key-message[data-failed="true"] { font-weight: 600; }
 
-/* The bundle view. The shades, the data-product rules and the mark's badge are cfmcp_product_identity's, served after this. */
-.bundle-list { list-style: none; margin: 0; padding: 0; }
-.bundle-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0.5rem 0;
-  padding: 0.4rem 0.6rem;
-  border-left: 0.4rem solid var(--product, GrayText);
-  background: color-mix(in srgb, var(--product, GrayText) 10%, Canvas);
-  color: CanvasText;
-}
-.bundle-name { font-weight: 600; }
+/* The one list's extras: the button to a product's progress page and the line for how a click went. The shades, the
+   data-product rules and the mark's badge are cfmcp_product_identity's, served after this. */
+.bundle-progress { grid-column: 2 / 6; grid-row: 5; justify-self: start; margin-top: 0.6rem; }
+.bundle-result { grid-column: 2 / 6; grid-row: 6; font-size: 0.8125rem; color: var(--muted); }
 .restart-line { margin: 0.5rem 0 0.75rem; font-weight: 600; }

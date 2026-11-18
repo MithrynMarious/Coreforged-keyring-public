@@ -56,9 +56,8 @@
   const againButton = byId("again");
   const visitBox = byId("visit");
   const visitList = byId("visit-list");
-  const bundleCard = byId("bundle");
   const restartLine = byId("restart-line");
-  const bundleList = byId("bundle-list");
+  const resultMark = byId("result-mark");
   const keyCard = byId("key-card");
   const keyForm = byId("key-form");
   const keyName = byId("key-name");
@@ -267,26 +266,38 @@
     const focusedOn = actions.find((row) => row.button === document.activeElement);
     actions = [];
     switches = [];
-    products.replaceChildren(...(ordered.length ? ordered.map(productItem) : [listItem(WORDS.no_products)]));
+    // The one list: each product, with what the bundle knows of it folded into its row. A product the bundle names that the
+    // list does not is a row of its own, so none is lost.
+    const hand = new Map(inHand(answer).map((entry) => [entry.key, entry]));
+    const listed = new Set(ordered.map((product) => product.name));
+    const apart = [...hand.values()].filter((entry) => !listed.has(entry.key));
+    const rows = ordered.map((product) => productItem(product, hand.get(product.name)))
+      .concat(apart.map((entry) => productItem({ name: entry.key, display_name: entry.name }, entry)));
+    products.replaceChildren(...(rows.length ? rows : [listItem(WORDS.no_products)]));
     standingNote.hidden = canSwitch || switches.length === 0;
     desktopNote.hidden = actions.length === 0 || pageEnded();
     const again = focusedOn && actions.find((row) => row.product.name === focusedOn.product.name);
     if (again) again.button.focus();
   }
 
-  function productItem(product) {
+  function productItem(product, entry) {
     const item = document.createElement("li");
     item.className = "product";
     if (product.status) item.dataset.status = product.status;
     // Every product is listed and marked as the buyer's or not; one not said either way is left unmarked.
     if (typeof product.owned === "boolean") item.dataset.owned = String(product.owned);
     const notOwned = product.owned === false;
+    // The mark's badge sits in the name, first on the screen and in the product's colour; the name's own text has no colour word.
+    const plugin = typeof product.name === "string" ? product.name : "";
+    const letters = markOf(plugin, entry);
     const parts = [
       ["product-name", product.display_name || product.name],
       ["product-version", product.version],
       // The status in words where WORDS has some for it; any other shows as the gateway gave it.
       ["product-status", WORDS["product_" + product.status] || product.status],
       ["product-owned", notOwned ? WORDS.product_not_owned : ""],
+      // Where the product stands in the bundle, for each product the bundle names.
+      ["product-state", bundleWords(entry, product)],
     ];
     const shown = {};
     for (const [name, text] of parts) {
@@ -295,6 +306,7 @@
       part.className = name;
       if (name === "product-name" && typeof product.name === "string") part.dataset.product = product.name; // the stylesheet colours it
       part.textContent = text;
+      if (name === "product-name" && letters) part.append(markBadge(plugin, letters));
       if (item.childNodes.length) item.append(" ");
       item.append(part);
       shown[name] = part;
@@ -304,9 +316,28 @@
     if (canDock && product.owned === true && product.source === "user" && typeof product.name === "string") {
       addAction(item, product, shown["product-status"]);
     }
+    if (isObject(entry) && entry.progress === true && typeof entry.key === "string") addProgress(item, entry);
     const record = standingOf(product);
     if (record !== null) addSwitch(item, product, record);
     return item;
+  }
+
+  // The button to a product's progress page, for each product that has one, and the line that says how the click went.
+  function addProgress(item, entry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-quiet bundle-progress";
+    const label = document.createElement("span");
+    label.textContent = D.progress_open;
+    const whose = document.createElement("span");
+    whose.className = "visually-hidden";
+    whose.textContent = " " + String(entry.name || entry.key); // a screen reader hears whose page it opens
+    button.append(label, whose);
+    const result = document.createElement("span");
+    result.className = "bundle-result";
+    result.setAttribute?.("role", "status");
+    button.addEventListener("click", () => openProgress(entry.key, button, result));
+    item.append(" ", button, " ", result);
   }
 
   // The row's Dock or Undock button and the line under the name that says how the last click went. A screen reader
@@ -651,16 +682,37 @@
 
   // --- The colour code, the visit and the key form. Their sentences are the draft ones in WORDS. ---
   const D = WORDS;
-  const colourWord = (key) => (typeof key === "string" && D["colour_" + key]) || "";
+  // A product's mark, its letters: from WORDS by plugin name, else the ones the bundle gave for it; none for a name that is no
+  // product's. The page says no colour's name beside a mark: the colour is the badge's.
+  const markOf = (key, entry) => (typeof key === "string" && D["mark_" + key]) || (isObject(entry) && typeof entry.mark === "string" ? entry.mark : "");
+  // What the bundle says of a product, in words. Ready is left out of a docked product's row, since its status already says Ready.
+  const bundleWords = (entry, product) => (isObject(entry) && typeof entry.state === "string" && !(entry.state === "ready" && product.status === "docked")
+    ? D["bundle_" + entry.state] || entry.state : "");
+  // The products the bundle names, each with its key.
+  const inHand = (answer) => (Array.isArray(answer.bundle) ? answer.bundle.filter((entry) => isObject(entry) && typeof entry.key === "string") : []);
 
-  // A product's name with its colour's name beside it, so the colour is never the only cue. The stylesheet colours it
-  // by data-product, the product's plugin name.
+  // The mark's badge, in the product's colour by data-product. Its letters repeat the name beside it, so a screen reader skips them.
+  function markBadge(key, letters) {
+    const badge = document.createElement("span");
+    badge.className = "product-mark";
+    badge.dataset.product = key;
+    badge.ariaHidden = "true";
+    badge.setAttribute?.("aria-hidden", "true");
+    badge.textContent = letters;
+    return badge;
+  }
+
+  // A product's name with its mark beside it, so the colour is never the only cue. The stylesheet colours it by data-product,
+  // the product's plugin name.
   function chip(entry) {
     const span = document.createElement("span");
     span.className = "chip";
-    if (typeof entry.key === "string") span.dataset.product = entry.key;
-    const word = colourWord(entry.key);
-    span.textContent = String(entry.name) + (word ? " (" + word + ")" : "");
+    const key = typeof entry.key === "string" ? entry.key : "";
+    if (key) span.dataset.product = key;
+    span.textContent = String(entry.name);
+    // The badge follows the name's text in the markup and leads it on the screen (order: -1), so the chip's own text is the name.
+    const letters = markOf(key, entry);
+    if (letters) span.append(markBadge(key, letters));
     return span;
   }
 
@@ -691,8 +743,11 @@
       resultBox.dataset.kind = result.already ? "already" : result.wrong ? "wrong" : "ok";
       if (typeof result.key === "string") resultBox.dataset.product = result.key;
       else delete resultBox.dataset.product;
-      const word = colourWord(result.key);
-      setText(resultName, String(result.name || "") + (word ? " (" + word + ")" : ""));
+      const letters = markOf(result.key);
+      resultMark.hidden = letters === "";
+      setText(resultMark, letters);
+      if (letters) resultMark.dataset.product = result.key;
+      setText(resultName, String(result.name || ""));
       setText(resultLine, result.already || result.wrong ? "" : D.activated.replace("{product}", String(result.name || "")));
     }
     const claimed = Array.isArray(status.claimed) ? status.claimed.filter(isObject) : [];
@@ -733,50 +788,11 @@
     return said.replace("{names}", joinNames(names));
   }
 
-  // The bundle: each product in hand with its mark and colour, its state, and a button to its progress page when it has one.
+  // The bundle's one line about the restart, above the one list, which says once what the restart brings in.
   function showBundle(answer) {
-    const rows = Array.isArray(answer.bundle) ? answer.bundle.filter((entry) => isObject(entry) && typeof entry.key === "string") : [];
-    bundleCard.hidden = rows.length === 0 || expired;
     const words = restartWords(answer.restart, Array.isArray(answer.waiting) && answer.waiting.length > 0);
     setText(restartLine, words);
-    restartLine.hidden = words === "";
-    bundleList.replaceChildren(...rows.map(bundleRow));
-  }
-
-  function bundleRow(entry) {
-    const item = document.createElement("li");
-    item.className = "bundle-row";
-    item.dataset.state = String(entry.state);
-    item.dataset.product = entry.key;
-    const mark = document.createElement("span");
-    mark.className = "product-mark";
-    mark.dataset.product = entry.key;
-    mark.ariaHidden = "true"; // the letters repeat the name beside them
-    mark.textContent = String(entry.mark || "");
-    const name = document.createElement("span");
-    name.className = "bundle-name";
-    name.textContent = String(entry.name || entry.key) + (typeof entry.colour === "string" && entry.colour ? " (" + entry.colour + ")" : "");
-    const state = document.createElement("span");
-    state.className = "bundle-state";
-    state.textContent = D["bundle_" + entry.state] || String(entry.state);
-    item.append(mark, " ", name, " ", state);
-    if (entry.progress === true) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "button button-quiet bundle-progress";
-      const label = document.createElement("span");
-      label.textContent = D.progress_open;
-      const whose = document.createElement("span");
-      whose.className = "visually-hidden";
-      whose.textContent = " " + String(entry.name || entry.key); // a screen reader hears whose page it opens
-      button.append(label, whose);
-      const result = document.createElement("span");
-      result.className = "bundle-result";
-      result.setAttribute?.("role", "status");
-      button.addEventListener("click", () => openProgress(entry.key, button, result));
-      item.append(" ", button, " ", result);
-    }
-    return item;
+    restartLine.hidden = words === "" || expired;
   }
 
   async function openProgress(key, button, result) {
