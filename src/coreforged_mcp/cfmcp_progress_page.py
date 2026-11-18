@@ -219,7 +219,7 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta name="color-scheme" content="light dark">', f"<title>{e(words['title'])}</title>",
-           f"<style>{STYLE}</style>", *identity_style(m), f"</head>{body_tag(m)}"]
+           f"<style>{STYLE}{identity_css(m)}</style>", f"</head>{body_tag(m)}"]
     if site or not unread or m.get("identity"):  # the running score on the left, the product's identity, the site on the right
         out.append('<header class="score">' + ("" if unread else f"<span>{e(words['score'].format(done=done, total=total))}</span>")
                    + identity_chip(m) + (f'<span class="site">{e(site)}</span>' if site else "") + "</header>")
@@ -491,7 +491,8 @@ def identity_of(plugin) -> dict | None:
         found = module.identity_for(plugin)
         if found is None:
             return None
-        card = {"plugin": found.plugin, "name": found.name, "mark": found.mark, "colour_name": found.colour_name, "css": module.css()}
+        card = {"plugin": found.plugin, "name": found.name, "mark": found.mark, "colour_name": found.colour_name,
+                "css": module.css_for(plugin)}
     except Exception:
         return None
     if not all(isinstance(value, str) and value for value in card.values()) or "<" in card["css"]:
@@ -499,10 +500,11 @@ def identity_of(plugin) -> dict | None:
     return card
 
 
-def identity_style(m: dict) -> list:
-    """The page's second stylesheet, only for a product with an identity: the module's shades and badge, then the edges."""
+def identity_css(m: dict) -> str:
+    """The product's own rules for the page's one stylesheet: its shades for a light and a dark scheme and its badge, from the
+    identity module, then the edges. Nothing for a product with no identity, and no other product's name."""
     card = m.get("identity")
-    return [f"<style>{card['css']}{IDENTITY_CSS_DRAFT}</style>"] if card else []
+    return f"{card['css']}{IDENTITY_CSS_DRAFT}" if card else ""
 
 
 def body_tag(m: dict) -> str:

@@ -9,6 +9,9 @@ data-product="<plugin>". That gives the element --product, the product's shade f
 colour for letters on it. The mark is then <span class="product-mark" data-product="<plugin>" aria-hidden="true">DAM</span>
 beside the product's name, and a page may style anything else with var(--product).
 
+A page that shows one product serves css_for(plugin) in its place: that product's rules alone, so the page names no other
+product. The menu, which shows every product, serves css().
+
 The names are the product table's (cfmcp_product_install.catalog), and a test keeps the two equal. This module imports nothing
 from the gateway, so a progress page and the menu can both read it.
 """
@@ -17,7 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["MARK_CSS", "PRODUCT_IDENTITIES_DRAFT", "ProductIdentity", "css", "identities", "identity_for"]
+__all__ = ["MARK_CSS", "PRODUCT_IDENTITIES_DRAFT", "ProductIdentity", "css", "css_for", "identities", "identity_for"]
 
 
 @dataclass(frozen=True)
@@ -74,20 +77,35 @@ def identity_for(plugin: object) -> ProductIdentity | None:
     return _BY_PLUGIN.get(plugin) if isinstance(plugin, str) else None
 
 
+def _css_of(chosen: tuple[ProductIdentity, ...], dark_selector: str | None) -> str:
+    """The stylesheet text for the products ``chosen``, in the order given: css() writes it for every product, css_for() for one."""
+    if dark_selector is not None and not _SELECTOR.fullmatch(dark_selector):
+        raise ValueError("dark_selector is a CSS selector")
+    light = "".join(f"  --product-{i.plugin}: {i.light};\n  --on-product-{i.plugin}: {i.on_light};\n" for i in chosen)
+    dark = "".join(f"  --product-{i.plugin}: {i.dark};\n  --on-product-{i.plugin}: {i.on_dark};\n" for i in chosen)
+    indented = "".join("  " + line + "\n" for line in dark.splitlines())
+    text = f":root {{\n{light}}}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n{indented}  }}\n}}\n"
+    if dark_selector:
+        text += f"{dark_selector} {{\n{dark}}}\n"
+    for i in chosen:
+        text += (f'[data-product="{i.plugin}"] {{ --product: var(--product-{i.plugin}); '
+                 f'--on-product: var(--on-product-{i.plugin}); }}\n')
+    return text + MARK_CSS
+
+
 def css(dark_selector: str | None = None) -> str:
     """The stylesheet text that gives a page every product's shades: the light shades, the dark ones under
     prefers-color-scheme, one data-product rule for each product, and the mark's badge. ``dark_selector``, such as
     [data-theme="dark"], adds the dark shades under that selector too, for a page that lets the buyer choose. It holds no
     address and imports nothing."""
-    if dark_selector is not None and not _SELECTOR.fullmatch(dark_selector):
-        raise ValueError("dark_selector is a CSS selector")
-    light = "".join(f"  --product-{i.plugin}: {i.light};\n  --on-product-{i.plugin}: {i.on_light};\n" for i in identities())
-    dark = "".join(f"  --product-{i.plugin}: {i.dark};\n  --on-product-{i.plugin}: {i.on_dark};\n" for i in identities())
-    indented = "".join("  " + line + "\n" for line in dark.splitlines())
-    text = f":root {{\n{light}}}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n{indented}  }}\n}}\n"
-    if dark_selector:
-        text += f"{dark_selector} {{\n{dark}}}\n"
-    for i in identities():
-        text += (f'[data-product="{i.plugin}"] {{ --product: var(--product-{i.plugin}); '
-                 f'--on-product: var(--on-product-{i.plugin}); }}\n')
-    return text + MARK_CSS
+    return _css_of(identities(), dark_selector)
+
+
+def css_for(plugin: object, dark_selector: str | None = None) -> str:
+    """The stylesheet text for one product alone: its two shades, its data-product rule and the mark's badge, written as css()
+    writes them, and no other product's name. A page that shows one product carries this in its own stylesheet; the menu, which
+    shows every product, carries css(). ``dark_selector`` is css()'s. ValueError for a plugin that isn't a product's."""
+    found = identity_for(plugin)
+    if found is None:
+        raise ValueError("css_for takes a product's plugin name")
+    return _css_of((found,), dark_selector)
