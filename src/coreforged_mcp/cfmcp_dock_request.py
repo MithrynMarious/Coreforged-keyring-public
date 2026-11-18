@@ -38,7 +38,7 @@ CHANGED_WHILE_WRITTEN = ("error: another program changed the standing yes while 
 CHANGED_NOTHING_HELD = ("error: another program changed or removed the standing yes while your change was being "
                         "written, so it wasn't signed and nothing in it counts; no standing yes counts now. Run "
                         "this again.")
-# S-34. What `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
+# What `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
 # yeses it went over.
 TURNED_OFF_FIRST = ("error: {name} is turned off, and this command can't turn it on. Turn it on in your CoreForged menu "
                     "({plugin}), then run this again if you still want it. Nothing was changed.")
@@ -127,7 +127,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     if name is None:
         print(f"error: '{plugin}' isn't a product's name. Nothing was changed.", file=sys.stderr)
         return 1
-    if kind == "dock":  # S-34: a yes for one dock never turns on what the buyer turned off; the menu's On does
+    if kind == "dock":  # a yes for one dock never turns on what the buyer turned off; the menu's On does
         off, trouble = docked.read_off_kinds()
         if trouble is None and off.get(plugin) == "switch":
             print(TURNED_OFF_FIRST.format(name=name, plugin=plugin), file=sys.stderr)
@@ -160,7 +160,7 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
     try:
         if kind == "dock-revoke":
             went_over = docked.held_standing()  # the held yeses the rewrite clears: they never counted, and the buyer is told
-            docked.turn_off(plugin, by="terminal", over_held=True)  # S-34: the named product gets the buyer's own off whatever the file holds, so the watch undocks it
+            docked.turn_off(plugin, by="terminal", over_held=True)  # the named product gets the buyer's own off whatever the file holds, so the watch undocks it
         else:
             docked.allow_at_a_terminal(plugin, once=kind == "dock",
                                        until=until.isoformat(timespec="seconds") if until else None)

@@ -318,7 +318,7 @@ WORDS: dict[str, str] = {
     "standing_on_dialog": "On since {since}, set when Claude asked you.",
     "standing_on_terminal": "On since {since}, typed in a terminal.",
     "standing_on": "On.",
-    # Why a product is off, and the one step that turns it on, on the menu (S-34; the wording is fixed buyer text).
+    # Why a product is off, and the one step that turns it on, on the menu (the wording is fixed buyer text).
     "standing_off_switch": "Off. Your system can't use or access it until you turn it on here.",
     "standing_off_unchecked": ("Off, because CoreForged couldn't check the file that keeps these switches. Turn it on "
                                "here to use it."),
