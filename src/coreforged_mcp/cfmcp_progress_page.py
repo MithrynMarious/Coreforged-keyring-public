@@ -476,38 +476,59 @@ def with_page(namespace: dict, state: dict, status: dict) -> dict:
     return {**status, "progress_page": path}
 
 
-# --- the product's identity: its colour and mark, in the page's header ---
-# DRAFT, until the product owner has seen the look. The identity itself (name, colour's name, shades, mark) is the gateway's
+# --- the product's identity: its colour and mark, through the page and in its header ---
+# DRAFT, until the product owner has seen the look. The identity itself (name, shades, mark) is the gateway's
 # cfmcp_product_identity; a page without that module, or for a name it doesn't know, keeps the neutral look.
-IDENTITY_LINE_DRAFT = "{name} ({colour})"  # the product's name, written out beside its colour's name: colour is never the only cue
-IDENTITY_CSS_DRAFT = (".score{flex-wrap:wrap;row-gap:.25rem;border-bottom:4px solid var(--product)}\n"
+IDENTITY_LINE_DRAFT = "{name}"  # the product's name, written out beside its mark: the name and the mark are the cues, not the colour
+# The product's colour runs through the page's frame, title bar, header band and accents (the medal, the done stones on the trail
+# and the section rails) in place of the shared gold, in the light scheme and the dark one. These rules point the page's own colour
+# variables at the product's shade (--product, which the identity module gives for each scheme) and at the colour for letters on
+# it (--on-product); every rule of the page that used the frame or the gold then follows. The page's paper, ink and ground stay.
+IDENTITY_VARS_DRAFT = ("--frame:var(--product);--on-frame:var(--on-product);--gold:var(--product);--done-ink:var(--on-product);"
+                       "--bar:var(--product);--on-bar:var(--on-product);--focus:var(--product);")
+IDENTITY_CSS_DRAFT = (".score{flex-wrap:wrap;row-gap:.25rem;border-bottom:0}\n"
                       ".score .who{display:inline-flex;align-items:center;gap:.6rem;white-space:normal}\n"
-                      ".bar{border-bottom:4px solid var(--product)}\n")
+                      ".score .product-mark{background:var(--on-product);color:var(--product)}\n"
+                      ".medal .md{stroke:var(--paper)}\n"
+                      ".medal .mr{stroke:var(--on-product)}\n"
+                      ".medal.soon .md{stroke:var(--product)}\n")
+
+
+def _glow(shade) -> str | None:
+    """rgba() of a #rrggbb shade, for the glow round the next stone and the medal, or None for anything else."""
+    if isinstance(shade, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", shade):
+        return "rgba({},{},{},.45)".format(*(int(shade[i:i + 2], 16) for i in (1, 3, 5)))
+    return None
 
 
 def identity_of(plugin) -> dict | None:
-    """The product's identity for the page's model: its plugin name, name, mark and colour's name, and the stylesheet that gives
-    the page its shades for a light and a dark scheme. None when the identity module isn't there (a gateway without it, or a page
-    loaded with no gateway on the path), or doesn't know the plugin: the page then has no colour and no mark."""
+    """The product's identity for the page's model: its plugin name, name and mark, the stylesheet that gives the page this product's
+    shades for a light and a dark scheme, and the glow of each shade. None when the identity module isn't there (a gateway without
+    it, or a page loaded with no gateway on the path), or doesn't know the plugin: the page then has no colour and no mark."""
     try:
         from coreforged_mcp import cfmcp_product_identity as module
         found = module.identity_for(plugin)
         if found is None:
             return None
-        card = {"plugin": found.plugin, "name": found.name, "mark": found.mark, "colour_name": found.colour_name,
-                "css": module.css_for(plugin)}
+        card = {"plugin": found.plugin, "name": found.name, "mark": found.mark, "css": module.css_for(plugin)}
+        glows = {"glow_light": _glow(getattr(found, "light", None)), "glow_dark": _glow(getattr(found, "dark", None))}
     except Exception:
         return None
     if not all(isinstance(value, str) and value for value in card.values()) or "<" in card["css"]:
         return None
-    return card
+    return {**card, **glows}
 
 
 def identity_css(m: dict) -> str:
-    """The product's own rules for the page's one stylesheet: its shades for a light and a dark scheme and its badge, from the
-    identity module, then the edges. Nothing for a product with no identity, and no other product's name."""
+    """The product's own rules for the page's one stylesheet: its shades and badge from the identity module, then the rules that
+    carry its colour through the page. Nothing for a product with no identity, and no other product's name."""
     card = m.get("identity")
-    return f"{card['css']}{IDENTITY_CSS_DRAFT}" if card else ""
+    if not card:
+        return ""
+    light = f"--glow:{card['glow_light']};" if card.get("glow_light") else ""
+    dark = f"--glow:{card['glow_dark']};" if card.get("glow_dark") else ""
+    return (f"{card['css']}body[data-product]{{{IDENTITY_VARS_DRAFT}{light}}}\n"
+            f"@media (prefers-color-scheme:dark){{body[data-product]{{--on-badge:var(--ink);{dark}}}}}\n{IDENTITY_CSS_DRAFT}")
 
 
 def body_tag(m: dict) -> str:
@@ -517,10 +538,10 @@ def body_tag(m: dict) -> str:
 
 
 def identity_chip(m: dict) -> str:
-    """The header's mark and the product's name beside its colour's name, escaped; nothing for a product with no identity."""
+    """The header's mark and the product's name, escaped, with no colour word; nothing for a product with no identity."""
     card = m.get("identity")
     if not card:
         return ""
     e = lambda value: html.escape(str(value), quote=True)
     return (f'<span class="who"><span class="product-mark" data-product="{e(card["plugin"])}" aria-hidden="true">{e(card["mark"])}</span>'
-            f'{e(IDENTITY_LINE_DRAFT.format(name=card["name"], colour=card["colour_name"]))}</span>')
+            f'{e(IDENTITY_LINE_DRAFT.format(name=card["name"]))}</span>')
