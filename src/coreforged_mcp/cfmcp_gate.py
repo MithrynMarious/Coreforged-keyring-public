@@ -92,6 +92,8 @@ class Gate:
     proposal: str = ""
     # For a question that acts on its answer (on_answer): what to tell the AI when the owner corrects that answer and the action
     # cannot be taken back. A question without one takes its action back by running it for the new answer, as a correction does.
+    # For a step gate whose refused way acts on the journey (on_refused_way): the line that names the way back, which goes to the
+    # AI with the owner's refusal in the chat, even when the walk moves on to another way.
     undo_note: str = ""
 
 # His own sentence, approved on 2026-11-03; added
@@ -1063,6 +1065,8 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
     _record_verdict(journey_path, gate.step, verdict, source, words=words)
     if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
         gate.on_refused_way(path, source)
+        if source == "chat" and gate.undo_note:  # the refusal acted on the journey: the AI hears the way back
+            return {"undo_note": gate.undo_note}
     return {}
 
 
@@ -2025,6 +2029,16 @@ def _with_extras(result: dict, extra: dict | None) -> dict:
     return result
 
 
+def _noted(result: dict, note: str) -> dict:
+    """``result`` with the note an earlier way's refusal gave the AI, for a walk that moved on to another way and so ends with
+    that way's result."""
+    if note:
+        if note not in (result.get("assumption") or ""):
+            result["assumption"] = f"{result.get('assumption') or ''} {note}".strip()
+        result["undo_note"] = note
+    return result
+
+
 def _chat_ask(journey_path: str, gate: Gate, ask_text: str) -> dict:
     """What the AI is handed when the owner has yet to answer: the exact question, how to take the answer, and the ask's id."""
     out = {"ask": ask_text, "how_to_answer": CHAT_HOW_DRAFT, "kind": gate.kind, **_reading_help(gate)}
@@ -2129,6 +2143,7 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     if start_path and start_path in gate.paths:
         start_idx = paths.index(start_path)
     said = _clean_words(owner_words)  # cleaned here, once, before it is capped, compared with the ask or kept
+    noted = ""  # a refusal's note for the AI, carried to the result the walk ends with
 
     for i in range(start_idx, len(paths)):
         path_name = paths[i]
@@ -2142,6 +2157,7 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
         result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None,
                                          chat_reading=owner_reading)
         result["path"] = path_name
+        noted = result.get("undo_note") or noted
         if chat and result.get("waiting"):  # nothing answered yet: ask in the chat, where the owner is
             result.update(_chat_ask(journey_path, gate, _ask_text(gate, path_name, check, read_journey(journey_path))))
         elif result.get("source") == "chat":
@@ -2153,15 +2169,15 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
         if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
                 result["stage_after"] = gate.stage_after
-            return result
+            return _noted(result, noted)
         if gate.on_refuse != "next_path":
             result["routed_to"] = "human_guide"
             _route_to_the_guide(journey_path, gate)
-            return result
+            return _noted(result, noted)
 
     _route_to_the_guide(journey_path, gate)
-    return {"verdict": "refuse", "assumption": HUMAN_GUIDE_LINE,
-            "source": None, "waiting": False, "routed_to": "human_guide"}
+    return _noted({"verdict": "refuse", "assumption": HUMAN_GUIDE_LINE,
+                   "source": None, "waiting": False, "routed_to": "human_guide"}, noted)
 
 
 def failure_line(check: Check, condition: str, detail: str = "") -> str:
