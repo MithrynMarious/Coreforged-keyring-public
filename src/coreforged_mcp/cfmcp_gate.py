@@ -2645,9 +2645,10 @@ def clear_removal() -> None:
 # page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The cost the owner sees is the plan's
 # estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
 SPEND_GATE = "eom_tracker_spend"
-SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}. EOM's plan ({what}) puts "
+SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) puts "
                         "the run at about ${cost:.2f}.{unpriced} Your yes goes in the site's change log as the amount you approved. EOM makes no "
                         "paid calls itself, so your AI keeps the run within that amount. Approve up to ${cost:.2f}? Type yes or no.")
+SPEND_SCRIPTS_DRAFT = (" Look closely: the folder name {name} mixes {scripts} letters, which can make two folders look alike.")
 SPEND_UNPRICED_DRAFT = (" The price of {names} isn't known, so it isn't in that figure and the run may cost more than ${cost:.2f}. "
                         "Your yes covers only the part that has a price.")
 
@@ -2722,9 +2723,57 @@ def pending_spend() -> str | None:
     return _SPEND.pending()
 
 
+def _visible(text: object) -> str:
+    """``text`` with every Unicode control and format character (categories Cc and Cf, and the line and paragraph separators) written as a
+    visible code such as \\u202e, so a newline, an escape, a right-to-left override or a zero-width space can't hide in a name the owner reads."""
+    out = []
+    for ch in str(text):
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+_ONE_SCRIPT = {"HIRAGANA": "CJK", "KATAKANA": "CJK", "HANGUL": "CJK", "BOPOMOFO": "CJK"}  # written together, so not mixed
+
+
+def _mixed_scripts(name: str) -> list:
+    """The scripts the letters of one name are written in, in the order they first appear, when there is more than one (Latin and Cyrillic,
+    say). Digits, marks and punctuation have no script of their own here."""
+    seen = []
+    for ch in name:
+        if not ch.isalpha():
+            continue
+        try:
+            first = unicodedata.name(ch).split(" ", 1)[0]
+        except ValueError:
+            continue
+        script = _ONE_SCRIPT.get(first) or ("CJK" if first == "CJK" else first.title())
+        if script not in seen:
+            seen.append(script)
+    return seen if len(seen) > 1 else []
+
+
+def _folder_notes(folder: str) -> str:
+    """A warning for each name in the folder whose letters mix scripts, with the name written out and the scripts named."""
+    notes = []
+    for part in re.split(r"[\\/]+", str(folder)):
+        scripts = _mixed_scripts(part)
+        if scripts:
+            named = scripts[0] if len(scripts) == 1 else ", ".join(scripts[:-1]) + " and " + scripts[-1]
+            notes.append(SPEND_SCRIPTS_DRAFT.format(name=_visible(part), scripts=named))
+    return "".join(notes)
+
+
 def _shown_folder(folder: str) -> str:
-    """A folder as the owner reads it: under their home folder it is shortened to ~/..., else it is shown whole. The short form is
-    one-to-one with the whole folder, so two sites never read alike."""
+    """A folder as the owner reads it: shortened under their home folder, with control and format characters written out."""
+    return _visible(_short_folder(folder))
+
+
+def _short_folder(folder: str) -> str:
+    """A folder under the owner's home folder is shortened to ~/..., else it is shown whole. The short form is one-to-one with the
+    whole folder, so two sites never read alike."""
     home = os.path.expanduser("~")
     try:
         rel = os.path.relpath(folder, home)
@@ -2750,9 +2799,10 @@ async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "t
         raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
     names = [unpriced] if isinstance(unpriced, str) else [n for n in unpriced if isinstance(n, str)] if isinstance(unpriced, (list, tuple)) else []
     names = [n for n in names if n]
-    said = SPEND_UNPRICED_DRAFT.format(names=", ".join(names), cost=cost) if names else ""
+    said = SPEND_UNPRICED_DRAFT.format(names=", ".join(_visible(n) for n in names), cost=cost) if names else ""
     return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
-                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=what, unpriced=said))
+                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=_visible(what), unpriced=said,
+                                                         folder_note=_folder_notes(site)))
 
 
 async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
