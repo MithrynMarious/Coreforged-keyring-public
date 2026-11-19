@@ -2688,7 +2688,7 @@ def _removal_open_id(name: object) -> str | None:
 def removal_gate(name: str) -> Gate:
     """The question whether the key ``name`` may be removed: consequential, deletes, answered on the owner's own screen only."""
     return Gate(step=REMOVE_KEY_GATE, paths={"default": Check(
-        buyer_does=REMOVE_KEY_QUESTION_DRAFT.format(name=name), sources=("elicit", "page", "tty"), expects=("yes",),
+        buyer_does=REMOVE_KEY_QUESTION_DRAFT.format(name=_visible(name)), sources=("elicit", "page", "tty"), expects=("yes",),
         stakes="consequential", verb="deletes")})
 
 
