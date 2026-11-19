@@ -3462,6 +3462,9 @@ def _entry_fault(line: bytes, n, prev, key, seen_anchored: bool):
     return ("mac" if seen_anchored else None), False  # an unanchored entry after the log was anchored was written without the key
 
 
+_check_cache: dict = {}  # the last check's result, kept until the log, its head or its key changes
+
+
 def check_owner_log() -> dict:
     """Walk the owner's log: {"whole": True, "entries": n, "anchored": ..., "keystore": ...} when every entry is in place, else {"whole":
     False, "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...}: the first entry that can't be read, is out of order, doesn't
@@ -3475,6 +3478,10 @@ def check_owner_log() -> dict:
     store = _log_store()
     key = _log_key(store, create=False)
     head = _read_head(store)
+    seen = (hashlib.sha256(b"\n".join(lines)).hexdigest(), json.dumps(head, sort_keys=True, default=str),
+            hashlib.sha256(key).hexdigest() if key else None)
+    if _check_cache.get("seen") == seen:  # nothing changed since the last check: the menu page polls every second
+        return dict(_check_cache["result"])
 
     def broken(n, why):
         return {"whole": False, "first_broken": n, "why": why, "entries": len(lines), "anchored": key is not None}
@@ -3500,13 +3507,16 @@ def check_owner_log() -> dict:
     if first is not None:
         result = broken(*first)
         result["after"] = later_ok if first[0] < len(lines) else None
+        _check_cache.update(seen=seen, result=dict(result))
         return result
     if isinstance(head, dict) and isinstance(head.get("n"), int):
         if head["n"] > len(lines):
             return broken(len(lines) + 1, "missing")
         if head["n"] >= 1 and hashlib.sha256(lines[head["n"] - 1]).hexdigest() != head.get("hash"):
             return broken(head["n"], "rolled_back")
-    return {"whole": True, "entries": len(lines), "anchored": key is not None}
+    result = {"whole": True, "entries": len(lines), "anchored": key is not None}
+    _check_cache.update(seen=seen, result=dict(result))
+    return result
 
 
 def owner_log_line(result: dict | None = None) -> str:
