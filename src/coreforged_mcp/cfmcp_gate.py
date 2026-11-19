@@ -331,11 +331,22 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
 SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
 
 
+SPEND_READ_UNSURE_DRAFT = ("I couldn't tell yes from skip in \"{reply}\", so nothing was recorded. Type yes to run it, or skip to go on "
+                           "without it.")
+_SKIP_WORD = re.compile(r"\bskip", re.I)
+_SKIP_NEGATED = re.compile(r"\b(?:don'?t|do\s+not|doesn'?t|never|not|no|no\s+need\s+to|without)\s+(?:\w+\s+){0,2}skip", re.I)
+_A_YES_WORD = re.compile(r"\b(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|run\s+it|do\s+it)\b", re.I)
+
+
 def read_skip(text: str) -> tuple[Verdict, str]:
-    """For a question whose choice is yes or skip (the spend question): a reply that says skip is a skip, read as a no, so nothing runs; a
-    reply that says skip and yes is a skip too. Any other reply reads as read_yes reads it, so only a clear yes runs it, a typed "no" is a
-    skip, and anything else is asked again."""
-    if re.search(r"\bskip", (text or "").lower()):
+    """For a question whose choice is yes or skip (the spend question): a reply that says skip, and neither negates it nor also says yes,
+    is a skip, read as a no, so nothing runs. A reply that negates skip ("don't skip"), or holds both a yes and a skip ("yes, skip"), is
+    unclear and asked again, so no answer the owner didn't give is recorded. Any other reply reads as read_yes reads it: only a clear yes
+    runs it, a typed "no" is a skip, and anything else is asked again."""
+    lower = (text or "").lower()
+    if _SKIP_WORD.search(lower):
+        if _SKIP_NEGATED.search(lower) or _A_YES_WORD.search(lower) or read_yes(_SKIP_WORD.sub(" ", lower))[0] == "pass":
+            return "not_yet", SPEND_READ_UNSURE_DRAFT.format(reply=text.strip())  # final: no later reader may take it for a yes
         return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=text.strip())
     return read_yes(text)
 
