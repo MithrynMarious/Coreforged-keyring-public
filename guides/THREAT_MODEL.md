@@ -76,5 +76,5 @@ The check names the first broken entry and why, or says the log is whole. The me
 - **Code that runs as the owner.** Something that can run code as the owner, not just read and write files, can read the keystore's key and head. It can then write entries that check out.
 - **No keystore.** On a computer with no keystore, the log is a plain hash chain, and the check says it isn't anchored. A full rewrite by something that can write the file won't show.
 - **Clicks from a browser-driving AI.** An answer an AI gave by driving the owner's browser is logged as the owner's own, from the menu page.
-- **Anything outside CoreForged.** What never passes through CoreForged isn't logged at all, such as an AI using a key it got some other way.
+- **Anything outside CoreForged.** What never passes through CoreForged isn't logged at all. A key used some other way leaves no entry.
 - **Forged records.** A record forged in a file has nothing to refuse. The gateway never takes such a record as the owner's answer, so there is no refusal to log.
