@@ -1871,6 +1871,7 @@ def _consequential_refusal(check: Check, path_name: str) -> dict:
     """The result for the owner's words handed over at a consequential way: nothing is read, kept or recorded, it stays not yet,
     and the AI hears in one line what the step does and that its next call, without their words, makes the gateway ask them."""
     what = _STAKES_WHAT.get(check.verb or "", STAKES_UNMARKED_DRAFT)
+    log_owner_event("an answer claimed from the chat at a step that " + what, "refused", path_name)
     return {"verdict": "not_yet", "assumption": CONSEQUENTIAL_DRAFT.format(what=what), "source": None, "waiting": True,
             "path": path_name, "consequential": True}
 
@@ -2535,12 +2536,14 @@ def _save_again(gate: Gate, kept: dict, ask, say) -> tuple[str, str]:
     replaced silently. Returns (outcome, label): recorded, lost, kept (the newer answer stands, as the owner chose), or timeout."""
     now = _on_record(gate)
     if now is _UNREADABLE:  # the record can't be read now: nothing is saved over what may be there, and the owner chooses again
+        log_owner_event("a retry onto a record that couldn't be read", "refused", gate.step)
         say("  " + SITTING_CANT_READ_DRAFT)
         return "lost", ""
     if now is None or now == kept.get("was"):
         return _save_one(gate, kept["stored"])
     if now == kept["stored"]:  # it already reads what the owner answered here: nothing to write
         return "recorded", _label_of(gate, now)
+    log_owner_event("a stale retry, asked before it saves over a newer answer", "refused", gate.step)
     say("  " + SITTING_CHANGED_SINCE_DRAFT.format(label=_label_of(gate, now)))
     reply = ask(SITTING_SAVE_OVER_DRAFT.format(label=_label_of(gate, kept["stored"])))
     if reply is None:
@@ -2711,7 +2714,9 @@ async def ask_to_remove(ctx, name: str) -> dict:
         if _removal_ask is None or _removal_ask["name"] != name:
             _removal_ask = {"name": name, "at": time.monotonic()}
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
-        return await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
+        result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
+    _log_answer(REMOVE_KEY_GATE, result)
+    return result
 
 
 async def take_removal_answer(page_answer: str, name: str | None = None) -> dict | None:
@@ -2737,6 +2742,7 @@ async def take_removal_answer(page_answer: str, name: str | None = None) -> dict
             elif result.get("verdict") == "refuse":
                 _removal_ask = None
                 _removal_no[ask["name"]] = time.monotonic()
+    _log_answer(REMOVE_KEY_GATE, result)
     return result
 
 
@@ -2824,7 +2830,9 @@ class _OwnerAsk:
             else:  # the same ask, asked again: the card shows the words asked now, a recommendation the AI gave since included
                 self._ask["text"] = text
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
-            return await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"))
+            result = await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"))
+        _log_answer(self.step, result)
+        return result
 
     def card(self) -> dict | None:
         """The open ask as the menu page's card shows it: its card id (ask_id) and the question in its own words as asked now. Never its
@@ -2851,6 +2859,7 @@ class _OwnerAsk:
                 elif result.get("verdict") == "refuse":
                     self._ask = None
                     self._no[ask["name"]] = time.monotonic()
+        _log_answer(self.step, result)
         return result
 
     def answered(self, card: object) -> bool:
@@ -3075,6 +3084,7 @@ class SpendGrant:
             if self.spent + cost > self.ceiling + 1e-9:
                 return "refused"
             if request is not None and request in self._charged:
+                log_owner_event("a request already sent under this yes", "refused", str(request)[:120])
                 return "repeat"
             self.spent += cost
             if request is not None:
@@ -3174,3 +3184,177 @@ def spend_run(grant: SpendGrant):
         yield grant
     finally:
         _open_run.reset(token)
+
+
+# --- The owner's log: every consequential answer and every refused attempt, tamper-evident ---
+# Tracking that it happened matters more than prevention here. Each entry is one JSON line in ~/.coreforged/owner-log.jsonl with its
+# number, the hash of the line before it, and an HMAC under a key the KeyRing's keystore holds (the OS keystore: DPAPI on Windows, the
+# Keychain on a Mac, the Secret Service on Linux), which an AI with only file tools can't read, so it can't write an entry that checks out.
+# The keystore also keeps the newest entry's number and hash, so a deleted tail, a rollback or a full rewrite shows. Where this computer has
+# no keystore, the log is a plain hash chain and the check says it isn't anchored.
+import hashlib  # noqa: E402  (the log's own needs, here with it)
+import json  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+OWNER_LOG_NAME = "owner-log.jsonl"
+_LOG_KEY_ACCOUNT = "owner_log_key"
+_LOG_HEAD_ACCOUNT = "owner_log_head"
+_LOG_MAC_DOMAIN = b"coreforged owner log mac 1\n"
+_LOG_START = "0" * 64
+_log_lock = threading.Lock()
+OWNER_LOG_SOURCES = {"elicit": "the AI app's form", "page": "the menu page", "tty": "the terminal", "chat": "the AI chat"}
+OWNER_LOG_WHOLE_DRAFT = "Your CoreForged log is whole: {n} entries, each checked."
+OWNER_LOG_NOT_ANCHORED_DRAFT = ("Your CoreForged log reads in order ({n} entries), but this computer has no keystore to anchor it, so a "
+                                "full rewrite by something that can write the file wouldn't show.")
+OWNER_LOG_BROKEN_DRAFT = "Your CoreForged log is broken at entry {n}: {why}. The entries before it check out."
+OWNER_LOG_WHY_DRAFTS = {
+    "unreadable": "it can't be read",
+    "order": "it is out of order, or an entry before it is missing",
+    "prev": "the entry before it was changed, removed or moved",
+    "mac": "it was changed, or written without the log's key",
+    "missing": "entries from here on are missing",
+    "rolled_back": "the log was rolled back or rewritten from here",
+}
+OWNER_LOG_LIMITS_DRAFT = ("What the log can't catch: something that runs code as you, rather than only reading and writing files, can "
+                          "read the keystore's key and write entries that check out; an answer an AI gave by driving your browser is "
+                          "logged as yours from the menu page; and what never passes through CoreForged isn't logged at all.")
+
+
+def owner_log_path() -> str:
+    return os.path.join(os.path.expanduser("~"), ".coreforged", OWNER_LOG_NAME)
+
+
+def _log_store():
+    """The OS keystore the KeyRing keeps its own keys in, or None when this computer has none."""
+    try:
+        import sys as _sys
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins", "keyring")
+        if here not in _sys.path:
+            _sys.path.insert(0, here)
+        import cfkr_keystore
+        return cfkr_keystore.get_master_key_store()
+    except Exception:
+        return None
+
+
+def _log_key(store, create: bool):
+    """The log's HMAC key from the keystore, minted on the first entry; None with no keystore or one that won't hold it."""
+    if store is None:
+        return None
+    try:
+        key = store.get(_LOG_KEY_ACCOUNT)
+        if key is None and create:
+            key = os.urandom(32)
+            store.set(_LOG_KEY_ACCOUNT, key)
+            if store.get(_LOG_KEY_ACCOUNT) != key:
+                return None
+        return key
+    except Exception:
+        return None
+
+
+def _log_canon(entry: dict) -> bytes:
+    return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def _log_mac(key: bytes, entry: dict) -> str:
+    import hmac as _hmac
+    return _hmac.new(key, _LOG_MAC_DOMAIN + _log_canon(entry), hashlib.sha256).hexdigest()
+
+
+def _log_lines(path: str) -> list:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [line.rstrip("\n") for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
+    """Add one entry to the owner's log: ``event`` says what happened in a few words (a spend yes, a key removal, a refused replay),
+    ``outcome`` is "answered" or "refused", and ``detail`` says where or why, never a key and never the owner's words. Each entry carries
+    its number, the hash of the line before it and an HMAC under the keystore's key, and the keystore keeps the newest entry's number and
+    hash. False when it couldn't be written: the event itself is never held up by its log."""
+    try:
+        with _log_lock:
+            path = owner_log_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            lines = _log_lines(path)
+            store = _log_store()
+            key = _log_key(store, create=True)
+            entry = {"n": len(lines) + 1, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": str(event)[:80],
+                     "outcome": "refused" if outcome == "refused" else "answered", "detail": _visible(str(detail))[:200],
+                     "prev": hashlib.sha256(lines[-1].encode("utf-8")).hexdigest() if lines else _LOG_START,
+                     "anchored": key is not None}
+            if key is not None:
+                entry["mac"] = _log_mac(key, entry)
+            line = json.dumps(entry, sort_keys=True, ensure_ascii=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+            if key is not None:
+                try:
+                    store.set(_LOG_HEAD_ACCOUNT, json.dumps({"n": entry["n"], "hash": hashlib.sha256(line.encode("utf-8")).hexdigest()})
+                              .encode("utf-8"))
+                except Exception:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def check_owner_log() -> dict:
+    """Walk the owner's log: {"whole": True, "entries": n, "anchored": ...} when every entry is in place, else {"whole": False,
+    "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...} for the first entry that doesn't parse, is out of order, doesn't hash
+    to the one before, or fails its HMAC, or where entries are missing or rolled back against the head the keystore keeps."""
+    import hmac as _hmac
+    lines = _log_lines(owner_log_path())
+    store = _log_store()
+    key = _log_key(store, create=False)
+
+    def broken(n, why):
+        return {"whole": False, "first_broken": n, "why": why, "entries": len(lines), "anchored": key is not None}
+
+    prev = _LOG_START
+    for n, line in enumerate(lines, 1):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return broken(n, "unreadable")
+        if not isinstance(entry, dict) or entry.get("n") != n:
+            return broken(n, "order")
+        if entry.get("prev") != prev:
+            return broken(n, "prev")
+        mac = entry.pop("mac", None)
+        if key is not None and (not isinstance(mac, str) or not _hmac.compare_digest(mac, _log_mac(key, entry))):
+            return broken(n, "mac")
+        prev = hashlib.sha256(line.encode("utf-8")).hexdigest()
+    head = None
+    if key is not None:
+        try:
+            raw = store.get(_LOG_HEAD_ACCOUNT)
+            head = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            head = None
+    if isinstance(head, dict) and isinstance(head.get("n"), int):
+        if head["n"] > len(lines):
+            return broken(len(lines) + 1, "missing")
+        if hashlib.sha256(lines[head["n"] - 1].encode("utf-8")).hexdigest() != head.get("hash"):
+            return broken(head["n"], "rolled_back")
+    return {"whole": True, "entries": len(lines), "anchored": key is not None}
+
+
+def owner_log_line(result: dict | None = None) -> str:
+    """The check's result in a line, for the menu page and the terminal."""
+    result = result if result is not None else check_owner_log()
+    if not result.get("whole"):
+        return OWNER_LOG_BROKEN_DRAFT.format(n=result.get("first_broken"), why=OWNER_LOG_WHY_DRAFTS.get(result.get("why"), ""))
+    return (OWNER_LOG_WHOLE_DRAFT if result.get("anchored") else OWNER_LOG_NOT_ANCHORED_DRAFT).format(n=result.get("entries", 0))
+
+
+def _log_answer(step: object, result: object) -> None:
+    """Log an owner's answer to a question the gateway asks for itself, once it is a yes or a no from their own screen."""
+    if not isinstance(result, dict) or result.get("verdict") not in ("pass", "refuse") or result.get("already_given"):
+        return
+    words = {SPEND_GATE: ("spend yes", "spend skip"), REMOVE_KEY_GATE: ("key removal yes", "key removal no")}
+    yes, no = words.get(step, (f"{step} yes", f"{step} no"))
+    log_owner_event(yes if result["verdict"] == "pass" else no, "answered", OWNER_LOG_SOURCES.get(result.get("source"), "own screen"))

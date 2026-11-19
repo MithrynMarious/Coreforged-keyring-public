@@ -782,11 +782,13 @@ def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: obje
     bad_request and records nothing, so a yes to one question is never read as a yes to the next. The page's card posts the ask's card
     id (cfmcp_gate.ask_id), never its name; the name itself is still taken. An ask the owner already answered here is closed everywhere:
     a second click, a reload or a replayed request is told "You already answered this." (``answered``) and takes nothing again."""
-    from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, ask_id
+    from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, ask_id, log_owner_event
     asked = pending()
     if asked is None or not isinstance(name, str) or name not in (asked, ask_id(asked)):
         if answered is not None and isinstance(name, str) and answered(name):
+            log_owner_event("a replay of an answer already given", "refused", "the menu page")
             return 200, {"verdict": "already", "assumption": ALREADY_GIVEN_DRAFT, "source": None}
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
         return 400, {"error": "bad_request"}
     if not owner_screen:
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
@@ -817,6 +819,15 @@ def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple
     it names."""
     from coreforged_mcp.cfmcp_gate import answered_spend, pending_spend, take_spend_answer
     return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name, answered_spend)
+
+
+def _log_owner(event: str, outcome: str, detail: object = "") -> None:
+    """The owner's log (cfmcp_gate.log_owner_event), which never holds up the page."""
+    try:
+        from coreforged_mcp.cfmcp_gate import log_owner_event
+        log_owner_event(event, outcome, detail)
+    except Exception:
+        pass
 
 
 def _page_asks(owner_screen: bool) -> list:
@@ -1526,10 +1537,12 @@ class _Page:
                 code = "no_session" if hook is None else "unknown_product"
                 return 200, _standing_answer(name if shaped else None, None, code)
             if on and not self._owns_the_screen():  # turning a standing yes on uses a key: only the owner's own screen does it
+                _log_owner("standing switch on, from a page that isn't the owner's own", "refused", name)
                 return 200, _standing_answer(name, None, "elsewhere")
             self._docking = True
         try:
             answer = hook(name, on)
+            _log_owner("standing switch " + ("on" if on else "off"), "answered", name)
         except Exception:  # its text can name a path, so it goes nowhere
             answer = None
         finally:
