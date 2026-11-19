@@ -2414,6 +2414,7 @@ SITTING_RETRY_OR_SKIP_DRAFT = 'Type "retry" to save it again, or "skip" to move 
 SITTING_RETRY_OR_SKIP_AGAIN_DRAFT = 'I didn\'t catch that. Type "retry" or "skip". '
 SITTING_CHANGED_SINCE_DRAFT = "While it didn't save, this question was answered elsewhere: {label}."
 SITTING_SAVE_OVER_DRAFT = "Save your answer here, {label}, in its place? (yes or no) "
+SITTING_CANT_READ_DRAFT = "I couldn't read what's on record for this question, so nothing was saved over it."
 SITTING_NO_REPLY_DRAFT = "No answer came in time, so nothing was recorded."
 CHANGE_DRAFT = "Change it? (yes or no) "
 
@@ -2421,18 +2422,22 @@ CHANGE_DRAFT = "Change it? (yes or no) "
 def answered_label(gate: Gate) -> str | None:
     """The owner's recorded answer to a question, in the product's own words, when their own channel recorded one, else None."""
     value = _on_record(gate)
-    return None if value is None else _label_of(gate, value)
+    return None if value is None or value is _UNREADABLE else _label_of(gate, value)
+
+
+_UNREADABLE = object()  # what _on_record gives when the owner's store can't be read, never the same as an empty record
 
 
 def _on_record(gate: Gate):
-    """What the owner's store holds for a question now, as its raw value, or None when it holds nothing or can't be read."""
+    """What the owner's store holds for a question now, as its raw value: None when it holds nothing, and _UNREADABLE when the read
+    failed, so a failed read is never taken for an empty record."""
     if not gate.question or not gate.owner:
         return None
     try:
         from coreforged_mcp.cfmcp_buyer import buyer_answer
         return buyer_answer(gate.owner, gate.document, gate.step)
     except Exception:
-        return None
+        return _UNREADABLE
 
 
 def _label_of(gate: Gate, value) -> str:
@@ -2518,6 +2523,9 @@ def _save_again(gate: Gate, kept: dict, ask, say) -> tuple[str, str]:
     owner hears what it reads now and is asked whether their answer goes in its place: only a yes writes over it, so a newer answer is never
     replaced silently. Returns (outcome, label): recorded, lost, kept (the newer answer stands, as the owner chose), or timeout."""
     now = _on_record(gate)
+    if now is _UNREADABLE:  # the record can't be read now: nothing is saved over what may be there, and the owner chooses again
+        say("  " + SITTING_CANT_READ_DRAFT)
+        return "lost", ""
     if now is None or now == kept.get("was"):
         return _save_one(gate, kept["stored"])
     if now == kept["stored"]:  # it already reads what the owner answered here: nothing to write
