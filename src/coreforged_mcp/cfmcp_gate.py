@@ -170,6 +170,8 @@ def validate_gates(gates: dict[str, Gate]) -> None:
                                 "a verb is one of spends, publishes, sends, deletes or uses a key, and only a consequential way names one")
             if check.stakes == "consequential" and "chat" in check.sources:
                 raise GateError(step_name, path_name, "a consequential way can't take the chat: only the owner's own screen answers it")
+            if check.stakes == "pacing" and consent_keys(gate):
+                raise GateError(step_name, path_name, "a question that lets the AI act for the owner can't be marked pacing")
             observable = frozenset()
             for src in check.sources:
                 observable = observable | _OBSERVABLE_BY_SOURCE.get(src, frozenset())
@@ -2530,3 +2532,63 @@ def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
         return False
     say(LEFT_AS_IT_IS_DRAFT)
     return True
+
+
+# --- A question the gateway asks the owner for itself, with no kit behind it: the KeyRing's removal of one key ---
+# The AI asks to remove a key, and the gateway asks the owner, through the same channels a gate does (the AI app's own form, the menu
+# page, the terminal). The answer is the owner's, never a tool argument. It is kept in a small journey file of its own, for the one key
+# asked about, and used once: the removal clears it, and an ask goes stale after REMOVAL_FRESH_S.
+REMOVE_KEY_GATE = "keyring_remove"
+REMOVE_KEY_QUESTION_DRAFT = ("The AI asked to remove the key named {name} from your KeyRing. Its value is deleted and can't be brought "
+                             "back from here. Remove it? Type yes or no.")
+REMOVAL_FRESH_S = 900
+
+
+def removal_journey_path() -> str:
+    """The journey file the removal question is kept in."""
+    return os.path.join(os.path.expanduser("~"), ".coreforged", "owner-asks", "keyring-remove.json")
+
+
+def removal_gate(name: str) -> Gate:
+    """The question whether the key ``name`` may be removed: consequential, deletes, answered on the owner's own screen only."""
+    return Gate(step=REMOVE_KEY_GATE, paths={"default": Check(
+        buyer_does=REMOVE_KEY_QUESTION_DRAFT.format(name=name), sources=("elicit", "page", "tty"), expects=("yes",),
+        stakes="consequential", verb="deletes")})
+
+
+def _open_removal(path: str) -> dict | None:
+    """The removal asked about now, {"name", "at"}, or None when none was asked or the ask has gone stale."""
+    ask = read_journey(path).get("removal")
+    if (isinstance(ask, dict) and isinstance(ask.get("name"), str) and isinstance(ask.get("at"), (int, float))
+            and time.time() - ask["at"] <= REMOVAL_FRESH_S):
+        return ask
+    return None
+
+
+def pending_removal() -> tuple[Gate, str] | None:
+    """The open removal question as its gate and journey file, for the menu page to take the owner's answer to, else None."""
+    path = removal_journey_path()
+    ask = _open_removal(path)
+    return (removal_gate(ask["name"]), path) if ask is not None else None
+
+
+async def ask_to_remove(ctx, name: str) -> dict:
+    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a pass they gave on the menu page or at the
+    terminal since the ask counts, else the AI app's form is tried (``ctx``), else the answer is waited for. Asking about another key
+    than the open one starts a new ask, and nothing the AI passes stands in for the answer."""
+    path = removal_journey_path()
+    ask = _open_removal(path)
+    if ask is None or ask["name"] != name:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_journey(path, {"version": 1, "steps": {}, "removal": {"name": name, "at": time.time()}})
+    gate = removal_gate(name)
+    settled = already_answered(gate, read_journey(path))
+    if settled is not None:
+        return settled
+    return await answer_from_buyer(ctx, gate, "default", path)
+
+
+def clear_removal() -> None:
+    """Forget the removal ask and any answer to it, once the key is removed or the owner said no."""
+    with contextlib.suppress(OSError):
+        os.remove(removal_journey_path())

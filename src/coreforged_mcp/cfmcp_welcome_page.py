@@ -87,6 +87,11 @@ installed and not docked. They are named with the products docked here, and a pr
 for nothing else is shown as waiting_restart.
 POST /menu/progress opens a product's ~/.coreforged/<plugin>/progress.html in the buyer's browser, and nothing else.
 
+A gate's answer to a way that spends, publishes, sends, deletes or uses a key, or that declares nothing, is taken on the page
+only while the cookie in force was given to a visit by an address the gateway launched in the buyer's own browser and no reply
+ever held (owner_screen, noted where an address is spent, from what the page itself made). On any other the route answers with
+ANSWERED_ELSEWHERE_DRAFT and records nothing, and the question goes to the AI app's own form or the terminal.
+
 A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
 else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
@@ -406,6 +411,8 @@ KEY_BAD_NAME_DRAFT = ("Check the name, the service and who may use it: letters, 
 KEY_BAD_VALUE_DRAFT = "CoreForged can't store that as a key. Check it and try again. Nothing was saved."
 KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing was saved. Please try again in a moment."
 KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
+ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or at your terminal, not on this page. The page can't "
+                            "tell that it was opened by you, so it takes no answer here for a step like this.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
 WORDS_DRAFT: dict[str, str] = {
     "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
@@ -425,7 +432,7 @@ WORDS_DRAFT: dict[str, str] = {
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
     "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
-    "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
+    "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
 # A product's colour, shades and mark are cfmcp_product_identity's: the page draws the mark's letters beside the product's
 # name, in the product's colour, and serves the shades with its stylesheet (_page_files). It says no colour's name, since
@@ -757,7 +764,25 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
             "done.")
 
 
-def _gate_answer(payload: dict | None) -> tuple[int, dict]:
+def _removal_answer(answer: str, owner_screen: bool) -> tuple[int, dict]:
+    """The page's answer to the question whether the KeyRing may remove the key the AI asked about. Deleting a key is consequential:
+    only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the page's."""
+    from coreforged_mcp.cfmcp_gate import answer_from_buyer, pending_removal
+    asked = pending_removal()
+    if asked is None:
+        return 400, {"error": "bad_request"}
+    if not owner_screen:
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    import asyncio
+    gate, journey_path = asked
+    try:
+        result = asyncio.run(answer_from_buyer(None, gate, "default", journey_path, page_answer=answer))
+    except Exception:
+        return 500, {"error": "server_error"}
+    return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
+def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
     The payload is {"gate": str, "product": <plugin>, "answer": str}. A "path" is accepted and ignored: the gateway picks
@@ -770,6 +795,10 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
     A kit's sign-off answer that can't count yet (the journey's sign_off_waits_on lists work still open) is answered
     200 "refuse" with what is left and recorded nowhere, so the owner is asked once, when the yes counts
     (_early_sign_off).
+
+    ``owner_screen`` says whether the page's cookie came from a visit by an address the gateway launched in the buyer's own browser
+    and no reply held. A way that spends, publishes, sends, deletes or uses a key, or declares nothing, takes the answer only then:
+    on any other page it comes back with ANSWERED_ELSEWHERE_DRAFT and nothing is recorded. A way marked pacing takes it as before.
     """
     if payload is None:
         return 400, {"error": "bad_request"}
@@ -780,9 +809,11 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import REOPENED
+    from coreforged_mcp.cfmcp_gate import REMOVE_KEY_GATE, REOPENED
     if gate_name == REOPENED:
         return _confirm_answer(payload.get("product"), answer)
+    if gate_name == REMOVE_KEY_GATE:
+        return _removal_answer(answer, owner_screen)
     if "product" in payload and not isinstance(payload["product"], str):  # one that tried to name a kit never falls back
         return 400, {"error": "bad_request"}
     owner = _gate_owner(gate_name, payload.get("product"))
@@ -790,7 +821,7 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         return 400, {"error": "bad_request"}
     gate, journey_path = owner
     import asyncio
-    from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, read_journey, resolve_page_path,
+    from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, consequential_way, read_journey, resolve_page_path,
                                            waiting_on_question)
     try:
         state = read_journey(journey_path)
@@ -803,6 +834,9 @@ def _gate_answer(payload: dict | None) -> tuple[int, dict]:
         if early is not None:
             return 200, {"verdict": "refuse", "assumption": early, "source": None}
         path = resolve_page_path(gate, state)
+        way = gate.paths.get(path)
+        if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
+            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
         return 500, {"error": "server_error"}
@@ -1104,6 +1138,7 @@ class _Page:
         self._private_address: bytes | None = None  # the address a later launch is given, which no reply holds
         self._private_at = 0.0  # when that address was first launched, on _clock
         self._launched = False  # whether the browser has been launched on this page
+        self._owner_screen = False  # whether the cookie in force came from a visit by an address made for a launch that no reply held
         self._session = secrets.token_urlsafe(32).encode("ascii")  # what the cookie carries; each spend of an address mints a new one
         self.files = _page_files(PAGE_PATH)
         self._lock = threading.Lock()
@@ -1181,6 +1216,7 @@ class _Page:
             if not self._addresses[known][0]:
                 self._addresses[known][0] = True
                 self._session = secrets.token_urlsafe(32).encode("ascii")
+                self._owner_screen = bool(self._addresses[known][2]) and not self._addresses[known][1]
                 if self._addresses[known][2]:  # the browser arrived by an address made for a launch: the ones replies hold die
                     self._retire_replied()
                 return "spend", self._session
@@ -1216,8 +1252,9 @@ class _Page:
     def launch_address(self) -> str:
         """The address the browser is launched with. The first launch of a page is given the page's own while it is unspent,
         so the browser spends the very address the first reply carries. Every later launch is given one that no reply has
-        held, the same one again until it is spent: an address a reply carries can't be raced for, and a call that asks
-        again mints no more. When the browser first arrives by such an address, the ones replies hold die (enter)."""
+        held, the same one again until it is spent: an address a reply carries can't be raced for, a visit by one of these is the
+        buyer's own screen (owner_screen), and a call that asks again mints no more. When the browser first arrives by such an
+        address, the ones replies hold die (enter)."""
         with self._lock:
             first, self._launched = not self._launched, True
             if first and not self._addresses[self._token][0]:
@@ -1245,6 +1282,13 @@ class _Page:
                 self._reply_address = self._mint()
             self._addresses[self._reply_address][1] = True
             return f"{self.origin}/{self._reply_address.decode('ascii')}"
+
+    def owner_screen(self) -> bool:
+        """Whether the cookie now in force was given to a visit by an address the gateway launched in the buyer's browser and no
+        reply ever held. It is set only where an address is spent, from what the page itself made: nothing a request carries sets
+        it, and the next spend of any address replaces it."""
+        with self._lock:
+            return self._owner_screen
 
     def summary(self) -> dict | None:
         with self._lock:
@@ -1903,7 +1947,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             switch = _standing_fields(payload)
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
         if route == _GATE_ROUTE:
-            return self._json(*_gate_answer(payload))
+            return self._json(*_gate_answer(payload, owner_screen=page.owner_screen()))
         if route == _AGAIN_ROUTE:
             return self._json(*page.again()) if payload == {} else self._refuse(400, "bad_request")
         if route == _PROGRESS_ROUTE:
@@ -2120,8 +2164,9 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
         opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
     suffix = f"#{fragment}" if fragment else ""
     if opened is None:
-        # The first launch of a page spends the very address its first reply carries. A later one is given an address of its
-        # own, which no reply has held, so the buyer never meets a spent one and no reply can race the browser for it.
+        # The first launch of a page spends the very address its first reply carries. A later one is given an address of its own,
+        # which no reply has held, so the buyer never meets a spent one, no reply can race the browser for it, and a visit by it is
+        # the buyer's own screen (owner_screen).
         launch = page.launch_address() + suffix if open_browser else page.url + suffix
         opened = _open_browser(launch, open_browser)
         if open_browser:

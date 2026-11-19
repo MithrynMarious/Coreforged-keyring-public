@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
 _KEYRING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _KEYRING_DIR not in sys.path:
@@ -2186,9 +2186,33 @@ def keyring_add_note(
     return {"status": "appended", "service": service, "subsection": subsection}
 
 
+REMOVE_WAITING_DRAFT = ("The owner hasn't said yes to removing this key, so nothing was removed. Their own screen asks them, in the AI "
+                        "app's prompt or on the menu page, or they can run `coreforged-mcp keyring remove <name>` at their terminal. "
+                        "Call again once they have answered, and never answer for them.")
+REMOVE_REFUSED_DRAFT = "The owner said no, so the key stays and nothing was removed. Don't ask again unless they bring it up."
+REMOVE_NO_ENGINE_DRAFT = ("Removing a key needs the owner's yes on their own screen, and this KeyRing is running without the gateway that "
+                          "asks it, so nothing was removed. The owner can run `coreforged-mcp keyring remove <name>` at their terminal.")
+
+
+async def _owner_says_remove(ctx, name: str) -> dict | None:
+    """None when the owner said yes to removing this key, through the gate engine's own channels: the AI app's form, the menu page or
+    the terminal. Any other answer is the reply for the AI, and nothing is removed. No tool argument stands in for it."""
+    try:
+        from coreforged_mcp import cfmcp_gate
+    except ImportError:
+        return {"status": "no_owner_channel", "secret": name, "message": REMOVE_NO_ENGINE_DRAFT}
+    answered = await cfmcp_gate.ask_to_remove(ctx, name)
+    if answered.get("verdict") == "pass":
+        return None
+    if answered.get("verdict") in ("refuse", "error"):
+        cfmcp_gate.clear_removal()
+        return {"status": "owner_said_no", "secret": name, "message": REMOVE_REFUSED_DRAFT}
+    return {"status": "waiting_for_owner", "secret": name, "message": REMOVE_WAITING_DRAFT}
+
+
 @mcp.tool()
-def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
-    """Remove one secret from the KeyRing, on purpose. Name it exactly: a pattern is refused.
+async def keyring_remove_secret(name: str, agent_id: str | None = None, ctx: Context = None) -> dict:
+    """Remove one secret from the KeyRing, on purpose, once the owner says yes on their own screen. Name it exactly: a pattern is refused.
 
     The secret's value, its manifest entry and its grants all go, and the KeyRing writes the removal
     to the checkout ledger. A secret can be removed only if its exact name is in the calling agent's
@@ -2237,6 +2261,9 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
             return refuse("not_granted_by_name", f"Agent '{caller}' has no grant of its own naming '{name}'. "
                           "A wildcard or default grant covers using a secret, not removing it.")
         return refuse("permission_denied", _permission_refusal(caller, name))
+    not_yet = await _owner_says_remove(ctx, name)  # deleting a key is the owner's to say, not the AI's
+    if not_yet is not None:
+        return not_yet
     try:
         done = cfkr_remove.remove_secret(name, store=_secrets_path(), manifest=_manifest_path(),
                                          permissions=_permissions_path(), ledger=LEDGER_PATH,
@@ -2246,6 +2273,11 @@ def keyring_remove_secret(name: str, agent_id: str | None = None) -> dict:
         return tool_error("transient", e.reply, retryable=True, partial=e.partial)
     except cfkr_remove.RemoveRefused as e:
         return refuse("remove_refused", e.reply, e.category)
+    try:
+        from coreforged_mcp import cfmcp_gate
+        cfmcp_gate.clear_removal()  # the owner's yes is used once
+    except ImportError:
+        pass
     result = {"status": "removed", "secret": name, "value_removed": done["store"],
               "manifest_entry_removed": done["manifest_entry"], "grants_removed": done["grants"]}
     if done["callers_removed"]:
