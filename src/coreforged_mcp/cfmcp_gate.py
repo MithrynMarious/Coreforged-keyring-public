@@ -2645,9 +2645,9 @@ def clear_removal() -> None:
 # page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The cost the owner sees is the plan's
 # estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
 SPEND_GATE = "eom_tracker_spend"
-SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for {site}. EOM's plan puts the run at about "
-                        "${cost:.2f}. Your yes goes in the site's change log as the most the run may cost. EOM makes no paid calls itself, "
-                        "so your AI keeps the run within that. Approve up to ${cost:.2f}? Type yes or no.")
+SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}. EOM's plan ({what}) puts "
+                        "the run at about ${cost:.2f}. Your yes goes in the site's change log as the most the run may cost. EOM makes no "
+                        "paid calls itself, so your AI keeps the run within that. Approve up to ${cost:.2f}? Type yes or no.")
 
 
 class _OwnerAsk:
@@ -2720,10 +2720,33 @@ def pending_spend() -> str | None:
     return _SPEND.pending()
 
 
-async def ask_to_spend(ctx, site: str, cost: float) -> dict:
-    """Put the tracker plan's estimated ``cost`` for ``site`` to the owner on their own screen. A yes the page's route took since the
-    ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for. A different site or cost starts a new ask."""
-    return await _SPEND.ask(ctx, f"{site}: ${cost:.2f}", SPEND_QUESTION_DRAFT.format(site=site, cost=cost))
+def _shown_folder(folder: str) -> str:
+    """A folder as the owner reads it: under their home folder it is shortened to ~/..., else it is shown whole. The short form is
+    one-to-one with the whole folder, so two sites never read alike."""
+    home = os.path.expanduser("~")
+    try:
+        rel = os.path.relpath(folder, home)
+    except ValueError:  # another drive
+        return folder
+    first = rel.split(os.sep)[0]
+    if rel == ".":
+        return "~"
+    if first == ".." or os.path.isabs(rel):
+        return folder
+    return "~" + os.sep + rel
+
+
+async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made") -> dict:
+    """Put the tracker plan's estimated ``cost`` for the site at the folder ``site`` to the owner on their own screen.
+
+    The ask is named by the whole folder (as the caller resolved it, never the folder's last name), the cost and ``plan``, a digest of
+    everything the owner approves (the assistants, the questions, how often, the cost), so a yes for one site or one plan is never a
+    yes for another: not a form's, not the page's. ``what`` says in a few words what the plan is. A yes the page's route took since the
+    ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
+    if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
+        raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
+    return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
+                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=what))
 
 
 async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
