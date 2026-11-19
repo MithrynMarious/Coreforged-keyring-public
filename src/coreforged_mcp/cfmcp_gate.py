@@ -31,6 +31,10 @@ _LOCK_POLL = 0.05
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
 Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number"]
+Stakes = Literal["pacing", "consequential"]
+Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
+STAKES = ("pacing", "consequential")
+VERBS = ("spends", "publishes", "sends", "deletes", "uses a key")
 
 
 @dataclass(frozen=True)
@@ -47,9 +51,12 @@ class Check:
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
     again: str | None = None  # the way's own ask-again line, for an unclear count
     fails_on_lines: tuple = ()  # (condition, sentence) pairs: the way's own failure lines, first
-    # WP04 (X-01): whether the owner may answer this way in the chat, in their own words (source "chat"). On for any
-    # way the buyer answers (elicit, page or tty); a way that only reads the product never takes it. Off, none does.
-    chat: bool = True
+    # What a wrong answer to this way costs, declared beside its step. "pacing": if the AI lied, it only moved a step on early,
+    # so the owner's words may be taken in the chat (source "chat"). "consequential": a lie spends, publishes, sends, deletes
+    # or uses a key (``verb`` names which), so only the owner's own screen answers it: the AI app's prompt, the menu page or,
+    # last, the terminal. A way that declares nothing is consequential, so a way nobody marked never takes the chat.
+    stakes: Stakes = "consequential"
+    verb: Verb | None = None
 
 
 @dataclass(frozen=True)
@@ -85,7 +92,7 @@ class Gate:
     # "discovery". The business plan's choice questions name "business-plan" (cfmcp_buyer.PLAN), which takes only its own
     # keys and choices, so an answer to one is recorded where every product the buyer owns can read it.
     document: str = "discovery"
-    # WP04 (X-03). "act" is a step only the owner can do (a sign-in, 2FA, a popup click, publishing): they do it, then say
+    # "act" is a step only the owner can do (a sign-in, 2FA, a popup click, publishing): they do it, then say
     # so. "approve" is one the AI can do once the owner says yes: its ask shows ``proposal`` and takes a yes, or the
     # changes to make first, and then the AI does the work, checks it and says what it did.
     kind: Literal["act", "approve"] = "act"
@@ -154,6 +161,13 @@ def validate_gates(gates: dict[str, Gate]) -> None:
                 raise GateError(step_name, path_name, "path has no sources")
             if check.passes is None and "read" in check.sources:
                 raise GateError(step_name, path_name, "read source with no passes function")
+            if check.stakes not in STAKES:
+                raise GateError(step_name, path_name, f"stakes {check.stakes!r} is neither pacing nor consequential")
+            if check.verb is not None and (check.verb not in VERBS or check.stakes != "consequential"):
+                raise GateError(step_name, path_name,
+                                "a verb is one of spends, publishes, sends, deletes or uses a key, and only a consequential way names one")
+            if check.stakes != "pacing" and "chat" in check.sources:
+                raise GateError(step_name, path_name, "a consequential way can't take the chat: only the owner's own screen answers it")
             observable = frozenset()
             for src in check.sources:
                 observable = observable | _OBSERVABLE_BY_SOURCE.get(src, frozenset())
@@ -187,7 +201,7 @@ _NUMBER = re.compile(r"\b(\d+)\b")
 # says "not yet" is never a yes. A reply reads as a new answer in three ways only: with its format taken away (a list marker or
 # number such as "1)", "A)" or "-", case, spaces, a trailing "." or "!"), by a choice's own label, or, on a Yes/No choice
 # question, as one of the six listed answers (_LISTED_ANSWERS). No synonym counts: "keep going", "carry on", "go on", "keep",
-# "fine" and "sounds good" are no yes, unless one is the question's own choice label. (WP04, X-04, round A8)
+# "fine" and "sounds good" are no yes, unless one is the question's own choice label.
 _LIST_MARKER = re.compile(r"^\s*(?:[\[(]?(?:\d{1,2}|[A-Za-z])\s*[.):\]]+|[-*\u2022\u2013\u2014])\s+(?=\S)")
 _MARKER_ONLY = re.compile(r"^[\[(]?(\d{1,2}|[a-z])[.):\]]+$")
 _REPLY_TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z]+)*")
@@ -867,7 +881,7 @@ def read_choice(text: str, choices: tuple) -> str | None:
     "b)"), one of a label's own alternatives ("not yet" for "No, or not yet"), and, on a Yes/No choice question, the six
     listed answers (_listed_answer). A question mark after an answer, or a trailing "but", holds nothing back: those
     read as 1.5.4 read them. Any other yes word that isn't a choice's own word, such as ok or yep, is asked again, as
-    1.5.4 asked it. (WP04, X-04, rounds 3, 4 and A8b)"""
+    1.5.4 asked it."""
     raw = (text or "").translate(_APOSTROPHES).strip().casefold()
     keys = [key for key, _label in choices]
     exact = tuple(key for key, label in choices if isinstance(label, ExactOnly))
@@ -1104,7 +1118,7 @@ def confirm_check(steps: list[str], labels: dict | None = None) -> Check:
     """The confirm's question, naming the steps it covers, asked on the buyer's side as a gate's is."""
     named = "; ".join((labels or {}).get(s, f"step {s}") for s in steps)
     return Check(buyer_does=CONFIRM_QUESTION_DRAFT.format(steps=named), sources=("elicit", "page", "tty"),
-                 expects=("yes",))
+                 expects=("yes",), stakes="pacing")
 
 
 def _record_confirm(journey_path: str, gates: dict[str, Gate], source: str, words: str | None) -> list[str]:
@@ -1253,7 +1267,7 @@ def pause_passed(journey_path: str, gate: "Gate", source: str | None) -> None:
 
 def pause_check(check: Check) -> Check:
     """The first prompt as a check to ask with: its own words, through the way's channels."""
-    return Check(buyer_does=check.pause, sources=check.sources, expects=("yes", "number"))
+    return Check(buyer_does=check.pause, sources=check.sources, expects=("yes", "number"), stakes=check.stakes, verb=check.verb)
 
 
 # --- The four failures ---
@@ -1358,7 +1372,7 @@ async def answer_from_buyer(
                 "source": None, "waiting": False}
 
     check = gate.paths[path_name]
-    via = "page"  # the channel a typed answer came through: the page's, or the chat's (WP04, X-01)
+    via = "page"  # the channel a typed answer came through: the page's, or the chat's
     proof = None  # the owner's own words, kept as the proof of a chat answer; the AI's reading is the answer
     if chat_answer is not None and page_answer is None and chat_allowed(check):
         proof, via = chat_answer, "chat"
@@ -1721,7 +1735,7 @@ def _route_to_the_guide(journey_path: str, gate: Gate) -> None:
     update_journey(journey_path, _updater)
 
 
-# --- The owner's answer, asked and taken in the chat (WP04: X-01, X-02, X-03, X-07) ---
+# --- The owner's answer, asked and taken in the chat ---
 # The gateway can't see the chat. What it can do is ask the question itself, take the owner's words only against a question it
 # asked (the handshake: a gate_asks entry for the step, written when the question is handed to the AI), refuse words that
 # repeat the question or run past a plain answer's length, read them as it reads a page answer, never quote them back,
@@ -1745,6 +1759,16 @@ READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Ca
 BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
 CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words or owner_reading: the owner answers on their "
                   "progress page or in their own terminal.")
+CONSEQUENTIAL_DRAFT = ("This one {what}, so the owner answers it on their own screen, not in the chat. Call again without their "
+                       "words and the gateway will ask them.")
+STAKES_SPENDS_DRAFT = "spends money"
+STAKES_PUBLISHES_DRAFT = "publishes something"
+STAKES_SENDS_DRAFT = "sends something"
+STAKES_DELETES_DRAFT = "deletes something"
+STAKES_USES_A_KEY_DRAFT = "uses a key"
+STAKES_UNMARKED_DRAFT = "isn't marked as a step the chat can answer"
+_STAKES_WHAT = {"spends": STAKES_SPENDS_DRAFT, "publishes": STAKES_PUBLISHES_DRAFT, "sends": STAKES_SENDS_DRAFT,
+                "deletes": STAKES_DELETES_DRAFT, "uses a key": STAKES_USES_A_KEY_DRAFT}
 SAME_READING_DRAFT = "The owner already answered it this way, so nothing changed and nothing ran again."
 KEY_CUT_MARK_DRAFT = "[a key was here; it was not kept]"
 KEY_CUT_DRAFT = ("The owner's words held what looks like a key. It was cut out and not kept. Don't repeat it anywhere, and tell "
@@ -1799,22 +1823,37 @@ def _cut_keys(text: str) -> tuple[str, bool]:
 
 def chat_allowed(check: Check) -> bool:
     """Whether the owner may answer this way in the chat: the channel is on (cfmcp_buyer.BUYER_SOURCES lists "chat"), the way
-    allows it (Check.chat) and is one the buyer answers."""
+    is marked pacing (Check.stakes) and is one the buyer answers. A consequential way, or one that declares nothing, never is."""
     from coreforged_mcp import cfmcp_buyer
-    return ("chat" in cfmcp_buyer.BUYER_SOURCES and bool(check.chat)
+    return ("chat" in cfmcp_buyer.BUYER_SOURCES and check.stakes == "pacing"
             and bool(set(cfmcp_buyer.BUYER_SOURCES) & set(check.sources)))
+
+
+def consequential_way(check: Check) -> bool:
+    """Whether this way is one the buyer answers that is not marked pacing: their own screen answers it, never the chat. A way
+    that only reads the product has no owner answer, so a lie can't reach it and it isn't one."""
+    from coreforged_mcp import cfmcp_buyer
+    return check.stakes != "pacing" and bool(set(cfmcp_buyer.BUYER_SOURCES) & set(check.sources))
+
+
+def _consequential_refusal(check: Check, path_name: str) -> dict:
+    """The result for the owner's words handed over at a consequential way: nothing is read, kept or recorded, it stays not yet,
+    and the AI hears in one line what the step does and that its next call, without their words, makes the gateway ask them."""
+    what = _STAKES_WHAT.get(check.verb or "", STAKES_UNMARKED_DRAFT)
+    return {"verdict": "not_yet", "assumption": CONSEQUENTIAL_DRAFT.format(what=what), "source": None, "waiting": True,
+            "path": path_name, "consequential": True}
 
 
 # The channels whose answer is given outside the AI app's own form: the owner's terminal, their words in the chat and the
 # browser page. A step passed through one of them is answered for the gate tool too, so a page pass counts on every channel,
-# as a terminal or chat pass does. The S-07 tests that pinned a second ask after a page pass keep their old lines until
+# as a terminal or chat pass does. The earlier tests that pinned a second ask after a page pass keep their old lines until
 # their .proposed copies are applied.
 _OUTSIDE_THE_FORM = _BuyerChannels(("tty", "chat", "page"))
 
 
 def already_answered(gate: Gate, state: dict) -> dict | None:
     """The result for a step gate the owner has already passed at their terminal, in the chat or on the browser page, read
-    from the journey itself (X-07: gate_check and journey_advance read one record), else None. A pass the product read gave
+    from the journey itself (gate_check and journey_advance read one record), else None. A pass the product read gave
     is read again, the AI app's own form's pass asks as it always did, and a question's answer is the buyer's store's,
     which the product reads."""
     if gate.question:
@@ -2059,7 +2098,7 @@ def _echoes(said: str, asked: str, choices: tuple = ()) -> bool:
     """Whether the words are the question's own text, or a run of it, which is the AI's and never the owner's. A reply
     that is one of the question's own choice labels, with its case, a list marker and trailing punctuation taken away,
     is the owner's answer and never an echo: the ask tells them to type those words ("Type a number or the words:
-    1. You may use my browser ..."), and the page and the terminal take them (X-01). Any other run of the ask, its prose
+    1. You may use my browser ..."), and the page and the terminal take them. Any other run of the ask, its prose
     or its list of choices, is still an echo."""
     if choices and _plain(_LIST_MARKER.sub("", said.strip(), count=1)) in {_plain(str(label)) for _key, label in choices}:
         return False
@@ -2174,9 +2213,9 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     ``active_paths`` (the buyer's discovery answers). The caller never chooses the path.
 
     A step the buyer's own channel has already passed comes back as passed, from the journey's own record
-    (``already_given``), so the gate tool and the journey agree (X-07).
+    (``already_given``), so the gate tool and the journey agree.
 
-    The owner answers in the chat (X-01, X-02). While nothing is answered, a waiting result carries ``ask``: the exact
+    The owner answers in the chat. While nothing is answered, a waiting result carries ``ask``: the exact
     question for the AI to put to the owner, here, in its own message, and ``how_to_answer``. The AI then calls again with
     ``owner_words``, the owner's reply exactly as they typed it. Those words are taken only against a question this gateway
     asked (a call without them is what asks it), only if they are not the question's own text or longer than a plain
@@ -2197,6 +2236,10 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     words, so a quote that holds one, or is found only inside one, fails too. A consent yes comes back with
     CONSENT_READ_BACK_DRAFT as its read_back, which shows the owner's whole words beside the quote.
 
+    Only a way marked pacing (Check.stakes) takes the owner's words. A way the buyer answers that is consequential, or declares
+    nothing, is answered on the owner's own screen: a call that passes owner_words, owner_reading or consent_quote to it comes back
+    not_yet with CONSEQUENTIAL_DRAFT, nothing is read or recorded, and the next call without their words asks them there.
+
     With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words, owner_reading or consent_quote comes back unclear with
     CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
 
@@ -2204,7 +2247,8 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     action (``unchanged``). A different one is a correction: the question's action runs for the new answer, and if the gate
     says it cannot be taken back (Gate.undo_note) the result carries that note for the AI.
     """
-    if (owner_words is not None or owner_reading is not None or consent_quote is not None) and "chat" not in _BUYER_SOURCES:
+    handed = owner_words is not None or owner_reading is not None or consent_quote is not None
+    if handed and "chat" not in _BUYER_SOURCES:
         return {"verdict": "unclear", "assumption": CHAT_OFF_DRAFT, "source": "chat", "waiting": False, "chat_off": True}
     state = read_journey(journey_path)
     if not start_path:
@@ -2227,6 +2271,8 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     for i in range(start_idx, len(paths)):
         path_name = paths[i]
         check = gate.paths[path_name]
+        if handed and consequential_way(check):  # their words are never read for a way only their own screen answers
+            return _consequential_refusal(check, path_name)
         chat = chat_allowed(check)
         if said and chat:
             ask_text = _ask_text(gate, path_name, check, state)
@@ -2319,7 +2365,7 @@ def read_measurement_id(text: str) -> tuple[Verdict, str | None]:
     return "unclear", None
 
 
-# --- gate <product> --all: every open question in one sitting (WP04, X-06) ---
+# --- gate <product> --all: every open question in one sitting ---
 SITTING_DONE_DRAFT = 'That is every open question. Go back to your AI chat and say "carry on".'
 SITTING_PARTIAL_DRAFT = ("Some answers were not recorded (listed above). Run the same command again to answer them, then go "
                          'back to your AI chat and say "carry on".')
@@ -2403,7 +2449,7 @@ LEFT_AS_IT_IS_DRAFT = "Left as it is."
 
 def run_sitting(product: str, ask=None, say=None) -> int:
     """`coreforged-mcp gate <product> --all`: every open question of the product, asked in one sitting at the owner's own
-    terminal, each answer read back as it is recorded, and one closing line at the end (X-06). ``ask`` and ``say`` are the
+    terminal, each answer read back as it is recorded, and one closing line at the end. ``ask`` and ``say`` are the
     terminal's input and output, given so a test can stand in for them. Returns 0 when every open question was recorded."""
     import asyncio
     import sys
@@ -2460,7 +2506,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
 def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
     """`gate <product> <question>` for a question the owner already answered: says what is on record ("Already answered:
     ...") and asks whether to change it. True when the owner leaves it as it is, so nothing is asked again; False for a
-    question with no answer, a step, or an owner who says to change it (X-06)."""
+    question with no answer, a step, or an owner who says to change it."""
     from coreforged_mcp import cfmcp_terminal as terminal
     kit = gate_kit(product)
     questions = getattr(kit[1], "QUESTIONS", None) if kit else None
