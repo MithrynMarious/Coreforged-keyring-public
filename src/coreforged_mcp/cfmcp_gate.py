@@ -339,10 +339,10 @@ _A_YES_WORD = re.compile(r"\b(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|run\s+i
 
 
 def read_skip(text: str) -> tuple[Verdict, str]:
-    """For a question whose choice is yes or skip (the spend question): a reply that says skip, and neither negates it nor also says yes,
-    is a skip, read as a no, so nothing runs. A reply that negates skip ("don't skip"), or holds both a yes and a skip ("yes, skip"), is
-    unclear and asked again, so no answer the owner didn't give is recorded. Any other reply reads as read_yes reads it: only a clear yes
-    runs it, a typed "no" is a skip, and anything else is asked again."""
+    """For a question whose choice is yes or skip (the spend question). A reply with the word skip in it is a skip, read as a no so
+    nothing runs, unless it negates the skip or also holds a yes: then it comes back not yet, so nothing is recorded and it is asked
+    again. Any other reply reads as read_yes reads it, so only a clear yes runs it, a typed no is a skip, and anything else is asked
+    again."""
     lower = (text or "").lower()
     if _SKIP_WORD.search(lower):
         if _SKIP_NEGATED.search(lower) or _A_YES_WORD.search(lower) or read_yes(_SKIP_WORD.sub(" ", lower))[0] == "pass":
