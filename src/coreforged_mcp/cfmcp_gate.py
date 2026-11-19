@@ -2675,6 +2675,14 @@ _removal_lock = threading.Lock()
 _removal_ask: dict | None = None  # {"name", "at"}: the key the AI asked about, and when (time.monotonic)
 _removal_yes: dict[str, float] = {}  # name -> when the owner said yes (time.monotonic)
 _removal_no: dict[str, float] = {}  # name -> when the owner said no on the page, for the tool's next call, once
+_removal_answered_ids: dict[str, float] = {}  # the card ids of removal asks the page answered, so a replay of one is told so
+
+
+def _removal_open_id(name: object) -> str | None:
+    """The card id of the removal ask open now when it is for this key, else None."""
+    with _removal_lock:
+        ask = _removal_ask
+        return _card_id(ask["name"], ask.get("nonce", "")) if ask is not None and ask["name"] == name else None
 
 
 def removal_gate(name: str) -> Gate:
@@ -2690,7 +2698,7 @@ def _forget_stale_removals() -> None:
     now = time.monotonic()
     if _removal_ask is not None and now - _removal_ask["at"] > REMOVAL_FRESH_S:
         _removal_ask = None
-    for book in (_removal_yes, _removal_no):
+    for book in (_removal_yes, _removal_no, _removal_answered_ids):
         for name in [n for n, at in book.items() if now - at > REMOVAL_FRESH_S]:
             del book[name]
 
@@ -2715,7 +2723,7 @@ async def ask_to_remove(ctx, name: str) -> dict:
         if _removal_no.pop(name, None) is not None:  # the owner said no on the page: the tool hears it once, and nobody is asked again
             return {"verdict": "refuse", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
         if _removal_ask is None or _removal_ask["name"] != name:
-            _removal_ask = {"name": name, "at": time.monotonic()}
+            _removal_ask = {"name": name, "at": time.monotonic(), "nonce": os.urandom(8).hex()}
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
         result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
     _log_answer(REMOVE_KEY_GATE, result)
@@ -2739,6 +2747,8 @@ async def take_removal_answer(page_answer: str, name: str | None = None) -> dict
                                          page_answer=page_answer)
     with _removal_lock:
         if _removal_ask is not None and _removal_ask["name"] == ask["name"]:  # still the question that was asked
+            if result.get("verdict") in ("pass", "refuse"):
+                _removal_answered_ids[_card_id(ask["name"], ask.get("nonce", ""))] = time.monotonic()
             if result.get("verdict") == "pass" and result.get("source") == "page":
                 _removal_yes[ask["name"]] = time.monotonic()
                 _removal_ask = None  # answered: the card goes, and the tool's next call hears the yes ("You already answered this.")
@@ -2754,7 +2764,7 @@ def answered_removal(card: object) -> bool:
     call: a second click, a reload or a replayed request hears so, and nothing is taken again."""
     with _removal_lock:
         _forget_stale_removals()
-        return any(card in (n, ask_id(n)) for n in (*_removal_yes, *_removal_no))
+        return card in _removal_answered_ids or any(card in (n, _card_id(n, "")) for n in (*_removal_yes, *_removal_no))
 
 
 def clear_removal() -> None:
@@ -2764,6 +2774,7 @@ def clear_removal() -> None:
         _removal_ask = None
         _removal_yes.clear()
         _removal_no.clear()
+        _removal_answered_ids.clear()
 
 
 # --- A second question the gateway asks the owner for itself: EOM's yes to running a tracker plan ---
@@ -2799,6 +2810,7 @@ class _OwnerAsk:
         self._ask: dict | None = None  # {"name", "text", "at"}
         self._yes: dict[str, float] = {}
         self._no: dict[str, float] = {}  # a no (for the spend question, a skip) the page's route took, for the asker's next call, once
+        self._answered_ids: dict[str, float] = {}  # the card ids of asks the page answered, so a replay of one is told so
 
     def gate(self, text: str) -> Gate:
         return Gate(step=self.step, paths={"default": Check(
@@ -2809,7 +2821,7 @@ class _OwnerAsk:
         now = time.monotonic()
         if self._ask is not None and now - self._ask["at"] > REMOVAL_FRESH_S:
             self._ask = None
-        for book in (self._yes, self._no):
+        for book in (self._yes, self._no, self._answered_ids):
             for name in [n for n, at in book.items() if now - at > REMOVAL_FRESH_S]:
                 del book[name]
 
@@ -2827,7 +2839,7 @@ class _OwnerAsk:
             if self._no.pop(name, None) is not None:  # the owner said no (or skip) on the page since the ask: the asker hears it once
                 return {"verdict": "refuse", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
             if self._ask is None or self._ask["name"] != name:
-                self._ask = {"name": name, "text": text, "at": time.monotonic()}
+                self._ask = {"name": name, "text": text, "at": time.monotonic(), "nonce": os.urandom(8).hex()}
             else:  # the same ask, asked again: the card shows the words asked now, a recommendation the AI gave since included
                 self._ask["text"] = text
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
@@ -2840,7 +2852,15 @@ class _OwnerAsk:
         name."""
         with self._lock:
             self._forget_stale()
-            return None if self._ask is None else {"id": ask_id(self._ask["name"]), "text": self._ask["text"]}
+            return None if self._ask is None else {"id": _card_id(self._ask["name"], self._ask.get("nonce", "")),
+                                                    "text": self._ask["text"]}
+
+    def open_id(self, name: object) -> str | None:
+        """The card id of the ask open now when it has this name, else None."""
+        with self._lock:
+            self._forget_stale()
+            ask = self._ask
+            return _card_id(ask["name"], ask.get("nonce", "")) if ask is not None and ask["name"] == name else None
 
     async def take(self, page_answer: str, name: str | None) -> dict | None:
         import tempfile
@@ -2854,6 +2874,8 @@ class _OwnerAsk:
                                              page_answer=page_answer)
         with self._lock:
             if self._ask is not None and self._ask["name"] == ask["name"]:  # still the question that was asked
+                if result.get("verdict") in ("pass", "refuse"):
+                    self._answered_ids[_card_id(ask["name"], ask.get("nonce", ""))] = time.monotonic()
                 if result.get("verdict") == "pass" and result.get("source") == "page":
                     self._yes[ask["name"]] = time.monotonic()
                     self._ask = None  # answered: the card goes, and the asker's next call hears the yes ("You already answered this.")
@@ -2868,22 +2890,31 @@ class _OwnerAsk:
         next call: a second click, a reload or a replayed request hears so, and nothing is taken again."""
         with self._lock:
             self._forget_stale()
-            return any(card in (n, ask_id(n)) for n in (*self._yes, *self._no))
+            return card in self._answered_ids or any(card in (n, _card_id(n, "")) for n in (*self._yes, *self._no))
 
     def clear(self) -> None:
         with self._lock:
             self._ask = None
             self._yes.clear()
             self._no.clear()
+            self._answered_ids.clear()
 
 
-def ask_id(name: object) -> str | None:
-    """The id a card on the menu page carries for an ask: a digest of the ask's own name, so the page posts back which ask it answers
-    without holding the name, which carries the kit's estimate and the plan's digest. None for no name."""
+def _card_id(name: object, nonce: str) -> str | None:
     import hashlib
     if not isinstance(name, str) or not name:
         return None
-    return hashlib.sha256(("cfmcp-owner-ask:" + name).encode("utf-8")).hexdigest()[:32]
+    return hashlib.sha256(("cfmcp-owner-ask:" + name + ":" + (nonce or "")).encode("utf-8")).hexdigest()[:32]
+
+
+def ask_id(name: object) -> str | None:
+    """The id a card on the menu page carries for an ask: a digest of the ask's own name and a nonce of that ask's own, so the page posts
+    back which ask it answers without holding the name (which carries the kit's estimate and the plan's digest), and a post made for an
+    earlier ask of the same plan is never taken on a later one. For the ask open now, its card's id; else the name's digest alone, which
+    no card carries. None for no name."""
+    if not isinstance(name, str) or not name:
+        return None
+    return _SPEND.open_id(name) or _removal_open_id(name) or _card_id(name, "")
 
 
 _SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it; skip, or a typed no, goes on without it
@@ -2899,7 +2930,7 @@ def owner_ask_cards() -> list:
         cards.append({"gate": SPEND_GATE, **spend, "choices": ["yes", "skip"]})
     name = pending_removal()
     if name is not None:
-        cards.append({"gate": REMOVE_KEY_GATE, "id": ask_id(name), "text": removal_gate(name).paths["default"].buyer_does,
+        cards.append({"gate": REMOVE_KEY_GATE, "id": _removal_open_id(name), "text": removal_gate(name).paths["default"].buyer_does,
                       "choices": ["yes", "no"]})
     return cards
 
