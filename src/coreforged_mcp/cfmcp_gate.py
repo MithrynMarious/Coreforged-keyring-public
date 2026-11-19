@@ -341,16 +341,41 @@ _A_YES_WORD = re.compile(r"\b(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|run\s+i
 _SPEND_END_MARKS = ".!?。！？"
 
 
+# Words that negate a skip, or turn a reply into one that doesn't settle it: "not", "never", "without", and every n't form, with its
+# apostrophe or without it ("dont", "wouldnt").
+_SKIP_NOT = frozenset({"not", "never", "without", "nor", "neither", "cannot", "dont", "doesnt", "didnt", "wont", "wouldnt", "shouldnt",
+                       "cant", "couldnt", "isnt", "arent", "wasnt", "werent", "havent", "hasnt", "hadnt", "mustnt", "neednt", "aint",
+                       "shant"})
+_SKIP_NOT_PHRASE = re.compile(r"n't\b|\bno\s+(?:way|need)\b|\bno\s+skip")  # "no way" and "no need" anywhere; "no skip", but not "no, skip"
+_RUN_WORDS = frozenset({"run", "spend", "proceed"})
+_YES_SIDE = _YES_WORDS | {"yup", "alright"} | _RUN_WORDS
+_NO_SIDE = _NO_WORDS | {"nah"}
+
+
 def read_skip(text: str) -> tuple[Verdict, str]:
-    """For a question whose choice is yes or skip (the spend question): only the words the question names count. The word yes runs it,
-    and skip or no skips it, ignoring case, spaces and end marks. Anything else comes back not yet, so nothing is recorded and it is
-    asked again, so no reply is ever recorded as an answer the owner didn't give."""
-    word = " ".join((text or "").split()).strip().rstrip(_SPEND_END_MARKS).strip().lower()  # case, spaces and end marks only
-    if word == "yes":
+    """For a question whose choice is yes or skip (the spend question), read leniently, as release 1.5.4 read a yes (round A8's "1) a").
+    A clear yes runs it, as read_yes reads it ("y", "sure", "ok", "yes please"). A clear skip skips it: a reply that says
+    skip, perhaps led into by a yes word ("ok, skip", "yes, skip it", "go ahead and skip"), or a typed no ("no", "No thanks"). A reply
+    that negates skip ("don't skip", "I wouldn't skip it", "skip? no way"), holds a yes and a skip that conflict ("yes, no", "skip it,
+    yes", "skip or run it"), or says "not yet" in any spelling is asked again. That is final: no later reader may take it for a yes. So
+    nothing is recorded that the owner didn't give, and a clear answer isn't asked twice."""
+    reply = (text or "").strip()
+    again = ("not_yet", SPEND_READ_UNSURE_DRAFT.format(reply=reply))  # final: no later reader may take it for a yes
+    words = _reply_words(reply)
+    if (not words or _says_not_yet(reply) or _SKIP_NOT.intersection(words) or "or" in words
+            or _SKIP_NOT_PHRASE.search(reply.translate(_APOSTROPHES).lower())):
+        return again
+    skips = [place for place, word in enumerate(words) if word.startswith("skip")]
+    if skips:  # a yes word may lead into the skip; a run word anywhere, a yes after it, or a question conflicts with it
+        if "?" in reply or _RUN_WORDS.intersection(words[:skips[0]]) or _YES_SIDE.intersection(words[skips[0] + 1:]):
+            return again
+        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=reply)
+    verdict, _said = read_yes(reply)  # as 1.5.4 read it, with its one guard
+    if verdict == "pass" and not _NO_SIDE.intersection(words):
         return "pass", ""
-    if word in ("skip", "no"):
-        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=(text or "").strip())
-    return "not_yet", SPEND_READ_UNSURE_DRAFT.format(reply=(text or "").strip())  # final: no later reader may take it for a yes
+    if verdict == "refuse" and not _YES_SIDE.intersection(words):  # a typed no is a skip
+        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=reply)
+    return again
 
 
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
