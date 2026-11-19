@@ -1749,7 +1749,7 @@ def _route_to_the_guide(journey_path: str, gate: Gate) -> None:
 # AI that passes invented words after asking: that stays the AI's honesty, and the record shows where each answer came from.
 CHAT_ASKS = "gate_asks"
 _CHAT_MAX_CHARS = 600
-ALREADY_GIVEN_DRAFT = "You already answered this, and it counts. It is not asked again."
+ALREADY_GIVEN_DRAFT = "You already answered this."
 NO_ASK_YET_DRAFT = ("I haven't asked the owner this yet, so I took no answer for it. Ask them now, in the chat, then call "
                     "again with what they say.")
 ECHO_DRAFT = "That repeats the question and is not an answer. Ask the owner again, and pass only what they type in reply."
