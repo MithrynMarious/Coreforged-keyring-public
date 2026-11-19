@@ -137,7 +137,7 @@ def cmd_call(args):
         return run_call(args.tool, args.arguments)
 
 
-GATE_NAME_THE_STEP_DRAFT = "Name the step to answer, or add --all to answer every open question in one sitting."
+GATE_NAME_THE_STEP_DRAFT = 'Name which step you would like to answer or "--all" to answer every open question in one sitting.'
 GATE_STEP_HELP_DRAFT = "Which step: the question's name your agent gives you, or sign_off"
 GATE_ALL_HELP_DRAFT = "Answer every open question of the product in one sitting"
 
