@@ -2754,7 +2754,8 @@ SPEND_REQUESTS_DRAFT = "{n} requests"
 SPEND_ONE_REQUEST_DRAFT = "1 request"
 SPEND_REQUESTS_UNCOUNTED_DRAFT = "its requests"
 SPEND_UNDER_A_CENT_DRAFT = "under $0.01"
-SPEND_ADVICE_DRAFT = " Your AI's recommendation, in its own words: {advice}"
+SPEND_ADVICE_DRAFT = " Your AI's recommendation, in its own words: “{advice}” (the end of your AI's words)."
+SPEND_ADVICE_AFTER_DRAFT = " EOM's own estimate is still {cost}, and the choice is yours."
 SPEND_ADVICE_MAX = 400  # characters of the AI's recommendation the owner is shown, after its hidden characters are made visible
 SPEND_SCRIPTS_DRAFT = (' The folder name {name} mixes {scripts} letters which can look like the same folder while not being the same. (example: '
                        'a folder named "b1essed" and one named "blessed" can look similar in some fonts but are treated as separate entities).')
@@ -2948,15 +2949,20 @@ def _short_folder(folder: str) -> str:
     return "~" + os.sep + rel
 
 
-def _advice(text: object) -> str:
-    """The AI's recommendation for a second run as the owner reads it, under its label: its control and invisible characters made visible,
-    as in the folder name, and no more than SPEND_ADVICE_MAX characters. Empty when the AI gave none."""
+def _advice(text: object, cost: str) -> str:
+    """The AI's recommendation for a second run as the owner reads it: under its label, in quotes, closed by a label of its own, on one
+    line. Its control and invisible characters are made visible, as in the folder name; a double quote mark inside it, straight or curly,
+    becomes an apostrophe, so it can't close itself early; and it is cut at SPEND_ADVICE_MAX characters. After it the gateway restates its
+    own estimate ``cost`` and that the choice is the owner's, so nothing the AI writes reads as the gateway's figure, choice line or "Type
+    yes". Empty when the AI gave none."""
     if not isinstance(text, str) or not text.strip():
         return ""
     shown = _visible(text.strip())
+    for mark in ('"', "\u201c", "\u201d", "\u201e", "\u201f", "\u2033", "\uff02"):
+        shown = shown.replace(mark, "'")
     if len(shown) > SPEND_ADVICE_MAX:
         shown = shown[:SPEND_ADVICE_MAX].rstrip() + "..."
-    return SPEND_ADVICE_DRAFT.format(advice=shown)
+    return SPEND_ADVICE_DRAFT.format(advice=shown) + SPEND_ADVICE_AFTER_DRAFT.format(cost=cost)
 
 
 def _requests_words(requests: object) -> str:
@@ -2989,7 +2995,7 @@ async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "t
                             SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), what=_visible(what), requests=_requests_words(requests),
                                                          cost=shown_cost, folder_note=_folder_notes(site),
                                                          ask=SPEND_AGAIN_DRAFT if again else SPEND_RUN_IT_DRAFT,
-                                                         advice=_advice(advice) if again else ""))
+                                                         advice=_advice(advice, shown_cost) if again else ""))
 
 
 async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
