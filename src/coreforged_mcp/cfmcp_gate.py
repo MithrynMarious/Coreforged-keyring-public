@@ -2748,7 +2748,7 @@ def _mixed_scripts(name: str) -> list:
         if not ch.isalpha():
             continue
         try:
-            first = unicodedata.name(ch).split(" ", 1)[0]
+            first = unicodedata.name(ch).split(" ", 1)[0].split("-", 1)[0]  # KATAKANA-HIRAGANA PROLONGED SOUND MARK is Katakana
         except ValueError:
             continue
         script = _ONE_SCRIPT.get(first) or ("CJK" if first == "CJK" else first.title())
