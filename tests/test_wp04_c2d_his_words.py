@@ -32,3 +32,8 @@ def test_spend_scripts_is_his_words_without_the_doubled_not():
                                      'separate entities).')
     said = g._folder_notes("/clients/one/websit\u0435")  # a Cyrillic e in a Latin name
     assert said.startswith(" The folder name websit") and "mixes Latin and Cyrillic letters which can look like the same folder" in said
+
+
+def test_standing_elsewhere_is_his_words():
+    assert page.STANDING_ELSEWHERE_DRAFT == ("Turning this on lets Claude use your keys, so it is done at your terminal or on a menu CoreForged opened in "
+                                             "your own browser. This page is independent of this session for security reasons.")
