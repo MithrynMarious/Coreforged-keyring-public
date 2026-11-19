@@ -2872,16 +2872,28 @@ class SpendGrant:
         self.spent = 0.0
         self.at = time.monotonic()
         self._lock = threading.Lock()
+        self._charged: set = set()  # the requests already charged under this yes, by the caller's id for each
 
     def charge(self, cost: object) -> bool:
         """Charge one request's estimated cost. False, with nothing charged, when it would pass the ceiling or isn't a plain amount."""
+        return self.take(cost) == "charged"
+
+    def take(self, cost: object, request: object = None) -> str:
+        """Charge one request against this yes, and say how it went: "charged"; "refused", with nothing charged, when it would pass the
+        ceiling or the cost isn't a plain amount; or "repeat", with nothing charged, when ``request`` names one already charged under this
+        yes. The ids are kept under the grant's lock, so each request goes once however many runs this yes sees, one after another or
+        at once."""
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
-            return False
+            return "refused"
         with self._lock:
             if self.spent + cost > self.ceiling + 1e-9:
-                return False
+                return "refused"
+            if request is not None and request in self._charged:
+                return "repeat"
             self.spent += cost
-            return True
+            if request is not None:
+                self._charged.add(request)
+            return "charged"
 
 
 _grants: dict = {}
