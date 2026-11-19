@@ -2396,7 +2396,9 @@ SITTING_PARTIAL_DRAFT = ("Some answers were not recorded (listed above). Run the
                          'back to your AI chat and say "carry on".')
 SITTING_NONE_DRAFT = "{name} has no open questions for you right now."
 SITTING_NOT_READ_DRAFT = "I couldn't read that, so nothing was recorded for this question."
-SITTING_LOST_DRAFT = "It didn't save. Nothing was recorded for this question."
+SITTING_LOST_DRAFT = "It didn't save."
+SITTING_RETRY_OR_SKIP_DRAFT = 'Type "retry" to save it again, or "skip" to move on. '
+SITTING_RETRY_OR_SKIP_AGAIN_DRAFT = 'I didn\'t catch that. Type "retry" or "skip". '
 SITTING_NO_REPLY_DRAFT = "No answer came in time, so nothing was recorded."
 CHANGE_DRAFT = "Change it? (yes or no) "
 
@@ -2438,8 +2440,9 @@ def _open_question_names(journey, questions: dict, state: dict) -> list[str]:
     return [n for n, g in questions.items() if buyer_answer(g.owner, g.document, g.step) is None]
 
 
-def _ask_one(gate: Gate, check: Check, ask, say) -> tuple[str, str]:
-    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, timeout."""
+def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tuple[str, str]:
+    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, timeout. When the answer
+    was read and didn't save, ``keep["stored"]`` holds it, so the sitting can save it again."""
     for _attempt in range(2):
         reply = ask("  > ")
         if reply is None:
@@ -2453,14 +2456,37 @@ def _ask_one(gate: Gate, check: Check, ask, say) -> tuple[str, str]:
         if stored is None:
             say("  " + question_reply(gate, verdict, value))
             continue
-        try:
-            _record_answer(gate, stored, "tty")
-        except Exception:
-            return "lost", ""
-        if gate.on_answer is None and answered_label(gate) is None:
-            return "lost", ""  # written and not on record: say so, never "recorded"
-        return "recorded", str(dict(gate.choices).get(stored, stored)) if gate.choices else str(stored)
+        outcome, label = _save_one(gate, stored)
+        if outcome == "lost" and keep is not None:
+            keep["stored"] = stored
+        return outcome, label
     return "not_read", ""
+
+
+def _save_one(gate: Gate, stored) -> tuple[str, str]:
+    """Save an answer already read. Returns (outcome, label): recorded, or lost when it didn't save."""
+    try:
+        _record_answer(gate, stored, "tty")
+    except Exception:
+        return "lost", ""
+    if gate.on_answer is None and answered_label(gate) is None:
+        return "lost", ""  # written and not on record: say so, never "recorded"
+    return "recorded", str(dict(gate.choices).get(stored, stored)) if gate.choices else str(stored)
+
+
+def _retry_or_skip(ask) -> str | None:
+    """After a save that didn't take: "retry", "skip", or None when no answer comes in time. Anything else is asked again, and a third
+    unclear reply is a skip, so nothing is saved by guesswork."""
+    for attempt in range(3):
+        reply = ask(SITTING_RETRY_OR_SKIP_DRAFT if attempt == 0 else SITTING_RETRY_OR_SKIP_AGAIN_DRAFT)
+        if reply is None:
+            return None
+        word = reply.strip().lower()
+        if word in ("retry", "r"):
+            return "retry"
+        if word in ("skip", "s"):
+            return "skip"
+    return "skip"
 
 
 SITTING_NOT_A_TERMINAL_DRAFT = ("This step requires you. Open your own terminal or PowerShell and run the same command there. I can guide you to "
@@ -2506,7 +2532,17 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         if check is None:
             continue
         say(f"\n  {asked_as(check)}\n")
-        outcome, label = _ask_one(gate, check, ask, say)
+        kept: dict = {}
+        outcome, label = _ask_one(gate, check, ask, say, keep=kept)
+        while outcome == "lost":  # it didn't save: the owner chooses to save it again or to move on
+            say("  " + SITTING_LOST_DRAFT)
+            choice = _retry_or_skip(ask)
+            if choice == "retry":
+                outcome, label = _save_one(gate, kept["stored"])
+            elif choice == "skip":
+                break
+            else:
+                outcome = "timeout"
         if outcome == "recorded":
             _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
