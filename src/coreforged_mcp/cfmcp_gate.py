@@ -3240,6 +3240,8 @@ OWNER_LOG_WHY_DRAFTS = {
     "mac": "it was changed, or written without the log's key",
     "missing": "entries from here on are missing",
     "rolled_back": "the log was rolled back or rewritten from here",
+    "key_missing": "the log's key is gone, so none of its entries can be checked",
+    "head_missing": "the record of its newest entry is gone, so a cut tail wouldn't show",
 }
 OWNER_LOG_LIMITS_DRAFT = ("What the log can't catch: something that runs code as you, rather than only reading and writing files, can "
                           "read the keystore's key and write entries that check out; an answer an AI gave by driving your browser is "
@@ -3341,6 +3343,69 @@ class _LogFileLock:
         return False
 
 
+class _RegistryHead:
+    """The log's head, and with it the mark that the log was ever anchored, in the registry: HKEY_CURRENT_USER\\Software\\CoreForged\\
+    OwnerLog, value "head". Windows keeps the KeyRing's keystore as DPAPI blobs in plain files, which file tools can delete; the registry
+    isn't a file they can read, write or delete, so a deleted key or a cut tail can't hide behind a deleted head."""
+    SUBKEY = "Software\\CoreForged\\OwnerLog"
+
+    def get(self) -> bytes | None:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.SUBKEY) as key:
+                value, _kind = winreg.QueryValueEx(key, "head")
+        except OSError:
+            return None
+        return value.encode("utf-8") if isinstance(value, str) else None
+
+    def set(self, value: bytes) -> None:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.SUBKEY) as key:
+            winreg.SetValueEx(key, "head", 0, winreg.REG_SZ, value.decode("utf-8"))
+
+
+class _KeystoreHead:
+    """The head in the keystore itself: the Keychain on a Mac and the Secret Service on Linux, which file tools can't reach, or a
+    keystore pointed at another folder (a test's scratch), where the head goes beside it."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def get(self) -> bytes | None:
+        return self.store.get(_LOG_HEAD_ACCOUNT)
+
+    def set(self, value: bytes) -> None:
+        self.store.set(_LOG_HEAD_ACCOUNT, value)
+
+
+def _keystore_redirected() -> bool:
+    """Whether the KeyRing's keystore points somewhere other than this user's own: COREFORGED_KEYSTORE_DIR, or a home that LocalAppData
+    isn't under (a test's scratch home). Then the head stays beside that keystore, so a test never touches the real registry."""
+    if os.environ.get("COREFORGED_KEYSTORE_DIR"):
+        return True
+    local, home = os.environ.get("LOCALAPPDATA", ""), os.path.abspath(os.path.expanduser("~"))
+    try:
+        return not local or os.path.commonpath([os.path.abspath(local), home]) != home
+    except ValueError:
+        return True
+
+
+def _head_store(store):
+    """Where the log's head lives: the registry on Windows, the keystore elsewhere; None with no keystore."""
+    if store is None:
+        return None
+    return _RegistryHead() if os.name == "nt" and not _keystore_redirected() else _KeystoreHead(store)
+
+
+def _read_head(store) -> dict | None:
+    try:
+        raw = _head_store(store).get() if store is not None else None
+        head = json.loads(raw.decode("utf-8")) if raw else None
+    except Exception:
+        return None
+    return head if isinstance(head, dict) else None
+
+
 def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
     """Add one entry to the owner's log: ``event`` says what happened in a few words (a spend yes, a key removal, a refused replay),
     ``outcome`` is "answered" or "refused", and ``detail`` says where or why, never a key and never the owner's words. Each entry carries
@@ -3353,7 +3418,10 @@ def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
         with _log_lock, _LogFileLock(path):  # this process's threads, then every other process's: the key, the append and the head
             lines = _log_lines(path)
             store = _log_store()
-            key = _log_key(store, create=True)
+            anchored = _read_head(store) is not None or any(b'"anchored": true' in line for line in lines)
+            key = _log_key(store, create=not anchored)  # never a new key over entries an old one signed
+            if anchored and key is None:
+                raise OSError("the owner log was anchored, and its key is gone")
             entry = {"n": len(lines) + 1, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": str(event)[:80],
                      "outcome": "refused" if outcome == "refused" else "answered", "detail": _visible(str(detail))[:200],
                      "prev": hashlib.sha256(lines[-1]).hexdigest() if lines else _LOG_START, "anchored": key is not None}
@@ -3363,8 +3431,8 @@ def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
             with open(path, "ab") as f:
                 f.write(line.encode("utf-8") + b"\n")
             if key is not None:
-                store.set(_LOG_HEAD_ACCOUNT, json.dumps({"n": entry["n"], "hash": hashlib.sha256(line.encode("utf-8")).hexdigest()})
-                          .encode("utf-8"))
+                _head_store(store).set(json.dumps({"n": entry["n"], "hash": hashlib.sha256(line.encode("utf-8")).hexdigest(),
+                                                   "anchored": True}).encode("utf-8"))
         return True
     except Exception:
         _log_state["stopped"] = True
@@ -3372,9 +3440,10 @@ def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
 
 
 def check_owner_log() -> dict:
-    """Walk the owner's log: {"whole": True, "entries": n, "anchored": ...} when every entry is in place, else {"whole": False,
-    "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...} for the first entry that doesn't parse, is out of order, doesn't hash
-    to the one before, or fails its HMAC, or where entries are missing or rolled back against the head the keystore keeps."""
+    """Walk the owner's log: {"whole": True, "entries": n, "anchored": ..., "keystore": ...} when every entry is in place, else {"whole":
+    False, "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...}: the first entry that can't be read, is out of order, doesn't
+    hash to the one before, or fails its HMAC; a log that was ever anchored whose key or head is gone; or entries missing or rolled back
+    against the head. Never raises."""
     import hmac as _hmac
     try:
         lines = _log_lines(owner_log_path())
@@ -3382,11 +3451,17 @@ def check_owner_log() -> dict:
         return {"whole": False, "first_broken": 1, "why": "unreadable", "entries": 0, "anchored": False}
     store = _log_store()
     key = _log_key(store, create=False)
+    head = _read_head(store)
 
     def broken(n, why):
         return {"whole": False, "first_broken": n, "why": why, "entries": len(lines), "anchored": key is not None}
 
-    prev = _LOG_START
+    marked = [n for n, line in enumerate(lines, 1) if b'"anchored": true' in line]
+    if (marked or head is not None) and key is None:  # anchored once, and the key is gone: nothing here can be checked
+        return broken(marked[0] if marked else 1, "key_missing")
+    if marked and head is None:  # anchored entries, and the record of the newest one is gone: a cut tail wouldn't show
+        return broken(len(lines), "head_missing")
+    prev, seen_anchored = _LOG_START, False
     for n, line in enumerate(lines, 1):
         try:
             entry = json.loads(line.decode("utf-8"))
@@ -3397,20 +3472,17 @@ def check_owner_log() -> dict:
         if entry.get("prev") != prev:
             return broken(n, "prev")
         mac = entry.pop("mac", None)
-        if key is not None and (not isinstance(mac, str) or not _hmac.compare_digest(mac, _log_mac(key, entry))):
+        if entry.get("anchored") is True:
+            seen_anchored = True
+            if not isinstance(mac, str) or not _hmac.compare_digest(mac, _log_mac(key, entry)):
+                return broken(n, "mac")
+        elif seen_anchored:  # an unanchored entry after the log was anchored: written without the key
             return broken(n, "mac")
         prev = hashlib.sha256(line).hexdigest()
-    head = None
-    if key is not None:
-        try:
-            raw = store.get(_LOG_HEAD_ACCOUNT)
-            head = json.loads(raw.decode("utf-8")) if raw else None
-        except Exception:
-            head = None
     if isinstance(head, dict) and isinstance(head.get("n"), int):
         if head["n"] > len(lines):
             return broken(len(lines) + 1, "missing")
-        if hashlib.sha256(lines[head["n"] - 1]).hexdigest() != head.get("hash"):
+        if head["n"] >= 1 and hashlib.sha256(lines[head["n"] - 1]).hexdigest() != head.get("hash"):
             return broken(head["n"], "rolled_back")
     return {"whole": True, "entries": len(lines), "anchored": key is not None}
 
@@ -3423,7 +3495,8 @@ def owner_log_line(result: dict | None = None) -> str:
         if not result.get("whole"):
             said = OWNER_LOG_BROKEN_DRAFT.format(n=result.get("first_broken"), why=OWNER_LOG_WHY_DRAFTS.get(result.get("why"), ""))
         else:
-            said = (OWNER_LOG_WHOLE_DRAFT if result.get("anchored") else OWNER_LOG_NOT_ANCHORED_DRAFT).format(n=result.get("entries", 0))
+            no_keystore = not result.get("anchored") and _log_store() is None  # "no keystore" only when this computer has none
+            said = (OWNER_LOG_NOT_ANCHORED_DRAFT if no_keystore else OWNER_LOG_WHOLE_DRAFT).format(n=result.get("entries", 0))
     except Exception:
         said = OWNER_LOG_UNCHECKED_DRAFT
     return said + (" " + OWNER_LOG_STOPPED_DRAFT if _log_state["stopped"] else "")
