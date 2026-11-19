@@ -440,7 +440,7 @@ WORDS_DRAFT: dict[str, str] = {
 # name, in the product's colour, and serves the shades with its stylesheet (_page_files). It says no colour's name, since
 # the mark is shown wherever the name is; the colour's name stays in the identity module for a place with no mark.
 WORDS_DRAFT.update({f"mark_{one.plugin}": one.mark for one in product_identity.identities()})
-# The cards for the asks the owner answers on their own screen (his call "page", 2026-11-19): the heading over them and the buttons a card
+# The cards for the asks the owner answers on their own screen: the heading over them and the buttons a card
 # offers. The card shows the question in its own words, as the AI app's form and the terminal show it.
 ASKS_HEAD_DRAFT = "Waiting for your answer"
 ASK_YES_DRAFT = "Yes"
@@ -823,7 +823,7 @@ def _page_asks(owner_screen: bool) -> list:
     """The cards for GET /status: one for each ask open now that the owner answers on their own screen (cfmcp_gate.owner_ask_cards),
     only on a page the gateway opened in the owner's own browser, the one place a card's answer counts. Each has the ask's card id, the
     question in its own words as asked now, and the answers it offers; never the ask's name. A browser permission the owner gave an AI
-    doesn't hide them: an AI that drives the owner's browser can reach the card, and that is accepted (his call-browser "a", 2026-11-19)."""
+    doesn't hide them: an AI that drives the owner's browser can reach the card, and that is accepted."""
     if not owner_screen:
         return []
     try:

@@ -2741,8 +2741,7 @@ def clear_removal() -> None:
 # --- A second question the gateway asks the owner for itself: EOM's yes to running a tracker plan ---
 # It spends, so it is asked the way the removal is: on the owner's own screen (the AI app's form, or the page's route from the owner's own
 # page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The question states the usage and EOM's
-# estimate, which the AI providers bill to the owner's own API accounts, says CoreForged charges nothing, and offers skip (his round-2 answer,
-# 2026-11-19). The estimate informs the owner and is not the limit: that is the plan's own request count, each request once (SpendGrant).
+# estimate, which the AI providers bill to the owner's own API accounts, says CoreForged charges nothing, and offers skip. The estimate informs the owner and is not the limit: that is the plan's own request count, each request once (SpendGrant).
 # The name they answer for names that site, the estimate the kit asked with and the plan's digest, so a yes to one plan is never read as a
 # yes to another; it is never shown.
 SPEND_GATE = "eom_tracker_spend"
@@ -2861,7 +2860,7 @@ _SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it
 
 
 def owner_ask_cards() -> list:
-    """A card for each open ask the owner answers on their own screen (his call "page", 2026-11-19): the spend question and a key's
+    """A card for each open ask the owner answers on their own screen: the spend question and a key's
     removal. Each has its gate, its card id (ask_id, never the ask's name), the question in its own words as the AI app's form and the
     terminal show it, asked now, and the answers it offers. The menu page draws them, and posts the id back with the answer."""
     cards = []
@@ -2970,10 +2969,10 @@ async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "t
                        advice: str = "") -> dict:
     """Ask the owner, on their own screen, to run the tracker plan for the site at the folder ``site``, or to skip it.
 
-    The question states the usage and the cost (his round-2 answer, 2026-11-19): ``what`` says in a few words what the plan is, ``requests``
+    The question states the usage and the cost: ``what`` says in a few words what the plan is, ``requests``
     how many requests it sends, and ``cost`` is EOM's estimate for them, which the AI providers bill to the owner's own API accounts;
     CoreForged charges nothing for the run. The estimate informs the owner and is not the limit. Yes runs it, and skip goes on without it.
-    When this plan already ran on a yes within the last hour, his SPEND_AGAIN asks in place of "Run it?", followed by ``advice``, the AI's own
+    When this plan already ran on a yes within the last hour, SPEND_AGAIN asks in place of "Run it?", followed by ``advice``, the AI's own
     recommendation, under a label saying it's the AI's (_advice). The name below is the same with or without it, so it never changes what
     a yes approves.
 

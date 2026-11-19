@@ -27,11 +27,11 @@ def _no_form(monkeypatch):
         return None
 
     monkeypatch.setattr(g, "_try_elicit", no_answer)
-    g.clear_spend()
-    g.clear_spend_grants()
+    for clear in (g.clear_spend, g.clear_spend_grants, g.clear_removal):  # no ask another test left open
+        clear()
     yield
-    g.clear_spend()
-    g.clear_spend_grants()
+    for clear in (g.clear_spend, g.clear_spend_grants, g.clear_removal):
+        clear()
 
 
 def status(url, cookie):
