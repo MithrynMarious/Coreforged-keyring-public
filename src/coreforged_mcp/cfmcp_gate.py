@@ -2878,6 +2878,35 @@ def clear_spend_grants() -> None:
 _open_run: contextvars.ContextVar = contextvars.ContextVar("cfmcp_spend_run", default=None)
 
 
+SPEND_SIDE_DOOR_DRAFT = ("This key pays for the AI answers EOM's tracker asks for, and it is used only in a run the owner has approved. Ask EOM "
+                         "for the plan, put its cost to the owner with eom_tracker_approve, and run it with eom_tracker (action run). Nothing "
+                         "was sent.")
+_gated: dict = {}  # secret name -> the product whose spend it pays for
+
+
+def spend_gate_secrets(owner: str, names) -> None:
+    """Hold these secrets, the keys that pay for what ``owner`` spends, to the spend limit: the KeyRing uses them only inside an approved run."""
+    with _grants_lock:
+        for name in names:
+            if isinstance(name, str) and name:
+                _gated[name] = owner
+
+
+def clear_spend_gates() -> None:
+    """Forget which secrets are held to the limit."""
+    with _grants_lock:
+        _gated.clear()
+
+
+def spend_guard(secret_name: object):
+    """None when this secret isn't held to a spend limit, or an approved run is open in this call; else the words the refusal carries."""
+    with _grants_lock:
+        held = isinstance(secret_name, str) and secret_name in _gated
+    if not held or _open_run.get() is not None:
+        return None
+    return SPEND_SIDE_DOOR_DRAFT
+
+
 @contextlib.contextmanager
 def spend_run(grant: SpendGrant):
     """Open a run the owner approved, in this call only: inside it the run's own requests go out, each charged against ``grant`` first."""

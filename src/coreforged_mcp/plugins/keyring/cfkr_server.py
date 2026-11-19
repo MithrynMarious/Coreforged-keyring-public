@@ -1690,6 +1690,17 @@ _ERROR_CHARS = 500
 _ERROR_READ = 4 * _ERROR_CHARS + 16384
 
 
+def _spend_guard(secret_name: str):
+    """The refusal's words when this secret is held to a spend limit and no approved run is open in this call, else None. A gateway with no
+    such limit holds none."""
+    try:
+        from coreforged_mcp import cfmcp_gate
+        guard = cfmcp_gate.spend_guard
+    except (ImportError, AttributeError):
+        return None
+    return guard(secret_name)
+
+
 @mcp.tool()
 def keyring_authenticated_request(
     service: str,
@@ -1751,6 +1762,12 @@ def keyring_authenticated_request(
     if conflict:
         _log_denial(caller, secret_name, service, "identity_claim_conflict")
         return _refusal("identity_claim_conflict", conflict)
+
+    # A key held to a spend limit is used only inside a run the owner approved, never by a call of the AI's own.
+    stopped = _spend_guard(secret_name)
+    if stopped:
+        _log_denial(caller, secret_name, service, "spend_gated")
+        return _refusal("spend_gated", stopped)
 
     # Admin grants are never handed out on a bare launch default; require proof.
     if caller in _ADMIN_PRINCIPALS:
