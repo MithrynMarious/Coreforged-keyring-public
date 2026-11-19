@@ -338,17 +338,19 @@ _SKIP_NEGATED = re.compile(r"\b(?:don'?t|do\s+not|doesn'?t|never|not|no|no\s+nee
 _A_YES_WORD = re.compile(r"\b(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|run\s+it|do\s+it)\b", re.I)
 
 
+_SPEND_END_MARKS = ".!?。！？"
+
+
 def read_skip(text: str) -> tuple[Verdict, str]:
-    """For a question whose choice is yes or skip (the spend question). A reply with the word skip in it is a skip, read as a no so
-    nothing runs, unless it negates the skip or also holds a yes: then it comes back not yet, so nothing is recorded and it is asked
-    again. Any other reply reads as read_yes reads it, so only a clear yes runs it, a typed no is a skip, and anything else is asked
-    again."""
-    lower = (text or "").lower()
-    if _SKIP_WORD.search(lower):
-        if _SKIP_NEGATED.search(lower) or _A_YES_WORD.search(lower) or read_yes(_SKIP_WORD.sub(" ", lower))[0] == "pass":
-            return "not_yet", SPEND_READ_UNSURE_DRAFT.format(reply=text.strip())  # final: no later reader may take it for a yes
-        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=text.strip())
-    return read_yes(text)
+    """For a question whose choice is yes or skip (the spend question): only the words the question names count. The word yes runs it,
+    and skip or no skips it, ignoring case, spaces and end marks. Anything else comes back not yet, so nothing is recorded and it is
+    asked again, so no reply is ever recorded as an answer the owner didn't give."""
+    word = " ".join((text or "").split()).strip().rstrip(_SPEND_END_MARKS).strip().lower()  # case, spaces and end marks only
+    if word == "yes":
+        return "pass", ""
+    if word in ("skip", "no"):
+        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=(text or "").strip())
+    return "not_yet", SPEND_READ_UNSURE_DRAFT.format(reply=(text or "").strip())  # final: no later reader may take it for a yes
 
 
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
