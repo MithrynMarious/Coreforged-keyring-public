@@ -264,6 +264,8 @@
     const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
       typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
     const wanted = new Set(cards.map((card) => card.id));
+    const before = new Map();
+    for (const [id, item] of shownAsks) before.set(id, cardPlace(item)); // where each card sat before this status
     for (const [id, item] of shownAsks) {
       if (!wanted.has(id)) { item.remove(); shownAsks.delete(id); } // an answered or closed card goes; the others stay put
     }
@@ -275,12 +277,21 @@
       } else if (item.querySelector(".ask-text").textContent !== card.text) {
         item.querySelector(".ask-text").textContent = card.text; // the same ask, its words brought up to date in place
       }
-      if (askList.children[place] !== item) {
-        askList.insertBefore(item, askList.children[place] || null);
-        hold(item); // it appeared or moved: its buttons wait before they take a click
-      }
+      if (askList.children[place] !== item) askList.insertBefore(item, askList.children[place] || null);
     });
     asks.hidden = cards.length === 0;
+    for (const [id, item] of shownAsks) {
+      const was = before.get(id);
+      const now = cardPlace(item);
+      // A card that appeared or moved by any means waits before its buttons take a click: put in, slid up into the place of a card
+      // that went, or pushed down by words above it. So a fast second click can't land on it.
+      if (!was || was.index !== now.index || was.top !== now.top) hold(item);
+    }
+  }
+
+  // Where a card sits: its place in the list, and its top on the page.
+  function cardPlace(item) {
+    return { index: Array.prototype.indexOf.call(askList.children, item), top: item.offsetTop };
   }
 
   function hold(item) {
