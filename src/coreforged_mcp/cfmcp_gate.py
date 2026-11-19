@@ -2712,16 +2712,27 @@ def clear_removal() -> None:
 
 # --- A second question the gateway asks the owner for itself: EOM's yes to running a tracker plan ---
 # It spends, so it is asked the way the removal is: on the owner's own screen (the AI app's form, or the page's route from the owner's own
-# page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The owner is shown no cost: the budget is
-# the AI agent's guard against overrun, not a number for the human (his note, 2026-11-19). The name they answer for names that site, the
-# estimate the kit asked with and the plan's digest, so a yes to one plan is never read as a yes to another; it is never shown.
+# page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The question states the usage and EOM's
+# estimate, which the AI providers bill to the owner's own API accounts, says CoreForged charges nothing, and offers skip (his round-2 answer,
+# 2026-11-19). The estimate informs the owner and is not the limit: that is the plan's own request count, each request once (SpendGrant).
+# The name they answer for names that site, the estimate the kit asked with and the plan's digest, so a yes to one plan is never read as a
+# yes to another; it is never shown.
 SPEND_GATE = "eom_tracker_spend"
-SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) uses "
-                        "your own API keys with the AI assistants, so their providers may bill you for the usage.{again} Your yes goes in the "
-                        "site's change log. Run it? Type yes or no.")
+SPEND_QUESTION_DRAFT = ("The AI asked to run the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) sends {requests} to "
+                        "the AI assistants through your own API keys. EOM estimates their cost at {cost}, which the AI providers bill to your "
+                        "own API accounts. CoreForged charges nothing for the run. Your answer goes in the site's change log.{ask}{advice} "
+                        "Type yes to run it, or skip to go on without it.")
+SPEND_RUN_IT_DRAFT = " Run it?"
+SPEND_REQUESTS_DRAFT = "{n} requests"
+SPEND_ONE_REQUEST_DRAFT = "1 request"
+SPEND_REQUESTS_UNCOUNTED_DRAFT = "its requests"
+SPEND_UNDER_A_CENT_DRAFT = "under $0.01"
+SPEND_ADVICE_DRAFT = " Your AI's recommendation, in its own words: {advice}"
+SPEND_ADVICE_MAX = 400  # characters of the AI's recommendation the owner is shown, after its hidden characters are made visible
 SPEND_SCRIPTS_DRAFT = (' The folder name {name} mixes {scripts} letters which can look like the same folder while not being the same. (example: '
                        'a folder named "b1essed" and one named "blessed" can look similar in some fonts but are treated as separate entities).')
-SPEND_AGAIN_DRAFT = " This plan already ran within the last hour. A yes runs it again."
+SPEND_AGAIN_DRAFT = (" This plan already ran within the last hour. If there have been significant changes you could run it again, if not it "
+                     "could be a waste. Would you like to run it again?")
 
 
 class _OwnerAsk:
@@ -2790,7 +2801,7 @@ _SPEND = _OwnerAsk(SPEND_GATE, "spends")
 
 
 def pending_spend() -> str | None:
-    """The name (site and cost) of the plan whose cost is being put to the owner now, else None."""
+    """The name of the spend ask open now (the site, the kit's estimate and the plan's digest: a key, never shown), else None."""
     return _SPEND.pending()
 
 
@@ -2858,23 +2869,48 @@ def _short_folder(folder: str) -> str:
     return "~" + os.sep + rel
 
 
-async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made", unpriced=()) -> dict:
-    """Ask the owner, on their own screen, to run the tracker plan for the site at the folder ``site``.
+def _advice(text: object) -> str:
+    """The AI's recommendation for a second run as the owner reads it, under its label: its control and invisible characters made visible,
+    as in the folder name, and no more than SPEND_ADVICE_MAX characters. Empty when the AI gave none."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    shown = _visible(text.strip())
+    if len(shown) > SPEND_ADVICE_MAX:
+        shown = shown[:SPEND_ADVICE_MAX].rstrip() + "..."
+    return SPEND_ADVICE_DRAFT.format(advice=shown)
+
+
+def _requests_words(requests: object) -> str:
+    if isinstance(requests, bool) or not isinstance(requests, int) or requests <= 0:
+        return SPEND_REQUESTS_UNCOUNTED_DRAFT
+    return SPEND_ONE_REQUEST_DRAFT if requests == 1 else SPEND_REQUESTS_DRAFT.format(n=requests)
+
+
+async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made", unpriced=(), requests=None,
+                       advice: str = "") -> dict:
+    """Ask the owner, on their own screen, to run the tracker plan for the site at the folder ``site``, or to skip it.
+
+    The question states the usage and the cost (his round-2 answer, 2026-11-19): ``what`` says in a few words what the plan is, ``requests``
+    how many requests it sends, and ``cost`` is EOM's estimate for them, which the AI providers bill to the owner's own API accounts;
+    CoreForged charges nothing for the run. The estimate informs the owner and is not the limit. Yes runs it, and skip goes on without it.
+    When this plan already ran on a yes within the last hour, his SPEND_AGAIN asks in place of "Run it?", followed by ``advice``, the AI's own
+    recommendation, under a label saying it's the AI's (_advice). The name below is the same with or without it, so it never changes what
+    a yes approves.
 
     The ask is named by the whole folder (as the caller resolved it, never the folder's last name), the kit's estimate ``cost`` and ``plan``,
     a digest of everything the owner approves (the assistants, the questions, how often, the cost), so a yes for one site or one plan is
-    never a yes for another: not a form's, not the page's. The name is never shown. The question names no figure and no price: what a run
-    may send is held to the plan's own requests (SpendGrant), and that is the AI's guard, not a number for the owner. ``what`` says in a few
-    words what the plan is. The question says once that the run uses the owner's own API keys, so their providers may bill the usage, and
-    says so when this plan already ran on a yes within the last hour. ``unpriced`` is accepted from a kit written for an earlier gateway and
-    is not shown. A yes the page's route took since the ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
+    never a yes for another: not a form's, not the page's. The name is never shown. What a run may send is held to the plan's own requests,
+    each once (SpendGrant). ``unpriced`` is accepted from a kit written for an earlier gateway and is not shown. A yes the page's route took since the ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
     if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
         raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
     ran = spend_grant(site, plan)
-    again = SPEND_AGAIN_DRAFT if ran is not None and ran.spent > 0 else ""
+    again = ran is not None and ran.spent > 0
+    shown_cost = SPEND_UNDER_A_CENT_DRAFT if 0 <= cost < 0.005 else f"${cost:.2f}"
     return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
-                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), what=_visible(what), again=again,
-                                                         folder_note=_folder_notes(site)))
+                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), what=_visible(what), requests=_requests_words(requests),
+                                                         cost=shown_cost, folder_note=_folder_notes(site),
+                                                         ask=SPEND_AGAIN_DRAFT if again else SPEND_RUN_IT_DRAFT,
+                                                         advice=_advice(advice) if again else ""))
 
 
 async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
