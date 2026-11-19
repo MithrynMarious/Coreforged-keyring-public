@@ -16,7 +16,11 @@ A consequential answer counts only when it comes from the owner's own screen. Th
 - the menu page the gateway opened in the owner's own browser;
 - the owner's own terminal.
 
-An answer the AI passes in a tool call never counts as a yes, and neither does one it claims from the chat. The first answer the owner gives settles the ask everywhere. A second click, a reload or a replayed request takes nothing again.
+An answer the AI passes in a tool call never counts as a yes, and neither does one it claims from the chat. On the owner's screen only the words the question names count: yes, skip or no. Anything else is asked again.
+
+Text the AI passes is never shown on the owner's screen. Where it gave a recommendation, the question says only that the recommendation is in the chat.
+
+The first answer the owner gives settles the ask everywhere. Each ask's card carries an id of its own, so a second click, a reload, or a request replayed from an earlier ask takes nothing.
 
 ## Accepted: an AI that drives the owner's browser
 
@@ -40,11 +44,13 @@ Some AIs can read and write files on the owner's computer without being able to 
 **Such an AI can:**
 
 - read and change the gateway's plain files: the journeys, the buyer's answers, each site's change log and the owner's log;
-- delete those files, or reorder what is in them.
+- delete those files, or reorder what is in them;
+- on Windows, delete the keystore's blob files in LocalAppData\CoreForged\Keyring. That includes the KeyRing's own keys, as well as the owner log's key. It can't read them, since they are DPAPI-protected, but it can remove them.
 
 **It can't:**
 
-- read the KeyRing's keys or the owner's log key. The operating system's keystore holds them: a DPAPI-protected blob on Windows, the Keychain on a Mac, or the Secret Service on Linux.
+- read the KeyRing's keys or the owner log's key;
+- reach the owner log's head. That is its newest entry's number and hash, and the mark that the log was ever anchored. On Windows it lives in the registry, under HKEY_CURRENT_USER\Software\CoreForged\OwnerLog, which isn't a file. Elsewhere it lives in the Keychain or the Secret Service.
 - make a consequential yes count. No file stands in for the owner's answer to a consequential step.
 
 ## What the owner's log catches
@@ -61,20 +67,29 @@ So does every refused attempt:
 - a retry onto a record that couldn't be read;
 - turning a standing yes on from a page that isn't the owner's own.
 
-Each entry carries its number, a hash of the entry before it, and an HMAC under a key the keystore holds. The keystore also keeps the newest entry's number and hash. So each of these changes shows:
+Only the owner's own page writes page entries.
 
-- a later edit;
+Each entry carries its number, a hash of the entry before it, and an HMAC under the log's key. So each of these reads as broken:
+
+- an edit;
 - a deletion;
 - a reordering;
-- a deleted tail;
-- a full rewrite by something that can write the file but can't read the keystore.
+- a cut tail;
+- a full rewrite by something without the key;
+- a deleted key or head, once the log was anchored;
+- a log that can't be read, or a line in it that can't.
 
-The check names the first broken entry and why, or says the log is whole. The menu page and the terminal sitting both show the result.
+The check names the first broken entry, and says whether the entries after it still verify, so a second tampering further on shows too. The menu page and the terminal sitting both show the result.
+
+When an event can't be written, both surfaces say that logging has stopped. A lock on the log's own lock file keeps two gateways, say in two AI apps, from giving two entries one number. The check walks the log again only when the log, its head or its key has changed.
 
 ## What the log can't catch
 
-- **Code that runs as the owner.** Something that can run code as the owner, not just read and write files, can read the keystore's key and head. It can then write entries that check out.
-- **No keystore.** On a computer with no keystore, the log is a plain hash chain, and the check says it isn't anchored. A full rewrite by something that can write the file won't show.
+- **Code that runs as the owner.** Something that can run code as the owner, not just read and write files, can read the log's key and its head. It can then write entries that check out.
+- **Deleting the key.** Deleting the log's key blob is caught, not prevented. The log reads broken, and logging stops: the gateway never mints a new key over entries an old one signed. Starting a new log is the owner's call, and nothing does it for them yet.
+- **No keystore.** On a computer with no keystore at all, the log is a plain hash chain, and the check says it isn't anchored. A full rewrite by something that can write the file won't show.
+- **A moved LocalAppData.** On Windows, where LocalAppData isn't under the user's own home, the head stays in the keystore's files with the key, which file tools can delete.
 - **Clicks from a browser-driving AI.** An answer an AI gave by driving the owner's browser is logged as the owner's own, from the menu page.
 - **Anything outside CoreForged.** What never passes through CoreForged isn't logged at all. A key used some other way leaves no entry.
 - **Forged records.** A record forged in a file has nothing to refuse. The gateway never takes such a record as the owner's answer, so there is no refusal to log.
+- **Details chosen by the AI.** An entry's detail can carry words an AI chose, such as a request's id, a step's name or a product's name. They are made visible and cut at 200 characters. They say what was asked, never who asked it.
