@@ -6,11 +6,11 @@ processes run without a keystore here (COREFORGED_MASTER_KEY_BACKEND=file), so t
 """
 from __future__ import annotations
 
-import os
 import pathlib
 import subprocess
 import sys
 
+from checkout_fixtures import child_env
 from coreforged_mcp import cfmcp_gate as g
 
 SRC = str(pathlib.Path(g.__file__).resolve().parents[1])
@@ -28,7 +28,7 @@ SCRIPT = (
 
 def test_two_processes_appending_at_once_keep_the_log_whole(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "COREFORGED_MASTER_KEY_BACKEND": "file"}
+    env = child_env(home, COREFORGED_MASTER_KEY_BACKEND="file")  # the checkout's src, the test's own home, no keystore
     go = tmp_path / "go"
     procs = [subprocess.Popen([sys.executable, "-c", SCRIPT, SRC, name, str(go), str(APPENDS)], env=env) for name in "ab"]
     go.write_text("go", encoding="utf-8")  # both start together
