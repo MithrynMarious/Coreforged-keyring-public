@@ -1856,16 +1856,25 @@ def _consequential_refusal(check: Check, path_name: str) -> dict:
 _OUTSIDE_THE_FORM = _BuyerChannels(("tty", "chat", "page"))
 
 
+def way_lists(check: Check, source: object) -> bool:
+    """Whether an answer may come to this way through ``source``: a channel the way declares, or the chat when the way takes it
+    (chat_allowed: marked pacing, with the chat switched on). A verdict recorded from any other source is not an answer to it."""
+    if source == "chat":
+        return chat_allowed(check)
+    return isinstance(source, str) and source in check.sources
+
+
 def already_answered(gate: Gate, state: dict) -> dict | None:
     """The result for a step gate the owner has already passed at their terminal, in the chat or on the browser page, read
     from the journey itself (gate_check and journey_advance read one record), else None. A pass the product read gave
     is read again, the AI app's own form's pass asks as it always did, and a question's answer is the buyer's store's,
-    which the product reads."""
+    which the product reads. A pass recorded from a source no way of the gate lists is not read as an answer."""
     if gate.question:
         return None
     verdicts = state.get("gate_verdicts") if isinstance(state, dict) else None
     recorded = verdicts.get(gate.step) if isinstance(verdicts, dict) else None
-    if isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM:
+    if (isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM
+            and any(way_lists(check, recorded["source"]) for check in gate.paths.values())):
         return {"verdict": "pass", "source": recorded["source"], "waiting": False, "already_given": True,
                 "assumption": ALREADY_GIVEN_DRAFT}
     return None
@@ -2536,17 +2545,16 @@ def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
 
 # --- A question the gateway asks the owner for itself, with no kit behind it: the KeyRing's removal of one key ---
 # The AI asks to remove a key, and the gateway asks the owner, through the same channels a gate does (the AI app's own form, the menu
-# page, the terminal). The answer is the owner's, never a tool argument. It is kept in a small journey file of its own, for the one key
-# asked about, and used once: the removal clears it, and an ask goes stale after REMOVAL_FRESH_S.
+# page). The answer is the owner's, never a tool argument, and it is kept only in this process's memory: the page and the KeyRing run
+# in one process, so the page's yes is there for the tool's next call, and no file anyone can write says yes. The ask and the yes live
+# REMOVAL_FRESH_S, and the removal uses the yes once.
 REMOVE_KEY_GATE = "keyring_remove"
 REMOVE_KEY_QUESTION_DRAFT = ("The AI asked to remove the key named {name} from your KeyRing. Its value is deleted and can't be brought "
                              "back from here. Remove it? Type yes or no.")
 REMOVAL_FRESH_S = 900
-
-
-def removal_journey_path() -> str:
-    """The journey file the removal question is kept in."""
-    return os.path.join(os.path.expanduser("~"), ".coreforged", "owner-asks", "keyring-remove.json")
+_removal_lock = threading.Lock()
+_removal_ask: dict | None = None  # {"name", "at"}: the key the AI asked about, and when (time.monotonic)
+_removal_yes: dict[str, float] = {}  # name -> when the owner said yes (time.monotonic)
 
 
 def removal_gate(name: str) -> Gate:
@@ -2556,39 +2564,64 @@ def removal_gate(name: str) -> Gate:
         stakes="consequential", verb="deletes")})
 
 
-def _open_removal(path: str) -> dict | None:
-    """The removal asked about now, {"name", "at"}, or None when none was asked or the ask has gone stale."""
-    ask = read_journey(path).get("removal")
-    if (isinstance(ask, dict) and isinstance(ask.get("name"), str) and isinstance(ask.get("at"), (int, float))
-            and time.time() - ask["at"] <= REMOVAL_FRESH_S):
-        return ask
-    return None
+def _forget_stale_removals() -> None:
+    """Runs under the lock."""
+    global _removal_ask
+    now = time.monotonic()
+    if _removal_ask is not None and now - _removal_ask["at"] > REMOVAL_FRESH_S:
+        _removal_ask = None
+    for name in [n for n, at in _removal_yes.items() if now - at > REMOVAL_FRESH_S]:
+        del _removal_yes[name]
 
 
-def pending_removal() -> tuple[Gate, str] | None:
-    """The open removal question as its gate and journey file, for the menu page to take the owner's answer to, else None."""
-    path = removal_journey_path()
-    ask = _open_removal(path)
-    return (removal_gate(ask["name"]), path) if ask is not None else None
+def pending_removal() -> str | None:
+    """The name of the key whose removal is being asked of the owner now, else None."""
+    with _removal_lock:
+        _forget_stale_removals()
+        return _removal_ask["name"] if _removal_ask is not None else None
 
 
 async def ask_to_remove(ctx, name: str) -> dict:
-    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a pass they gave on the menu page or at the
-    terminal since the ask counts, else the AI app's form is tried (``ctx``), else the answer is waited for. Asking about another key
-    than the open one starts a new ask, and nothing the AI passes stands in for the answer."""
-    path = removal_journey_path()
-    ask = _open_removal(path)
-    if ask is None or ask["name"] != name:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        write_journey(path, {"version": 1, "steps": {}, "removal": {"name": name, "at": time.time()}})
-    gate = removal_gate(name)
-    settled = already_answered(gate, read_journey(path))
-    if settled is not None:
-        return settled
-    return await answer_from_buyer(ctx, gate, "default", path)
+    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a yes they gave on the menu page since the ask,
+    kept in memory, counts; else the AI app's form is tried (``ctx``); else the answer is waited for. Asking about another key than
+    the open one starts a new ask. Nothing the AI passes, and no file, stands in for the answer."""
+    import tempfile
+    global _removal_ask
+    with _removal_lock:
+        _forget_stale_removals()
+        if name in _removal_yes:
+            return {"verdict": "pass", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
+        if _removal_ask is None or _removal_ask["name"] != name:
+            _removal_ask = {"name": name, "at": time.monotonic()}
+    with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
+        return await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
+
+
+async def take_removal_answer(page_answer: str) -> dict | None:
+    """The owner's typed answer from the menu page to the removal asked now, or None when none is asked. A yes is kept in memory for
+    the tool's next call; a no ends the ask."""
+    import tempfile
+    global _removal_ask
+    with _removal_lock:
+        _forget_stale_removals()
+        ask = dict(_removal_ask) if _removal_ask is not None else None
+    if ask is None:
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        result = await answer_from_buyer(None, removal_gate(ask["name"]), "default", os.path.join(folder, "removal.json"),
+                                         page_answer=page_answer)
+    with _removal_lock:
+        if _removal_ask is not None and _removal_ask["name"] == ask["name"]:  # still the question that was asked
+            if result.get("verdict") == "pass" and result.get("source") == "page":
+                _removal_yes[ask["name"]] = time.monotonic()
+            elif result.get("verdict") == "refuse":
+                _removal_ask = None
+    return result
 
 
 def clear_removal() -> None:
-    """Forget the removal ask and any answer to it, once the key is removed or the owner said no."""
-    with contextlib.suppress(OSError):
-        os.remove(removal_journey_path())
+    """Forget the removal ask and any yes, once the key is removed or the owner said no."""
+    global _removal_ask
+    with _removal_lock:
+        _removal_ask = None
+        _removal_yes.clear()

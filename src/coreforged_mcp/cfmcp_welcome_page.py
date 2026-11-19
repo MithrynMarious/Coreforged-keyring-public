@@ -13,7 +13,7 @@ The server:
   the page lives) and is sent on to PAGE_PATH, which holds no token. Every request under PAGE_PATH carries the cookie, a read as
   well as a press: one without it, or with a wrong one, answers 403 and changes nothing. A second visit with the spent
   address, or to the page with no cookie, gets a short page that says to open the menu again (SPENT_ADDRESS). A browser
-  launched again is given an address of its own, which no reply holds. When no browser took the launch and the reply's
+  launched, the first time too, is given an address of its own, which no reply holds. When no browser took the launch and the reply's
   address is spent, or the last launch's address is still unspent after OPENING_S (it never arrived) while no tab is
   open, the reply carries an unspent one, the buyer's way back in. The addresses replies hold die when the browser first
   arrives by one made for a launch. Each spend mints a new cookie value, and
@@ -413,6 +413,8 @@ KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing wa
 KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
 ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or at your terminal, not on this page. The page can't "
                             "tell that it was opened by you, so it takes no answer here for a step like this.")
+STANDING_ELSEWHERE_DRAFT = ("Turning this on lets Claude use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
+                            "own browser. This page can't tell that it was opened by you.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
 WORDS_DRAFT: dict[str, str] = {
     "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
@@ -432,7 +434,7 @@ WORDS_DRAFT: dict[str, str] = {
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
     "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
-    "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
+    "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "standing_elsewhere": STANDING_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
 # A product's colour, shades and mark are cfmcp_product_identity's: the page draws the mark's letters beside the product's
 # name, in the product's colour, and serves the shades with its stylesheet (_page_files). It says no colour's name, since
@@ -767,18 +769,18 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
 def _removal_answer(answer: str, owner_screen: bool) -> tuple[int, dict]:
     """The page's answer to the question whether the KeyRing may remove the key the AI asked about. Deleting a key is consequential:
     only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the page's."""
-    from coreforged_mcp.cfmcp_gate import answer_from_buyer, pending_removal
-    asked = pending_removal()
-    if asked is None:
+    from coreforged_mcp.cfmcp_gate import pending_removal, take_removal_answer
+    if pending_removal() is None:
         return 400, {"error": "bad_request"}
     if not owner_screen:
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     import asyncio
-    gate, journey_path = asked
     try:
-        result = asyncio.run(answer_from_buyer(None, gate, "default", journey_path, page_answer=answer))
+        result = asyncio.run(take_removal_answer(answer))
     except Exception:
         return 500, {"error": "server_error"}
+    if result is None:
+        return 400, {"error": "bad_request"}
     return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
@@ -1250,15 +1252,12 @@ class _Page:
                 flags[0] = True
 
     def launch_address(self) -> str:
-        """The address the browser is launched with. The first launch of a page is given the page's own while it is unspent,
-        so the browser spends the very address the first reply carries. Every later launch is given one that no reply has
-        held, the same one again until it is spent: an address a reply carries can't be raced for, a visit by one of these is the
-        buyer's own screen (owner_screen), and a call that asks again mints no more. When the browser first arrives by such an
-        address, the ones replies hold die (enter)."""
+        """The address the browser is launched with. Every launch, the first too, is given one that no reply has held, the same one
+        again until it is spent: an address a reply carries can't be raced for, a visit by this one is the buyer's own screen
+        (owner_screen), and a call that asks again mints no more. When the browser first arrives by such an address, the ones
+        replies hold die (enter)."""
         with self._lock:
-            first, self._launched = not self._launched, True
-            if first and not self._addresses[self._token][0]:
-                return f"{self.origin}/{self.token}"
+            self._launched = True
             kept = self._addresses.get(self._private_address)
             if kept is None or kept[0] or kept[1]:
                 self._private_address = self._mint(launch=True)
@@ -1288,13 +1287,21 @@ class _Page:
         reply ever held. It is set only where an address is spent, from what the page itself made: nothing a request carries sets
         it, and the next spend of any address replaces it."""
         with self._lock:
-            return self._owner_screen
+            return self._owns_the_screen()
 
-    def summary(self) -> dict | None:
+    def _owns_the_screen(self) -> bool:
+        """The word owner_screen gives. Runs under the lock."""
+        return self._owner_screen
+
+    def summary(self, handed: bool = False) -> dict | None:
+        """The page as {"url", "expires_at", "state", "tries_left"}. ``handed`` says the caller passes the page's own address on,
+        so it is held by a reply from now on and the browser's arrival by a launch's address retires it."""
         with self._lock:
             self._expire_if_due()
             if self._stopped:
                 return None
+            if handed:
+                self._addresses[self._token][1] = True
             return {"url": self.url, "expires_at": _iso(self._expires), "state": self.state,
                     "tries_left": self.tries_left}
 
@@ -1464,6 +1471,8 @@ class _Page:
             if hook is None or not shaped:
                 code = "no_session" if hook is None else "unknown_product"
                 return 200, _standing_answer(name if shaped else None, None, code)
+            if on and not self._owns_the_screen():  # turning a standing yes on uses a key: only the owner's own screen does it
+                return 200, _standing_answer(name, None, "elsewhere")
             self._docking = True
         try:
             answer = hook(name, on)
@@ -2164,9 +2173,8 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
         opened = page.find_a_tab() if open_browser else None  # REFRESHED or OPENING, or None to launch
     suffix = f"#{fragment}" if fragment else ""
     if opened is None:
-        # The first launch of a page spends the very address its first reply carries. A later one is given an address of its own,
-        # which no reply has held, so the buyer never meets a spent one, no reply can race the browser for it, and a visit by it is
-        # the buyer's own screen (owner_screen).
+        # Every launch, the first too, is given an address of its own, which no reply has held, so no reply can race the browser for
+        # it and a visit by it is the buyer's own screen (owner_screen). The reply carries the page's address as the way back in.
         launch = page.launch_address() + suffix if open_browser else page.url + suffix
         opened = _open_browser(launch, open_browser)
         if open_browser:
@@ -2181,7 +2189,7 @@ def current_page() -> dict | None:
     """The live page as {"url", "expires_at", "state", "tries_left"}, or None when no page is live."""
     with _pages:
         page = _page
-    return page.summary() if page is not None else None
+    return page.summary(handed=True) if page is not None else None
 
 
 def stop_page(reason: str = "stopped") -> None:
