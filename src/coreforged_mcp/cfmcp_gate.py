@@ -2463,7 +2463,8 @@ def _ask_one(gate: Gate, check: Check, ask, say) -> tuple[str, str]:
     return "not_read", ""
 
 
-SITTING_NOT_A_TERMINAL_DRAFT = "This is yours to answer. Open your own terminal or PowerShell and run the same command there."
+SITTING_NOT_A_TERMINAL_DRAFT = ("This step requires you. Open your own terminal or PowerShell and run the same command there. I can guide you to "
+                               "opening a terminal if you need it.")
 SITTING_NO_QUESTIONS_DRAFT = "error: {product!r} has no questions to answer here."
 SITTING_RECORDED_ONE_DRAFT = "  Recorded: {label}"
 SITTING_RECORDED_HEAD_DRAFT = "Recorded in this sitting:"

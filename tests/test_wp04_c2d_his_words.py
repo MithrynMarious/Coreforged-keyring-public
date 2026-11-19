@@ -19,3 +19,8 @@ def test_approve_tail_is_his_words():
 
 def test_gate_name_the_step_is_his_words_with_the_full_stop():
     assert cli.GATE_NAME_THE_STEP_DRAFT == 'Name which step you would like to answer or "--all" to answer every open question in one sitting.'
+
+
+def test_sitting_not_a_terminal_is_his_words():
+    assert g.SITTING_NOT_A_TERMINAL_DRAFT == ("This step requires you. Open your own terminal or PowerShell and run the same command there. "
+                                              "I can guide you to opening a terminal if you need it.")
