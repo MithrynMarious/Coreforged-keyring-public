@@ -3293,15 +3293,52 @@ def _log_lines(path: str) -> list:
         return []
 
 
+class _LogFileLock:
+    """An OS lock on the log's own lock file, held around each append, so two gateways (an owner may run one in two AI apps at once)
+    never give two entries one number: msvcrt on Windows, fcntl elsewhere. It waits up to about ten seconds, then raises."""
+
+    def __init__(self, path: str):
+        self.path, self.handle = path + ".lock", None
+
+    def __enter__(self):
+        self.handle = open(self.path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            self.handle.seek(0)
+            for _ in range(100):
+                try:
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    return self
+                except OSError:
+                    time.sleep(0.1)
+            raise OSError("the owner log is locked by another process")
+        import fcntl
+        fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.handle.close()
+        return False
+
+
 def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
     """Add one entry to the owner's log: ``event`` says what happened in a few words (a spend yes, a key removal, a refused replay),
     ``outcome`` is "answered" or "refused", and ``detail`` says where or why, never a key and never the owner's words. Each entry carries
     its number, the hash of the line before it and an HMAC under the keystore's key, and the keystore keeps the newest entry's number and
     hash. False when it couldn't be written: the event itself is never held up by its log."""
     try:
-        with _log_lock:
-            path = owner_log_path()
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+        path = owner_log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _log_lock, _LogFileLock(path):  # this process's threads, then every other process's appends
             lines = _log_lines(path)
             store = _log_store()
             key = _log_key(store, create=True)
