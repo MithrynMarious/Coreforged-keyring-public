@@ -24,3 +24,11 @@ def test_gate_name_the_step_is_his_words_with_the_full_stop():
 def test_sitting_not_a_terminal_is_his_words():
     assert g.SITTING_NOT_A_TERMINAL_DRAFT == ("This step requires you. Open your own terminal or PowerShell and run the same command there. "
                                               "I can guide you to opening a terminal if you need it.")
+
+
+def test_spend_scripts_is_his_words_without_the_doubled_not():
+    assert g.SPEND_SCRIPTS_DRAFT == (' The folder name {name} mixes {scripts} letters which can look like the same folder while not being the same. '
+                                     '(example: a folder named "b1essed" and one named "blessed" can look similar in some fonts but are treated as '
+                                     'separate entities).')
+    said = g._folder_notes("/clients/one/websit\u0435")  # a Cyrillic e in a Latin name
+    assert said.startswith(" The folder name websit") and "mixes Latin and Cyrillic letters which can look like the same folder" in said

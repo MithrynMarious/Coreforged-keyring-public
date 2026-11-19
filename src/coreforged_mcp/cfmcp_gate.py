@@ -2652,7 +2652,8 @@ SPEND_GATE = "eom_tracker_spend"
 SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) uses "
                         "your own API keys with the AI assistants, so their providers may bill you for the usage.{again} Your yes goes in the "
                         "site's change log. Run it? Type yes or no.")
-SPEND_SCRIPTS_DRAFT = (" Look closely: the folder name {name} mixes {scripts} letters, which can make two folders look alike.")
+SPEND_SCRIPTS_DRAFT = (' The folder name {name} mixes {scripts} letters which can look like the same folder while not being the same. (example: '
+                       'a folder named "b1essed" and one named "blessed" can look similar in some fonts but are treated as separate entities).')
 SPEND_AGAIN_DRAFT = " This plan already ran within the last hour. A yes runs it again."
 
 
