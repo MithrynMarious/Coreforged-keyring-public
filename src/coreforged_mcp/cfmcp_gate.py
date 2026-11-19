@@ -2399,21 +2399,31 @@ SITTING_NOT_READ_DRAFT = "I couldn't read that, so nothing was recorded for this
 SITTING_LOST_DRAFT = "It didn't save."
 SITTING_RETRY_OR_SKIP_DRAFT = 'Type "retry" to save it again, or "skip" to move on. '
 SITTING_RETRY_OR_SKIP_AGAIN_DRAFT = 'I didn\'t catch that. Type "retry" or "skip". '
+SITTING_CHANGED_SINCE_DRAFT = "While it didn't save, this question was answered elsewhere: {label}."
+SITTING_SAVE_OVER_DRAFT = "Save your answer here, {label}, in its place? (yes or no) "
 SITTING_NO_REPLY_DRAFT = "No answer came in time, so nothing was recorded."
 CHANGE_DRAFT = "Change it? (yes or no) "
 
 
 def answered_label(gate: Gate) -> str | None:
     """The owner's recorded answer to a question, in the product's own words, when their own channel recorded one, else None."""
+    value = _on_record(gate)
+    return None if value is None else _label_of(gate, value)
+
+
+def _on_record(gate: Gate):
+    """What the owner's store holds for a question now, as its raw value, or None when it holds nothing or can't be read."""
     if not gate.question or not gate.owner:
         return None
     try:
         from coreforged_mcp.cfmcp_buyer import buyer_answer
-        value = buyer_answer(gate.owner, gate.document, gate.step)
+        return buyer_answer(gate.owner, gate.document, gate.step)
     except Exception:
         return None
-    if value is None:
-        return None
+
+
+def _label_of(gate: Gate, value) -> str:
+    """A recorded value in the product's own words."""
     return str(dict(gate.choices).get(value, value)) if gate.choices else str(value)
 
 
@@ -2456,9 +2466,10 @@ def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tu
         if stored is None:
             say("  " + question_reply(gate, verdict, value))
             continue
+        was = _on_record(gate)  # the record as it stood when the answer was read
         outcome, label = _save_one(gate, stored)
         if outcome == "lost" and keep is not None:
-            keep["stored"] = stored
+            keep["stored"], keep["was"] = stored, was
         return outcome, label
     return "not_read", ""
 
@@ -2487,6 +2498,26 @@ def _retry_or_skip(ask) -> str | None:
         if word in ("skip", "s"):
             return "skip"
     return "skip"
+
+
+def _save_again(gate: Gate, kept: dict, ask, say) -> tuple[str, str]:
+    """Save again an answer that didn't save. If the record changed after the answer was read (the page recorded another answer, say), the
+    owner hears what it reads now and is asked whether their answer goes in its place: only a yes writes over it, so a newer answer is never
+    replaced silently. Returns (outcome, label): recorded, lost, kept (the newer answer stands, as the owner chose), or timeout."""
+    now = _on_record(gate)
+    if now is None or now == kept.get("was"):
+        return _save_one(gate, kept["stored"])
+    if now == kept["stored"]:  # it already reads what the owner answered here: nothing to write
+        return "recorded", _label_of(gate, now)
+    say("  " + SITTING_CHANGED_SINCE_DRAFT.format(label=_label_of(gate, now)))
+    reply = ask(SITTING_SAVE_OVER_DRAFT.format(label=_label_of(gate, kept["stored"])))
+    if reply is None:
+        return "timeout", ""
+    if read_yes(reply)[0] != "pass":
+        say("  " + LEFT_AS_IT_IS_DRAFT)
+        return "kept", ""
+    kept["was"] = now  # the owner saw this record and chose to put their answer in its place
+    return _save_one(gate, kept["stored"])
 
 
 SITTING_NOT_A_TERMINAL_DRAFT = ("This step requires you. Open your own terminal or PowerShell and run the same command there. I can guide you to "
@@ -2538,7 +2569,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             say("  " + SITTING_LOST_DRAFT)
             choice = _retry_or_skip(ask)
             if choice == "retry":
-                outcome, label = _save_one(gate, kept["stored"])
+                outcome, label = _save_again(gate, kept, ask, say)
             elif choice == "skip":
                 break
             else:
@@ -2547,7 +2578,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
             say(SITTING_RECORDED_ONE_DRAFT.format(label=label))
-        elif outcome != "skipped":
+        elif outcome not in ("skipped", "kept"):  # kept: a newer answer on record stands, as the owner chose
             failed.append((name, {"not_read": SITTING_NOT_READ_DRAFT, "lost": SITTING_LOST_DRAFT,
                                   "timeout": SITTING_NO_REPLY_DRAFT}[outcome]))
         if outcome == "timeout":
