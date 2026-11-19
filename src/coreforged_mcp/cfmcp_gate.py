@@ -2894,6 +2894,22 @@ def owner_ask_cards() -> list:
     return cards
 
 
+def spend_yes_held(site: str, plan: str) -> bool:
+    """Whether the owner's own yes to this plan at this site stands: given on their screen and not used yet, or already a grant. A skip
+    from chat never outranks it."""
+    if not isinstance(site, str) or not isinstance(plan, str) or spend_grant(site, plan) is not None:
+        return isinstance(site, str) and isinstance(plan, str)
+    with _SPEND._lock:
+        _SPEND._forget_stale()
+        return any(n.startswith(site + " | ") and n.endswith(" | " + plan) for n in _SPEND._yes)
+
+
+def close_spend_ask() -> None:
+    """Close the spend ask open now, as a skip from chat does, leaving every yes and no the owner gave on their own screen as it is."""
+    with _SPEND._lock:
+        _SPEND._ask = None
+
+
 def answered_spend(card: object) -> bool:
     """Whether ``card`` names a spend ask the owner already answered on the page (see _OwnerAsk.answered)."""
     return _SPEND.answered(card)
