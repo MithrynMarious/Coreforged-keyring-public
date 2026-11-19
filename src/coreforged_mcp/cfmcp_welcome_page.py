@@ -413,7 +413,7 @@ KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing wa
 KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
 ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or at your terminal, not on this page. The page can't "
                             "tell that it was opened by you, so it takes no answer here for a step like this.")
-STANDING_ELSEWHERE_DRAFT = ("Turning this on lets Claude use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
+STANDING_ELSEWHERE_DRAFT = ("Turning this on lets your AI use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
                             "own browser. This page is independent of this session for security reasons.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
 WORDS_DRAFT: dict[str, str] = {
