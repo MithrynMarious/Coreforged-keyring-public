@@ -2646,8 +2646,10 @@ def clear_removal() -> None:
 # estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
 SPEND_GATE = "eom_tracker_spend"
 SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}. EOM's plan ({what}) puts "
-                        "the run at about ${cost:.2f}. Your yes goes in the site's change log as the most the run may cost. EOM makes no "
-                        "paid calls itself, so your AI keeps the run within that. Approve up to ${cost:.2f}? Type yes or no.")
+                        "the run at about ${cost:.2f}.{unpriced} Your yes goes in the site's change log as the amount you approved. EOM makes no "
+                        "paid calls itself, so your AI keeps the run within that amount. Approve up to ${cost:.2f}? Type yes or no.")
+SPEND_UNPRICED_DRAFT = (" The price of {names} isn't known, so it isn't in that figure and the run may cost more than ${cost:.2f}. "
+                        "Your yes covers only the part that has a price.")
 
 
 class _OwnerAsk:
@@ -2736,17 +2738,21 @@ def _shown_folder(folder: str) -> str:
     return "~" + os.sep + rel
 
 
-async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made") -> dict:
+async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made", unpriced=()) -> dict:
     """Put the tracker plan's estimated ``cost`` for the site at the folder ``site`` to the owner on their own screen.
 
     The ask is named by the whole folder (as the caller resolved it, never the folder's last name), the cost and ``plan``, a digest of
     everything the owner approves (the assistants, the questions, how often, the cost), so a yes for one site or one plan is never a
-    yes for another: not a form's, not the page's. ``what`` says in a few words what the plan is. A yes the page's route took since the
+    yes for another: not a form's, not the page's. ``what`` says in a few words what the plan is, and ``unpriced`` names the assistants
+    whose price isn't known: the question then says the run may cost more than the figure shown. A yes the page's route took since the
     ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
     if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
         raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
+    names = [unpriced] if isinstance(unpriced, str) else [n for n in unpriced if isinstance(n, str)] if isinstance(unpriced, (list, tuple)) else []
+    names = [n for n in names if n]
+    said = SPEND_UNPRICED_DRAFT.format(names=", ".join(names), cost=cost) if names else ""
     return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
-                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=what))
+                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=what, unpriced=said))
 
 
 async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
