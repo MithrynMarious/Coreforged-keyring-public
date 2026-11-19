@@ -2630,7 +2630,10 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         for name, why in failed:
             say(f"  {name}: {why}")
     say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
-    say(owner_log_line())  # the owner's log, checked: whole, or the first broken entry
+    try:
+        say(owner_log_line())  # the owner's log, checked: whole, or the first broken entry, and whether logging has stopped
+    except Exception:
+        say(OWNER_LOG_UNCHECKED_DRAFT)
     return 0 if not failed else 1
 
 
@@ -3243,6 +3246,11 @@ OWNER_LOG_LIMITS_DRAFT = ("What the log can't catch: something that runs code as
                           "logged as yours from the menu page; and what never passes through CoreForged isn't logged at all.")
 
 
+OWNER_LOG_STOPPED_DRAFT = "Logging has stopped: an event couldn't be written to your CoreForged log."
+OWNER_LOG_UNCHECKED_DRAFT = "Your CoreForged log couldn't be checked."
+_log_state = {"stopped": False}  # an event this process couldn't write: from then on, both surfaces say logging has stopped
+
+
 def owner_log_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".coreforged", OWNER_LOG_NAME)
 
@@ -3286,11 +3294,14 @@ def _log_mac(key: bytes, entry: dict) -> str:
 
 
 def _log_lines(path: str) -> list:
+    """The log's lines as bytes, without their line ends: [] when there is no log. Read as bytes, so one bad byte can't stop the read;
+    a log that can't be read at all (a folder in its place, say) raises, and the check calls that broken."""
     try:
-        with open(path, encoding="utf-8") as f:
-            return [line.rstrip("\n") for line in f if line.strip()]
+        with open(path, "rb") as f:
+            data = f.read()
     except FileNotFoundError:
         return []
+    return [line.rstrip(b"\r") for line in data.split(b"\n") if line.strip()]
 
 
 class _LogFileLock:
@@ -3334,31 +3345,29 @@ def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
     """Add one entry to the owner's log: ``event`` says what happened in a few words (a spend yes, a key removal, a refused replay),
     ``outcome`` is "answered" or "refused", and ``detail`` says where or why, never a key and never the owner's words. Each entry carries
     its number, the hash of the line before it and an HMAC under the keystore's key, and the keystore keeps the newest entry's number and
-    hash. False when it couldn't be written: the event itself is never held up by its log."""
+    hash. False when it couldn't be written: the event itself is never held up by its log, and from then on the menu page and the
+    terminal say that logging has stopped (_log_state)."""
     try:
         path = owner_log_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with _log_lock, _LogFileLock(path):  # this process's threads, then every other process's appends
+        with _log_lock, _LogFileLock(path):  # this process's threads, then every other process's: the key, the append and the head
             lines = _log_lines(path)
             store = _log_store()
             key = _log_key(store, create=True)
             entry = {"n": len(lines) + 1, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": str(event)[:80],
                      "outcome": "refused" if outcome == "refused" else "answered", "detail": _visible(str(detail))[:200],
-                     "prev": hashlib.sha256(lines[-1].encode("utf-8")).hexdigest() if lines else _LOG_START,
-                     "anchored": key is not None}
+                     "prev": hashlib.sha256(lines[-1]).hexdigest() if lines else _LOG_START, "anchored": key is not None}
             if key is not None:
                 entry["mac"] = _log_mac(key, entry)
             line = json.dumps(entry, sort_keys=True, ensure_ascii=True)
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with open(path, "ab") as f:
+                f.write(line.encode("utf-8") + b"\n")
             if key is not None:
-                try:
-                    store.set(_LOG_HEAD_ACCOUNT, json.dumps({"n": entry["n"], "hash": hashlib.sha256(line.encode("utf-8")).hexdigest()})
-                              .encode("utf-8"))
-                except Exception:
-                    pass
+                store.set(_LOG_HEAD_ACCOUNT, json.dumps({"n": entry["n"], "hash": hashlib.sha256(line.encode("utf-8")).hexdigest()})
+                          .encode("utf-8"))
         return True
     except Exception:
+        _log_state["stopped"] = True
         return False
 
 
@@ -3367,7 +3376,10 @@ def check_owner_log() -> dict:
     "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...} for the first entry that doesn't parse, is out of order, doesn't hash
     to the one before, or fails its HMAC, or where entries are missing or rolled back against the head the keystore keeps."""
     import hmac as _hmac
-    lines = _log_lines(owner_log_path())
+    try:
+        lines = _log_lines(owner_log_path())
+    except Exception:  # a log that can't be read at all is broken from its first entry
+        return {"whole": False, "first_broken": 1, "why": "unreadable", "entries": 0, "anchored": False}
     store = _log_store()
     key = _log_key(store, create=False)
 
@@ -3377,8 +3389,8 @@ def check_owner_log() -> dict:
     prev = _LOG_START
     for n, line in enumerate(lines, 1):
         try:
-            entry = json.loads(line)
-        except ValueError:
+            entry = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
             return broken(n, "unreadable")
         if not isinstance(entry, dict) or entry.get("n") != n:
             return broken(n, "order")
@@ -3387,7 +3399,7 @@ def check_owner_log() -> dict:
         mac = entry.pop("mac", None)
         if key is not None and (not isinstance(mac, str) or not _hmac.compare_digest(mac, _log_mac(key, entry))):
             return broken(n, "mac")
-        prev = hashlib.sha256(line.encode("utf-8")).hexdigest()
+        prev = hashlib.sha256(line).hexdigest()
     head = None
     if key is not None:
         try:
@@ -3398,17 +3410,23 @@ def check_owner_log() -> dict:
     if isinstance(head, dict) and isinstance(head.get("n"), int):
         if head["n"] > len(lines):
             return broken(len(lines) + 1, "missing")
-        if hashlib.sha256(lines[head["n"] - 1].encode("utf-8")).hexdigest() != head.get("hash"):
+        if hashlib.sha256(lines[head["n"] - 1]).hexdigest() != head.get("hash"):
             return broken(head["n"], "rolled_back")
     return {"whole": True, "entries": len(lines), "anchored": key is not None}
 
 
 def owner_log_line(result: dict | None = None) -> str:
-    """The check's result in a line, for the menu page and the terminal."""
-    result = result if result is not None else check_owner_log()
-    if not result.get("whole"):
-        return OWNER_LOG_BROKEN_DRAFT.format(n=result.get("first_broken"), why=OWNER_LOG_WHY_DRAFTS.get(result.get("why"), ""))
-    return (OWNER_LOG_WHOLE_DRAFT if result.get("anchored") else OWNER_LOG_NOT_ANCHORED_DRAFT).format(n=result.get("entries", 0))
+    """The check's result in a line, for the menu page and the terminal, with OWNER_LOG_STOPPED_DRAFT after it once an event couldn't
+    be written. Never raises."""
+    try:
+        result = result if result is not None else check_owner_log()
+        if not result.get("whole"):
+            said = OWNER_LOG_BROKEN_DRAFT.format(n=result.get("first_broken"), why=OWNER_LOG_WHY_DRAFTS.get(result.get("why"), ""))
+        else:
+            said = (OWNER_LOG_WHOLE_DRAFT if result.get("anchored") else OWNER_LOG_NOT_ANCHORED_DRAFT).format(n=result.get("entries", 0))
+    except Exception:
+        said = OWNER_LOG_UNCHECKED_DRAFT
+    return said + (" " + OWNER_LOG_STOPPED_DRAFT if _log_state["stopped"] else "")
 
 
 def _log_answer(step: object, result: object) -> None:
