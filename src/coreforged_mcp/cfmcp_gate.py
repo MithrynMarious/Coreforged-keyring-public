@@ -1868,13 +1868,22 @@ def already_answered(gate: Gate, state: dict) -> dict | None:
     """The result for a step gate the owner has already passed at their terminal, in the chat or on the browser page, read
     from the journey itself (gate_check and journey_advance read one record), else None. A pass the product read gave
     is read again, the AI app's own form's pass asks as it always did, and a question's answer is the buyer's store's,
-    which the product reads. A pass recorded from a source no way of the gate lists is not read as an answer."""
+    which the product reads.
+
+    One way per answer: a pass counts only from a source the step's own way lists, the way the journey picks for it
+    (resolve_gate_path), never from a source some other way of the gate lists. So the chat's pass to a way marked pacing is
+    not an answer to a consequential way of the same gate. When the journey picks none of the gate's ways, the source must be
+    listed by every one of them. (A gate that mixes stakes across its ways still loads, so the kits already out keep working;
+    each way is held to its own source here instead.)"""
     if gate.question:
         return None
     verdicts = state.get("gate_verdicts") if isinstance(state, dict) else None
     recorded = verdicts.get(gate.step) if isinstance(verdicts, dict) else None
-    if (isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM
-            and any(way_lists(check, recorded["source"]) for check in gate.paths.values())):
+    if not (isinstance(recorded, dict) and recorded.get("verdict") == "pass" and recorded.get("source") in _OUTSIDE_THE_FORM):
+        return None
+    picked = resolve_gate_path(gate, state if isinstance(state, dict) else {})
+    ways = [gate.paths[picked]] if picked in gate.paths else list(gate.paths.values())
+    if ways and all(way_lists(check, recorded["source"]) for check in ways):
         return {"verdict": "pass", "source": recorded["source"], "waiting": False, "already_given": True,
                 "assumption": ALREADY_GIVEN_DRAFT}
     return None
@@ -2544,9 +2553,11 @@ def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
 
 
 # --- A question the gateway asks the owner for itself, with no kit behind it: the KeyRing's removal of one key ---
-# The AI asks to remove a key, and the gateway asks the owner, through the same channels a gate does (the AI app's own form, the menu
-# page). The answer is the owner's, never a tool argument, and it is kept only in this process's memory: the page and the KeyRing run
-# in one process, so the page's yes is there for the tool's next call, and no file anyone can write says yes. The ask and the yes live
+# The AI asks to remove a key, and the gateway asks the owner on their own screen: the AI app's own form today. The menu page's route takes
+# the answer too (a yes only from the owner's own page, and only for the key it names), but no card on the page asks the question yet,
+# so the page is not a way the owner is offered; the terminal's own command, `coreforged-mcp keyring remove <name>`, is theirs to run.
+# The answer is the owner's, never a tool argument, and it is kept only in this process's memory: the page and the KeyRing run in one
+# process, so a yes the page took is there for the tool's next call, and no file anyone can write says yes. The ask and the yes live
 # REMOVAL_FRESH_S, and the removal uses the yes once.
 REMOVE_KEY_GATE = "keyring_remove"
 REMOVE_KEY_QUESTION_DRAFT = ("The AI asked to remove the key named {name} from your KeyRing. Its value is deleted and can't be brought "
@@ -2582,9 +2593,9 @@ def pending_removal() -> str | None:
 
 
 async def ask_to_remove(ctx, name: str) -> dict:
-    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a yes they gave on the menu page since the ask,
-    kept in memory, counts; else the AI app's form is tried (``ctx``); else the answer is waited for. Asking about another key than
-    the open one starts a new ask. Nothing the AI passes, and no file, stands in for the answer."""
+    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a yes the page's route took since the ask
+    (no card on the page asks it yet), kept in memory, counts; else the AI app's form is tried (``ctx``); else the answer is waited
+    for. Asking about another key than the open one starts a new ask. Nothing the AI passes, and no file, stands in for the answer."""
     import tempfile
     global _removal_ask
     with _removal_lock:
@@ -2597,15 +2608,17 @@ async def ask_to_remove(ctx, name: str) -> dict:
         return await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
 
 
-async def take_removal_answer(page_answer: str) -> dict | None:
+async def take_removal_answer(page_answer: str, name: str | None = None) -> dict | None:
     """The owner's typed answer from the menu page to the removal asked now, or None when none is asked. A yes is kept in memory for
-    the tool's next call; a no ends the ask."""
+    the tool's next call; a no ends the ask. ``name`` is the key the page showed (pending_removal()) and posts back: an answer that
+    names another key than the one asked now, or none, is refused (None) and kept nowhere, so a yes given to one key is never read as
+    a yes to the key the AI asked about since."""
     import tempfile
     global _removal_ask
     with _removal_lock:
         _forget_stale_removals()
         ask = dict(_removal_ask) if _removal_ask is not None else None
-    if ask is None:
+    if ask is None or not isinstance(name, str) or name != ask["name"]:
         return None
     with tempfile.TemporaryDirectory() as folder:
         result = await answer_from_buyer(None, removal_gate(ask["name"]), "default", os.path.join(folder, "removal.json"),
@@ -2625,3 +2638,99 @@ def clear_removal() -> None:
     with _removal_lock:
         _removal_ask = None
         _removal_yes.clear()
+
+
+# --- A second question the gateway asks the owner for itself: EOM's yes to a tracker plan's cost ---
+# It spends, so it is asked the way the removal is: on the owner's own screen (the AI app's form, or the page's route from the owner's own
+# page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The cost the owner sees is the plan's
+# estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
+SPEND_GATE = "eom_tracker_spend"
+SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for {site}. EOM's plan puts the run at about "
+                        "${cost:.2f}. Your yes goes in the site's change log as the most the run may cost. EOM makes no paid calls itself, "
+                        "so your AI keeps the run within that. Approve up to ${cost:.2f}? Type yes or no.")
+
+
+class _OwnerAsk:
+    """One question the gateway asks the owner for itself, with no kit behind it: the open ask and the owner's yes live in this process's
+    memory for REMOVAL_FRESH_S, the question is consequential, and a yes counts once. The same rules the key's removal has."""
+
+    def __init__(self, step: str, verb: str):
+        self.step, self.verb = step, verb
+        self._lock = threading.Lock()
+        self._ask: dict | None = None  # {"name", "text", "at"}
+        self._yes: dict[str, float] = {}
+
+    def gate(self, text: str) -> Gate:
+        return Gate(step=self.step, paths={"default": Check(
+            buyer_does=text, sources=("elicit", "page", "tty"), expects=("yes",), stakes="consequential", verb=self.verb)})
+
+    def _forget_stale(self) -> None:
+        """Runs under the lock."""
+        now = time.monotonic()
+        if self._ask is not None and now - self._ask["at"] > REMOVAL_FRESH_S:
+            self._ask = None
+        for name in [n for n, at in self._yes.items() if now - at > REMOVAL_FRESH_S]:
+            del self._yes[name]
+
+    def pending(self) -> str | None:
+        with self._lock:
+            self._forget_stale()
+            return self._ask["name"] if self._ask is not None else None
+
+    async def ask(self, ctx, name: str, text: str) -> dict:
+        import tempfile
+        with self._lock:
+            self._forget_stale()
+            if name in self._yes:
+                return {"verdict": "pass", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
+            if self._ask is None or self._ask["name"] != name:
+                self._ask = {"name": name, "text": text, "at": time.monotonic()}
+        with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
+            return await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"))
+
+    async def take(self, page_answer: str, name: str | None) -> dict | None:
+        import tempfile
+        with self._lock:
+            self._forget_stale()
+            ask = dict(self._ask) if self._ask is not None else None
+        if ask is None or not isinstance(name, str) or name != ask["name"]:
+            return None
+        with tempfile.TemporaryDirectory() as folder:
+            result = await answer_from_buyer(None, self.gate(ask["text"]), "default", os.path.join(folder, "ask.json"),
+                                             page_answer=page_answer)
+        with self._lock:
+            if self._ask is not None and self._ask["name"] == ask["name"]:  # still the question that was asked
+                if result.get("verdict") == "pass" and result.get("source") == "page":
+                    self._yes[ask["name"]] = time.monotonic()
+                elif result.get("verdict") == "refuse":
+                    self._ask = None
+        return result
+
+    def clear(self) -> None:
+        with self._lock:
+            self._ask = None
+            self._yes.clear()
+
+
+_SPEND = _OwnerAsk(SPEND_GATE, "spends")
+
+
+def pending_spend() -> str | None:
+    """The name (site and cost) of the plan whose cost is being put to the owner now, else None."""
+    return _SPEND.pending()
+
+
+async def ask_to_spend(ctx, site: str, cost: float) -> dict:
+    """Put the tracker plan's estimated ``cost`` for ``site`` to the owner on their own screen. A yes the page's route took since the
+    ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for. A different site or cost starts a new ask."""
+    return await _SPEND.ask(ctx, f"{site}: ${cost:.2f}", SPEND_QUESTION_DRAFT.format(site=site, cost=cost))
+
+
+async def take_spend_answer(page_answer: str, name: str | None = None) -> dict | None:
+    """The owner's typed answer from the menu page to the spend asked now, None when none is asked or ``name`` isn't the one asked."""
+    return await _SPEND.take(page_answer, name)
+
+
+def clear_spend() -> None:
+    """Forget the spend ask and any yes, once the approval is logged or the owner said no."""
+    _SPEND.clear()

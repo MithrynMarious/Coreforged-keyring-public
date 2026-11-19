@@ -766,22 +766,42 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
             "done.")
 
 
-def _removal_answer(answer: str, owner_screen: bool) -> tuple[int, dict]:
-    """The page's answer to the question whether the KeyRing may remove the key the AI asked about. Deleting a key is consequential:
-    only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the page's."""
-    from coreforged_mcp.cfmcp_gate import pending_removal, take_removal_answer
-    if pending_removal() is None:
+def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: object) -> tuple[int, dict]:
+    """The page's answer to a question the gateway asks the owner for itself (a key's removal, a tracker plan's cost). Both are
+    consequential: only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the
+    page's. The page posts back the name it showed (what ``pending`` says is asked now); an answer that names another, or none, is a
+    bad_request and records nothing, so a yes to one question is never read as a yes to the next."""
+    if pending() is None:
         return 400, {"error": "bad_request"}
     if not owner_screen:
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    if not isinstance(name, str) or name != pending():
+        return 400, {"error": "bad_request"}
     import asyncio
     try:
-        result = asyncio.run(take_removal_answer(answer))
+        result = asyncio.run(take(answer, name))
     except Exception:
         return 500, {"error": "server_error"}
     if result is None:
         return 400, {"error": "bad_request"}
     return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
+
+
+def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
+    """The route's answer to the question whether the KeyRing may remove the key the AI asked about (``name``, posted back from what the
+    page showed: pending_removal()). The page has no card that asks it yet: today the owner answers in the AI app's own form or runs
+    `coreforged-mcp keyring remove <name>` at their terminal, and this route is where a card's answer will arrive. It takes it as the
+    page's only from the owner's own page, and only for the key it names."""
+    from coreforged_mcp.cfmcp_gate import pending_removal, take_removal_answer
+    return _owner_ask_answer(pending_removal, take_removal_answer, answer, owner_screen, name)
+
+
+def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
+    """The route's answer to the question whether the tracker plan's cost is approved (``name``: the site and cost the page showed,
+    pending_spend()). No card on the page asks it yet either; the owner answers in the AI app's own form, and this route is where a
+    card's answer will arrive, taken only from the owner's own page and only for the plan it names."""
+    from coreforged_mcp.cfmcp_gate import pending_spend, take_spend_answer
+    return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name)
 
 
 def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict]:
@@ -811,11 +831,13 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import REMOVE_KEY_GATE, REOPENED
+    from coreforged_mcp.cfmcp_gate import REMOVE_KEY_GATE, REOPENED, SPEND_GATE
     if gate_name == REOPENED:
         return _confirm_answer(payload.get("product"), answer)
     if gate_name == REMOVE_KEY_GATE:
-        return _removal_answer(answer, owner_screen)
+        return _removal_answer(answer, owner_screen, payload.get("name"))
+    if gate_name == SPEND_GATE:
+        return _spend_answer(answer, owner_screen, payload.get("name"))
     if "product" in payload and not isinstance(payload["product"], str):  # one that tried to name a kit never falls back
         return 400, {"error": "bad_request"}
     owner = _gate_owner(gate_name, payload.get("product"))

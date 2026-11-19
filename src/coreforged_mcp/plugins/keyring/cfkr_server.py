@@ -2187,7 +2187,7 @@ def keyring_add_note(
 
 
 REMOVE_WAITING_DRAFT = ("The owner hasn't said yes to removing this key, so nothing was removed. Their own screen asks them, in the AI "
-                        "app's prompt or on the menu page, or they can run `coreforged-mcp keyring remove <name>` at their terminal. "
+                        "app's prompt, or they can run `coreforged-mcp keyring remove <name>` at their terminal. "
                         "Call again once they have answered, and never answer for them.")
 REMOVE_REFUSED_DRAFT = "The owner said no, so the key stays and nothing was removed. Don't ask again unless they bring it up."
 REMOVE_NO_ENGINE_DRAFT = ("Removing a key needs the owner's yes on their own screen, and this KeyRing is running without the gateway that "
@@ -2195,8 +2195,9 @@ REMOVE_NO_ENGINE_DRAFT = ("Removing a key needs the owner's yes on their own scr
 
 
 async def _owner_says_remove(ctx, name: str) -> dict | None:
-    """None when the owner said yes to removing this key, through the gate engine's own channels: the AI app's form, the menu page or
-    the terminal. Any other answer is the reply for the AI, and nothing is removed. No tool argument stands in for it."""
+    """None when the owner said yes to removing this key, through the gate engine's own channels: the AI app's form, or a yes the menu
+    page's route took (no card on the page asks it yet). Their terminal's own command removes a key itself. Any other answer is the
+    reply for the AI, and nothing is removed. No tool argument stands in for it."""
     try:
         from coreforged_mcp import cfmcp_gate
     except ImportError:
