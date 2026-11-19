@@ -2642,17 +2642,17 @@ def clear_removal() -> None:
         _removal_yes.clear()
 
 
-# --- A second question the gateway asks the owner for itself: EOM's yes to a tracker plan's cost ---
+# --- A second question the gateway asks the owner for itself: EOM's yes to running a tracker plan ---
 # It spends, so it is asked the way the removal is: on the owner's own screen (the AI app's form, or the page's route from the owner's own
-# page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The cost the owner sees is the plan's
-# estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
+# page, or the terminal), never as a tool argument, kept in this process's memory only and used once. The owner is shown no cost: the budget is
+# the AI agent's guard against overrun, not a number for the human (his note, 2026-11-19). The name they answer for names that site, the
+# estimate the kit asked with and the plan's digest, so a yes to one plan is never read as a yes to another; it is never shown.
 SPEND_GATE = "eom_tracker_spend"
-SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) puts "
-                        "the run at about ${cost:.2f}.{unpriced} Your yes goes in the site's change log as the amount you approved. EOM stops the run "
-                        "before any request that would pass that amount, and makes no other paid calls. Approve up to ${cost:.2f}? "
-                        "Type yes or no.")
+SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) uses "
+                        "your own API keys with the AI assistants, so their providers may bill you for the usage.{again} Your yes goes in the "
+                        "site's change log. Run it? Type yes or no.")
 SPEND_SCRIPTS_DRAFT = (" Look closely: the folder name {name} mixes {scripts} letters, which can make two folders look alike.")
-SPEND_UNPRICED_DRAFT = (" The price of {names} isn't known, so EOM won't run that part.")
+SPEND_AGAIN_DRAFT = " This plan already ran within the last hour. A yes runs it again."
 
 
 class _OwnerAsk:
@@ -2790,20 +2790,21 @@ def _short_folder(folder: str) -> str:
 
 
 async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made", unpriced=()) -> dict:
-    """Put the tracker plan's estimated ``cost`` for the site at the folder ``site`` to the owner on their own screen.
+    """Ask the owner, on their own screen, to run the tracker plan for the site at the folder ``site``.
 
-    The ask is named by the whole folder (as the caller resolved it, never the folder's last name), the cost and ``plan``, a digest of
-    everything the owner approves (the assistants, the questions, how often, the cost), so a yes for one site or one plan is never a
-    yes for another: not a form's, not the page's. ``what`` says in a few words what the plan is, and ``unpriced`` names the assistants
-    whose price isn't known: the question then says the run may cost more than the figure shown. A yes the page's route took since the
-    ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
+    The ask is named by the whole folder (as the caller resolved it, never the folder's last name), the kit's estimate ``cost`` and ``plan``,
+    a digest of everything the owner approves (the assistants, the questions, how often, the cost), so a yes for one site or one plan is
+    never a yes for another: not a form's, not the page's. The name is never shown. The question names no figure and no price: what a run
+    may send is held to the plan's own requests (SpendGrant), and that is the AI's guard, not a number for the owner. ``what`` says in a few
+    words what the plan is. The question says once that the run uses the owner's own API keys, so their providers may bill the usage, and
+    says so when this plan already ran on a yes within the last hour. ``unpriced`` is accepted from a kit written for an earlier gateway and
+    is not shown. A yes the page's route took since the ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
     if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
         raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
-    names = [unpriced] if isinstance(unpriced, str) else [n for n in unpriced if isinstance(n, str)] if isinstance(unpriced, (list, tuple)) else []
-    names = [n for n in names if n]
-    said = SPEND_UNPRICED_DRAFT.format(names=", ".join(_visible(n) for n in names), cost=cost) if names else ""
+    ran = spend_grant(site, plan)
+    again = SPEND_AGAIN_DRAFT if ran is not None and ran.spent > 0 else ""
     return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
-                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), cost=cost, what=_visible(what), unpriced=said,
+                            SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), what=_visible(what), again=again,
                                                          folder_note=_folder_notes(site)))
 
 
@@ -2825,7 +2826,8 @@ SPEND_GRANT_FRESH_S = 3600
 
 
 class SpendGrant:
-    """What the owner's yes to one plan at one site allows: a ceiling in dollars, and what the runs have charged against it so far."""
+    """What the owner's yes to one plan at one site allows: a ceiling in the units its caller charges (EOM charges one per request, so the
+    ceiling is the plan's request count and each request goes once), and what the runs have charged against it so far."""
 
     def __init__(self, site: str, plan: str, ceiling: float):
         self.site, self.plan, self.ceiling = site, plan, float(ceiling)
@@ -2879,7 +2881,7 @@ _open_run: contextvars.ContextVar = contextvars.ContextVar("cfmcp_spend_run", de
 
 
 SPEND_SIDE_DOOR_DRAFT = ("This key pays for the AI answers EOM's tracker asks for, and it is used only in a run the owner has approved. Ask EOM "
-                         "for the plan, put its cost to the owner with eom_tracker_approve, and run it with eom_tracker (action run). Nothing "
+                         "for the plan, ask the owner to approve it with eom_tracker_approve, and run it with eom_tracker (action run). Nothing "
                          "was sent.")
 _gated: dict = {}  # secret name -> the product whose spend it pays for
 
