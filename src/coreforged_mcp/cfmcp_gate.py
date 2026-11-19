@@ -2892,19 +2892,67 @@ def spend_gate_secrets(owner: str, names) -> None:
                 _gated[name] = owner
 
 
+_shapes: list = []  # (owner, secret name, method, path segments): the requests a product pays for
+
+
+def _path_segments(endpoint: object) -> list:
+    """An endpoint as the comparison reads it: percent-escapes undone, the query and fragment dropped, lower case, slashes of either kind
+    collapsed, "." and ".." resolved. So /Responses/, responses?x=1, //responses and /a/../responses are one path."""
+    from urllib.parse import unquote
+    text = unquote(str(endpoint or "")).split("?", 1)[0].split("#", 1)[0].lower().replace("\\", "/")
+    out = []
+    for part in text.split("/"):
+        if part == "..":
+            if out:
+                out.pop()
+        elif part not in ("", "."):
+            out.append(part)
+    return out
+
+
+def spend_gate_requests(owner: str, shapes) -> None:
+    """Hold the requests ``owner`` pays for to the spend limit, not every use of its keys. A shape is {"secret_name", "method", "endpoint"}: a call
+    that sends that secret with that method to a path ending in that endpoint is the owner's own spending, and the KeyRing sends it only
+    inside an approved run, whatever the call calls its service. Any other use of the same secret, by another product or another route,
+    isn't touched here: it stays under the KeyRing's own grants. An endpoint may hold {model}, which matches any one segment."""
+    with _grants_lock:
+        for shape in shapes:
+            if (isinstance(shape, dict) and isinstance(shape.get("secret_name"), str) and shape["secret_name"]
+                    and isinstance(shape.get("method"), str) and isinstance(shape.get("endpoint"), str)):
+                _shapes.append((owner, shape["secret_name"], shape["method"].upper(), _path_segments(shape["endpoint"])))
+
+
 def clear_spend_gates() -> None:
-    """Forget which secrets are held to the limit."""
+    """Forget which secrets and which requests are held to the limit."""
     with _grants_lock:
         _gated.clear()
+        _shapes.clear()
 
 
-def spend_guard(secret_name: object):
-    """None when this secret isn't held to a spend limit, or an approved run is open in this call; else the words the refusal carries."""
+def _ends_in(call: list, template: list) -> bool:
+    if not template or len(call) < len(template):
+        return False
+    return all(re.fullmatch(re.escape(want).replace(re.escape("{model}"), ".+"), got) for got, want in zip(call[-len(template):], template))
+
+
+def spend_guard(secret_name: object, method: object = None, endpoint: object = None):
+    """None when what this call sends isn't held to a spend limit, or an approved run is open in this call; else the words the refusal carries.
+    A secret held whole is refused for every use. A secret held for some requests is refused for those, and for a call that doesn't say what
+    it sends (no method or endpoint), since that call can't be told from the product's own."""
     with _grants_lock:
-        held = isinstance(secret_name, str) and secret_name in _gated
-    if not held or _open_run.get() is not None:
+        named = isinstance(secret_name, str)
+        whole = named and secret_name in _gated
+        mine = [s for s in _shapes if named and s[1] == secret_name]
+    if _open_run.get() is not None:
         return None
-    return SPEND_SIDE_DOOR_DRAFT
+    if whole:
+        return SPEND_SIDE_DOOR_DRAFT
+    if not mine:
+        return None
+    if method is None or endpoint is None:
+        return SPEND_SIDE_DOOR_DRAFT
+    verb, call = str(method).upper(), _path_segments(endpoint)
+    return SPEND_SIDE_DOOR_DRAFT if any(verb == m and _ends_in(call, parts) for _o, _n, m, parts in mine) else None
 
 
 @contextlib.contextmanager

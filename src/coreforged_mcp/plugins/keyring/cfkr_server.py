@@ -1690,15 +1690,18 @@ _ERROR_CHARS = 500
 _ERROR_READ = 4 * _ERROR_CHARS + 16384
 
 
-def _spend_guard(secret_name: str):
-    """The refusal's words when this secret is held to a spend limit and no approved run is open in this call, else None. A gateway with no
-    such limit holds none."""
+def _spend_guard(secret_name: str, method: str = None, endpoint: str = None):
+    """The refusal's words when what this call sends is held to a spend limit and no approved run is open in this call, else None. A gateway
+    with no such limit holds none."""
     try:
         from coreforged_mcp import cfmcp_gate
         guard = cfmcp_gate.spend_guard
     except (ImportError, AttributeError):
         return None
-    return guard(secret_name)
+    try:
+        return guard(secret_name, method, endpoint)
+    except TypeError:  # a gateway whose guard knows only the secret's name
+        return guard(secret_name)
 
 
 @mcp.tool()
@@ -1764,7 +1767,7 @@ def keyring_authenticated_request(
         return _refusal("identity_claim_conflict", conflict)
 
     # A key held to a spend limit is used only inside a run the owner approved, never by a call of the AI's own.
-    stopped = _spend_guard(secret_name)
+    stopped = _spend_guard(secret_name, method, endpoint)
     if stopped:
         _log_denial(caller, secret_name, service, "spend_gated")
         return _refusal("spend_gated", stopped)
