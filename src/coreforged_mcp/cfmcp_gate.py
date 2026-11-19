@@ -31,9 +31,9 @@ _LOCK_POLL = 0.05
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
 Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number"]
-Stakes = Literal["pacing", "consequential"]
+Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
-STAKES = ("pacing", "consequential")
+STAKES = ("pacing", "consequential", "unmarked")
 VERBS = ("spends", "publishes", "sends", "deletes", "uses a key")
 
 
@@ -54,8 +54,9 @@ class Check:
     # What a wrong answer to this way costs, declared beside its step. "pacing": if the AI lied, it only moved a step on early,
     # so the owner's words may be taken in the chat (source "chat"). "consequential": a lie spends, publishes, sends, deletes
     # or uses a key (``verb`` names which), so only the owner's own screen answers it: the AI app's prompt, the menu page or,
-    # last, the terminal. A way that declares nothing is consequential, so a way nobody marked never takes the chat.
-    stakes: Stakes = "consequential"
+    # last, the terminal. "unmarked" is what a way that declares nothing is: it acts as a consequential way does, so the chat
+    # never answers it, but it still loads, so a kit written before the marks existed keeps serving its product with the chat off.
+    stakes: Stakes = "unmarked"
     verb: Verb | None = None
 
 
@@ -162,11 +163,12 @@ def validate_gates(gates: dict[str, Gate]) -> None:
             if check.passes is None and "read" in check.sources:
                 raise GateError(step_name, path_name, "read source with no passes function")
             if check.stakes not in STAKES:
-                raise GateError(step_name, path_name, f"stakes {check.stakes!r} is neither pacing nor consequential")
+                raise GateError(step_name, path_name,
+                                f"stakes {check.stakes!r} is neither pacing nor consequential (a way that declares nothing is unmarked)")
             if check.verb is not None and (check.verb not in VERBS or check.stakes != "consequential"):
                 raise GateError(step_name, path_name,
                                 "a verb is one of spends, publishes, sends, deletes or uses a key, and only a consequential way names one")
-            if check.stakes != "pacing" and "chat" in check.sources:
+            if check.stakes == "consequential" and "chat" in check.sources:
                 raise GateError(step_name, path_name, "a consequential way can't take the chat: only the owner's own screen answers it")
             observable = frozenset()
             for src in check.sources:
@@ -1830,8 +1832,9 @@ def chat_allowed(check: Check) -> bool:
 
 
 def consequential_way(check: Check) -> bool:
-    """Whether this way is one the buyer answers that is not marked pacing: their own screen answers it, never the chat. A way
-    that only reads the product has no owner answer, so a lie can't reach it and it isn't one."""
+    """Whether this way is one the buyer answers that is not marked pacing, whether it says consequential or declares nothing
+    (unmarked): their own screen answers it, never the chat. A way that only reads the product has no owner answer, so a lie
+    can't reach it and it isn't one."""
     from coreforged_mcp import cfmcp_buyer
     return check.stakes != "pacing" and bool(set(cfmcp_buyer.BUYER_SOURCES) & set(check.sources))
 
