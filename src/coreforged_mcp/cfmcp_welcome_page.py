@@ -783,6 +783,8 @@ def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: obje
     id (cfmcp_gate.ask_id), never its name; the name itself is still taken. An ask the owner already answered here is closed everywhere:
     a second click, a reload or a replayed request is told "You already answered this." (``answered``) and takes nothing again."""
     from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, ask_id, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about an ask, "already" included
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     asked = pending()
     if asked is None or not isinstance(name, str) or name not in (asked, ask_id(asked)):
         if answered is not None and isinstance(name, str) and answered(name):
@@ -790,8 +792,6 @@ def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: obje
             return 200, {"verdict": "already", "assumption": ALREADY_GIVEN_DRAFT, "source": None}
         log_owner_event("an answer for no open ask", "refused", "the menu page")
         return 400, {"error": "bad_request"}
-    if not owner_screen:
-        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     import asyncio
     try:
         result = asyncio.run(take(answer, asked))
