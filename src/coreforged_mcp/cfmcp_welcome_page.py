@@ -766,20 +766,24 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
             "done.")
 
 
-def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: object) -> tuple[int, dict]:
+def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: object, answered=None) -> tuple[int, dict]:
     """The page's answer to a question the gateway asks the owner for itself (a key's removal, a run of a tracker plan). Both are
     consequential: only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the
     page's. The page posts back the name it showed (what ``pending`` says is asked now); an answer that names another, or none, is a
-    bad_request and records nothing, so a yes to one question is never read as a yes to the next."""
-    if pending() is None:
+    bad_request and records nothing, so a yes to one question is never read as a yes to the next. The page's card posts the ask's card
+    id (cfmcp_gate.ask_id), never its name; the name itself is still taken. An ask the owner already answered here is closed everywhere:
+    a second click, a reload or a replayed request is told "You already answered this." (``answered``) and takes nothing again."""
+    from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, ask_id
+    asked = pending()
+    if asked is None or not isinstance(name, str) or name not in (asked, ask_id(asked)):
+        if answered is not None and isinstance(name, str) and answered(name):
+            return 200, {"verdict": "already", "assumption": ALREADY_GIVEN_DRAFT, "source": None}
         return 400, {"error": "bad_request"}
     if not owner_screen:
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-    if not isinstance(name, str) or name != pending():
-        return 400, {"error": "bad_request"}
     import asyncio
     try:
-        result = asyncio.run(take(answer, name))
+        result = asyncio.run(take(answer, asked))
     except Exception:
         return 500, {"error": "server_error"}
     if result is None:
@@ -792,8 +796,8 @@ def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tup
     page showed: pending_removal()). The page has no card that asks it yet: today the owner answers in the AI app's own form or runs
     `coreforged-mcp keyring remove <name>` at their terminal, and this route is where a card's answer will arrive. It takes it as the
     page's only from the owner's own page, and only for the key it names."""
-    from coreforged_mcp.cfmcp_gate import pending_removal, take_removal_answer
-    return _owner_ask_answer(pending_removal, take_removal_answer, answer, owner_screen, name)
+    from coreforged_mcp.cfmcp_gate import answered_removal, pending_removal, take_removal_answer
+    return _owner_ask_answer(pending_removal, take_removal_answer, answer, owner_screen, name, answered_removal)
 
 
 def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
@@ -802,8 +806,8 @@ def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple
     words for the owner, and the question the owner is asked names no cost). No card on the page asks it yet either; the owner answers in
     the AI app's own form, and this route is where a card's answer will arrive, taken only from the owner's own page and only for the plan
     it names."""
-    from coreforged_mcp.cfmcp_gate import pending_spend, take_spend_answer
-    return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name)
+    from coreforged_mcp.cfmcp_gate import answered_spend, pending_spend, take_spend_answer
+    return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name, answered_spend)
 
 
 def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict]:

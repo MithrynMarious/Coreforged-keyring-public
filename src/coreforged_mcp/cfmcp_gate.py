@@ -2649,6 +2649,7 @@ REMOVAL_FRESH_S = 900
 _removal_lock = threading.Lock()
 _removal_ask: dict | None = None  # {"name", "at"}: the key the AI asked about, and when (time.monotonic)
 _removal_yes: dict[str, float] = {}  # name -> when the owner said yes (time.monotonic)
+_removal_no: dict[str, float] = {}  # name -> when the owner said no on the page, for the tool's next call, once
 
 
 def removal_gate(name: str) -> Gate:
@@ -2664,8 +2665,9 @@ def _forget_stale_removals() -> None:
     now = time.monotonic()
     if _removal_ask is not None and now - _removal_ask["at"] > REMOVAL_FRESH_S:
         _removal_ask = None
-    for name in [n for n, at in _removal_yes.items() if now - at > REMOVAL_FRESH_S]:
-        del _removal_yes[name]
+    for book in (_removal_yes, _removal_no):
+        for name in [n for n, at in book.items() if now - at > REMOVAL_FRESH_S]:
+            del book[name]
 
 
 def pending_removal() -> str | None:
@@ -2685,6 +2687,8 @@ async def ask_to_remove(ctx, name: str) -> dict:
         _forget_stale_removals()
         if name in _removal_yes:
             return {"verdict": "pass", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
+        if _removal_no.pop(name, None) is not None:  # the owner said no on the page: the tool hears it once, and nobody is asked again
+            return {"verdict": "refuse", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
         if _removal_ask is None or _removal_ask["name"] != name:
             _removal_ask = {"name": name, "at": time.monotonic()}
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
@@ -2710,9 +2714,19 @@ async def take_removal_answer(page_answer: str, name: str | None = None) -> dict
         if _removal_ask is not None and _removal_ask["name"] == ask["name"]:  # still the question that was asked
             if result.get("verdict") == "pass" and result.get("source") == "page":
                 _removal_yes[ask["name"]] = time.monotonic()
+                _removal_ask = None  # answered: the card goes, and the tool's next call hears the yes ("You already answered this.")
             elif result.get("verdict") == "refuse":
                 _removal_ask = None
+                _removal_no[ask["name"]] = time.monotonic()
     return result
+
+
+def answered_removal(card: object) -> bool:
+    """Whether ``card`` (a key's name, or its card id) names a removal the owner already answered on the page, kept for the tool's next
+    call: a second click, a reload or a replayed request hears so, and nothing is taken again."""
+    with _removal_lock:
+        _forget_stale_removals()
+        return any(card in (n, ask_id(n)) for n in (*_removal_yes, *_removal_no))
 
 
 def clear_removal() -> None:
@@ -2721,6 +2735,7 @@ def clear_removal() -> None:
     with _removal_lock:
         _removal_ask = None
         _removal_yes.clear()
+        _removal_no.clear()
 
 
 # --- A second question the gateway asks the owner for itself: EOM's yes to running a tracker plan ---
@@ -2784,7 +2799,7 @@ class _OwnerAsk:
             if name in self._yes:
                 return {"verdict": "pass", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
             if self._no.pop(name, None) is not None:  # the owner said no (or skip) on the page since the ask: the asker hears it once
-                return {"verdict": "refuse", "source": "page", "waiting": False, "assumption": ""}
+                return {"verdict": "refuse", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
             if self._ask is None or self._ask["name"] != name:
                 self._ask = {"name": name, "text": text, "at": time.monotonic()}
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
@@ -2804,10 +2819,18 @@ class _OwnerAsk:
             if self._ask is not None and self._ask["name"] == ask["name"]:  # still the question that was asked
                 if result.get("verdict") == "pass" and result.get("source") == "page":
                     self._yes[ask["name"]] = time.monotonic()
+                    self._ask = None  # answered: the card goes, and the asker's next call hears the yes ("You already answered this.")
                 elif result.get("verdict") == "refuse":
                     self._ask = None
                     self._no[ask["name"]] = time.monotonic()
         return result
+
+    def answered(self, card: object) -> bool:
+        """Whether ``card`` (the ask's name, or its card id) names an ask the owner already answered on the page, kept for the asker's
+        next call: a second click, a reload or a replayed request hears so, and nothing is taken again."""
+        with self._lock:
+            self._forget_stale()
+            return any(card in (n, ask_id(n)) for n in (*self._yes, *self._no))
 
     def clear(self) -> None:
         with self._lock:
@@ -2816,7 +2839,21 @@ class _OwnerAsk:
             self._no.clear()
 
 
+def ask_id(name: object) -> str | None:
+    """The id a card on the menu page carries for an ask: a digest of the ask's own name, so the page posts back which ask it answers
+    without holding the name, which carries the kit's estimate and the plan's digest. None for no name."""
+    import hashlib
+    if not isinstance(name, str) or not name:
+        return None
+    return hashlib.sha256(("cfmcp-owner-ask:" + name).encode("utf-8")).hexdigest()[:32]
+
+
 _SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it; skip, or a typed no, goes on without it
+
+
+def answered_spend(card: object) -> bool:
+    """Whether ``card`` names a spend ask the owner already answered on the page (see _OwnerAsk.answered)."""
+    return _SPEND.answered(card)
 
 
 def pending_spend() -> str | None:
