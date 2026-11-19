@@ -767,7 +767,7 @@ def _early_sign_off(plugin: object, gate_name: str) -> str | None:
 
 
 def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: object) -> tuple[int, dict]:
-    """The page's answer to a question the gateway asks the owner for itself (a key's removal, a tracker plan's cost). Both are
+    """The page's answer to a question the gateway asks the owner for itself (a key's removal, a run of a tracker plan). Both are
     consequential: only a page the gateway opened in the owner's own browser takes the answer, and the gate engine records it as the
     page's. The page posts back the name it showed (what ``pending`` says is asked now); an answer that names another, or none, is a
     bad_request and records nothing, so a yes to one question is never read as a yes to the next."""
@@ -797,9 +797,11 @@ def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tup
 
 
 def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
-    """The route's answer to the question whether the tracker plan's cost is approved (``name``: the site and cost the page showed,
-    pending_spend()). No card on the page asks it yet either; the owner answers in the AI app's own form, and this route is where a
-    card's answer will arrive, taken only from the owner's own page and only for the plan it names."""
+    """The route's answer to the question whether the AI may run a tracker plan (``name``: the ask's own name, pending_spend(), which a
+    page posts back as it was given; it is a key for matching the yes, made of the site, the kit's estimate and the plan's digest, not
+    words for the owner, and the question the owner is asked names no cost). No card on the page asks it yet either; the owner answers in
+    the AI app's own form, and this route is where a card's answer will arrive, taken only from the owner's own page and only for the plan
+    it names."""
     from coreforged_mcp.cfmcp_gate import pending_spend, take_spend_answer
     return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name)
 
