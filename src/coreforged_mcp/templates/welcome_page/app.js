@@ -45,7 +45,8 @@
   const askList = byId("ask-list");
   const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
   const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no };
-  let shownAsks = ""; // the ids and words of the cards on show, so a status that brings the same ones rebuilds nothing
+  const ASK_HOLD_MS = 1500; // a card's buttons wait this long after it appears or moves, so a click meant for another lands nowhere
+  const shownAsks = new Map(); // card id -> its list item, kept across statuses so a card never moves while it stays
   const desktopNote = byId("desktop-note");
   const emailOnFile = byId("email-on-file");
   const emailMasked = byId("email-masked");
@@ -262,11 +263,33 @@
     if (!asks || !askList) return;
     const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
       typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
-    const key = JSON.stringify(cards.map((card) => [card.id, card.text]));
-    if (key === shownAsks) return;
-    shownAsks = key;
-    askList.replaceChildren(...cards.map(askCard));
+    const wanted = new Set(cards.map((card) => card.id));
+    for (const [id, item] of shownAsks) {
+      if (!wanted.has(id)) { item.remove(); shownAsks.delete(id); } // an answered or closed card goes; the others stay put
+    }
+    cards.forEach((card, place) => {
+      let item = shownAsks.get(card.id);
+      if (!item) {
+        item = askCard(card);
+        shownAsks.set(card.id, item);
+      } else if (item.querySelector(".ask-text").textContent !== card.text) {
+        item.querySelector(".ask-text").textContent = card.text; // the same ask, its words brought up to date in place
+      }
+      if (askList.children[place] !== item) {
+        askList.insertBefore(item, askList.children[place] || null);
+        hold(item); // it appeared or moved: its buttons wait before they take a click
+      }
+    });
     asks.hidden = cards.length === 0;
+  }
+
+  function hold(item) {
+    const buttons = item.querySelectorAll("button");
+    for (const button of buttons) button.disabled = true;
+    clearTimeout(item.holdTimer);
+    item.holdTimer = setTimeout(() => {
+      if (item.dataset.answered !== "1") for (const button of buttons) button.disabled = false;
+    }, ASK_HOLD_MS);
   }
 
   function askCard(card) {
@@ -293,7 +316,8 @@
         const reply = await post("/gate", { gate: card.gate, answer: choice, name: card.id }, [200, 400]);
         said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
         const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
-        if (!taken) for (const one of buttons) one.disabled = false;
+        if (taken) item.dataset.answered = "1";
+        else for (const one of buttons) one.disabled = false;
       });
       buttons.push(button);
     }

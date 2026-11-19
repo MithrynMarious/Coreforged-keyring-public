@@ -2931,7 +2931,7 @@ def owner_ask_cards() -> list:
     name = pending_removal()
     if name is not None:
         cards.append({"gate": REMOVE_KEY_GATE, "id": _removal_open_id(name), "text": removal_gate(name).paths["default"].buyer_does,
-                      "choices": ["yes", "no"]})
+                      "choices": ["no", "yes"]})  # No first: removing a key can't be undone
     return cards
 
 
