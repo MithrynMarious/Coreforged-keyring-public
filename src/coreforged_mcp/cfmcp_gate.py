@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
+import math
 import os
 import shutil
 import threading
@@ -2646,11 +2648,11 @@ def clear_removal() -> None:
 # estimated cost, and the name they answer for names that site and cost, so a yes to one plan is never read as a yes to another.
 SPEND_GATE = "eom_tracker_spend"
 SPEND_QUESTION_DRAFT = ("The AI asked you to approve running the AI-answer tracker for the site at {site}.{folder_note} EOM's plan ({what}) puts "
-                        "the run at about ${cost:.2f}.{unpriced} Your yes goes in the site's change log as the amount you approved. EOM makes no "
-                        "paid calls itself, so your AI keeps the run within that amount. Approve up to ${cost:.2f}? Type yes or no.")
+                        "the run at about ${cost:.2f}.{unpriced} Your yes goes in the site's change log as the amount you approved. EOM stops the run "
+                        "before any request that would pass that amount, and makes no other paid calls. Approve up to ${cost:.2f}? "
+                        "Type yes or no.")
 SPEND_SCRIPTS_DRAFT = (" Look closely: the folder name {name} mixes {scripts} letters, which can make two folders look alike.")
-SPEND_UNPRICED_DRAFT = (" The price of {names} isn't known, so it isn't in that figure and the run may cost more than ${cost:.2f}. "
-                        "Your yes covers only the part that has a price.")
+SPEND_UNPRICED_DRAFT = (" The price of {names} isn't known, so EOM won't run that part.")
 
 
 class _OwnerAsk:
@@ -2813,3 +2815,76 @@ async def take_spend_answer(page_answer: str, name: str | None = None) -> dict |
 def clear_spend() -> None:
     """Forget the spend ask and any yes, once the approval is logged or the owner said no."""
     _SPEND.clear()
+
+
+# --- The spend limit: the owner's yes is the ceiling on what EOM's tracker may spend with the assistants' keys ---
+# The yes the owner gives to a plan is held here, in this process's memory only (no file says it), as a grant for exactly that site folder and
+# that plan's digest. A run of the tracker charges each request against the grant before it is sent and stops before the request that would
+# pass the ceiling. Nothing the AI passes makes a grant, and a grant that has gone stale is gone.
+SPEND_GRANT_FRESH_S = 3600
+
+
+class SpendGrant:
+    """What the owner's yes to one plan at one site allows: a ceiling in dollars, and what the runs have charged against it so far."""
+
+    def __init__(self, site: str, plan: str, ceiling: float):
+        self.site, self.plan, self.ceiling = site, plan, float(ceiling)
+        self.spent = 0.0
+        self.at = time.monotonic()
+        self._lock = threading.Lock()
+
+    def charge(self, cost: object) -> bool:
+        """Charge one request's estimated cost. False, with nothing charged, when it would pass the ceiling or isn't a plain amount."""
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+            return False
+        with self._lock:
+            if self.spent + cost > self.ceiling + 1e-9:
+                return False
+            self.spent += cost
+            return True
+
+
+_grants: dict = {}
+_grants_lock = threading.Lock()
+
+
+def grant_spend(site: str, plan: str, ceiling: float) -> SpendGrant:
+    """Hold the owner's yes to this plan at this site as a ledger with a ceiling. A fresh yes for the same site and plan starts a new ledger."""
+    if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
+        raise ValueError("a spend grant needs the site's whole folder and a digest of the plan")
+    if isinstance(ceiling, bool) or not isinstance(ceiling, (int, float)) or not math.isfinite(ceiling) or ceiling <= 0:
+        raise ValueError("a spend grant needs a ceiling above zero")
+    grant = SpendGrant(site, plan, ceiling)
+    with _grants_lock:
+        _grants[(site, plan)] = grant
+    return grant
+
+
+def spend_grant(site: str, plan: str):
+    """The grant for exactly this site folder and this plan digest while it is fresh, else None."""
+    with _grants_lock:
+        now = time.monotonic()
+        for key in [k for k, v in _grants.items() if now - v.at > SPEND_GRANT_FRESH_S]:
+            del _grants[key]
+        return _grants.get((site, plan))
+
+
+def clear_spend_grants() -> None:
+    """Forget every grant."""
+    with _grants_lock:
+        _grants.clear()
+
+
+_open_run: contextvars.ContextVar = contextvars.ContextVar("cfmcp_spend_run", default=None)
+
+
+@contextlib.contextmanager
+def spend_run(grant: SpendGrant):
+    """Open a run the owner approved, in this call only: inside it the run's own requests go out, each charged against ``grant`` first."""
+    if not isinstance(grant, SpendGrant):
+        raise TypeError("a run is opened on a grant the owner's yes made")
+    token = _open_run.set(grant)
+    try:
+        yield grant
+    finally:
+        _open_run.reset(token)
