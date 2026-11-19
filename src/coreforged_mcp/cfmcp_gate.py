@@ -32,7 +32,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number"]
+Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number", "skip"]
 Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
 STAKES = ("pacing", "consequential", "unmarked")
@@ -328,7 +328,20 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
         return "not_yet", "That's 0 \u2014 not yet."
     return "unclear", ""
 
+SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
+
+
+def read_skip(text: str) -> tuple[Verdict, str]:
+    """For a question whose choice is yes or skip (the spend question): a reply that says skip is a skip, read as a no, so nothing runs; a
+    reply that says skip and yes is a skip too. Any other reply reads as read_yes reads it, so only a clear yes runs it, a typed "no" is a
+    skip, and anything else is asked again."""
+    if re.search(r"\bskip", (text or "").lower()):
+        return "refuse", SPEND_READ_AS_SKIP_DRAFT.format(reply=text.strip())
+    return read_yes(text)
+
+
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
+    "skip": read_skip,
     "yes": read_yes,
     "id": read_id,
     "number": read_number,
@@ -2739,23 +2752,25 @@ class _OwnerAsk:
     """One question the gateway asks the owner for itself, with no kit behind it: the open ask and the owner's yes live in this process's
     memory for REMOVAL_FRESH_S, the question is consequential, and a yes counts once. The same rules the key's removal has."""
 
-    def __init__(self, step: str, verb: str):
-        self.step, self.verb = step, verb
+    def __init__(self, step: str, verb: str, expects: tuple = ("yes",)):
+        self.step, self.verb, self.expects = step, verb, tuple(expects)
         self._lock = threading.Lock()
         self._ask: dict | None = None  # {"name", "text", "at"}
         self._yes: dict[str, float] = {}
+        self._no: dict[str, float] = {}  # a no (for the spend question, a skip) the page's route took, for the asker's next call, once
 
     def gate(self, text: str) -> Gate:
         return Gate(step=self.step, paths={"default": Check(
-            buyer_does=text, sources=("elicit", "page", "tty"), expects=("yes",), stakes="consequential", verb=self.verb)})
+            buyer_does=text, sources=("elicit", "page", "tty"), expects=self.expects, stakes="consequential", verb=self.verb)})
 
     def _forget_stale(self) -> None:
         """Runs under the lock."""
         now = time.monotonic()
         if self._ask is not None and now - self._ask["at"] > REMOVAL_FRESH_S:
             self._ask = None
-        for name in [n for n, at in self._yes.items() if now - at > REMOVAL_FRESH_S]:
-            del self._yes[name]
+        for book in (self._yes, self._no):
+            for name in [n for n, at in book.items() if now - at > REMOVAL_FRESH_S]:
+                del book[name]
 
     def pending(self) -> str | None:
         with self._lock:
@@ -2768,6 +2783,8 @@ class _OwnerAsk:
             self._forget_stale()
             if name in self._yes:
                 return {"verdict": "pass", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
+            if self._no.pop(name, None) is not None:  # the owner said no (or skip) on the page since the ask: the asker hears it once
+                return {"verdict": "refuse", "source": "page", "waiting": False, "assumption": ""}
             if self._ask is None or self._ask["name"] != name:
                 self._ask = {"name": name, "text": text, "at": time.monotonic()}
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
@@ -2789,15 +2806,17 @@ class _OwnerAsk:
                     self._yes[ask["name"]] = time.monotonic()
                 elif result.get("verdict") == "refuse":
                     self._ask = None
+                    self._no[ask["name"]] = time.monotonic()
         return result
 
     def clear(self) -> None:
         with self._lock:
             self._ask = None
             self._yes.clear()
+            self._no.clear()
 
 
-_SPEND = _OwnerAsk(SPEND_GATE, "spends")
+_SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it; skip, or a typed no, goes on without it
 
 
 def pending_spend() -> str | None:
