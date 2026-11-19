@@ -830,6 +830,18 @@ def _log_owner(event: str, outcome: str, detail: object = "") -> None:
         pass
 
 
+def _page_log(owner_screen: bool) -> str | None:
+    """The owner's log, checked, in a line for GET /status (cfmcp_gate.owner_log_line): whole, or the first broken entry. Only on a page
+    the gateway opened in the owner's own browser."""
+    if not owner_screen:
+        return None
+    try:
+        from coreforged_mcp.cfmcp_gate import owner_log_line
+        return owner_log_line()
+    except Exception:
+        return None
+
+
 def _page_asks(owner_screen: bool) -> list:
     """The cards for GET /status: one for each ask open now that the owner answers on their own screen (cfmcp_gate.owner_ask_cards),
     only on a page the gateway opened in the owner's own browser, the one place a card's answer counts. Each has the ask's card id, the
@@ -1394,6 +1406,9 @@ class _Page:
             asks = _page_asks(self._owner_screen)  # the cards for the owner's own answers, on their own page only
             if asks:
                 answer["asks"] = asks
+            checked = _page_log(self._owner_screen)  # the owner's log, checked, on their own page only
+            if checked:
+                answer["log"] = checked
             if self.state == "done" and self._result is not None:
                 answer["result"] = dict(self._result)
             return answer

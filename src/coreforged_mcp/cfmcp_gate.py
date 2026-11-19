@@ -2628,6 +2628,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         for name, why in failed:
             say(f"  {name}: {why}")
     say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
+    say(owner_log_line())  # the owner's log, checked: whole, or the first broken entry
     return 0 if not failed else 1
 
 

@@ -43,6 +43,7 @@
   const standingNote = byId("standing-note");
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
+  const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
   const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no };
   let shownAsks = ""; // the ids and words of the cards on show, so a status that brings the same ones rebuilds nothing
   const desktopNote = byId("desktop-note");
@@ -244,6 +245,14 @@
     if (status.reload === true && !expired) reloadOrRefresh();
     showVisit(status);
     renderAsks(status.asks);
+    renderLog(status.log);
+  }
+
+  function renderLog(line) {
+    if (!ownerLog) return;
+    const shown = typeof line === "string" ? line : "";
+    if (ownerLog.textContent !== shown) ownerLog.textContent = shown;
+    ownerLog.hidden = shown === "";
   }
 
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
