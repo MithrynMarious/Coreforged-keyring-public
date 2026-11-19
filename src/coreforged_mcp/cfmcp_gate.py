@@ -2802,8 +2802,17 @@ class _OwnerAsk:
                 return {"verdict": "refuse", "source": "page", "waiting": False, "already_given": True, "assumption": ALREADY_GIVEN_DRAFT}
             if self._ask is None or self._ask["name"] != name:
                 self._ask = {"name": name, "text": text, "at": time.monotonic()}
+            else:  # the same ask, asked again: the card shows the words asked now, a recommendation the AI gave since included
+                self._ask["text"] = text
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
             return await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"))
+
+    def card(self) -> dict | None:
+        """The open ask as the menu page's card shows it: its card id (ask_id) and the question in its own words as asked now. Never its
+        name."""
+        with self._lock:
+            self._forget_stale()
+            return None if self._ask is None else {"id": ask_id(self._ask["name"]), "text": self._ask["text"]}
 
     async def take(self, page_answer: str, name: str | None) -> dict | None:
         import tempfile
@@ -2849,6 +2858,21 @@ def ask_id(name: object) -> str | None:
 
 
 _SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it; skip, or a typed no, goes on without it
+
+
+def owner_ask_cards() -> list:
+    """A card for each open ask the owner answers on their own screen (his call "page", 2026-11-19): the spend question and a key's
+    removal. Each has its gate, its card id (ask_id, never the ask's name), the question in its own words as the AI app's form and the
+    terminal show it, asked now, and the answers it offers. The menu page draws them, and posts the id back with the answer."""
+    cards = []
+    spend = _SPEND.card()
+    if spend is not None:
+        cards.append({"gate": SPEND_GATE, **spend, "choices": ["yes", "skip"]})
+    name = pending_removal()
+    if name is not None:
+        cards.append({"gate": REMOVE_KEY_GATE, "id": ask_id(name), "text": removal_gate(name).paths["default"].buyer_does,
+                      "choices": ["yes", "no"]})
+    return cards
 
 
 def answered_spend(card: object) -> bool:

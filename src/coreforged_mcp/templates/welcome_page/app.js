@@ -41,6 +41,10 @@
   const expires = byId("expires");
   const products = byId("products");
   const standingNote = byId("standing-note");
+  const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
+  const askList = byId("ask-list");
+  const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no };
+  let shownAsks = ""; // the ids and words of the cards on show, so a status that brings the same ones rebuilds nothing
   const desktopNote = byId("desktop-note");
   const emailOnFile = byId("email-on-file");
   const emailMasked = byId("email-masked");
@@ -239,6 +243,54 @@
     else beatSoon();
     if (status.reload === true && !expired) reloadOrRefresh();
     showVisit(status);
+    renderAsks(status.asks);
+  }
+
+  // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
+  // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
+  // status drops a card once it is answered. The words go in as text, never as markup.
+  function renderAsks(found) {
+    if (!asks || !askList) return;
+    const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
+      typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
+    const key = JSON.stringify(cards.map((card) => [card.id, card.text]));
+    if (key === shownAsks) return;
+    shownAsks = key;
+    askList.replaceChildren(...cards.map(askCard));
+    asks.hidden = cards.length === 0;
+  }
+
+  function askCard(card) {
+    const item = document.createElement("li");
+    item.className = "ask";
+    const text = document.createElement("p");
+    text.className = "ask-text";
+    text.textContent = card.text;
+    const said = document.createElement("p");
+    said.className = "ask-said";
+    said.setAttribute("role", "status");
+    const row = document.createElement("div");
+    row.className = "actions";
+    const buttons = [];
+    for (const choice of card.choices) {
+      if (typeof choice !== "string" || !ASK_WORDS[choice]) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = buttons.length === 0 ? "button button-primary" : "button";
+      button.textContent = ASK_WORDS[choice];
+      button.addEventListener("click", async () => {
+        for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
+        said.textContent = WORDS.ask_sending;
+        const reply = await post("/gate", { gate: card.gate, answer: choice, name: card.id }, [200, 400]);
+        said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
+        const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
+        if (!taken) for (const one of buttons) one.disabled = false;
+      });
+      buttons.push(button);
+    }
+    row.append(...buttons);
+    item.append(text, row, said);
+    return item;
   }
 
   async function refresh() {
