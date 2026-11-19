@@ -1781,7 +1781,7 @@ KEY_CUT_DRAFT = ("The owner's words held what looks like a key. It was cut out a
                  "the owner that a key goes in the KeyRing, never in the chat.")
 KEY_IN_VALUE_DRAFT = ("That reading has what looks like a key in it, so it was not used. Ask the owner again for the address "
                       "without its key, and don't repeat the key.")
-APPROVE_TAIL_DRAFT = "Reply yes to go ahead, or tell me what to change first."
+APPROVE_TAIL_DRAFT = 'Reply "yes" to proceed, or tell me what to change first.'
 APPROVE_REVISE_DRAFT = "I'll change the proposal the way you said, then ask you again."
 READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they can change it."
 CONSENT_READ_BACK_DRAFT = ("Tell the owner in one line how it was recorded, and that they can change it. Show their whole words "

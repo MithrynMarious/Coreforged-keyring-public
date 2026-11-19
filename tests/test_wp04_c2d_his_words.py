@@ -11,3 +11,7 @@ from coreforged_mcp import cfmcp_welcome_page as page
 
 def test_already_given_is_his_words():
     assert g.ALREADY_GIVEN_DRAFT == "You already answered this."
+
+
+def test_approve_tail_is_his_words():
+    assert g.APPROVE_TAIL_DRAFT == 'Reply "yes" to proceed, or tell me what to change first.'
