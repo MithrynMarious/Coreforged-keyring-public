@@ -3007,7 +3007,7 @@ def _requests_words(requests: object) -> str:
 
 
 async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "the plan EOM just made", unpriced=(), requests=None,
-                       advice: str = "") -> dict:
+                       advice: str = "", again_key: str | None = None) -> dict:
     """Ask the owner, on their own screen, to run the tracker plan for the site at the folder ``site``, or to skip it.
 
     The question states the usage and the cost: ``what`` says in a few words what the plan is, ``requests``
@@ -3023,8 +3023,7 @@ async def ask_to_spend(ctx, site: str, cost: float, plan: str, *, what: str = "t
     each once (SpendGrant). ``unpriced`` is accepted from a kit written for an earlier gateway and is not shown. A yes the page's route took since the ask counts; else the AI app's form is tried (``ctx``); else the answer is waited for."""
     if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
         raise ValueError("ask_to_spend needs the site's whole folder and a digest of the plan")
-    ran = spend_grant(site, plan)
-    again = ran is not None and ran.spent > 0
+    again = _ran_this_hour(site, plan, again_key)  # reordering the prompts never drops SPEND_AGAIN (again_key, order-free)
     shown_cost = SPEND_UNDER_A_CENT_DRAFT if 0 <= cost < 0.005 else f"${cost:.2f}"
     return await _SPEND.ask(ctx, f"{site} | ${cost:.2f} | {plan}",
                             SPEND_QUESTION_DRAFT.format(site=_shown_folder(site), what=_visible(what), requests=_requests_words(requests),
@@ -3087,7 +3086,10 @@ _grants: dict = {}
 _grants_lock = threading.Lock()
 
 
-def grant_spend(site: str, plan: str, ceiling: float) -> SpendGrant:
+_ran: dict = {}  # (site, the plan's order-free key) -> its grant, so "ran this hour" holds when only the order changed
+
+
+def grant_spend(site: str, plan: str, ceiling: float, again_key: str | None = None) -> SpendGrant:
     """Hold the owner's yes to this plan at this site as a ledger with a ceiling. A fresh yes for the same site and plan starts a new ledger."""
     if not isinstance(site, str) or not site or not isinstance(plan, str) or not plan:
         raise ValueError("a spend grant needs the site's whole folder and a digest of the plan")
@@ -3096,7 +3098,22 @@ def grant_spend(site: str, plan: str, ceiling: float) -> SpendGrant:
     grant = SpendGrant(site, plan, ceiling)
     with _grants_lock:
         _grants[(site, plan)] = grant
+        if isinstance(again_key, str) and again_key:  # ``again_key``: the plan with its order taken away, for "ran this hour" only
+            _ran[(site, again_key)] = grant
     return grant
+
+
+def _ran_this_hour(site: str, plan: str, again_key: object) -> bool:
+    """Whether this plan already ran on a yes within the hour: its exact digest's grant, or, when the caller gives the plan's order-free
+    key, a grant for the same plan in another order. Only the question's SPEND_AGAIN reads this; a yes stays bound to the exact digest."""
+    ran = spend_grant(site, plan)
+    if ran is not None and ran.spent > 0:
+        return True
+    if not isinstance(again_key, str) or not again_key:
+        return False
+    with _grants_lock:
+        other = _ran.get((site, again_key))
+        return other is not None and time.monotonic() - other.at <= SPEND_GRANT_FRESH_S and other.spent > 0
 
 
 def spend_grant(site: str, plan: str):
@@ -3112,6 +3129,7 @@ def clear_spend_grants() -> None:
     """Forget every grant."""
     with _grants_lock:
         _grants.clear()
+        _ran.clear()
 
 
 _open_run: contextvars.ContextVar = contextvars.ContextVar("cfmcp_spend_run", default=None)
