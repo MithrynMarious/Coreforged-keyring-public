@@ -3248,6 +3248,8 @@ OWNER_LOG_LIMITS_DRAFT = ("What the log can't catch: something that runs code as
                           "logged as yours from the menu page; and what never passes through CoreForged isn't logged at all.")
 
 
+OWNER_LOG_AFTER_OK_DRAFT = "The entries after it check out."
+OWNER_LOG_AFTER_BROKEN_DRAFT = "Some entries after it don't check out either."
 OWNER_LOG_STOPPED_DRAFT = "Logging has stopped: an event couldn't be written to your CoreForged log."
 OWNER_LOG_UNCHECKED_DRAFT = "Your CoreForged log couldn't be checked."
 _log_state = {"stopped": False}  # an event this process couldn't write: from then on, both surfaces say logging has stopped
@@ -3439,6 +3441,27 @@ def log_owner_event(event: str, outcome: str, detail: object = "") -> bool:
         return False
 
 
+def _entry_fault(line: bytes, n, prev, key, seen_anchored: bool):
+    """(why, anchored) for one entry: why is None when it checks out; n and prev are skipped when None."""
+    import hmac as _hmac
+    try:
+        entry = json.loads(line.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return "unreadable", False
+    if not isinstance(entry, dict):
+        return "unreadable", False
+    anchored = entry.get("anchored") is True
+    if n is not None and entry.get("n") != n:
+        return "order", anchored
+    if prev is not None and entry.get("prev") != prev:
+        return "prev", anchored
+    mac = entry.pop("mac", None)
+    if anchored:
+        ok = key is not None and isinstance(mac, str) and _hmac.compare_digest(mac, _log_mac(key, entry))
+        return (None if ok else "mac"), True
+    return ("mac" if seen_anchored else None), False  # an unanchored entry after the log was anchored was written without the key
+
+
 def check_owner_log() -> dict:
     """Walk the owner's log: {"whole": True, "entries": n, "anchored": ..., "keystore": ...} when every entry is in place, else {"whole":
     False, "first_broken": n, "why": <key of OWNER_LOG_WHY_DRAFTS>, ...}: the first entry that can't be read, is out of order, doesn't
@@ -3461,24 +3484,23 @@ def check_owner_log() -> dict:
         return broken(marked[0] if marked else 1, "key_missing")
     if marked and head is None:  # anchored entries, and the record of the newest one is gone: a cut tail wouldn't show
         return broken(len(lines), "head_missing")
-    prev, seen_anchored = _LOG_START, False
+    prev, seen_anchored, first, later_ok = _LOG_START, False, None, True
     for n, line in enumerate(lines, 1):
-        try:
-            entry = json.loads(line.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return broken(n, "unreadable")
-        if not isinstance(entry, dict) or entry.get("n") != n:
-            return broken(n, "order")
-        if entry.get("prev") != prev:
-            return broken(n, "prev")
-        mac = entry.pop("mac", None)
-        if entry.get("anchored") is True:
-            seen_anchored = True
-            if not isinstance(mac, str) or not _hmac.compare_digest(mac, _log_mac(key, entry)):
-                return broken(n, "mac")
-        elif seen_anchored:  # an unanchored entry after the log was anchored: written without the key
-            return broken(n, "mac")
+        # after the first break, each later entry is still checked on its own (its HMAC, and its link to the entry before it, but not
+        # to the broken one itself), so a second tampering further on shows too
+        why, anchored_entry = _entry_fault(line, n if first is None else None, prev if first is None or first[0] != n - 1 else None,
+                                           key, seen_anchored)
+        seen_anchored = seen_anchored or anchored_entry
+        if why is not None:
+            if first is None:
+                first = (n, why)
+            else:
+                later_ok = False
         prev = hashlib.sha256(line).hexdigest()
+    if first is not None:
+        result = broken(*first)
+        result["after"] = later_ok if first[0] < len(lines) else None
+        return result
     if isinstance(head, dict) and isinstance(head.get("n"), int):
         if head["n"] > len(lines):
             return broken(len(lines) + 1, "missing")
@@ -3494,6 +3516,8 @@ def owner_log_line(result: dict | None = None) -> str:
         result = result if result is not None else check_owner_log()
         if not result.get("whole"):
             said = OWNER_LOG_BROKEN_DRAFT.format(n=result.get("first_broken"), why=OWNER_LOG_WHY_DRAFTS.get(result.get("why"), ""))
+            if result.get("after") is not None:  # what the entries after the first break say
+                said += " " + (OWNER_LOG_AFTER_OK_DRAFT if result["after"] else OWNER_LOG_AFTER_BROKEN_DRAFT)
         else:
             no_keystore = not result.get("anchored") and _log_store() is None  # "no keystore" only when this computer has none
             said = (OWNER_LOG_NOT_ANCHORED_DRAFT if no_keystore else OWNER_LOG_WHOLE_DRAFT).format(n=result.get("entries", 0))
