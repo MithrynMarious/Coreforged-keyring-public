@@ -93,3 +93,12 @@ When an event can't be written, both surfaces say that logging has stopped. A lo
 - **Anything outside CoreForged.** What never passes through CoreForged isn't logged at all. A key used some other way leaves no entry.
 - **Forged records.** A record forged in a file has nothing to refuse. The gateway never takes such a record as the owner's answer, so there is no refusal to log.
 - **Details chosen by the AI.** An entry's detail can carry words an AI chose, such as a request's id, a step's name or a product's name. They are made visible and cut at 200 characters. They say what was asked, never who asked it.
+
+## Paid Media's writes to Google Ads
+
+Paid Media can build in the owner's Google Ads account, and remove what it built, through the KeyRing. Every real change to the account waits for the owner's yes, and the ring checks that yes before anything is sent.
+
+- **The guarantee: nothing Paid Media does spends.** Everything with a status is created paused. The ring refuses a change that would set a status to enabled, accepts only the operations it lists (so billing, users and the account itself are out of reach), and makes no updates. Only the owner publishes, in Google Ads.
+- **The approval.** The yes covers one exact batch. It is tied to a hash of the request body, so a body with one more operation, or one letter changed, is refused, and it counts once. It never comes from the agent: no tool takes an approval.
+- **Accepted: two changes take effect the moment they are approved.** Removing something already published, and attaching negative keywords to a campaign that is live, change the account at once. Any of the owner's own channels can approve them: the AI app's form, the owner's terminal, or a page in the owner's browser once one ships (the ring accepts that source now, and nothing uses it yet). **This is accepted**, as decided on 2026-10-23. The approval's source is recorded, the list marks both kinds "takes effect now", and the ledger and Google's read-back after the change show what happened.
+- **The limit.** An approval from the AI app's form trusts the app to show the form to a person. An app that lets the model answer its own form, a hook that answers forms, a pseudo-console or a driven browser could each reach a channel, and the ring can't tell that answer from the owner's. That cheating case is out of scope. The guarantee above does not rest on it: what Paid Media creates is paused, and only the owner publishes.
