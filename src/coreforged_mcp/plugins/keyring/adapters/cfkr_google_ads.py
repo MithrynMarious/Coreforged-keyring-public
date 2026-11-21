@@ -1043,7 +1043,7 @@ def rail_after(ops: list[dict], campaigns: list[str], data, customer_id: str) ->
     return None
 
 
-# "Takes effect now" (the design's M6, and Gauge's LOWs at 177ec11f). A row is marked when its change reaches a
+# "Takes effect now". A row is marked when its change reaches a
 # published campaign at once: attaching or detaching the negative list, adding or removing a negative while the
 # list is attached, removing the list, and removing an asset's link, a campaign, a targeting criterion, an ad
 # group, a keyword, an ad, or a budget a published campaign uses. Published means Google says the campaign is
