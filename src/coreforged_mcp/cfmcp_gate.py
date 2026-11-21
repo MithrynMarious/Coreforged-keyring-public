@@ -1606,6 +1606,81 @@ async def _try_elicit(ctx, check: Check) -> str | None:
         _elicit_open = False
 
 
+# Paid Media's Google Ads writes ask the buyer through these two, beside _try_elicit and under its guards: one open
+# question at a time (_elicit_open), _ELICIT_TIMEOUT_S, and form clients only. _try_elicit, walk_gate and
+# pmm_gate_check are unchanged.
+def _form_session(ctx):
+    """The MCP session that can show the buyer a form, or None: _try_elicit's own checks."""
+    session = getattr(ctx, "session", None) if ctx is not None else None
+    if session is None:
+        return None
+    client_params = getattr(session, "client_params", None)
+    capabilities = getattr(client_params, "capabilities", None) if client_params else None
+    elicitation = getattr(capabilities, "elicitation", None) if capabilities else None
+    if elicitation is None:
+        return None
+    if getattr(elicitation, "form", None) is None and getattr(elicitation, "url", None) is not None:
+        return None
+    return session
+
+
+async def ask_buyer_to_approve(ctx, message: str, approve: str, refuse: str = "Don't approve") -> bool | None:
+    """Ask the buyer one question in an MCP form: its message is ``message``, what the buyer approves, and its one
+    field is a choice of ``approve`` or ``refuse``, so no free text can approve. True for ``approve``; False for
+    anything else the buyer gives, a decline included; None when no form could be asked (no form client, another
+    question open, a timeout or an error)."""
+    global _elicit_open
+    session = None if _elicit_open else _form_session(ctx)
+    if session is None:
+        return None
+    _elicit_open = True
+    try:
+        import asyncio
+        result = await asyncio.wait_for(session.elicit_form(
+            message=message,
+            requestedSchema={"type": "object", "properties": {
+                "answer": {"type": "string", "title": approve, "enum": [approve, refuse]},
+            }, "required": ["answer"]},
+        ), timeout=_ELICIT_TIMEOUT_S)
+        if getattr(result, "action", None) != "accept":
+            return False
+        content = getattr(result, "content", None)
+        return isinstance(content, dict) and content.get("answer") == approve
+    except (TimeoutError, Exception):
+        return None
+    finally:
+        _elicit_open = False
+
+
+async def ask_buyer_for_amount(ctx, message: str, title: str) -> str | None:
+    """Ask the buyer for an amount in an MCP form whose one number field starts empty, under the same guards. The
+    number the buyer typed, as text; None for no answer, a decline, or no form."""
+    global _elicit_open
+    session = None if _elicit_open else _form_session(ctx)
+    if session is None:
+        return None
+    _elicit_open = True
+    try:
+        import asyncio
+        result = await asyncio.wait_for(session.elicit_form(
+            message=message,
+            requestedSchema={"type": "object", "properties": {
+                "amount": {"type": "number", "title": title, "minimum": 0},
+            }, "required": ["amount"]},
+        ), timeout=_ELICIT_TIMEOUT_S)
+        if getattr(result, "action", None) != "accept":
+            return None
+        content = getattr(result, "content", None)
+        amount = content.get("amount") if isinstance(content, dict) else None
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+            return None
+        return str(amount)
+    except (TimeoutError, Exception):
+        return None
+    finally:
+        _elicit_open = False
+
+
 def resolve_gate_path(gate: Gate, journey_state: dict) -> str:
     """Pick the gate path from the buyer's discovery answers.
 

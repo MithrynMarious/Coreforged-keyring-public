@@ -21,7 +21,7 @@ _NOT_A_CALLER = {"default", "_default", "admin", "_admin"}
 # as seen by a reader who is not the buyer, so these skip it and leave it for the next command the buyer runs. So does
 # init --print, whose stdout is the entry, and which writes nothing, the welcome's marker included. install-bundle is
 # here too: its closing lines give the one next step, and the welcome's own would come before them.
-_KEEPS_STDOUT_CLEAN = ("run", "tools", "call", "install-bundle")
+_KEEPS_STDOUT_CLEAN = ("run", "tools", "call", "install-bundle", "paid-media")
 # Commands that start by giving, on the error stream, the note for an ARM64 Python on Windows (cfmcp_python_build). It
 # is a warning: the command goes on.
 _SHOWS_THE_X64_NOTE = ("claim", "status", "run")
@@ -164,6 +164,146 @@ INIT_STANDING_LEAD_DRAFT = ("One more answer, so the first key you add works wit
 INIT_STANDING_NOT_YET_DRAFT = ("'{caller}' is not a standing caller yet. At a real terminal, run: coreforged-mcp keyring "
                          "allow-caller {caller}. Until then, once a key is granted to it, a launch that names it gets none "
                          "of its keys.")
+
+
+# --- Paid Media's Google Ads changes, approved in the buyer's own terminal ------------------------------------------
+# DRAFT: the lines these print and ask wait for the wording pass.
+
+def _paid_media_keyring():
+    """(the KeyRing's module, Paid Media's manifest), found as the gateway's discovery finds them, with the KeyRing
+    loaded in this process the way the gateway docks it: its folder on sys.path, its module
+    _coreforged_plugin_keyring. None for either that can't be found."""
+    import importlib.util
+    from coreforged_mcp.cfmcp_gateway import _discover_plugins
+    registry = _discover_plugins()
+    keyring, paid_media = registry.get("keyring"), registry.get("paid-media")
+    if keyring is None:
+        return None, paid_media
+    folder = keyring["_plugin_dir"]
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    spec = importlib.util.spec_from_file_location(
+        "_coreforged_plugin_keyring", os.path.join(folder, f"{keyring.get('module', 'server')}.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_coreforged_plugin_keyring"] = module
+    spec.loader.exec_module(module)
+    return module, paid_media
+
+
+def _ads_money(micros) -> str:
+    """Micros as an amount, as the approval list shows one: 40000000 is 40.00."""
+    whole, frac = divmod(int(micros), 1_000_000)
+    return f"{whole}.{f'{frac:06d}'.rstrip('0').ljust(2, '0')}"
+
+
+def _ads_amount_micros(amount: str) -> str | None:
+    """An amount the buyer typed, such as "60" or "60.50", as micros; None for anything that isn't one above 0."""
+    from decimal import Decimal, InvalidOperation
+    try:
+        micros = Decimal(amount) * 1_000_000
+    except (InvalidOperation, ValueError):
+        return None
+    if not micros.is_finite() or micros != micros.to_integral_value() or not 0 < micros <= 2 ** 63 - 1:
+        return None
+    return str(int(micros))
+
+
+def _paid_media_apply(keyring, batch) -> int:
+    shown = keyring.ads_terminal_batch(batch)
+    listed = shown.get("batch") if isinstance(shown, dict) else None
+    if not (isinstance(listed, dict) and listed.get("id") == batch):
+        print(f"error: {shown.get('error', 'Google did not pass this batch.')}", file=sys.stderr)
+        return 1
+    rows = listed.get("changes") or []
+    print(f"Paid Media's batch {batch}: {len(rows)} change{'' if len(rows) == 1 else 's'} to your Google Ads account.")
+    print()
+    for row in rows:
+        print(f"  {row}")
+    print()
+    for line in listed.get("footer") or []:
+        print(line)
+    print()
+    answer = input(f"Type yes, or the batch's code {batch}, to approve all of them. Anything else is a no: ").strip()
+    if answer not in ("yes", batch):
+        print("Not approved. Nothing was sent.")
+        return 1
+    sent = keyring.ads_terminal_apply(batch)
+    ledger = sent.get("ledger") if isinstance(sent, dict) else None
+    if not isinstance(ledger, dict):
+        print(f"error: {sent.get('error', 'nothing was sent.') if isinstance(sent, dict) else 'nothing was sent.'}",
+              file=sys.stderr)
+        return 1
+    print(f"Sent. Google's read-back: {ledger.get('read_back')}.")
+    return 0 if ledger.get("read_back") == "ok" else 1
+
+
+def _paid_media_writes_on(keyring) -> int:
+    if keyring.ads_writes() is True:
+        print("Paid Media's Google Ads writes are already on.")
+        return 0
+    answer = input("Switch Paid Media's Google Ads writes back on? Each change still waits for your yes. "
+                   "Type yes: ").strip()
+    if answer != "yes":
+        print("Writes stay off.")
+        return 1
+    if keyring.ads_writes_on("tty"):
+        print("Writes are on.")
+        return 0
+    print("error: writes couldn't be switched on.", file=sys.stderr)
+    return 1
+
+
+def _paid_media_daily_total(keyring, version) -> int:
+    if not isinstance(version, str):
+        print("error: Paid Media's Google Ads API version couldn't be found. Install Paid Media again.", file=sys.stderr)
+        return 1
+    parts, current = keyring.ads_live_daily_parts(version), keyring.ads_daily_total()
+    if not isinstance(parts, dict):
+        running = "not readable from Google right now"
+    elif parts.get("paid_media") is None:
+        running = f"{_ads_money(parts['total'])} a day in all"
+    else:
+        running = (f"{_ads_money(parts['total'])} a day in all, {_ads_money(parts['paid_media'])} a day of it "
+                   f"Paid Media's and {_ads_money(parts['others'])} a day your other budgets")
+    print(f"Your account's daily budgets running now: {running}.")
+    print(f"Paid Media's daily total: {_ads_money(current) + ' a day' if current else 'not set yet'}.")
+    answer = input("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50 "
+                   "(press Enter to leave it): ").strip()
+    if not answer:
+        print("The daily total stays as it is.")
+        return 0
+    micros = _ads_amount_micros(answer)
+    if micros is None:
+        print("error: that isn't an amount above 0, such as 60 or 60.50. Nothing was set.", file=sys.stderr)
+        return 1
+    result = keyring.ads_set_daily_total(micros, "tty", version)
+    if not isinstance(result, dict) or result.get("error"):
+        print(f"error: {(result or {}).get('error', 'the daily total could not be set.')}", file=sys.stderr)
+        return 1
+    print(f"The daily total is now {_ads_money(micros)} a day.")
+    return 0
+
+
+def cmd_paid_media(args):
+    """Paid Media's Google Ads changes in the buyer's own terminal: apply a batch, switch writes back on, or set
+    the daily total. Each asks the person at the terminal (cfmcp_terminal._at_a_terminal), never an agent's shell,
+    and each answer goes to the KeyRing as the buyer's own (source tty)."""
+    from coreforged_mcp import cfmcp_terminal as terminal
+    if not terminal._at_a_terminal():
+        print("Run this in your own terminal, not through an agent: it asks for your yes.", file=sys.stderr)
+        return 1
+    keyring, paid_media = _paid_media_keyring()
+    if keyring is None or not callable(getattr(keyring, "ads_terminal_batch", None)):
+        print("The KeyRing in this install has no Google Ads writes. Update coreforged-mcp.", file=sys.stderr)
+        return 1
+    if args.pm_command == "apply":
+        return _paid_media_apply(keyring, args.batch)
+    if args.pm_command == "writes-on":
+        return _paid_media_writes_on(keyring)
+    if args.pm_command == "daily-total":
+        return _paid_media_daily_total(keyring, ((paid_media or {}).get("google_ads") or {}).get("api_version"))
+    print("Say which: apply <batch>, writes-on or daily-total.", file=sys.stderr)
+    return 1
 
 
 def cmd_init(args):
@@ -3713,6 +3853,12 @@ def main():
                              help=GATE_ALL_HELP_DRAFT)
     gate_parser.add_argument("path", nargs="?", default=None,
                              help="Which way, if the step has more than one. Leave it out if you're not sure.")
+    paid_media = sub.add_parser("paid-media", help="Approve Paid Media's Google Ads changes in your own terminal")
+    paid_media_sub = paid_media.add_subparsers(dest="pm_command")
+    paid_media_apply = paid_media_sub.add_parser("apply", help="Show a batch of Google Ads changes, and approve it")
+    paid_media_apply.add_argument("batch", help="the batch's code, from the line Paid Media showed you")
+    paid_media_sub.add_parser("writes-on", help="Switch Paid Media's Google Ads writes back on")
+    paid_media_sub.add_parser("daily-total", help="Set the most your account's daily budgets may add up to")
     init_parser = sub.add_parser("init", help="Add CoreforgedMCP to .mcp.json in the current directory, or with "
                                               "--client to that client's own config file")
     init_parser.add_argument("--loadout", help="Set COREFORGED_LOADOUT in the generated entry (e.g. analytics)")
@@ -3949,6 +4095,7 @@ def main():
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
         **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
         "gate": cmd_gate,
+        "paid-media": cmd_paid_media,
         "init": cmd_init,
         "setup": cmd_setup,
         "passthrough": cmd_passthrough,
