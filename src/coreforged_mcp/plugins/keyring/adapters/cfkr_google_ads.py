@@ -526,7 +526,7 @@ WRITE_KINDS: dict[str, WriteKind] = {
         title=lambda c, named: f"{named(c['asset'])} in {named(c['campaign'])}",
         result="campaignAssetResult", gaql="campaign_asset", reads=("resource_name", "status"), check=_paused_check),
     # The negative list (F-111): a shared set of negative keywords, which may attach to any campaign in the
-    # account, the buyer's own and published ones included (his ruling 3). Its rows are marked when they
+    # account, the buyer's own and published ones included. Its rows are marked when they
     # reach a published campaign at once (effects).
     "sharedSetOperation": WriteKind(
         "sharedSets", {

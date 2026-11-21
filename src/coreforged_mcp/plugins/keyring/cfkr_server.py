@@ -70,7 +70,8 @@ _REASON_CATEGORY = {
     "admin_caller": "permission", "caller_not_allowed": "permission", "identity_claim_conflict": "permission",
     "no_principal": "permission", "not_granted_by_name": "permission", "permission_denied": "permission",
     "unverified_admin": "permission",
-    "ads_route": "validation", "anthropic_route": "validation",
+    "approval_account": "permission", "needs_approval": "permission", "write_scope": "permission",
+    "ads_route": "validation", "anthropic_route": "validation", "write_reference": "validation",
     "bad_body": "validation", "bad_command": "validation", "bad_customer_id": "validation",
     "bad_endpoint": "validation", "bad_name": "validation", "bad_params": "validation", "bad_service": "validation",
     "bad_timeout": "validation", "bad_url": "validation", "bad_working_dir": "validation",
@@ -1584,7 +1585,7 @@ def _google_ads_call(caller: str, method, endpoint, params, body, purpose, write
                 _ads_tokens.drop(key)
     except _AdsRefused as e:
         entry["status"], entry["reason"] = "denied", e.reason
-        result = {"error": e.message}
+        result = _refusal(e.reason, e.message)
     except oauth_loopback.TokenRefused as e:
         entry["oauth_error"] = e.error
         result = tool_error("permission", _mint_refusal(e, caller), oauth_error=e.error)
@@ -1635,7 +1636,7 @@ def _ads_dir() -> str:
 def _ads_deny(caller, reason: str, message: str) -> dict:
     gads = declarations.google_ads()
     _log_denial(caller, gads.REFRESH_TOKEN, gads.SERVICE_ADS, reason)
-    return {"error": message}
+    return _refusal(reason, message)
 
 
 def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
@@ -1817,7 +1818,7 @@ def ads_terminal_batch(batch_id) -> dict:
     No tool calls this."""
     record = _ads_pending_record(batch_id)
     if record is None:
-        return {"error": f"no batch {batch_id} is waiting for the buyer's yes. Validate it again in Paid Media Manager."}
+        return tool_error("validation", f"no batch {batch_id} is waiting for the buyer's yes. Validate it again in Paid Media Manager.")
     result = _google_ads_request(_ads_principal(), "POST", f"{record.get('version')}/customers/{{customer_id}}/googleAds:mutate",
                                  None, {"mutateOperations": record.get("operations"), "validateOnly": True},
                                  "the buyer's terminal")
@@ -1831,10 +1832,10 @@ def ads_terminal_apply(batch_id) -> dict:
     showed (source tty), and send it. No tool calls this, and no approval crosses a process."""
     record = _ads_pending_record(batch_id)
     if record is None or batch_id not in _ads_terminal_shown:
-        return {"error": "the terminal sends only a batch it has just validated and shown, so nothing was sent."}
+        return tool_error("permission", "the terminal sends only a batch it has just validated and shown, so nothing was sent.")
     _ads_terminal_shown.discard(batch_id)
     if not approve_ads_batch(batch_id, "tty"):
-        return {"error": "the batch's offer has lapsed, so nothing was sent. Validate it again."}
+        return tool_error("validation", "the batch's offer has lapsed, so nothing was sent. Validate it again.")
     return _google_ads_request(_ads_principal(), "POST", f"{record.get('version')}/customers/{{customer_id}}/googleAds:mutate",
                                None, {"mutateOperations": record.get("operations"), "validateOnly": False},
                                "the buyer's terminal")
@@ -1850,10 +1851,10 @@ def ads_ledger_batches() -> dict:
         with ads_ledger.lock(folder):
             lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
     except ads_ledger.Broken:
-        return {"error": "the ledger of Paid Media's Google Ads writes doesn't check out, so it can't be listed. "
-                         "The next write will switch writes off."}
+        return tool_error("internal", "the ledger of Paid Media's Google Ads writes doesn't check out, so it can't be listed. "
+                         "The next write will switch writes off.")
     except (StoreWriteRefused, OSError):
-        return {"error": "the ledger is busy with a write. Ask again in a moment."}
+        return tool_error("transient", "the ledger is busy with a write. Ask again in a moment.")
     return {"batches": [{key: line.get(key) for key in ("batch", "at", "source", "changes", "made", "removed",
                                                         "read_back")}
                         for line in lines if line.get("batch")]}
@@ -3065,13 +3066,13 @@ def ads_set_daily_total(micros, source, version: str) -> dict:
     this process. No tool calls this, and the agent passes no number. The KeyRing reads the account's
     live daily budgets from Google and refuses a total below them."""
     if not (isinstance(source, str) and source in ads_ledger.SOURCES):
-        return {"error": "only the buyer sets the daily total, in Paid Media Manager or their own terminal."}
+        return tool_error("permission", "only the buyer sets the daily total, in Paid Media Manager or their own terminal.")
     gads = declarations.google_ads()
     total = gads.micros(micros)
     if total is None:
-        return {"error": 'the daily total is a whole number of micros above 0, such as "60000000" for 60.00.'}
+        return tool_error("validation", 'the daily total is a whole number of micros above 0, such as "60000000" for 60.00.')
     if not (isinstance(version, str) and gads.ADS_VERSION.fullmatch(version)):
-        return {"error": "the Google Ads API version is a bare major one, such as v25."}
+        return tool_error("validation", "the Google Ads API version is a bare major one, such as v25.")
     caller, endpoint = _ads_principal(), f"{version}/customers/{{customer_id}}/googleAds:search"
 
     def read(query, page=None):
@@ -3085,13 +3086,13 @@ def ads_set_daily_total(micros, source, version: str) -> dict:
             settings = ads_ledger.read_settings(folder)
             live = _ads_live_daily(read)
             if live is None:
-                return {"error": "the account's live daily budgets couldn't be read from Google, so the daily "
-                                 "total wasn't set."}
+                return tool_error("transient", "the account's live daily budgets couldn't be read from Google, so the daily "
+                                 "total wasn't set.")
             if int(total) < live:
-                return {"error": f"the daily total can't be less than the budgets already live in the account: "
-                                 f"{gads.money(live)} a day.", "live": str(live)}
+                return tool_error("business", f"the daily total can't be less than the budgets already live in the account: "
+                                 f"{gads.money(live)} a day.", live=str(live))
             settings["daily_total"], settings["daily_total_by"] = total, source
             ads_ledger.write_settings(folder, settings)
             return {"total": total, "live": str(live)}
     except (ads_ledger.Broken, StoreWriteRefused, OSError):
-        return {"error": "the KeyRing couldn't record the daily total, so nothing changed."}
+        return tool_error("internal", "the KeyRing couldn't record the daily total, so nothing changed.")
