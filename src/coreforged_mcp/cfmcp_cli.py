@@ -253,6 +253,13 @@ def _paid_media_writes_on(keyring) -> int:
     return 1
 
 
+# DRAFT (PG1, walkie 383 friction 2): both lines wait for his yes. The total counts every budget that isn't removed, paused
+# campaigns included (LIVE_DAILY_QUERY), so the line before the prompt and the prompt itself say so.
+DAILY_RUNNING_DRAFT = "Your account's daily budgets, paused campaigns included: {running}."
+DAILY_PROMPT_DRAFT = ("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50. "
+                      "Paused campaigns count, so it can't be less than the total above (press Enter to leave it): ")
+
+
 def _paid_media_daily_total(keyring, version) -> int:
     if not isinstance(version, str):
         print("error: Paid Media's Google Ads API version couldn't be found. Install Paid Media again.", file=sys.stderr)
@@ -265,10 +272,9 @@ def _paid_media_daily_total(keyring, version) -> int:
     else:
         running = (f"{_ads_money(parts['total'])} a day in all, {_ads_money(parts['paid_media'])} a day of it "
                    f"Paid Media's and {_ads_money(parts['others'])} a day your other budgets")
-    print(f"Your account's daily budgets running now: {running}.")
+    print(DAILY_RUNNING_DRAFT.format(running=running))
     print(f"Paid Media's daily total: {_ads_money(current) + ' a day' if current else 'not set yet'}.")
-    answer = input("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50 "
-                   "(press Enter to leave it): ").strip()
+    answer = input(DAILY_PROMPT_DRAFT).strip()
     if not answer:
         print("The daily total stays as it is.")
         return 0
