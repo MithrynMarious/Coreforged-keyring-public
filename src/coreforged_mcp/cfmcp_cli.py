@@ -253,7 +253,7 @@ def _paid_media_writes_on(keyring) -> int:
     return 1
 
 
-# DRAFT (PG1, walkie 383 friction 2): both lines wait for his yes. The total counts every budget that isn't removed, paused
+# DRAFT: the two sentences below wait for the wording pass. The total counts every budget that isn't removed, paused
 # campaigns included (LIVE_DAILY_QUERY), so the line before the prompt and the prompt itself say so.
 DAILY_RUNNING_DRAFT = "Your account's daily budgets, paused campaigns included: {running}."
 DAILY_PROMPT_DRAFT = ("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50. "
