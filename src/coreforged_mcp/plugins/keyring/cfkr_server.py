@@ -1860,6 +1860,28 @@ def ads_ledger_batches() -> dict:
                         for line in lines if line.get("batch")]}
 
 
+def ads_made_here() -> dict | None:
+    """What Paid Media's ledger made in the account on record and hasn't removed, as {resource name: title}, counting only
+    the lines whose read-back was ok. Paid Media's journey reads this to see its own writes, so no word of the AI's
+    is read here. The names keep the {customer_id} placeholder the ledger keeps. None when the account on record, the ledger
+    or the store can't be read: the journey then waits for the buyer's own answer instead of passing."""
+    gads = declarations.google_ads()
+    try:
+        customer = _get_secret(gads.CUSTOMER_ID)
+    except Exception:
+        return None
+    if not (isinstance(customer, str) and _TEN_DIGITS.fullmatch(customer)):
+        return None
+    account = hashlib.sha256(customer.encode("utf-8")).hexdigest()
+    folder = _ads_dir()
+    try:
+        with ads_ledger.lock(folder):
+            lines = ads_ledger.verified(folder, ads_ledger.read_settings(folder))
+    except (ads_ledger.Broken, StoreWriteRefused, OSError):
+        return None
+    return ads_ledger.live_made([line for line in lines if line.get("read_back") == "ok"], account)
+
+
 def ads_remove_operation(name) -> dict | None:
     """The operation that removes ``name``, for Paid Media's remove tool; None for a name the KeyRing never
     removes: an asset, which Google Ads keeps, or anything outside Paid Media's collections. The write branch
