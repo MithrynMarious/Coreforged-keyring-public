@@ -31,6 +31,7 @@ It reads the page in one pass, whatever the page holds, so a hostile page can't 
 """
 from __future__ import annotations
 
+import contextvars
 import http.client
 import ipaddress
 import re
@@ -199,12 +200,18 @@ def fetch_html(url: str, deadline: float | None = None) -> Page | None:
 
 def _within(seconds: float, call, *args, **kwargs):
     """The call's answer, or None when it raises or isn't back by the deadline, so a KeyRing call never stalls or
-    breaks the scan. It runs in a daemon thread, so a call that never returns can't hold the process open."""
+    breaks the scan. It runs in a daemon thread, so a call that never returns can't hold the process open.
+
+    The thread runs in a copy of the caller's context, as asyncio.to_thread does. A bare thread starts with an empty one,
+    where the KeyRing serves no principal (cfmcp_principal), so a gate's read made through here would be refused while
+    the same request in the tool's own call goes through. The copy carries what the call already runs as, and sets
+    nothing."""
     box: dict = {}
+    context = contextvars.copy_context()
 
     def run():
         try:
-            box["answer"] = call(*args, **kwargs)
+            box["answer"] = context.run(call, *args, **kwargs)
         except Exception:  # not yet; the KeyRing's error carries no key, and none is kept here
             pass
 

@@ -420,9 +420,12 @@ def _safe_read(check: "Check", journey_state: dict):
 
 
 def _read_within(check: "Check", journey_state: dict):
-    """For the terminal, which has no event loop: the read in a daemon thread, or "not_yet" at the deadline."""
+    """For the terminal, which has no event loop: the read in a daemon thread, or "not_yet" at the deadline. The thread
+    runs in a copy of the caller's context, as _read_off_loop's asyncio.to_thread does, so a read that calls the KeyRing
+    runs as the call does (cfmcp_principal) and not as no principal."""
     box: dict = {}
-    worker = threading.Thread(target=lambda: box.setdefault("verdict", _safe_read(check, journey_state)),
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=lambda: box.setdefault("verdict", context.run(_safe_read, check, journey_state)),
                               name="gate-read", daemon=True)
     worker.start()
     worker.join(READ_DEADLINE_S)
