@@ -36,6 +36,7 @@ from cfkr_notes import read_section, append_to_section, note_refusal, read_all a
 from cfkr_safe_http import safe_urlopen, redirect_location
 from cfkr_keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
 import cfkr_old_names
+import cfkr_held_names as held_names
 import cfkr_remove
 import cfkr_cli_bridge as cli_bridge
 import cli_adapters
@@ -2103,10 +2104,24 @@ def _dam_send(url: str, method: str, data: bytes | None, bearer: str | None,
         return None, _request_failed(e, _safe_to_resend(method))
 
 
+_NO_COMMAND_FOR_THE_NAME = ("`coreforged-mcp keyring add` with --replace (the name or the caller isn't plain letters, digits, dots and "
+                            "dashes, so no command is given for it)")
+
+
+def _replace_with_a_json_key(secret_name: str, caller: str) -> str:
+    """How to put a new JSON key on the ring for ``secret_name``, as the end of a sentence: the `keyring add ... --replace` line to run
+    in a terminal, or, when the name or the caller isn't a plain word (cfkr_held_names.plain_word), the command's name alone, with no
+    value from outside in it. DAM's own names are plain; this asks anyway, since a name goes into a command only once it has been
+    checked."""
+    if held_names.plain_word(secret_name) and held_names.plain_word(caller):
+        return (f"coreforged-mcp keyring add {secret_name} --from-file <the service account's JSON key> "
+                f"--grant {caller} --replace")
+    return _NO_COMMAND_FOR_THE_NAME
+
+
 def _dam_mint_refusal(e: oauth_loopback.TokenRefused, secret_name: str, caller: str) -> str:
     """The message for a mint that failed. It names Google's error code, never a value."""
-    replace = (f"coreforged-mcp keyring add {secret_name} --from-file <the service account's JSON key> "
-               f"--grant {caller} --replace")
+    replace = _replace_with_a_json_key(secret_name, caller)
     if e.error == "unusable_key":
         return (f"'{secret_name}' on the ring holds a key that can't sign. Create a new JSON key for "
                 f"the service account and replace it in your own terminal: {replace}.")
@@ -2178,9 +2193,8 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
             account = json.loads(ga.declared(secret_name).validate(value))
         except ValueError:
             return deny("unusable_secret", f"'{secret_name}' on the ring is not a service account's "
-                        "JSON key, so nothing was sent. Replace it in your own terminal: coreforged-mcp "
-                        f"keyring add {secret_name} --from-file <the service account's JSON key> --grant "
-                        f"{caller} --replace.")
+                        "JSON key, so nothing was sent. Replace it in your own terminal: "
+                        f"{_replace_with_a_json_key(secret_name, caller)}.")
     elif _check_permission(caller, secret_name):
         # PageSpeed's key goes only when it is granted and on the ring. Not granted, it is simply
         # not read or sent, as the google-ads route treats the login customer ID.

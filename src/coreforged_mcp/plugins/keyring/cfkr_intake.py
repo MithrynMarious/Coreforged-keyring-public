@@ -441,10 +441,11 @@ def _require_terminal(what: str) -> None:
 
 
 def _stdout_hides_the_console() -> bool:
-    """True when stdin is this process's own console and stdout is this process's own and is not one: a pipe or a file, such as an
-    AI's shell reads. input() writes its question to stdout, so there the person at the console would never see it, and a name
-    typed at that console for something else could answer it. A replaced sys.stdin or sys.stdout (a test's capture) is not this
-    case. This is a seam tests supply, beside _stdin_is_terminal."""
+    """True when stdin and stdout are this process's own and os.isatty says stdout is not a terminal at all: a pipe, a file or a
+    socket, such as an AI's shell reads. Nothing else gives True here. os.isatty is true for every character device on Windows, NUL
+    included, and for any terminal on any system, the one stdin isn't among them, so a stdout sent to NUL or to another terminal
+    gives False: _question_misses_the_console covers those. A replaced sys.stdin or sys.stdout (a test's capture) gives False. This
+    is a seam tests supply, beside _stdin_is_terminal."""
     if sys.stdin is not sys.__stdin__ or sys.stdout is not sys.__stdout__ or sys.stdout is None:
         return False
     try:
@@ -453,29 +454,88 @@ def _stdout_hides_the_console() -> bool:
         return True
 
 
-def _console_writer():
-    """The console that stdin comes from, open for writing (CONOUT$ on Windows, /dev/tty elsewhere), or None when it can't be
-    opened. This is a seam tests supply."""
+def _windows_console_output(fd: int) -> bool:
+    """True when ``fd`` is a screen buffer of this process's console, where text written to it shows. On Windows os.isatty is true
+    for every character device, NUL included, and GetConsoleMode is true for the console's input buffer too, so neither tells a stdout
+    that shows from one sent to NUL or to CONIN$. GetConsoleScreenBufferInfo does: it works for a screen buffer and for nothing else."""
     try:
-        return open("CONOUT$" if _IS_WINDOWS else "/dev/tty", "w", encoding="utf-8", errors="replace")
-    except OSError:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleScreenBufferInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.GetConsoleScreenBufferInfo.restype = wintypes.BOOL
+        info = ctypes.create_string_buffer(22)  # a CONSOLE_SCREEN_BUFFER_INFO: only whether the call works is read
+        return bool(kernel32.GetConsoleScreenBufferInfo(handle, info))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def _same_terminal_as_stdin(fd: int) -> bool:
+    """True when ``fd`` is the terminal device stdin is: the same device number, not just a terminal. False when it can't tell."""
+    try:
+        return os.fstat(fd).st_rdev == os.fstat(sys.stdin.fileno()).st_rdev
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _output_shows_on_the_console(fd: int) -> bool:
+    """True when what is written to ``fd`` appears on the console stdin comes from: on Windows a screen buffer of this process's
+    console (_windows_console_output), elsewhere the terminal device stdin is (_same_terminal_as_stdin). os.isatty is only the first
+    test, since it is true for NUL and every other character device on Windows, and for any terminal elsewhere. False when it
+    can't tell."""
+    try:
+        if not _isatty(fd):
+            return False
+    except (OSError, ValueError):
+        return False
+    return _windows_console_output(fd) if _IS_WINDOWS else _same_terminal_as_stdin(fd)
+
+
+def _question_misses_the_console() -> bool:
+    """True when input() would not put its question on the console stdin comes from, so the question has to be written there
+    itself (_console_writer). input() writes to stdout or to stderr, so both must be that console for the question to show: a
+    stdout or a stderr that is a pipe, a file, NUL or another terminal each gives True, and so does what _stdout_hides_the_console
+    gives True for. A replaced sys.stdin, sys.stdout or sys.stderr (a test's capture) is not this case. It says nothing of who is
+    at the console."""
+    if _stdout_hides_the_console():
+        return True
+    if sys.stdin is not sys.__stdin__ or sys.stdout is not sys.__stdout__ or sys.stderr is not sys.__stderr__:
+        return False
+    try:
+        return not (_output_shows_on_the_console(sys.stdout.fileno()) and _output_shows_on_the_console(sys.stderr.fileno()))
+    except (AttributeError, OSError, ValueError):  # a stream with no file descriptor shows nothing
+        return True
+
+
+def _console_writer():
+    """The terminal stdin is, open for writing, or None when it can't be opened. On Windows that is CONOUT$, the screen of the
+    console this process is attached to; elsewhere it is the device stdin reads (os.ttyname of stdin), not /dev/tty, which is the
+    controlling terminal and can be another terminal when stdin was redirected from a terminal device. It doesn't check that anyone
+    is looking at that console. This is a seam tests supply."""
+    try:
+        path = "CONOUT$" if _IS_WINDOWS else os.ttyname(sys.stdin.fileno())
+        return open(path, "w", encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
         return None
 
 
 def _console_answer(prompt: str) -> str | None:
-    """The line a person types at the console in answer to ``prompt``, or None when none could be had. It is read the way a person
-    at the console gives it, never from a pipe: stdin must be this process's own terminal (_stdin_is_terminal), and what was typed
-    before the prompt shows is dropped first (cfmcp_terminal._dropped_before_asking), so a key pressed early, or written ahead by
-    another program, doesn't answer it. When stdout is a pipe or a file while stdin is the console (_stdout_hides_the_console),
-    the question is written to the console itself, since stdout would not show it there, and when the console can't be written to
-    nothing is asked. This keeps a question from being answered by anything that isn't at this console. It doesn't stop code that
-    runs as the owner (see _ask_typed). This is the seam tests supply, beside _stdin_is_terminal."""
+    """The line typed at the console in answer to ``prompt``, or None when none could be had. It asks only when stdin is this
+    process's own terminal (_stdin_is_terminal), and it drops what was typed before the question shows (cfmcp_terminal.
+    _dropped_before_asking): a key pressed early, or written ahead by another program, is not taken as the answer, and when it
+    can't be dropped nothing is asked. The question goes through input() when stdout and stderr are both that console. When either is
+    anything else (_question_misses_the_console) it is written to the console stdin comes from (_console_writer) and the answer is
+    read from stdin, and when that console can't be opened nothing is asked. All this tells is a console from a pipe, and a typed
+    answer from none. It doesn't tell a person from a program that holds the console, and it doesn't stop code that runs as the
+    owner (see _ask_typed). This is the seam tests supply, beside _stdin_is_terminal."""
     if not _stdin_is_terminal():
         return None
     from coreforged_mcp import cfmcp_terminal
     if cfmcp_terminal._dropped_before_asking():
         return None
-    if _stdout_hides_the_console():
+    if _question_misses_the_console():
         writer = _console_writer()
         if writer is None:
             return None
@@ -1258,9 +1318,11 @@ def cmd_remove(args) -> int:
     lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it.
 
     Nothing brings a removed key back, so a person is asked first, at a real terminal: they type the key's name, and Enter
-    alone keeps it. Run in an agent's shell, through a pipe or by a test runner there is no terminal, so the command asks nothing
-    and removes nothing. That is the whole of the boundary: code that runs as the owner is not stopped (see _ask_typed). The
-    keyring_remove_secret tool has its own owner's yes. A name that isn't exact is refused below, before any question."""
+    alone keeps it. When stdin is not this process's own console (an agent's shell, a pipe, a test runner) it refuses before it
+    asks, and nothing is removed. When stdin is the console, the question is shown there whatever stdout is (_console_answer), and
+    only the name typed in answer removes the key. A program that holds a console, or code that runs as the owner, is not stopped
+    here (see _ask_typed). The keyring_remove_secret tool has its own owner's yes. A name that isn't exact is refused below, before
+    any question."""
     _require_terminal("Removing a key")
     if cfkr_remove.is_exact_name(args.name):
         _ask_typed(f"This removes the key '{args.name}' from your KeyRing: its value, its manifest entry and its grants. It "
@@ -1621,11 +1683,12 @@ run_revoke_caller = _under_records_lock(cmd_revoke_caller, _CALLER_ASKS["revoke-
 
 def standing_at_init(caller: str) -> str:
     """`init --caller` at a real terminal: make ``caller`` a standing caller in the same command, so the first key granted
-    to it works with no second command (allow-caller). It asks what allow-caller asks, after the same terminal check, so
-    a run of the command makes a caller standing only when a person at a real terminal types its name. With no person at a terminal (a pipe, an agent's
-    shell, a test runner) nothing is asked or changed. Returns "standing", "not asked" (no terminal) or "declined" (asked,
-    and the person stopped or typed something else, or a signed control file has changed). Removing the caller's last key
-    never undoes this: the standing record is the caller file's, and removal only edits the grants."""
+    to it works with no second command (allow-caller). It asks what allow-caller asks, after the same terminal check, and makes
+    the caller standing only when the caller's name is typed in answer at this process's own console. When stdin is not that console
+    (a pipe, an agent's shell, a test runner) nothing is asked or changed. It doesn't tell a person from a program that holds the
+    console, and it doesn't stop code that runs as the owner (see _ask_typed). Returns "standing", "not asked" (no console on
+    stdin) or "declined" (asked, and the answer was Enter alone or other text, or a signed control file has changed). Removing the
+    caller's last key never undoes this: the standing record is the caller file's, and removal only edits the grants."""
     if not _stdin_is_terminal():
         return "not asked"
     try:
