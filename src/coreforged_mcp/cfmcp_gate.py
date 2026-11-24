@@ -489,20 +489,49 @@ PAGE_WAY_DRAFT = "The buyer can answer it on their menu page."
 NO_LINE_DRAFT = "No terminal line is given, because {why}."
 LINE_GAP_NO_KIT = "no served kit declares this gate"
 LINE_GAP_NO_TERMINAL = "this gate doesn't take an answer at the terminal"
-LINE_GAP_NOT_PLAIN = "a part of the command isn't plain letters, digits, dots, dashes or underscores"
+LINE_GAP_NOT_PLAIN = ("a part of the command isn't plain (letters, digits, dots, dashes and underscores, and never first a dash "
+                      "or a dot)")
 
 _OWN_WHYS = (READ_RAISED, READ_TIMED_OUT, READ_NO_VERDICT, READ_ODD_WORD, READ_WHY_WITHHELD)
-_PLAIN_WHY = re.compile(r"[A-Za-z0-9 .,'\"()_-]+")
-_WHY_MAX_CHARS, _WHY_MAX_WORD = 120, 24
+# A kit's own reason is a fragment that reads in the middle of a sentence ("step 9's property ID isn't a number Google reads"):
+# it starts in lower case and ends with no stop, so a sentence of Google's, which starts in capitals and ends with one, is no
+# reason. It holds no colon, equals sign or slash either, so no "name: value" and no "name=value".
+_PLAIN_WHY = re.compile(r"[a-z][A-Za-z0-9 ,'\"()._-]*")
+_PLAIN_NUMBER = re.compile(r"\d+(?:\.\d+)*(?:'s)?")  # 9, 1.5.3, 9's
+_PLAIN_TEXT = re.compile(r"[A-Za-z]+(?:[_'-][A-Za-z]+)*")  # isn't, KeyRing's, bad_answer
+_PLAIN_SHORT_MIX = re.compile(r"(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,5}")  # GA4, v2
+_NOT_A_REASON = re.compile(r"token|secret|password|passwd|bearer|credential|authoriz|authentic|permission|scope|caller|forbidden"
+                           r"|unauthori", re.IGNORECASE)  # what a refusal from Google and a key's own name are made of
+_WHY_MAX_CHARS, _WHY_MAX_WORDS, _WHY_MAX_WORD = 120, 16, 14
+
+
+def _why_is_plain(text: object) -> bool:
+    """Whether a kit's reason is short and plain: 120 characters at most, 16 words at most, none over 14 characters, and each
+    a word of letters, a number or version, or a short mix such as GA4. A long token, a hex string, a word that mixes letters
+    and digits over 5 characters, a sentence of capitals and a stop, and the words a refusal or a key is made of (token,
+    secret, permission, scope, caller and the like) are none of those."""
+    if not (isinstance(text, str) and 0 < len(text) <= _WHY_MAX_CHARS and _PLAIN_WHY.fullmatch(text)):
+        return False
+    if _NOT_A_REASON.search(text) or text.endswith((".", ",")) or ". " in text:
+        return False
+    words = text.split()
+    if not 0 < len(words) <= _WHY_MAX_WORDS:
+        return False
+    for word in words:
+        core = word.strip("\"'(),")
+        if not core or len(core) > _WHY_MAX_WORD:
+            return False
+        if not (_PLAIN_NUMBER.fullmatch(core) or _PLAIN_TEXT.fullmatch(core) or _PLAIN_SHORT_MIX.fullmatch(core)):
+            return False
+    return True
 
 
 def _plain_why(why: object) -> str:
-    """A reason as a reply may carry it: the gateway's own words, or text that is short, plain (letters, digits, spaces and a
-    little punctuation, no word longer than _WHY_MAX_WORD) and cut by no key shape. Anything else gives READ_WHY_WITHHELD."""
+    """A reason as a reply may carry it: the gateway's own words, or a kit's text that is plain (_why_is_plain) and cut by no
+    key shape. Anything else gives READ_WHY_WITHHELD."""
     if isinstance(why, str) and why in _OWN_WHYS:
         return why
-    if not (isinstance(why, str) and why.strip() and len(why) <= _WHY_MAX_CHARS and _PLAIN_WHY.fullmatch(why)
-            and max(len(word) for word in why.split() or [""]) <= _WHY_MAX_WORD):
+    if not _why_is_plain(why):
         return READ_WHY_WITHHELD
     try:
         from coreforged_mcp.cfmcp_errors import scrub
@@ -563,13 +592,13 @@ def _kits_with_gates() -> list:
         return []
 
 
-_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 def _command(*words: object) -> tuple[str | None, str | None]:
     """``coreforged-mcp`` and its words as a terminal line, as (line, None); or (None, why) when a word isn't plain (letters,
-    digits, dots, dashes and underscores), so no line is built from a name that could break out of its code block or read as
-    more than one word."""
+    digits, dots, dashes and underscores, and not first a dash or a dot), so no line is built from a name that could break out
+    of its code block, read as more than one word, or read as an option."""
     if not all(isinstance(word, str) and _PLAIN_WORD.fullmatch(word) for word in words):
         return None, LINE_GAP_NOT_PLAIN
     return " ".join(("coreforged-mcp", *words)), None
@@ -3031,7 +3060,8 @@ async def ask_to_remove(ctx, name: str) -> dict:
             _removal_ask = {"name": name, "at": time.monotonic(), "nonce": os.urandom(8).hex()}
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
         result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"),
-                                         terminal=("keyring", "remove", name))  # the owner's own command takes the key out
+                                         terminal=("keyring", "remove", name),  # the owner's own command takes the key out
+                                         on_page=True)  # and the menu page's removal card, which defaults to No, asks it too
     _log_answer(REMOVE_KEY_GATE, result)
     return result
 
