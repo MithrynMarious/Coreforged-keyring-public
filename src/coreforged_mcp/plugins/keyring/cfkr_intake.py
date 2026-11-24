@@ -415,9 +415,9 @@ _isatty = os.isatty  # a seam, so each condition below can be tested without a t
 
 
 def _stdin_is_terminal() -> bool:
-    """True only when stdin is the terminal a person is typing at: not a pipe, not a file,
-    not NUL, not a replaced sys.stdin. Git Bash's own window (mintty) and agent shells give
-    a pipe, so they count as not a terminal."""
+    """True only when stdin is this process's own console: not a pipe, not a file, not NUL, not a replaced sys.stdin. Git Bash's
+    own window (mintty) and agent shells give a pipe, so they count as not a terminal. This tells a real console from a pipe. It
+    doesn't tell a person from a program that holds the console, or from code that runs as the owner."""
     stream = sys.stdin
     if stream is None or stream is not sys.__stdin__:
         return False
@@ -440,18 +440,53 @@ def _require_terminal(what: str) -> None:
             "or macOS Terminal yourself and run the same command there. Nothing was read or stored.")
 
 
+def _stdout_hides_the_console() -> bool:
+    """True when stdin is this process's own console and stdout is this process's own and is not one: a pipe or a file, such as an
+    AI's shell reads. input() writes its question to stdout, so there the person at the console would never see it, and a name
+    typed at that console for something else could answer it. A replaced sys.stdin or sys.stdout (a test's capture) is not this
+    case. This is a seam tests supply, beside _stdin_is_terminal."""
+    if sys.stdin is not sys.__stdin__ or sys.stdout is not sys.__stdout__ or sys.stdout is None:
+        return False
+    try:
+        return not _isatty(sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        return True
+
+
+def _console_writer():
+    """The console that stdin comes from, open for writing (CONOUT$ on Windows, /dev/tty elsewhere), or None when it can't be
+    opened. This is a seam tests supply."""
+    try:
+        return open("CONOUT$" if _IS_WINDOWS else "/dev/tty", "w", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def _console_answer(prompt: str) -> str | None:
-    """The line a person types at the console in answer to ``prompt``, or None when none could be had. It is read the
-    way a person at the console gives it, never from a pipe: stdin must be this process's own terminal
-    (_stdin_is_terminal), and what was typed before the prompt shows is dropped first
-    (cfmcp_terminal._dropped_before_asking), so a key pressed early, or written ahead by another program, can't answer
-    it. A console nobody sits at gives no line, so it can't pass. This is the seam tests supply, beside
-    _stdin_is_terminal."""
+    """The line a person types at the console in answer to ``prompt``, or None when none could be had. It is read the way a person
+    at the console gives it, never from a pipe: stdin must be this process's own terminal (_stdin_is_terminal), and what was typed
+    before the prompt shows is dropped first (cfmcp_terminal._dropped_before_asking), so a key pressed early, or written ahead by
+    another program, doesn't answer it. When stdout is a pipe or a file while stdin is the console (_stdout_hides_the_console),
+    the question is written to the console itself, since stdout would not show it there, and when the console can't be written to
+    nothing is asked. This keeps a question from being answered by anything that isn't at this console. It doesn't stop code that
+    runs as the owner (see _ask_typed). This is the seam tests supply, beside _stdin_is_terminal."""
     if not _stdin_is_terminal():
         return None
     from coreforged_mcp import cfmcp_terminal
     if cfmcp_terminal._dropped_before_asking():
         return None
+    if _stdout_hides_the_console():
+        writer = _console_writer()
+        if writer is None:
+            return None
+        try:
+            with writer:
+                writer.write(prompt)
+                writer.flush()
+            line = sys.stdin.readline()
+        except (EOFError, KeyboardInterrupt, OSError):
+            return None
+        return line.rstrip("\r\n") if line else None
     try:
         return input(prompt)
     except (EOFError, KeyboardInterrupt, OSError):
@@ -461,9 +496,11 @@ def _console_answer(prompt: str) -> str | None:
 
 def _ask_typed(prompt: str, expected: str, nothing: str) -> None:
     """One typed answer at the console, asked after the terminal check has passed and before anything is written or
-    signed: a terminal check alone can be passed by a console nobody sits at, a typed answer cannot. Raises IntakeError,
-    saying ``nothing`` was done, unless the person types ``expected``. No answer at all, Enter alone (stop) and any other
-    text are each refused."""
+    signed. A terminal check alone can be passed by a console nobody sits at, so the person's typed answer is asked as well. Both
+    stop a command that is run with no person at a real terminal (an AI's shell, a pipe, a test runner). Neither stops code that
+    runs as the owner, which can set the seams above, call the function the command calls, or drive a console of its own, as it
+    can step around any check in a process. Raises IntakeError, saying ``nothing`` was done, unless the person types
+    ``expected``. No answer at all, Enter alone (stop) and any other text are each refused."""
     answer = _console_answer(prompt)
     if answer is None:
         raise IntakeError(f"no answer could be read at the console, so {nothing}. To go on, run the command again and "
@@ -616,6 +653,8 @@ def _put_back_prompt(name: str) -> str:
             "Enter. To stop, press Enter alone: ")
 
 
+# What the terminal check and the typed name below stop is a command run with no person at a real terminal (an AI's shell, a
+# pipe, a test runner). Code that runs as the owner can step around them, as around any check in a process.
 def _gate_a_replace(name: str, replace: bool, command: str) -> None:
     """Writing a value over a key the ring holds, or over a name it held before, takes a person at a real terminal and one
     typed answer there: the key's name. ``replace`` is --replace as it was given, so the gate needs neither the store, the
@@ -1219,8 +1258,9 @@ def cmd_remove(args) -> int:
     lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it.
 
     Nothing brings a removed key back, so a person is asked first, at a real terminal: they type the key's name, and Enter
-    alone keeps it. An agent's shell, a pipe and a test runner give no terminal, so nothing is asked and nothing is removed
-    (the keyring_remove_secret tool has its own owner's yes). A name that isn't exact is refused below, before any question."""
+    alone keeps it. Run in an agent's shell, through a pipe or by a test runner there is no terminal, so the command asks nothing
+    and removes nothing. That is the whole of the boundary: code that runs as the owner is not stopped (see _ask_typed). The
+    keyring_remove_secret tool has its own owner's yes. A name that isn't exact is refused below, before any question."""
     _require_terminal("Removing a key")
     if cfkr_remove.is_exact_name(args.name):
         _ask_typed(f"This removes the key '{args.name}' from your KeyRing: its value, its manifest entry and its grants. It "
@@ -1494,8 +1534,8 @@ def cmd_sign_control(args) -> int:
 
     The grants, host bindings, caller map and CLI adapters are plain JSON the server re-reads on
     every call; signing them lets the KeyRing refuse an edit made on disk. This is the one way to
-    bless an edit and the way back from a refusal, so it is gated to a person at a terminal: an
-    agent's shell cannot run it.
+    bless an edit and the way back from a refusal, so it is gated to a person at a terminal: a run
+    with no person at a real terminal (an agent's shell, a pipe) is refused.
     """
     import cfkr_control_signing as control_signing
     _require_terminal("re-signing the KeyRing control files")
@@ -1582,7 +1622,7 @@ run_revoke_caller = _under_records_lock(cmd_revoke_caller, _CALLER_ASKS["revoke-
 def standing_at_init(caller: str) -> str:
     """`init --caller` at a real terminal: make ``caller`` a standing caller in the same command, so the first key granted
     to it works with no second command (allow-caller). It asks what allow-caller asks, after the same terminal check, so
-    nothing makes a caller standing without a person typing its name. With no person at a terminal (a pipe, an agent's
+    a run of the command makes a caller standing only when a person at a real terminal types its name. With no person at a terminal (a pipe, an agent's
     shell, a test runner) nothing is asked or changed. Returns "standing", "not asked" (no terminal) or "declined" (asked,
     and the person stopped or typed something else, or a signed control file has changed). Removing the caller's last key
     never undoes this: the standing record is the caller file's, and removal only edits the grants."""

@@ -131,6 +131,16 @@ def check_domain(base_url: str, service: str | None = None) -> str | None:
         if _domain_matches(hostname, allowed):
             return None
 
+    try:  # the host came in a URL the AI supplied: it goes into a command only as a plain word
+        from cfkr_held_names import plain_word
+    except ImportError:  # run beside a KeyRing that predates the check: no command is given
+        def plain_word(value):
+            return False
+    if not plain_word(hostname):
+        return (
+            f"Domain '{hostname}' is not in the allowlist, and its name isn't plain letters, digits, dots and dashes, so no "
+            "command is given for it. Ask the owner to check the address."
+        )
     return (
         f"Domain '{hostname}' is not in the allowlist. "
         f"Add it with: coreforged-mcp allow-domain {hostname}"

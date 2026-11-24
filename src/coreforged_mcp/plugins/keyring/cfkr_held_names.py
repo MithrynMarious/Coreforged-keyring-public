@@ -44,11 +44,18 @@ STARTS_EMPTY = ("Re-signing starts the list again, empty, so any key removed ear
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")  # the gateway's check for a word of a terminal line (cfmcp_gate._command)
 
 
+def plain_word(value) -> bool:
+    """Whether ``value`` is a plain word: letters, digits, dots, dashes and underscores, and never first a dash or a dot. A plain
+    word goes into a command as one word and can't read as an option or break out of a code block. Every text that puts a name
+    from outside into a command (a key's name, a host) asks this first."""
+    return isinstance(value, str) and _PLAIN_NAME.fullmatch(value) is not None
+
+
 def remove_command(name) -> str | None:
-    """``coreforged-mcp keyring remove NAME`` as a line to run, or None when NAME isn't a plain word: letters, digits, dots, dashes
-    and underscores, and never first a dash or a dot. So no command is built from a name that could read as an option, or as more
-    than one word, or break out of a code block. Every text here that puts a key's name in a command asks this first."""
-    return f"coreforged-mcp keyring remove {name}" if isinstance(name, str) and _PLAIN_NAME.fullmatch(name) else None
+    """``coreforged-mcp keyring remove NAME`` as a line to run, or None when NAME isn't a plain word (plain_word), so no command is
+    built from a name that could read as an option, or as more than one word, or break out of a code block. Every text here that
+    puts a key's name in a command asks this first."""
+    return f"coreforged-mcp keyring remove {name}" if plain_word(name) else None
 
 
 def then_remove_again(name: str) -> str:
