@@ -468,3 +468,5 @@ def test_oauth_over_a_stored_refresh_token_needs_the_typed_name_before_the_conse
     shown = at_a_console(["cf-gads-refresh-token"])
     assert intake.main(["oauth", "google-ads", "--grant", "pmm"]) == 1  # the consent is reached, and the test stops it
     assert consent == [1] and "writes a new refresh token over the one on the ring" in shown[0]
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

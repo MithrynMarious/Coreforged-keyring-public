@@ -492,9 +492,10 @@ LINE_GAP_NO_TERMINAL = "this gate doesn't take an answer at the terminal"
 LINE_GAP_NOT_PLAIN = ("a part of the command isn't plain (letters, digits, dots, dashes and underscores, and never first a dash "
                       "or a dot)")
 LINE_GAP_REMOVAL_ASKS_NOTHING = "the command that removes a key doesn't ask first, so none is offered"
-# The owner's own command, `coreforged-mcp keyring remove <name>`, is a removal reply's terminal line only when it asks before it
-# deletes. Until it does, no removal reply carries it, and the reply says why.
-REMOVAL_LINE_OFFERED = False
+# The owner's own command, `coreforged-mcp keyring remove <name>`, is a removal reply's terminal line, and the removal drafts' way for
+# the owner (cfkr_server), only while it asks before it deletes (cfkr_intake.cmd_remove: at a real terminal, with the key's name
+# typed). If it ever stops asking, set this False: no removal reply then carries it, and the reply says why.
+REMOVAL_LINE_OFFERED = True
 
 _OWN_WHYS = (READ_RAISED, READ_TIMED_OUT, READ_NO_VERDICT, READ_ODD_WORD, READ_WHY_WITHHELD)
 # A kit's own reason is a fragment that reads in the middle of a sentence ("step 9's property ID isn't a number Google reads"):
@@ -3002,9 +3003,9 @@ def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
 
 
 # --- A question the gateway asks the owner for itself, with no kit behind it: the KeyRing's removal of one key ---
-# The AI asks to remove a key, and the gateway asks the owner on their own screen: the AI app's own form today. The menu page's route takes
-# the answer too (a yes only from the owner's own page, and only for the key it names), but no card on the page asks the question yet,
-# so the page is not a way the owner is offered; the terminal's own command, `coreforged-mcp keyring remove <name>`, is theirs to run.
+# The AI asks to remove a key, and the gateway asks the owner on their own screen: the AI app's own form, or the removal card on the menu
+# page, which owner_ask_cards draws with No first. The page's route takes the answer (a yes only from the owner's own page, and only for
+# the key it names); the terminal's own command, `coreforged-mcp keyring remove <name>`, asks for the key's name and is theirs to run.
 # The answer is the owner's, never a tool argument, and it is kept only in this process's memory: the page and the KeyRing run in one
 # process, so a yes the page took is there for the tool's next call, and no file anyone can write says yes. The ask and the yes live
 # REMOVAL_FRESH_S, and the removal uses the yes once.
@@ -3052,8 +3053,8 @@ def pending_removal() -> str | None:
 
 
 async def ask_to_remove(ctx, name: str) -> dict:
-    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a yes the page's route took since the ask
-    (no card on the page asks it yet), kept in memory, counts; else the AI app's form is tried (``ctx``); else the answer is waited
+    """Ask the owner whether the key ``name`` may be removed, on the owner's own screen: a yes the removal card on the menu page took
+    since the ask, kept in memory, counts; else the AI app's form is tried (``ctx``); else the answer is waited
     for. Asking about another key than the open one starts a new ask. Nothing the AI passes, and no file, stands in for the answer."""
     import tempfile
     global _removal_ask

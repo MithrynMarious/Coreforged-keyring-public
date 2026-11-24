@@ -345,16 +345,16 @@ def _grant_principal(caller: str, secret: str | None = None) -> str:
         raise IntakeError(
             f"'{caller}' is the name of a secret on the KeyRing, so it is not a caller you can grant to: a key goes to "
             "the named caller the gateway is launched as (COREFORGED_CALLER), not to a key's name. Launch the gateway "
-            "as another caller and grant to that one, or remove that secret "
-            f"(coreforged-mcp keyring remove {matched}) and add it again under another name. Removing a secret "
+            "as another caller and grant to that one, or remove that secret"
+            f"{_command_in_brackets(matched)} and add it again under another name. Removing a secret "
             "deletes its value, so keep the key itself first. Nothing was stored.")
     matched = next((name for name in names if _same_name(principal, name)), None)
     if matched is not None:
         raise IntakeError(
             f"the launch name '{caller}' maps to '{principal}', which is the name of a secret on the KeyRing, so it is "
             "not a caller you can grant to: a key goes to the named caller the gateway is launched as "
-            "(COREFORGED_CALLER). Launch the gateway as another caller and grant to that one, or remove that secret "
-            f"(coreforged-mcp keyring remove {matched}) and add it again under another name. Removing a secret "
+            "(COREFORGED_CALLER). Launch the gateway as another caller and grant to that one, or remove that secret"
+            f"{_command_in_brackets(matched)} and add it again under another name. Removing a secret "
             "deletes its value, so keep the key itself first. Nothing was stored.")
     return principal
 
@@ -1208,6 +1208,12 @@ def cmd_oauth(args) -> int:
 
 # --- keyring remove ------------------------------------------------------------------
 
+def _command_in_brackets(name: str) -> str:
+    """`` (coreforged-mcp keyring remove NAME)`` for a plain name, and nothing for one that isn't (held_names.remove_command)."""
+    command = held_names.remove_command(name)
+    return f" ({command})" if command else ""
+
+
 def cmd_remove(args) -> int:
     """Take one secret off the ring, named exactly. Not gated by cfkr_intake_gate: removing a key
     lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it.
@@ -1249,8 +1255,8 @@ def cmd_remove(args) -> int:
               f"{done['held_record_steps']}{held_names.then_remove_again(name)}", file=sys.stderr)
     elif done.get("held_record"):
         print(f"warning: '{name}' is removed. If it is ever added back, the KeyRing won't ask you first, because its "
-              f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command "
-              f"again:\n    coreforged-mcp keyring remove {name}", file=sys.stderr)
+              f"list of removed keys could not be updated: {done['held_record']}\nTo finish, run the same command again"
+              + (f":\n    {held_names.remove_command(name)}" if held_names.remove_command(name) else "."), file=sys.stderr)
     if not done["ledgered"]:
         print(f"warning: '{name}' is removed, but its line in the checkout ledger "
               f"({_ledger_path()}) could not be written.", file=sys.stderr)

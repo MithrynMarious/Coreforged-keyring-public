@@ -2817,8 +2817,8 @@ REMOVE_NO_ENGINE_DRAFT = _remove_no_engine_draft(_REMOVE_COMMAND_OFFERED)
 
 
 async def _owner_says_remove(ctx, name: str) -> dict | None:
-    """None when the owner said yes to removing this key, through the gate engine's own channels: the AI app's form, or a yes the menu
-    page's route took (no card on the page asks it yet). Their terminal's own command removes a key itself. Any other answer is the
+    """None when the owner said yes to removing this key, through the gate engine's own channels: the AI app's form, or a yes the removal
+    card on the menu page took. Their terminal's own command removes a key itself, after it asks for the key's name. Any other answer is the
     reply for the AI, and nothing is removed. No tool argument stands in for it."""
     try:
         from coreforged_mcp import cfmcp_gate

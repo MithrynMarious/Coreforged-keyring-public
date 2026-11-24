@@ -256,3 +256,5 @@ def test_the_tool_keeps_a_caller_the_default_would_widen(home, monkeypatch):
     reply = server.keyring_remove_secret("alpha")
     assert reply["status"] == "removed" and "callers_removed" not in reply
     assert _grants(ring) == {"solo": [], "_default": ["beta"]}
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

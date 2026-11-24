@@ -481,3 +481,5 @@ def test_a_second_remove_that_cannot_write_the_list_either_says_to_run_it_again(
     assert capsys.readouterr().err == (
         "error: 'k1' was already removed, but the KeyRing's list of removed keys could not be updated: PermissionError\n"
         "To finish, run the same command again:\n    coreforged-mcp keyring remove k1\n")
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

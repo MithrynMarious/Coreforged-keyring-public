@@ -157,3 +157,5 @@ def test_no_writer_makes_a_file_in_the_package_or_a_plugin_folder(home, tmp_path
     assert _names(bare) == {"secret_manifest.json"}, "a file was made beside a bare install's manifest"
     assert _names(package) == before, "a file was made in the package"
     assert (ring / "records.lock").exists(), "the lock is the user's keyring folder's"
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

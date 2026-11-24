@@ -302,3 +302,5 @@ def test_a_name_on_the_ring_is_refused_before_the_value_is_looked_at(home, file_
     res = intake.add_secret("menu-key", value, service="example", grant="my-agent")
     assert not res.ok and res.reason == "already_on_ring"  # the refusal the owner sees is the same whatever was typed
     assert _stored("menu-key") == FAKE_PHRASE
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

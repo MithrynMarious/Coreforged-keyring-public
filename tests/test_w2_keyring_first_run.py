@@ -432,3 +432,5 @@ def test_a_pasted_address_on_another_port_is_refused_and_the_right_one_lands(mon
                          present=lambda url, port: shown.append((url, port)),
                          read_paste=at(lambda p: f":{p}", "localhost"))
     assert grant.refresh_token == GRANT_STAND_IN  # the redirect's own port, on localhost, lands
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)
