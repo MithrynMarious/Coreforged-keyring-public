@@ -412,13 +412,30 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 READ_DEADLINE_S = 45.0
 
 
+def _is_verdict_word(verdict, check: "Check") -> bool:
+    """Whether a read's result is a word this check can have: pass, not_yet, error or refuse as written; fails_on: with a
+    condition the check declares; or resolved_by: with a source that is a buyer's. Anything else is no verdict word."""
+    if not isinstance(verdict, str) or not verdict:
+        return False
+    if verdict in ("pass", "not_yet", "error", "refuse"):
+        return True
+    if verdict.startswith("fails_on:"):
+        return verdict.split(":", 2)[1] in check.fails_on
+    if verdict.startswith("resolved_by:"):
+        return verdict.split(":", 2)[1] in _BUYER_SOURCES
+    return False
+
+
 def _safe_read(check: "Check", journey_state: dict):
-    """The read's verdict, or a ReadDidNotRun (it reads as "not_yet", and says why) when it raises or gives no verdict word."""
+    """The read's verdict, or a ReadDidNotRun (it reads as "not_yet", and says why) when it raises anything at all or gives a
+    result that is no verdict word this check can have."""
     try:
         verdict = check.passes(journey_state)
-    except Exception:  # a KeyRing exception, or an odd reply from Google: never a raise, and never a pass
+    except BaseException:  # a KeyRing exception, an odd reply from Google, a cancelled call: never a raise, and never a pass
         return ReadDidNotRun(READ_RAISED)
-    return verdict if isinstance(verdict, str) and verdict else ReadDidNotRun(READ_NO_VERDICT)
+    if _is_verdict_word(verdict, check):
+        return verdict
+    return ReadDidNotRun(READ_ODD_WORD if isinstance(verdict, str) and verdict else READ_NO_VERDICT)
 
 
 def _read_within(check: "Check", journey_state: dict):
@@ -436,32 +453,62 @@ def _read_within(check: "Check", journey_state: dict):
 
 async def _read_off_loop(check: "Check", journey_state: dict):
     """The read in a worker thread (asyncio.to_thread), so the gateway's other tools keep running meanwhile, or
-    "not_yet" at the deadline."""
+    "not_yet" at the deadline. It never raises for the read: the worker catches whatever the read raises."""
     try:
         return await asyncio.wait_for(asyncio.to_thread(_safe_read, check, journey_state), READ_DEADLINE_S)
     except asyncio.TimeoutError:
         return ReadDidNotRun(READ_TIMED_OUT)
+    except Exception:  # the thread could not be run: still not a raise, and not a pass
+        return ReadDidNotRun(READ_RAISED)
 
 
 class ReadDidNotRun(str):
     """What a read that never ran to a verdict gives: it raised, ran past its deadline, or gave no verdict word. It reads as
     "not_yet" everywhere, so it never passes anything, and the buyer is asked as before wherever the buyer can answer. It
-    carries ``why``, so a reply where nobody can answer names the step and the reason in place of waiting."""
+    carries ``why``, so a reply where nobody can answer names the step and the reason in place of waiting. A kit may build
+    one, so ``why`` is passed on only as short, plain text with nothing key-shaped (_plain_why), and is otherwise withheld."""
 
-    def __new__(cls, why: str):
+    def __new__(cls, why: object):
         self = super().__new__(cls, "not_yet")
-        self.why = why
+        self.why = _plain_why(why)
         return self
 
 
 READ_RAISED = "the check raised before it finished"
 READ_TIMED_OUT = "the check ran past its deadline"
 READ_NO_VERDICT = "the check gave no verdict"
+READ_ODD_WORD = "the check gave a word that is no verdict here"
+READ_WHY_WITHHELD = "the check's own reason was not passed on"
 WAITING_DRAFT = "Waiting on the buyer."
 # For the AI, and never a sentence the buyer reads as it stands. The last line is his own words for the one-time terminal step.
 TERMINAL_LINE_DRAFT = ("The question couldn't be shown in the app, so the buyer answers it in their own terminal. Give them "
                        "this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
                        "Ask them to click the \"play button\" on the command above.")
+NOT_SHOWN_DRAFT = "The question couldn't be shown in the app."
+PAGE_WAY_DRAFT = "The buyer can answer it on their menu page."
+NO_LINE_DRAFT = "No terminal line is given, because {why}."
+LINE_GAP_NO_KIT = "no served kit declares this gate"
+LINE_GAP_NO_TERMINAL = "this gate doesn't take an answer at the terminal"
+LINE_GAP_NOT_PLAIN = "a part of the command isn't plain letters, digits, dots, dashes or underscores"
+
+_OWN_WHYS = (READ_RAISED, READ_TIMED_OUT, READ_NO_VERDICT, READ_ODD_WORD, READ_WHY_WITHHELD)
+_PLAIN_WHY = re.compile(r"[A-Za-z0-9 .,'\"()_-]+")
+_WHY_MAX_CHARS, _WHY_MAX_WORD = 120, 24
+
+
+def _plain_why(why: object) -> str:
+    """A reason as a reply may carry it: the gateway's own words, or text that is short, plain (letters, digits, spaces and a
+    little punctuation, no word longer than _WHY_MAX_WORD) and cut by no key shape. Anything else gives READ_WHY_WITHHELD."""
+    if isinstance(why, str) and why in _OWN_WHYS:
+        return why
+    if not (isinstance(why, str) and why.strip() and len(why) <= _WHY_MAX_CHARS and _PLAIN_WHY.fullmatch(why)
+            and max(len(word) for word in why.split() or [""]) <= _WHY_MAX_WORD):
+        return READ_WHY_WITHHELD
+    try:
+        from coreforged_mcp.cfmcp_errors import scrub
+        return why if scrub(why) == why else READ_WHY_WITHHELD
+    except Exception:  # no scrub to ask: not passed on
+        return READ_WHY_WITHHELD
 
 
 def read_error_line(step, why: str) -> str:
@@ -475,25 +522,36 @@ def read_note(step, why: str) -> str:
     return f"Step {step}'s own check couldn't run ({why}), so the buyer's own answer decides it."
 
 
-def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, unread=None, line: str | None = None) -> dict:
+def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, unread=None, line: str | None = None,
+                   not_shown: bool = False, line_gap: str | None = None, on_page: bool = False) -> dict:
     """The reply when no source gave a verdict: the one place every "Waiting on the buyer." return is made.
 
     A read that never ran (``unread``) is named with its step. Where the buyer has some way to answer, the reply says the
     check didn't run and goes on waiting for them. Where the read alone decides, nobody is waited on, so it is an error
-    that names the step and why, and it is recorded nowhere. ``line`` is the terminal command for a buyer whose in-app
-    question could not be shown, and it goes in a code block of its own."""
+    that names the step and why, and it is recorded nowhere. When the in-app question could not be shown (``not_shown``),
+    the reply gives ``line``, the terminal command, in a code block of its own. With no line, ``assumption`` stays as it was
+    and a field of its own, ``not_shown``, says the question couldn't be shown, how else the buyer can answer (``on_page``)
+    and why there is no line (``line_gap``)."""
     step = getattr(gate, "step", None)
+    why = _plain_why(getattr(unread, "why", None)) if unread is not None else None
     if unread is not None and check is not None and not any(source != "read" for source in check.sources):
-        return {"verdict": "error", "assumption": read_error_line(step, unread.why), "source": "read", "waiting": False,
-                "read_error": unread.why}
+        return {"verdict": "error", "assumption": read_error_line(step, why), "source": "read", "waiting": False,
+                "read_error": why}
     said = [WAITING_DRAFT]
     reply = {"verdict": "not_yet", "source": None, "waiting": True}
     if unread is not None:
-        said.insert(0, read_note(step, unread.why))
-        reply["read_error"] = unread.why
+        said.insert(0, read_note(step, why))
+        reply["read_error"] = why
     if line:
         said.append(TERMINAL_LINE_DRAFT.format(line=line))
         reply["terminal_line"] = line
+    elif not_shown:
+        words = [NOT_SHOWN_DRAFT]
+        if on_page:
+            words.append(PAGE_WAY_DRAFT)
+        if line_gap:
+            words.append(NO_LINE_DRAFT.format(why=line_gap))
+        reply["not_shown"] = " ".join(words)
     reply["assumption"] = " ".join(said)
     return reply
 
@@ -505,10 +563,23 @@ def _kits_with_gates() -> list:
         return []
 
 
-def _terminal_line(gate: "Gate", journey_path: str | None = None) -> str | None:
-    """The command that answers ``gate`` in the buyer's own terminal, found in the kit that declares it, or None where no
-    served kit does or two do. The kit whose journey file this is comes first, and a gate is matched by what it is
-    (its step, ways and words), so a second copy of the same journey module still finds its kit."""
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _command(*words: object) -> tuple[str | None, str | None]:
+    """``coreforged-mcp`` and its words as a terminal line, as (line, None); or (None, why) when a word isn't plain (letters,
+    digits, dots, dashes and underscores), so no line is built from a name that could break out of its code block or read as
+    more than one word."""
+    if not all(isinstance(word, str) and _PLAIN_WORD.fullmatch(word) for word in words):
+        return None, LINE_GAP_NOT_PLAIN
+    return " ".join(("coreforged-mcp", *words)), None
+
+
+def _terminal_line(gate: "Gate", journey_path: str | None = None) -> tuple[str | None, str | None]:
+    """The command that answers ``gate`` in the buyer's own terminal, found in the kit that declares it, as (line, None); or
+    (None, why) where no served kit declares it or two do, or a part of the command isn't plain. The kit whose journey file
+    this is comes first, and a gate is matched by what it is (its step, ways and words), so a second copy of the same journey
+    module still finds its kit."""
     def what(g):
         return (g.step, tuple(g.paths), tuple(c.buyer_does for c in g.paths.values()))
 
@@ -519,17 +590,21 @@ def _terminal_line(gate: "Gate", journey_path: str | None = None) -> str | None:
         for name, candidate in declared.items():
             if candidate is gate or what(candidate) == what(gate):
                 own = here is not None and os.path.normcase(os.path.abspath(str(getattr(journey, "JOURNEY_PATH", "")))) == here
-                found.append((own, f"coreforged-mcp gate {product.principal or product.plugin} {name}"))
+                found.append((own, product.principal or product.plugin, name))
                 break
-    if any(own for own, _ in found):
-        return next(line for own, line in found if own)
-    return found[0][1] if len(found) == 1 else None
+    mine = [part for part in found if part[0]]
+    chosen = mine[0] if mine else (found[0] if len(found) == 1 else None)
+    if chosen is None:
+        return None, LINE_GAP_NO_KIT
+    return _command("gate", chosen[1], chosen[2])
 
 
-def _reopen_line(gates: dict) -> str | None:
-    """The command for the one confirm of the kit whose gates these are, or None where no one served kit holds them."""
+def _reopen_line(gates: dict) -> tuple[str | None, str | None]:
+    """The command for the one confirm of the kit whose gates these are, as (line, None); or (None, why)."""
     mine = [product for product, journey in _kits_with_gates() if journey.GATES is gates]
-    return f"coreforged-mcp gate {mine[0].principal or mine[0].plugin} {REOPENED}" if len(mine) == 1 else None
+    if len(mine) != 1:
+        return None, LINE_GAP_NO_KIT
+    return _command("gate", mine[0].principal or mine[0].plugin, REOPENED)
 
 
 def _form_can_be_shown(ctx) -> bool:
@@ -1335,7 +1410,8 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
         answer, source = await _try_elicit(ctx, check), "elicit"
     if not isinstance(answer, str) or not answer.strip():
         unshown = source == "elicit" and not _form_can_be_shown(ctx)  # no form went to the buyer: the terminal line instead
-        return {**_waiting_reply(line=_reopen_line(gates) if unshown else None), "steps": covered}
+        line, gap = _reopen_line(gates) if unshown else (None, None)
+        return {**_waiting_reply(None, check, line=line, not_shown=unshown, line_gap=gap), "steps": covered}
     verdict, assumption = read_answer(answer, check.expects)
     if source == "elicit":
         assumption = _elicit_reply(verdict, check.expects, again=check.again)
@@ -1510,6 +1586,8 @@ async def answer_from_buyer(
     chat_answer: str | None = None,
     chat_reading: str | None = None,
     chat_quote: str | None = None,
+    terminal: tuple | None = None,  # the words of this gate's own terminal command, for a gate no served kit declares
+    on_page: bool = False,  # the menu page shows this gate's question, for a gate no served kit declares
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
@@ -1672,8 +1750,15 @@ async def answer_from_buyer(
         if source == "tty":
             pass
 
-    line = _terminal_line(gate, journey_path) if couldnt_ask and "tty" in check.sources else None
-    return _waiting_reply(gate, check, unread=unread, line=line)
+    line = gap = None
+    if couldnt_ask:
+        if "tty" not in check.sources:
+            gap = LINE_GAP_NO_TERMINAL
+        elif terminal is not None:
+            line, gap = _command(*terminal)
+        else:
+            line, gap = _terminal_line(gate, journey_path)
+    return _waiting_reply(gate, check, unread=unread, line=line, not_shown=couldnt_ask, line_gap=gap, on_page=on_page)
 
 
 _ELICIT_TIMEOUT_S = 180.0
@@ -2945,7 +3030,8 @@ async def ask_to_remove(ctx, name: str) -> dict:
         if _removal_ask is None or _removal_ask["name"] != name:
             _removal_ask = {"name": name, "at": time.monotonic(), "nonce": os.urandom(8).hex()}
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
-        result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"))
+        result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"),
+                                         terminal=("keyring", "remove", name))  # the owner's own command takes the key out
     _log_answer(REMOVE_KEY_GATE, result)
     return result
 
@@ -3063,7 +3149,7 @@ class _OwnerAsk:
             else:  # the same ask, asked again: the card shows the words asked now, a recommendation the AI gave since included
                 self._ask["text"] = text
         with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
-            result = await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"))
+            result = await answer_from_buyer(ctx, self.gate(text), "default", os.path.join(folder, "ask.json"), on_page=True)
         _log_answer(self.step, result)
         return result
 
