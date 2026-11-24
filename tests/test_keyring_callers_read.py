@@ -33,6 +33,7 @@ import cfkr_control_signing as control_signing  # noqa: E402
 import cfkr_intake as intake  # noqa: E402
 from test_keyring_words_callers import (  # noqa: E402,F401  (the last round's fixtures and helpers, as they are)
     CHANGED, REGISTRY_CHANGED, SIGN, _file, _held, _keyring, _removed_k1, at_a_console, file_backend, home, newer, ring)
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)
 
 MISSING_REGISTRY = ("the KeyRing's control-file signatures are missing, so the files are refused. Re-sign them at a "
                     "terminal: " + SIGN)

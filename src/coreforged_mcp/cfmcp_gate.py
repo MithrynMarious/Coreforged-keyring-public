@@ -468,10 +468,11 @@ class ReadDidNotRun(str):
     carries ``why``, so a reply where nobody can answer names the step and the reason in place of waiting. A kit may build
     one, so ``why`` is passed on only as short, plain text with nothing key-shaped (_plain_why), and is otherwise withheld."""
 
-    def __new__(cls, why: object, theirs: object = None):
+    def __new__(cls, why: object, theirs: object = None, spent: object = None):
         self = super().__new__(cls, "not_yet")
         self.why = _plain_why(why)
         self.theirs = _plain_theirs(theirs)  # whose side gave no answer, where a kit says so: nothing for the buyer to change
+        self.spent = _plain_spent(spent)  # what that side reports spent, such as a quota, which refills
         return self
 
 
@@ -546,22 +547,37 @@ def _plain_why(why: object) -> str:
         return READ_WHY_WITHHELD
 
 
-_PLAIN_THEIRS = re.compile(r"[A-Za-z]{1,20}")
+_FAR_SIDES = frozenset({"Google"})  # the far sides a kit may name: a new one is added here, in the gateway
+_SPENT_THINGS = frozenset({"quota"})  # and what it may say is spent
 
 
 def _plain_theirs(theirs: object) -> str | None:
-    """Whose side gave no answer, as a kit names it: one plain word such as "Google". Anything else gives None."""
-    return theirs if isinstance(theirs, str) and _PLAIN_THEIRS.fullmatch(theirs) else None
+    """Whose side gave no answer, as a kit names it: a far side the gateway knows, such as "Google". Anything else gives None."""
+    return theirs if isinstance(theirs, str) and theirs in _FAR_SIDES else None
 
 
-def read_error_line(step, why: str, theirs: str | None = None) -> str:
+def _plain_spent(spent: object) -> str | None:
+    """What a kit says its far side reports spent: a word the gateway knows, such as "quota". Anything else gives None."""
+    return spent if isinstance(spent, str) and spent in _SPENT_THINGS else None
+
+
+def read_error_line(step, why: str, theirs: str | None = None, spent: str | None = None) -> str:
     """For the AI: the step's own check couldn't run, and why. The buyer can't change that by answering. Where a kit says the far
-    side (``theirs``, such as Google) gave no answer, there is nothing for the buyer to put right either, and the line says so,
-    as the kit's own hint does."""
+    side (``theirs``, such as Google) gave no answer, there is nothing for the buyer to put right either, unless a proxy is the one
+    answering, and the line says so, as the kit's own hint does. Where it says what that side reports spent (``spent``, such as a
+    quota), the line says that, and that it refills. Both words are filtered here again, as ``why`` is, whoever built the read."""
+    theirs, spent = _plain_theirs(theirs), _plain_spent(spent)
+    if theirs and spent:
+        return (f"Step {step}'s own check couldn't run: {why}. {theirs} answered that a {spent} is spent: either the property's, "
+                "which every app that reads it shares, or one on the key's own project. The buyer can't fix that by answering, "
+                f"so this isn't waiting on them. The property's {spent} only refills; one that someone set too low on the "
+                "project is raised by the project's owner, and advancing the step says where. A proxy between this computer "
+                f"and {theirs} can give the same answer.")
     if theirs:
         return (f"Step {step}'s own check couldn't run: {why}. The buyer can't fix that by answering, and there is nothing "
-                f"for them to change, so this isn't waiting on them. A proxy between this computer and {theirs} can give the "
-                "same answer. Check the step again in a few minutes.")
+                f"for them to change, unless a proxy between this computer and {theirs} is the one answering: a proxy can give "
+                "the same answer, and its owner is the one to change it. So this isn't waiting on them. Check the step again in "
+                "a few minutes.")
     return (f"Step {step}'s own check couldn't run: {why}. The buyer can't fix that by answering, so this isn't waiting on "
             "them. Put that right, then check the step again.")
 
@@ -584,7 +600,8 @@ def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, 
     step = getattr(gate, "step", None)
     why = _plain_why(getattr(unread, "why", None)) if unread is not None else None
     if unread is not None and check is not None and not any(source != "read" for source in check.sources):
-        return {"verdict": "error", "assumption": read_error_line(step, why, getattr(unread, "theirs", None)),
+        theirs, spent = _plain_theirs(getattr(unread, "theirs", None)), _plain_spent(getattr(unread, "spent", None))
+        return {"verdict": "error", "assumption": read_error_line(step, why, theirs, spent),
                 "source": "read", "waiting": False,
                 "read_error": why}
     said = [WAITING_DRAFT]

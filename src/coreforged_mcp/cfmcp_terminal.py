@@ -358,6 +358,21 @@ def _at_a_terminal() -> bool:
     return True
 
 
+def ask_at_the_console(prompt: str, *, context: str = "") -> str:
+    """input(prompt) for a question a command line asks of a person it has already checked is at a terminal (_at_a_terminal), with
+    the question shown on the console the answer is read from whatever stdout and stderr are: the KeyRing's one rule for that
+    (cfkr_intake.ask_where_the_answer_is_read), reached by its folder as the CLI's keyring commands reach cfkr_intake. ``context``
+    is what the command has printed for the person to read before the question; it is written ahead of the question only where
+    stdout is not that console. Like input() it raises EOFError when no answer can be had, here also when there is no console to
+    write the question to. It checks nothing about who is at the console: that is the caller's check, and the same boundary as
+    _at_a_terminal's."""
+    folder = os.path.join(os.path.dirname(__file__), "plugins", "keyring")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import cfkr_intake
+    return cfkr_intake.ask_where_the_answer_is_read(prompt, context=context)
+
+
 # How much longer than the gateway's own wait for an answer (cfmcp_gateway._CONSENT_TIMEOUT_S) the terminal waits for
 # the person's line, so the gateway's no_answer is the answer that counts when none comes in time.
 _TERMINAL_MARGIN_S = 2

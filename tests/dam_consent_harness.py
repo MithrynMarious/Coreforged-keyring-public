@@ -627,6 +627,18 @@ MUTATIONS = [
     {"id": "late-copy-leaves-the-ads-on", "name": "a late copy no longer lets GPC end a press's ad grant (LOW-C's pin)",
      "edits": [("engine.js", "if (sendsGlobalPrivacyControl()) window.gtag('consent', 'update', copyOf(ADS_OFF));",
                 "if (sendsGlobalPrivacyControl() && !secondCopy) window.gtag('consent', 'update', copyOf(ADS_OFF));")]},
+    # What CipherWard's notes on the names round found (2026-11-24): the usability check's values and region codes. The cases
+    # for them are in the names file, so these rows run that file and not the browser file.
+    {"id": "grant-values-unchecked", "name": "a grant value that is neither denied nor granted passes the usability check",
+     "files": ["test_dam_consent_engine_names.py"],
+     "edits": [("engine.js", "if (!allIn(Object.keys(grant).map(function (type) { return grant[type]; }), CONSENT_VALUES)) return false;",
+                "")]},
+    {"id": "regions-without-subdivisions", "name": "a subdivision code such as ES-CN is no longer a region",
+     "files": ["test_dam_consent_engine_names.py"],
+     "edits": [("engine.js", "/^(?!UK|EL|EU)[A-Z]{2}(-[A-Z0-9]{1,3})?$/", "/^(?!UK|EL|EU)[A-Z]{2}$/")]},
+    {"id": "regions-that-only-look-like-countries", "name": "UK, EL and EU pass as regions",
+     "files": ["test_dam_consent_engine_names.py"],
+     "edits": [("engine.js", "/^(?!UK|EL|EU)[A-Z]{2}(-[A-Z0-9]{1,3})?$/", "/^[A-Z]{2}(-[A-Z0-9]{1,3})?$/")]},
 ]
 
 # A mutation of the standard, which the engine takes as given: the browser tests hold the standard to walkie 377's words.
@@ -657,6 +669,7 @@ def mutation_env(folder):
 def run_mutations(only=(), jobs=4):
     tests_dir = Path(__file__).resolve().parent
     target = tests_dir / "test_dam_consent_browser.py"
+    names = tests_dir / "test_dam_consent_engine_names.py"       # the usability check's own cases; a row with "files" runs those in place of the browser file
     work = Path(tempfile.mkdtemp(prefix="dam_consent_mutation_"))
     chosen = [m for m in MUTATIONS + STANDARD_MUTATIONS if not only or m["id"] in only]
 
@@ -665,8 +678,9 @@ def run_mutations(only=(), jobs=4):
         shutil.copytree(CONSENT_DIR, folder)
         if m:
             apply_edits(folder, m["edits"])
+        files = [str(target), str(names)] if m is None else [str(tests_dir / name) for name in m.get("files", [target.name])]
         env = mutation_env(folder)
-        done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rf", "--maxfail=20", str(target)],
+        done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rf", "--maxfail=20", *files],
                               cwd=str(tests_dir.parent), env=env, capture_output=True, text=True)
         # A failure line is "FAILED path::test[param] - why". An unexpected pass of an xfail(strict) test, and the anchor
         # test (which reads the shipped engine, never the mutated copy), are not the browser tests catching anything.
