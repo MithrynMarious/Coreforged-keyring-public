@@ -308,3 +308,5 @@ def test_a_grant_refuses_a_caller_map_that_has_gone(file_backend, ring, newer, c
     capsys.readouterr()
     assert intake.main(["add", "k5", "--from-file", str(newer), "--grant", "sparta"]) == 1
     assert capsys.readouterr().err == f"error: {CHANGED % 'caller_aliases.json'}\n"
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)

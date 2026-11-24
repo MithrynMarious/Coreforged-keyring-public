@@ -355,9 +355,10 @@ def _finish_the_record(name: str, ledger: str) -> dict:
         if not e.again:  # running it again can't finish this: the list has to be put right first, and its message says how
             raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys can't be "
                                 f"updated yet: {e}{held_names.then_remove_again(name)}", "business") from None
+        again = held_names.remove_command(name)  # a name that isn't a plain word gets no command in the text
         raise RemoveRefused(f"'{name}' was already removed, but the KeyRing's list of removed keys could not be "
-                            f"updated: {e.why}\nTo finish, run the same command again:\n"
-                            f"    coreforged-mcp keyring remove {name}", "transient") from None
+                            f"updated: {e.why}\nTo finish, run the same command again" + (f":\n    {again}" if again else "."),
+                            "transient") from None
     return {"secret": name, "store": False, "manifest_entry": False, "grants": [], "callers_removed": [],
             "ledgered": True, "backups": None, "record_finished": True}
 

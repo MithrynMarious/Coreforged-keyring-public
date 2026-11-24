@@ -804,9 +804,10 @@ def _owner_ask_answer(pending, take, answer: str, owner_screen: bool, name: obje
 
 def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
     """The route's answer to the question whether the KeyRing may remove the key the AI asked about (``name``, posted back from what the
-    page showed: pending_removal()). The page has no card that asks it yet: today the owner answers in the AI app's own form or runs
-    `coreforged-mcp keyring remove <name>` at their terminal, and this route is where a card's answer will arrive. It takes it as the
-    page's only from the owner's own page, and only for the key it names."""
+    page showed: pending_removal()). The page draws a removal card for it (cfmcp_gate.owner_ask_cards), with No first, and this
+    route is where the card's answer arrives. It takes it as the page's only from the owner's own page, and only for the key it names.
+    The owner can also answer in the AI app's own form, or run `coreforged-mcp keyring remove <name>` at their terminal, which asks for
+    the key's name."""
     from coreforged_mcp.cfmcp_gate import answered_removal, pending_removal, take_removal_answer
     return _owner_ask_answer(pending_removal, take_removal_answer, answer, owner_screen, name, answered_removal)
 

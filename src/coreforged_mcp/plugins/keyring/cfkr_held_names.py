@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,11 +41,22 @@ STARTS_EMPTY = ("Re-signing starts the list again, empty, so any key removed ear
                 "KeyRing asking you.")
 
 
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")  # the gateway's check for a word of a terminal line (cfmcp_gate._command)
+
+
+def remove_command(name) -> str | None:
+    """``coreforged-mcp keyring remove NAME`` as a line to run, or None when NAME isn't a plain word: letters, digits, dots, dashes
+    and underscores, and never first a dash or a dot. So no command is built from a name that could read as an option, or as more
+    than one word, or break out of a code block. Every text here that puts a key's name in a command asks this first."""
+    return f"coreforged-mcp keyring remove {name}" if isinstance(name, str) and _PLAIN_NAME.fullmatch(name) else None
+
+
 def then_remove_again(name: str) -> str:
-    """The two lines that follow a refusal whose way back is the re-sign: a re-sign leaves the key just removed off the
-    list, so the removal is run again once it is done."""
-    return ("\nAfter you re-sign, run the remove command again so the list records it:\n"
-            f"    coreforged-mcp keyring remove {name}")
+    """The lines that follow a refusal whose way back is the re-sign: a re-sign leaves the key just removed off the list, so
+    the removal is run again once it is done. A name that isn't a plain word gets no command (remove_command)."""
+    again = remove_command(name)
+    head = "\nAfter you re-sign, run the remove command again so the list records it"
+    return f"{head}:\n    {again}" if again else head + "."
 
 
 class HeldNamesRefused(Exception):

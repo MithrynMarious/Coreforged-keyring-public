@@ -287,3 +287,5 @@ def test_revoke_callers_no_terminal_refusal_opens_with_the_launch(home, capsys):
         "error: stopping a launch from using another caller's keys needs a person at a real terminal, and stdin here is "
         "not one (piped input, Git Bash's own window and agent shells all count as not one). Open PowerShell, cmd or macOS "
         "Terminal yourself and run the same command there. Nothing was read or stored.\n")
+
+from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (autouse: stands in for the person `keyring remove` asks)
