@@ -1,4 +1,3 @@
-# INTENT: code does spend the addresses replies hold the moment a launch is reported taken by an address of its own (cfmcp_welcome_page.py at b67e1e0: launched); check expects (test_an_address_a_reply_held_is_never_launched_later_and_dies_when_the_browser_goes_in_another_way) the first reply's address dead before the browser arrives; spec says (the light guard's third run, after CipherWard's recheck, E-1740) webbrowser.open saying True is not a browser that arrived, so those addresses die when the browser first spends an address made for a launch, in the same hold.
 """Release 1.5.4, the light menu guard's second run (CipherWard's check, E-1730):
 
 - The cookie is set with SameSite=Lax, explicitly. A buyer who clicks the menu's link in a web page lands on the menu; a press is
@@ -102,7 +101,7 @@ def test_a_tab_whose_cookie_was_replaced_is_refused_on_its_next_ask_and_told_wha
 def test_two_addresses_spent_at_once_leave_exactly_one_cookie_that_works():
     url = open_menu()
     live = page._page
-    first, second = live.launch_address(), live.launch_address()
+    first, second = live.launch_address(), url  # the launch's own address and the reply's: two unspent addresses to race for
     assert first != second
     results = {}
     import threading
@@ -144,7 +143,7 @@ def _launches(monkeypatch, outcomes):
 def test_a_browser_that_did_not_take_the_launch_leaves_the_buyer_a_way_back_in(monkeypatch):
     launched, moved = _launches(monkeypatch, [True, False])
     first = page.open_page()
-    assert launched == [first["url"]], "the first launch spends the very address the first reply carries"
+    assert len(launched) == 1 and launched[0] != first["url"], "the first launch is given an address of its own"
     assert send(first["url"]).status == 303
     moved[0] += page.OPENING_S + 1
     second = page.open_page()
@@ -156,7 +155,7 @@ def test_a_browser_that_did_not_take_the_launch_leaves_the_buyer_a_way_back_in(m
 def test_an_address_a_reply_held_is_never_launched_later_and_dies_when_the_browser_goes_in_another_way(monkeypatch):
     launched, moved = _launches(monkeypatch, [False, True])
     first = page.open_page()  # the first launch is not taken: the reply carries its address, unspent
-    assert launched == [first["url"]]
+    assert len(launched) == 1 and launched[0] != first["url"]
     second = page.open_page()  # the buyer asks again, and this launch is taken
     assert len(launched) == 2 and launched[1] != first["url"], "an address a reply held is not launched later"
     assert second["url"] == first["url"], "the browser took a launch, so the reply keeps the page's address"

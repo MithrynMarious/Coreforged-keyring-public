@@ -1,4 +1,3 @@
-# INTENT: code does set the cookie with SameSite=Strict and answer every reply after the spend with the spent address (cfmcp_welcome_page.py at 09320f0); check expects (the first-visit test and the reply test here) samesite=strict and the same address in every reply; spec says (the light guard's second run, after CipherWard's check, E-1730) SameSite=Lax set explicitly and, when no browser took the launch and the address is spent, a reply that carries an unspent one. The third run adds: the third reply of test_a_browser_launched_again_after_the_address_was_spent_is_given_an_address_of_its_own, made more than OPENING_S after a launch whose address nobody spent, carries a way back in (code did repeat the page's spent address).
 """Release 1.5.4, the light menu-address guard (the Magistrate's choice of 2026-11-14, "Build the light guard"):
 
 - The menu's address works once. The browser's first visit spends it: the answer sets a cookie (HttpOnly, SameSite=Strict, the
@@ -228,11 +227,11 @@ def test_a_browser_launched_again_after_the_address_was_spent_is_given_an_addres
     monkeypatch.setattr(page, "_clock", lambda: real_clock() + moved[0])
     monkeypatch.setattr(page, "_open_browser", lambda url, wanted: launched.append(url) or True)
     first = page.open_page()
-    assert launched == [first["url"]], "the first launch spends the very address the reply carries"
+    assert len(launched) == 1 and launched[0] != first["url"], "the first launch is given an address of its own, which the reply does not carry"
     assert spend(first["url"])[0].status == 303
     moved[0] += page.OPENING_S + 1  # the browser's tab has been quiet, so opening the menu opens the browser again
     second = page.open_page()
-    assert second["url"] == first["url"], "the reply is as it was"
+    assert second["url"] != first["url"], "the buyer spent the reply's address and the launch's never arrived, so the reply carries a way back in"
     assert len(launched) == 2 and launched[1] != first["url"], "a spent address is never launched again"
     assert urllib.parse.urlsplit(launched[1]).port == urllib.parse.urlsplit(first["url"]).port
     moved[0] += page.OPENING_S + 1

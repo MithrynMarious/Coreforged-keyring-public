@@ -25,7 +25,7 @@ def test_a_launch_said_to_be_taken_that_never_arrives_leaves_the_buyer_a_way_bac
     assert send(first["url"]).status == 303  # the buyer's browser arrived by the first address
     moved[0] += page.OPENING_S + 1
     second = page.open_page()  # a launch said to be taken, by an address of its own
-    assert second["url"] == first["url"], "within OPENING_S of that launch the reply keeps the page's address"
+    assert second["url"] != first["url"], "the buyer arrived by the reply's address, so the launch's own is the one nobody visited, and the reply carries a way back in"
     moved[0] += page.OPENING_S + 1  # and nobody has arrived by the launch's address
     third = page.open_page()
     assert len(launched) == 3 and launched[1] == launched[2] != first["url"], "launched again by the address nobody visited"
