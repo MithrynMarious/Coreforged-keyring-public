@@ -7,8 +7,8 @@ never see.
 
 `principal` holds one of:
 
-- UNSET, outside every wrapped call: code a product runs as it is imported, a thread it starts, a callback with no
-  context. The KeyRing serves no principal there.
+- UNSET, outside every wrapped call: code a product runs as it is imported, a thread it starts (but see the two read
+  helpers below), a callback with no context. The KeyRing serves no principal there.
 - NO_PRINCIPAL, in a wrapped call that runs as no principal: the KeyRing's own tools when no loadout was named at
   launch, and the tools of a plugin that isn't a product.
 - LAUNCH_CALLER, in one of the KeyRing's own tools under a loadout named at launch, which run as the caller the launch
@@ -17,7 +17,9 @@ never see.
 
 running_as sets `principal` and `tool` only where `principal` is UNSET, so the outermost wrapped call decides: a tool
 reached from inside another tool's call runs as that call does. An asyncio task started inside a call keeps the call's
-principal, since a task copies its context. A thread doesn't, unless the interpreter makes threads inherit it.
+principal, since a task copies its context. A thread doesn't, unless the interpreter makes threads inherit it or the code starts the thread in a copy of
+the call's context, as the gateway's two read helpers do on purpose: cfmcp_site_scan._within and cfmcp_gate._read_within. A read
+they run reaches the KeyRing as the call does, and one that outlives its call keeps that principal until the product is undocked.
 
 The docked principals are those of the products docked now. The gateway adds a product's when it docks and removes it
 when it undocks, and the KeyRing serves a product's principal only while it is here, so undocking revokes it at once,
