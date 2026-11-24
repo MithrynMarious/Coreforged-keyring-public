@@ -7,6 +7,30 @@ retryable, on either branch urllib can land it on. Values are random or fake; no
 """
 from __future__ import annotations
 
+def _asked_yes(tool, *args, **kwargs):
+    """The tool asks the owner now, through the gate engine, so it is async: these tests call it as the AI app does and answer yes in the form."""
+    import asyncio
+    from unittest import mock
+
+    async def yes(ctx, check):
+        return "yes"
+
+    with mock.patch("coreforged_mcp.cfmcp_gate._try_elicit", yes):
+        return asyncio.run(tool(*args, **kwargs))
+
+
+import pytest as _pytest_c2a
+
+
+@_pytest_c2a.fixture(autouse=True)
+def _the_owner_says_yes_in_the_form(monkeypatch):
+    """A call that reaches the tool another way (over MCP, through the gateway) is answered yes in the form too."""
+    async def yes(ctx, check):
+        return "yes"
+
+    monkeypatch.setattr("coreforged_mcp.cfmcp_gate._try_elicit", yes)
+
+
 import http.client
 import importlib
 import os
@@ -72,7 +96,7 @@ def _refuse_the_write(monkeypatch):
 
 def test_the_tools_refusal_names_the_store_by_its_file_name(server, monkeypatch, ring):
     _refuse_the_write(monkeypatch)
-    body = server.keyring_remove_secret("alpha")
+    body = _asked_yes(server.keyring_remove_secret, "alpha")
     assert body["error"].startswith(f"the store at '{os.path.basename(server.SECRETS_PATH)}' could not be written")
     assert str(ring) not in body["error"] and os.path.dirname(server.SECRETS_PATH) not in body["error"]
     assert body["errorCategory"] == "transient" and body["isRetryable"] is True

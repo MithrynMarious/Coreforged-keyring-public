@@ -7,6 +7,30 @@ stderr scrub cuts every key shape the pre-push scanner knows, plus the generic s
 """
 from __future__ import annotations
 
+def _asked_yes(tool, *args, **kwargs):
+    """The tool asks the owner now, through the gate engine, so it is async: these tests call it as the AI app does and answer yes in the form."""
+    import asyncio
+    from unittest import mock
+
+    async def yes(ctx, check):
+        return "yes"
+
+    with mock.patch("coreforged_mcp.cfmcp_gate._try_elicit", yes):
+        return asyncio.run(tool(*args, **kwargs))
+
+
+import pytest as _pytest_c2a
+
+
+@_pytest_c2a.fixture(autouse=True)
+def _the_owner_says_yes_in_the_form(monkeypatch):
+    """A call that reaches the tool another way (over MCP, through the gateway) is answered yes in the form too."""
+    async def yes(ctx, check):
+        return "yes"
+
+    monkeypatch.setattr("coreforged_mcp.cfmcp_gate._try_elicit", yes)
+
+
 import asyncio
 import importlib
 import io
@@ -133,7 +157,7 @@ def test_the_tool_sends_a_refusal_under_its_causes_category(server, monkeypatch,
     def refused(*args, **kwargs):
         raise cfkr_remove.RemoveRefused("nothing was removed.", category)
     monkeypatch.setattr(cfkr_remove, "remove_secret", refused)
-    body = server.keyring_remove_secret("alpha")
+    body = _asked_yes(server.keyring_remove_secret, "alpha")
     assert body["error"] == "nothing was removed." and body["errorCategory"] == category
 
 
@@ -141,7 +165,7 @@ def test_a_removal_that_stopped_part_way_is_transient_retryable_and_says_what_wa
     def broken(*args, **kwargs):
         raise OSError("the manifest could not be written")
     monkeypatch.setattr(cfkr_remove, "_remove_entry", broken)
-    body = server.keyring_remove_secret("alpha")
+    body = _asked_yes(server.keyring_remove_secret, "alpha")
     assert body["errorCategory"] == "transient" and body["isRetryable"] is True
     assert body["error"].endswith("run the same command again to finish.")
     assert body["partial"]["value_removed"] is True and body["partial"]["left"]
