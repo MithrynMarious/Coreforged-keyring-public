@@ -639,6 +639,15 @@ MUTATIONS = [
     {"id": "regions-that-only-look-like-countries", "name": "UK, EL and EU pass as regions",
      "files": ["test_dam_consent_engine_names.py"],
      "edits": [("engine.js", "/^(?!UK|EL|EU)[A-Z]{2}(-[A-Z0-9]{1,3})?$/", "/^[A-Z]{2}(-[A-Z0-9]{1,3})?$/")]},
+    # The ad signal rule, and the guard on where the two consent values may be used (2026-11-24). Their cases are in the names
+    # file and the rules file, so these rows run those and not the browser file.
+    {"id": "ad-signals-not-the-ad-types", "name": "an ad signal list that is not exactly the ad types passes the usability check",
+     "files": ["test_dam_consent_engine_names.py", "test_dam_consent_engine_rules.py"],
+     "edits": [("engine.js", "if (!sameSet(s.ad_signals, adTypes)) return false;", "")]},
+    {"id": "consent-values-used-beyond-the-check", "name": "the two consent values are used outside the usability check",
+     "files": ["test_dam_consent_engine_rules.py"],
+     "edits": [("engine.js", "if (!standardIsUsable(STANDARD)) STANDARD = {};",
+                "if (!standardIsUsable(STANDARD)) STANDARD = {};\n  var spare = CONSENT_VALUES[1];")]},
 ]
 
 # A mutation of the standard, which the engine takes as given: the browser tests hold the standard to walkie 377's words.
@@ -669,7 +678,9 @@ def mutation_env(folder):
 def run_mutations(only=(), jobs=4):
     tests_dir = Path(__file__).resolve().parent
     target = tests_dir / "test_dam_consent_browser.py"
-    names = tests_dir / "test_dam_consent_engine_names.py"       # the usability check's own cases; a row with "files" runs those in place of the browser file
+    # A row runs the files it names ("files"), or the browser file. The baseline runs every file that any row of the table runs,
+    # whichever rows were asked for, so that a row can't turn red only because its own file was already red.
+    every_file = sorted({name for m in MUTATIONS + STANDARD_MUTATIONS for name in m.get("files", [target.name])})
     work = Path(tempfile.mkdtemp(prefix="dam_consent_mutation_"))
     chosen = [m for m in MUTATIONS + STANDARD_MUTATIONS if not only or m["id"] in only]
 
@@ -678,7 +689,7 @@ def run_mutations(only=(), jobs=4):
         shutil.copytree(CONSENT_DIR, folder)
         if m:
             apply_edits(folder, m["edits"])
-        files = [str(target), str(names)] if m is None else [str(tests_dir / name) for name in m.get("files", [target.name])]
+        files = [str(tests_dir / name) for name in (every_file if m is None else m.get("files", [target.name]))]
         env = mutation_env(folder)
         done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rf", "--maxfail=20", *files],
                               cwd=str(tests_dir.parent), env=env, capture_output=True, text=True)
