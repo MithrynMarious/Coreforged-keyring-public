@@ -12,7 +12,9 @@ is one six times in BPB_RefinedWisdom1.md) is named by its parent: "<guide file>
 That form looks for the heading inside the parent's section, which runs from the parent to the next heading at the parent's level
 or above, so it holds every heading below the parent, at any depth. S-11c writes its sections by this. A section that names more
 than one heading, in either form, is AMBIGUOUS and fails: the buyer is sent to a guide that has two answers. A section resolves
-when its file is one of its kit's guides and it names exactly one heading there.
+when its file is one of its kit's guides and it names exactly one heading there. Only one parent is read, so a path of three levels
+("A > B > C") names no heading and fails closed as "no such heading". A heading whose own text holds " > " is named by that text,
+whole, as a parent ("Plan > Phase > Step" is "Step" inside "Plan > Phase") or as the heading inside a parent.
 
 What a heading is. An ATX heading ("## Text", a closing run of #s dropped, an HTML comment on its line dropped) or a setext heading
 (text over === or ---), at any level. Not one inside a code fence, an HTML comment, a blockquote or indented code, since a buyer
@@ -35,8 +37,10 @@ Two modes:
 
 - The suite's default is a ratchet. KNOWN_GAPS lists today's gates that don't resolve, one (kit, gate key) each. A gate that
   doesn't resolve and isn't listed fails, so no new gate ships without its section. A listed gate that now resolves, or is no
-  longer a gate of its kit, fails too, and so does a list longer than KNOWN_GAPS_CEILING, so the list only shrinks and stays
-  honest. It is skipped where claudecode isn't beside this checkout, as the DAM and Paid Media copy checks are.
+  longer a gate of its kit, fails too. So does a list that isn't exactly KNOWN_GAPS_CEILING long, which is lowered in the same
+  change that takes a gap off, and one that holds an entry outside FROZEN_GAPS, today's 24. The list only shrinks, and stays honest
+  even when a gap goes out as another comes in. It is skipped where claudecode isn't beside this checkout, as the DAM and Paid
+  Media copy checks are.
 - Strict mode is the release check, CF_GUIDE_SECTIONS_STRICT=1. It fails on every gate that doesn't resolve, whatever
   KNOWN_GAPS says, and with claudecode absent it fails ("not checked") instead of skipping. Run it with that variable set to 1 in
   the shell: py -3 -m pytest tests/test_bundle_s11a_gate_guide_sections.py
@@ -80,7 +84,8 @@ KITS_WITH_A_JOURNEY = frozenset({"agent-keyring", "business-plan", "digital-anal
 KITS_WITH_GATES = frozenset({"business-plan", "digital-analytics", "financial-foundation", "paid-media"})
 
 # Today's gates that don't resolve, S-11c's work list: one (kit, gate key) each. Take an entry off when its gate's section
-# resolves, which the ratchet insists on. Never add one: a new gate ships with its section, and KNOWN_GAPS_CEILING holds the list to it.
+# resolves, which the ratchet insists on. Never add one: a new gate ships with its section, and the ceiling and FROZEN_GAPS, below the
+# list, hold it to that.
 KNOWN_GAPS = frozenset({
     # business-plan
     ("business-plan", "sign_off"),
@@ -111,8 +116,41 @@ KNOWN_GAPS = frozenset({
     ("paid-media", "launch_reviewed"),
     ("paid-media", "negatives_attached"),
 })
-# The most gates KNOWN_GAPS may hold: today's count. Lower it when entries come off the list. Never raise it.
+# How many gates KNOWN_GAPS holds, exactly: lower it in the same change that takes an entry off the list, so the room a closed gap
+# leaves can't be taken by another. Never raise it.
 KNOWN_GAPS_CEILING = 24
+# Today's 24 gaps as they stood on 2026-11-23, frozen: this copy is never edited, and KNOWN_GAPS may hold only entries of it, so a new
+# gap can't come in as another goes out in the same change, which the length alone wouldn't see.
+FROZEN_GAPS = frozenset({
+    # business-plan
+    ("business-plan", "sign_off"),
+    # digital-analytics
+    ("digital-analytics", "bigquery_export"),
+    ("digital-analytics", "cart_and_commerce"),
+    ("digital-analytics", "connectivity"),
+    ("digital-analytics", "consent"),
+    ("digital-analytics", "conversions"),
+    ("digital-analytics", "dashboard_done"),
+    ("digital-analytics", "dashboard_pages_1_3"),
+    ("digital-analytics", "dashboard_pages_4_6"),
+    ("digital-analytics", "dashboard_pages_7_8"),
+    ("digital-analytics", "dashboard_registered"),
+    ("digital-analytics", "post_scan_clean"),
+    ("digital-analytics", "property_access"),
+    ("digital-analytics", "property_id"),
+    ("digital-analytics", "reports"),
+    ("digital-analytics", "sitemap_submitted"),
+    # financial-foundation
+    ("financial-foundation", "sign_off"),
+    # paid-media
+    ("paid-media", "campaigns_saved"),
+    ("paid-media", "conversions_firing"),
+    ("paid-media", "credentials_confirmed"),
+    ("paid-media", "keyword_plan_reviewed"),
+    ("paid-media", "landing_pages_approved"),
+    ("paid-media", "launch_reviewed"),
+    ("paid-media", "negatives_attached"),
+})
 
 
 class Row(NamedTuple):
@@ -397,6 +435,22 @@ def test_every_gate_names_a_guide_section_that_resolves_or_is_a_known_gap():
         pytest.fail("\n".join(said) + "\n" + tally(found), pytrace=False)
 
 
+def test_the_ceiling_is_lowered_in_the_same_change_that_takes_a_gap_off_the_list():
+    """The ceiling is the list's exact length, so the room a closed gap leaves can't be taken by another."""
+    held = len(KNOWN_GAPS)
+    advice = (f"Lower KNOWN_GAPS_CEILING to {held}, in the same change that took the gap off." if held < KNOWN_GAPS_CEILING
+              else "The list only shrinks: a new gate ships with its section.")
+    assert held == KNOWN_GAPS_CEILING, f"KNOWN_GAPS holds {held} gates and its ceiling is {KNOWN_GAPS_CEILING}. {advice}"
+
+
+def test_no_gap_is_on_the_list_that_was_not_among_the_24_it_was_frozen_with():
+    """A new gap can't come in as another goes out in the same change, which keeps the length. The list may hold only entries of
+    FROZEN_GAPS, the 24 of 2026-11-23, and that copy is never edited."""
+    assert len(FROZEN_GAPS) == 24, "FROZEN_GAPS is the 24 gaps of 2026-11-23, and is never edited"
+    new = sorted(KNOWN_GAPS - FROZEN_GAPS)
+    assert not new, f"these are on KNOWN_GAPS and were not among the 24 gaps of 2026-11-23. A new gate ships with its section: {new}"
+
+
 def test_the_list_of_known_gaps_only_shrinks():
     """A gate that ships without its section fails the ratchet, and so does a list that has grown to hold it."""
     assert len(KNOWN_GAPS) <= KNOWN_GAPS_CEILING, (
@@ -560,6 +614,26 @@ def test_a_heading_is_named_by_its_text_or_by_its_parent_and_read_as_the_buyer_r
     assert judge(section, kit, guides, {}) == verdict
 
 
+@pytest.mark.parametrize("section, verdict", [
+    ("Plan > Phase", RESOLVES),             # a heading whose own text holds " > " is named by that text
+    ("Plan > Phase > Step", RESOLVES),      # and is a parent too, when the cut after it is the one that fits
+    ("Plan > Phase > Other", RESOLVES),
+    ("Book > Plan > Phase", RESOLVES),      # or the heading inside a parent, when the cut before it is the one that fits
+    ("Later > Step", RESOLVES),
+    ("Step", AMBIGUOUS),
+    ("A > B", AMBIGUOUS),                   # the text of one heading, and "B" inside "A": two headings
+    ("Plan > Step", NO_HEADING),
+    ("Book > Later > Step", NO_HEADING),    # three levels: only one parent is read, so it names no heading
+    ("Book > Plan > Phase > Step", NO_HEADING),
+])
+def test_a_heading_whose_own_text_holds_the_cut_is_named_whole_and_three_levels_fail_closed(section, verdict, tmp_path):
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    (kit / "ZZ_RefinedWisdom1.md").write_text("# Book\n## Plan > Phase\n### Step\n### Other\n## Later\n### Step\n## A\n### B\n## A > B\n",
+                                              encoding="utf-8")
+    assert judge(f"ZZ_RefinedWisdom1.md, {section}", kit, guide_files(kit), {}) == verdict
+
+
 def test_a_kit_with_no_guide_file_fails_every_gate_it_names(tmp_path):
     (tmp_path / "plugin").mkdir()
     assert guide_files(tmp_path) == []
@@ -685,3 +759,17 @@ def test_a_kit_missing_from_the_checkout_fails_the_ratchet_and_the_release_check
                   test_release_check_every_gate_names_a_guide_section_that_resolves):
         with pytest.raises(pytest.fail.Exception, match="paid-media"):
             check()
+
+
+@pytest.mark.parametrize("verdict", [AMBIGUOUS, NO_HEADING, NOT_A_GUIDE, MALFORMED, UNREADABLE, EMPTY])
+def test_the_release_check_fails_a_gate_whatever_way_its_section_does_not_resolve(verdict, tmp_path, monkeypatch):
+    here = sys.modules[__name__]
+    guides = {kit: [] for kit in KITS_WITH_A_JOURNEY}
+    resolving = [row_of(kit, "a_gate", RESOLVES) for kit in sorted(KITS_WITH_GATES)]
+    monkeypatch.setattr(here, "OUTPUT", tmp_path)
+    # with every gate resolving the release check passes, so what fails below is the one gate that doesn't
+    monkeypatch.setattr(here, "measured", lambda: Survey(resolving, guides, {}))
+    test_release_check_every_gate_names_a_guide_section_that_resolves()
+    monkeypatch.setattr(here, "measured", lambda: Survey(resolving + [row_of("business-plan", "a_bad_gate", verdict)], guides, {}))
+    with pytest.raises(pytest.fail.Exception, match="a_bad_gate"):
+        test_release_check_every_gate_names_a_guide_section_that_resolves()
