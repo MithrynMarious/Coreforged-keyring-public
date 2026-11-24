@@ -39,14 +39,17 @@ def form_says(monkeypatch, reply):
     return asyncio.run(g.ask_to_spend(None, SITE, 0.36, PLAN, what="3 questions to ChatGPT for 2026-11", requests=3))
 
 
-@pytest.mark.parametrize("reply", ["skip", "Skip it", "skip please", "let's skip this month", "yes, skip", "no", "No thanks"])
+@pytest.mark.parametrize("reply", ["skip", "Skip", "skip.", "no", "No!"])
 def test_skip_or_a_typed_no_is_a_skip(monkeypatch, reply):
     assert form_says(monkeypatch, reply)["verdict"] == "refuse"
 
 
 def test_only_a_clear_yes_runs_it_and_anything_else_asks_again(monkeypatch):
     assert form_says(monkeypatch, "yes")["verdict"] == "pass"
-    for reply in ("maybe", "not now", "what does it cost?", "retry"):
+    for reply in ("yes, skip", "Skip it", "skip please", "No thanks"):  # clear skips, as round C2d7a reads them
+        g.clear_spend()
+        assert form_says(monkeypatch, reply)["verdict"] == "refuse", reply
+    for reply in ("maybe", "not now", "what does it cost?", "retry", "don't skip"):
         g.clear_spend()
         assert form_says(monkeypatch, reply)["verdict"] not in ("pass", "refuse"), reply
 
@@ -66,5 +69,5 @@ def test_the_sittings_skip_and_the_spend_questions_skip_are_separate_reads(monke
     name = g.pending_spend()
     assert g._retry_or_skip(replies("skip")) == "skip"
     assert g.pending_spend() == name and g.spend_grant(SITE, PLAN) is None  # the sitting's skip never answers the spend question
-    assert g.read_answer("retry", g._SPEND.expects)[0] == "unclear"  # and the sitting's word is no answer to the spend question
+    assert g.read_answer("retry", g._SPEND.expects)[0] not in ("pass", "refuse")  # and the sitting's word is no answer to the spend question
     assert g._retry_or_skip(replies("yes", "no", "run it")) == "skip"  # the sitting reads only its own two words

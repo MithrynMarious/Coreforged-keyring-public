@@ -65,7 +65,7 @@ def test_the_card_shows_the_asks_current_text_with_a_recommendation_given_later(
     assert HIS_AGAIN in first and "recommendation" not in first
     ask_spend(advice="Two pages changed since the last run.")
     now = g.owner_ask_cards()[0]["text"]
-    assert now == form[-1] and "Your AI's recommendation, in its own words: Two pages changed since the last run." in now
+    assert now == form[-1] and "Your AI gave its recommendation in your chat." in now and "Two pages changed" not in now
     assert len(g.owner_ask_cards()) == 1  # the same ask, its words brought up to date
 
 
@@ -78,7 +78,7 @@ def test_folder_names_show_on_the_card_as_in_the_question(form):
 def test_the_removal_card_shows_its_question_with_yes_and_no(form):
     asyncio.run(g.ask_to_remove(None, "OPENAI_KEY"))
     assert g.owner_ask_cards() == [{"gate": g.REMOVE_KEY_GATE, "id": g.ask_id("OPENAI_KEY"),
-                                    "text": g.REMOVE_KEY_QUESTION_DRAFT.format(name="OPENAI_KEY"), "choices": ["yes", "no"]}]
+                                    "text": g.REMOVE_KEY_QUESTION_DRAFT.format(name="OPENAI_KEY"), "choices": ["no", "yes"]}]
 
 
 def test_only_the_owners_own_page_gets_the_cards(form):

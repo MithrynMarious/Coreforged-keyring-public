@@ -30,12 +30,12 @@ def walk(gate, path, words=None, reading=None):
 
 
 def step_gate(step="s1"):
-    return Gate(step=step, paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"))})
+    return Gate(step=step, paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"), stakes="pacing")})
 
 
 def question():
     return Gate(step="which_way", question=True, owner="digital-analytics", choices=CHOICES,
-                paths={"default": Check(buyer_does="Which way?", sources=("elicit", "page", "tty"), expects=("choice",))})
+                paths={"default": Check(buyer_does="Which way?", sources=("elicit", "page", "tty"), stakes="pacing", expects=("choice",))})
 
 
 def test_with_chat_listed_the_three_say_so_and_the_other_channels_always_do():

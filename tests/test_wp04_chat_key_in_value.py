@@ -26,7 +26,7 @@ def walk(gate, path, words=None, reading=None):
 
 def value_question(step, expects):
     return Gate(step=step, question=True, owner="digital-analytics",
-                paths={"default": Check(buyer_does="What is it?", sources=("elicit", "page", "tty"), expects=(expects,))})
+                paths={"default": Check(buyer_does="What is it?", sources=("elicit", "page", "tty"), stakes="pacing", expects=(expects,))})
 
 
 def stored(step):

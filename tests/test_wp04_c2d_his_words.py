@@ -35,5 +35,5 @@ def test_spend_scripts_is_his_words_without_the_doubled_not():
 
 
 def test_standing_elsewhere_is_his_words():
-    assert page.STANDING_ELSEWHERE_DRAFT == ("Turning this on lets Claude use your keys, so it is done at your terminal or on a menu CoreForged opened in "
+    assert page.STANDING_ELSEWHERE_DRAFT == ("Turning this on lets your AI use your keys, so it is done at your terminal or on a menu CoreForged opened in "
                                              "your own browser. This page is independent of this session for security reasons.")

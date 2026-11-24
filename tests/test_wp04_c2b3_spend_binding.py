@@ -64,7 +64,7 @@ def test_a_page_yes_for_one_site_is_not_a_yes_for_the_other(monkeypatch):
     first = g.pending_spend()
     assert page._gate_answer({**POST, "name": first}, owner_screen=True)[1]["verdict"] == "pass", "the owner's yes to site one"
     assert ask(TWO)["verdict"] != "pass", "site two is another ask: nobody has said yes to it"
-    assert page._gate_answer({**POST, "name": first}, owner_screen=True) == BAD, "the first name is not what is asked now"
+    assert page._gate_answer({**POST, "name": first}, owner_screen=True) == (200, {"verdict": "already", "assumption": "You already answered this.", "source": None}), "the first ask was answered; nothing again"
     assert list(g._SPEND._yes) == [first]
     assert ask(ONE)["already_given"] is True, "site one still finds its own yes"
 
@@ -77,7 +77,7 @@ def test_the_same_site_and_cost_with_other_questions_is_another_ask(monkeypatch)
     assert ask(ONE, plan="questions-b")["verdict"] != "pass"
     b = g.pending_spend()
     assert a != b and a.rsplit(" | ", 1)[0] == b.rsplit(" | ", 1)[0], "one site and one cost, told apart by the plan's digest alone"
-    assert page._gate_answer({**POST, "name": a}, owner_screen=True) == BAD
+    assert page._gate_answer({**POST, "name": a}, owner_screen=True) == (200, {"verdict": "already", "assumption": "You already answered this.", "source": None})
 
 
 def test_the_forms_yes_to_one_plan_is_not_a_yes_to_another_site_or_plan(monkeypatch):
@@ -110,7 +110,7 @@ def test_the_question_shows_the_folder_under_the_home_folder_and_what_the_plan_i
     assert os.path.join("~", "clients", "one", "website") in shown_one and str(home) not in shown_one
     assert os.path.join("~", "clients", "two", "website") in shown_two and shown_one != shown_two, "two sites never read alike"
     assert str(outside) in shown_outside, "outside the home folder the whole folder is shown"
-    assert "3 questions to ChatGPT for 2026-11" in shown_one and "$2.00" in shown_one and shown_one.endswith("Type yes or no.")
+    assert "3 questions to ChatGPT for 2026-11" in shown_one and shown_one.count("$") == 1 and "which the AI providers bill to your own API accounts" in shown_one and shown_one.endswith("Type yes to run it, or skip to go on without it.")
 
 
 def test_an_ask_with_no_site_or_no_plan_is_refused():

@@ -38,14 +38,15 @@ def form_says(monkeypatch, answer):
 
 
 def ask(cost=12.5, site="shop"):
-    return asyncio.run(g.ask_to_spend(None, site, cost))
+    return asyncio.run(g.ask_to_spend(None, site, cost, f"plan-{cost}"))
 
 
-def test_the_question_names_the_site_and_the_plans_estimated_cost(monkeypatch):
+def test_the_question_names_the_site_and_the_estimate(monkeypatch):
     asked = form_says(monkeypatch, None)
     ask(12.5, "shop")
-    assert len(asked) == 1 and "shop" in asked[0] and "$12.50" in asked[0] and asked[0].endswith("Type yes or no.")
-    assert g.SPEND_QUESTION_DRAFT.count("{cost") == 2, "the cost is the plan's, filled in where the draft says"
+    assert len(asked) == 1 and "shop" in asked[0] and asked[0].endswith("Type yes to run it, or skip to go on without it.")
+    assert asked[0].count("$12.50") == 1 and "CoreForged charges nothing for the run" in asked[0], "the API estimate only (C2d3)"
+    assert "{cost}" in g.SPEND_QUESTION_DRAFT
 
 
 def test_the_apps_form_says_yes_or_no(monkeypatch):
@@ -57,7 +58,7 @@ def test_the_apps_form_says_yes_or_no(monkeypatch):
 
 def test_no_form_means_the_answer_is_waited_for_under_the_plans_name(monkeypatch):
     form_says(monkeypatch, None)
-    assert ask(12.5, "shop")["verdict"] != "pass" and g.pending_spend() == "shop: $12.50"
+    assert ask(12.5, "shop")["verdict"] != "pass" and g.pending_spend() == "shop | $12.50 | plan-12.5"
 
 
 def test_a_yes_from_the_owners_own_page_that_names_the_plan_counts_once(monkeypatch):
@@ -84,7 +85,7 @@ def test_a_yes_to_one_plan_is_not_a_yes_to_another(monkeypatch):
 
 
 def test_nothing_asked_means_the_page_has_nothing_to_take():
-    assert page._gate_answer({**POST, "name": "shop: $12.50"}, owner_screen=True) == BAD
+    assert page._gate_answer({**POST, "name": "shop | $12.50 | plan-12.5"}, owner_screen=True) == BAD
 
 
 def test_an_ask_and_a_yes_go_stale_in_memory(monkeypatch):
@@ -102,7 +103,7 @@ def test_the_removal_and_the_spend_are_asked_apart(monkeypatch):
     form_says(monkeypatch, None)
     asyncio.run(g.ask_to_remove(None, "alpha"))
     ask(12.5, "shop")
-    assert g.pending_removal() == "alpha" and g.pending_spend() == "shop: $12.50"
-    assert page._gate_answer({"gate": g.REMOVE_KEY_GATE, "product": "k", "answer": "yes", "name": "shop: $12.50"},
+    assert g.pending_removal() == "alpha" and g.pending_spend() == "shop | $12.50 | plan-12.5"
+    assert page._gate_answer({"gate": g.REMOVE_KEY_GATE, "product": "k", "answer": "yes", "name": "shop | $12.50 | plan-12.5"},
                              owner_screen=True) == BAD
     g.clear_removal()

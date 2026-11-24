@@ -67,21 +67,21 @@ def test_under_the_home_folder_the_short_form_is_escaped_too(monkeypatch, tmp_pa
 
 def test_a_latin_name_with_a_cyrillic_letter_is_warned_about_and_the_scripts_are_named(monkeypatch):
     said = question(monkeypatch, "/clients/one/websitе")  # the last letter is Cyrillic, not Latin
-    assert "Look closely: the folder name websitе mixes Latin and Cyrillic letters" in said
+    assert "The folder name websitе mixes Latin and Cyrillic letters which can look like the same folder while not being the same." in said
 
 
 def test_a_warning_writes_out_what_it_names(monkeypatch):
     said = question(monkeypatch, "/clients/one/websitе​")
-    assert "the folder name websitе\\u200b mixes Latin and Cyrillic letters" in said
+    assert "The folder name websitе\\u200b mixes Latin and Cyrillic letters" in said
 
 
 def test_names_in_one_script_are_not_warned_about(monkeypatch):
     for site in ("/clients/one/website-2", "/clients/Проекты/сайт",  # all Cyrillic
                  "/clients/Café/über", "/clients/サイト東京/ひらがな",  # Latin with accents; Japanese
                  "/clients/안녕/北京"):  # Korean and Chinese, in separate names
-        assert "Look closely" not in question(monkeypatch, site), site
+        assert "The folder name" not in question(monkeypatch, site), site
 
 
-def test_the_plan_words_and_the_unpriced_names_are_written_out_as_well(monkeypatch):
-    said = question(monkeypatch, "/clients/one/website", what="3 questions to ‮ChatGPT for 2026-11", unpriced=["Perp​lexity"])
-    assert "\\u202eChatGPT" in said and "Perp\\u200blexity" in said and "‮" not in said and "​" not in said
+def test_the_plan_words_are_written_out_and_an_unpriced_name_is_not_shown(monkeypatch):
+    said = question(monkeypatch, "/clients/one/website", what="3 questions to \u202eChatGPT for 2026-11", unpriced=["Perp\u200blexity"])
+    assert "\\u202eChatGPT" in said and "\u202e" not in said and "Perp" not in said and "\u200b" not in said

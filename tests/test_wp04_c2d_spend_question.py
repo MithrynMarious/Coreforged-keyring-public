@@ -43,15 +43,16 @@ def question(monkeypatch, plan=PLAN, **more):
     return asked[-1]
 
 
-def test_the_question_names_no_figure_price_or_cost(monkeypatch):
+def test_the_question_names_a_figure_only_as_the_api_estimate(monkeypatch):
     said = question(monkeypatch)
-    assert MONEY.search(said) is None, said
-    assert "/clients/one/website" in said and WHAT in said and said.endswith("Run it? Type yes or no.")
+    estimate = "EOM estimates their cost at $2.00, which the AI providers bill to your own API accounts."
+    assert said.count(estimate) == 1 and MONEY.search(said.replace(estimate, "")) is None, said
+    assert "/clients/one/website" in said and WHAT in said and said.endswith("Run it? Type yes to run it, or skip to go on without it.")
 
 
 def test_it_says_once_that_the_owners_own_keys_are_used_and_their_providers_may_bill(monkeypatch):
     said = question(monkeypatch)
-    assert said.count("your own API keys") == 1 and "their providers may bill you for the usage" in said
+    assert said.count("your own API keys") == 1 and "which the AI providers bill to your own API accounts" in said
 
 
 def test_an_assistant_with_no_known_price_is_not_in_the_question(monkeypatch):
@@ -66,7 +67,7 @@ def test_a_second_yes_for_a_plan_that_already_ran_this_hour_says_so_without_a_fi
     assert g.SPEND_AGAIN_DRAFT.strip() not in question(monkeypatch), "a yes with no request sent is not a run"
     assert grant.charge(1)
     again = question(monkeypatch)
-    assert "This plan already ran within the last hour. A yes runs it again." in again and MONEY.search(again) is None, again
+    assert "This plan already ran within the last hour. If there have been significant changes you could run it again, if not it could be a waste. Would you like to run it again?" in again and MONEY.search(g.SPEND_AGAIN_DRAFT) is None, again
     assert g.SPEND_AGAIN_DRAFT.strip() not in question(monkeypatch, plan=hashlib.sha256(b"another plan").hexdigest())
 
 

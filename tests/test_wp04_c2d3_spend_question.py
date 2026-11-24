@@ -71,14 +71,12 @@ def test_a_plan_that_already_ran_asks_in_his_words_and_only_once(monkeypatch):
     assert said.count(HIS_AGAIN) == 1 and "Run it?" not in said and said.endswith(HIS_AGAIN + " " + CHOICE)
 
 
-def test_the_ais_recommendation_shows_after_his_words_labelled_visible_and_capped(monkeypatch):
+def test_the_ais_recommendation_shows_as_the_gateways_own_line_after_his_words(monkeypatch):
     ran_once()
-    said, _ = ask(monkeypatch, requests=3, advice="Nothing changed‮ since\nthe last run. " + "x" * 1000)
-    label = "Your AI's recommendation, in its own words:"
-    assert said.index(HIS_AGAIN) < said.index(label) < said.index(CHOICE)
-    assert "\\u202e" in said and "‮" not in said and "\\u000a" in said and "\n" not in said
-    assert "x" * (g.SPEND_ADVICE_MAX + 1) not in said and len(said) < 1400
-
+    said, _ = ask(monkeypatch, requests=3, advice="Nothing changed since the last run. " + "x" * 1000)
+    line = "Your AI gave its recommendation in your chat."
+    assert said.index(HIS_AGAIN) < said.index(line) < said.index(CHOICE)
+    assert "Nothing changed" not in said and "x" * 10 not in said
 
 def test_a_first_run_shows_no_recommendation(monkeypatch):
     said, _ = ask(monkeypatch, requests=3, advice="Run it, it is new.")

@@ -1,8 +1,8 @@
 """WP04 round C2c, item 2: the owner's yes is the ceiling on what EOM's tracker may spend with the assistants' keys.
 
 The yes is held here, in memory, as a grant for exactly one site folder and one plan digest. A run charges each request against it before the request
-is sent, and stops before the one that would pass the ceiling. The question the owner is asked says so: EOM stops the run at the amount, and
-sends to no assistant whose price isn't known.
+is sent, and stops before the one that would pass the ceiling. The question the owner is asked names no amount (C2d): the guard is the AI's, and the
+run still sends to no assistant whose price isn't known.
 """
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ def test_a_run_opens_only_on_a_grant_and_only_in_the_call_that_opened_it():
     assert seen["inside"] is grant and seen["after"] is None and seen["other"] is None
 
 
-def test_the_question_says_the_run_stops_at_the_amount_and_unpriced_assistants_dont_run(monkeypatch):
+def test_the_question_says_the_run_uses_the_owners_own_keys_and_names_no_amount_or_unpriced_assistant(monkeypatch):
     asked = []
 
     async def form(ctx, check):
@@ -109,6 +109,5 @@ def test_the_question_says_the_run_stops_at_the_amount_and_unpriced_assistants_d
     monkeypatch.setattr(g, "_try_elicit", form)
     asyncio.run(g.ask_to_spend(None, SITE, 2.0, PLAN, unpriced=["Perplexity"]))
     said = asked[0]
-    assert "EOM stops the run before any request that would pass that amount, and makes no other paid calls" in said
-    assert "The price of Perplexity isn't known, so EOM won't run that part." in said
-    assert "may cost more" not in said and "makes no paid calls itself" not in said and said.endswith("Approve up to $2.00? Type yes or no.")
+    assert "through your own API keys" in said and "which the AI providers bill to your own API accounts" in said
+    assert "Perplexity" not in said and said.count("$") == 1 and "amount" not in said and said.endswith("Run it? Type yes to run it, or skip to go on without it.")

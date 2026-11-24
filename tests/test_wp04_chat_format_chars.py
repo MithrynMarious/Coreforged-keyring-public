@@ -28,7 +28,7 @@ def walk(gate, path, words=None, reading=None):
 
 
 def step_gate():
-    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"))})
+    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"), stakes="pacing")})
 
 
 def test_every_format_character_is_one_the_cleaner_drops():

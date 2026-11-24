@@ -25,12 +25,12 @@ def walk(gate, path, words=None, reading=None):
 
 
 def step_gate(**kw):
-    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"))}, **kw)
+    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"), stakes="pacing")}, **kw)
 
 
 def yes_no_question():
     return Gate(step="more_info", question=True, owner="digital-analytics",
-                paths={"default": Check(buyer_does="Do you want this?", sources=("elicit", "page", "tty"), expects=("yes",))})
+                paths={"default": Check(buyer_does="Do you want this?", sources=("elicit", "page", "tty"), stakes="pacing", expects=("yes",))})
 
 
 def ids_line(*ids):

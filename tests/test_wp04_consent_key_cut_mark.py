@@ -32,7 +32,7 @@ def walk(gate, path, words=None, reading=None, quote=None):
 def asked(home):
     jp = str(home / "j.json")
     gate = Gate(step="browser_use", question=True, owner="digital-analytics", choices=BROWSER,
-                paths={"default": Check(buyer_does=ASK, sources=("elicit", "page", "tty"), expects=("choice",), remembered=True)})
+                paths={"default": Check(buyer_does=ASK, sources=("elicit", "page", "tty"), stakes="pacing", expects=("choice",), remembered=True)})
     walk(gate, jp)  # the gateway asks first: the owner's words are taken only against a question it asked
     return jp, gate
 
@@ -99,7 +99,7 @@ def test_a_no_keeps_the_plain_read_back(home):
 def test_a_question_with_no_consent_choice_keeps_the_plain_read_back(home):
     jp = str(home / "j2.json")
     gate = Gate(step="more_info", question=True, owner="digital-analytics", choices=(("yes", "Yes"), ("no", "No")),
-                paths={"default": Check(buyer_does="Is there anything more?", sources=("elicit", "page", "tty"),
+                paths={"default": Check(buyer_does="Is there anything more?", sources=("elicit", "page", "tty"), stakes="pacing",
                                         expects=("choice",), remembered=True)})
     walk(gate, jp)
     out = walk(gate, jp, "yes please", "yes")

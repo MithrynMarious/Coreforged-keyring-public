@@ -30,7 +30,7 @@ def walk(gate, path, words=None, reading=None, quote=None):
 def asked(home):
     jp = str(home / "j.json")
     gate = Gate(step="browser_use", question=True, owner="digital-analytics", choices=BROWSER,
-                paths={"default": Check(buyer_does=ASK, sources=("elicit", "page", "tty"), expects=("choice",), remembered=True)})
+                paths={"default": Check(buyer_does=ASK, sources=("elicit", "page", "tty"), stakes="pacing", expects=("choice",), remembered=True)})
     walk(gate, jp)  # the gateway asks first: the owner's words are taken only against a question it asked
     return jp, gate
 

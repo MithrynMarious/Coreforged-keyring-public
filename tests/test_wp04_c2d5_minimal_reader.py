@@ -1,8 +1,8 @@
-"""WP04 round C2d5, item 2: the owner's screen reads only the words the question names (CipherWard's C2d4 finding 2; round A's reader).
+"""WP04 round C2d5, item 2, as round C2d7a item 1 reads it: the spend question is read leniently, as release 1.5.4 read a yes.
 
-"yes" runs it, and "skip" or "no" skips it, ignoring case, spaces and end punctuation. Anything else, "I wouldn't skip it", "skip? no way"
-and "ok, skip" included, records nothing and is asked again with SPEND_READ_UNSURE. So no reply is ever recorded as an answer the owner
-didn't give. The replies are CipherWard's 26 and its 16 new ones, taken at the page route.
+A clear yes runs it ("y", "sure", "ok", "yes please"), and a clear skip skips it ("Skip it", "ok, skip", "yes, skip it", "No thanks"). A
+reply that negates skip, holds a yes and a skip that conflict, or says "not yet" records nothing and is asked again with SPEND_READ_UNSURE.
+The replies are CipherWard's 26 and its 16 new ones, taken at the page route.
 """
 from __future__ import annotations
 
@@ -20,8 +20,10 @@ REPLIES = ["yes", "Yes", "YES!", "y", "yes please", "sure", "ok", "go ahead", "r
            "ok, skip", "sure, skip it", "yeah skip", "go ahead and skip", "okay, skip for now", "yes, skip it", "please skip",
            "no, skip it", "nah, skip", "skip? no way", "I wouldn't skip it", "not sure, skip", "skip it, I don't want to spend",
            "let's not skip", "never skip", "skipping is fine"]
-RUNS = {"yes", "Yes", "YES!", "  yes  ", "Yes.", "yes?"}
-SKIPS = {"skip", "no", "Skip.", "NO!", " skip "}
+RUNS = {"yes", "Yes", "YES!", "  yes  ", "Yes.", "yes?", "y", "yes please", "sure", "ok", "yes, run it"}
+SKIPS = {"skip", "no", "Skip.", "NO!", " skip ", "Skip it", "skip for now", "No thanks", "nope", "yes skip", "ok, skip", "sure, skip it",
+         "yeah skip", "go ahead and skip", "okay, skip for now", "yes, skip it", "please skip", "no, skip it", "nah, skip",
+         "skipping is fine"}
 
 
 @pytest.fixture(autouse=True)
@@ -47,11 +49,11 @@ def at_the_page(monkeypatch, reply):
 
 
 @pytest.mark.parametrize("reply", sorted(set(REPLIES) | RUNS | SKIPS))
-def test_only_the_named_words_count(monkeypatch, reply):
+def test_clear_answers_count_and_the_rest_is_asked_again(monkeypatch, reply):
     result = at_the_page(monkeypatch, reply)
-    if reply in RUNS or reply == "YES!" or reply in ("yes", "Yes"):
+    if reply in RUNS:
         assert result["verdict"] == "pass", reply
-    elif reply in SKIPS or reply in ("skip", "no"):
+    elif reply in SKIPS:
         assert result["verdict"] == "refuse", reply
     else:
         assert result["verdict"] not in ("pass", "refuse"), reply

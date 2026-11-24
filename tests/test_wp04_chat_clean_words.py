@@ -25,12 +25,12 @@ def walk(gate, path, words=None, reading=None):
 
 
 def step_gate():
-    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"))})
+    return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?", sources=("elicit", "page", "tty"), stakes="pacing")})
 
 
 def question():
     return Gate(step="which_way", question=True, owner="digital-analytics", choices=CHOICES,
-                paths={"default": Check(buyer_does="Which way?", sources=("elicit", "page", "tty"), expects=("choice",))})
+                paths={"default": Check(buyer_does="Which way?", sources=("elicit", "page", "tty"), stakes="pacing", expects=("choice",))})
 
 
 def is_clean(text):

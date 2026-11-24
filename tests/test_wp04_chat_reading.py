@@ -28,13 +28,13 @@ def walk(gate, path, words=None, reading=None):
 
 def question():
     return Gate(step="which_way", question=True, owner="digital-analytics", choices=CHOICES,
-                paths={"default": Check(buyer_does="Which way do you want to go?", sources=("elicit", "page", "tty"),
+                paths={"default": Check(buyer_does="Which way do you want to go?", sources=("elicit", "page", "tty"), stakes="pacing",
                                         expects=("choice",))})
 
 
 def step_gate(**kw):
     return Gate(step="s1", paths={"default": Check(buyer_does="Did you click Connect in the popup?",
-                                                    sources=("elicit", "page", "tty"))}, **kw)
+                                                    sources=("elicit", "page", "tty"), stakes="pacing")}, **kw)
 
 
 def stored():
