@@ -672,6 +672,16 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
     return total
 
 
+# The keys of GA4's own report ([Speculation]: from memory, never checked against the web). A reply's body passes step 10 only if it is empty (no
+# one is there, and the older tests' doubles answer so) or carries one of them: a proxy's JSON error object carries none (X1).
+_REPORT_KEYS = frozenset({"dimensionHeaders", "metricHeaders", "rows", "totals", "maximums", "minimums", "rowCount", "propertyQuota", "kind"})
+
+
+def _is_report(data) -> bool:
+    """Whether a reply's body looks like a GA4 report: an object that is empty or has one of the report's own keys."""
+    return isinstance(data, dict) and (not data or bool(_REPORT_KEYS & data.keys()))
+
+
 def property_access(property_id, creds=None, deadline: float | None = None) -> bool | None:
     """Whether the product's KeyRing key reaches the buyer's GA4 property, by the allowlisted runRealtimeReport call
     on it: True on Google's 200, False on its 403 or 404, and None with no door, no property, no answer by the
@@ -688,7 +698,7 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
                     body={"metrics": [{"name": "activeUsers"}]}, purpose="dam_property_access")
     if not isinstance(reply, dict):
         return None
-    if reply.get("ok") is True and reply.get("status") == 200 and isinstance(reply.get("data"), dict):
+    if reply.get("ok") is True and reply.get("status") == 200 and _is_report(reply.get("data")):
         return True  # Google's JSON report: a 200 with none in it is some other page's answer, and is no yes
     if reply.get("status") in (403, 404):
         return False
