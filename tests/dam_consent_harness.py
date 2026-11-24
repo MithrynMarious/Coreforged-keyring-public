@@ -20,6 +20,9 @@ How to run:
     set DAM_REQUIRE_BROWSER=1 & py -3 -m pytest tests/test_dam_consent_browser.py   (a missing browser fails)
     py -3 tests/dam_consent_harness.py mutate [id ...]                 (the mutation table, below)
 DAM_CONSENT_DIR points the harness at another copy of the consent folder; the mutation run uses that.
+DAM_CONSENT_ENGINE=import takes the engine out of that folder's gtm-consent-import.json, the one Tag Manager would run, for
+every visit that uses the folder's own standard. Anything else (another standard, the unbuilt template) is still built from
+engine.js. The mutation run always builds from the sources.
 """
 import json
 import os
@@ -37,6 +40,9 @@ SHIPPED_DIR = DAM_DIR / "consent"
 CONSENT_DIR = Path(os.environ.get("DAM_CONSENT_DIR") or SHIPPED_DIR)
 MARKER = "/*STANDARD*/ {}"
 ORIGIN = "https://site.example"
+IMPORT_FILE = "gtm-consent-import.json"
+ENGINE_TAG = "Consent - Engine"
+SCRIPT_OPEN, SCRIPT_CLOSE = "<script>\n", "\n</script>"      # what build_consent.py wraps the engine in
 
 
 def standard():
@@ -48,11 +54,27 @@ def raw_engine():
     return (CONSENT_DIR / "engine.js").read_text(encoding="utf-8")
 
 
+def engine_in_import():
+    """The engine as Tag Manager would run it: the script inside the Custom HTML tag of the consent folder's own import, with
+    its script tags taken off. FileNotFoundError when the folder holds no import."""
+    data = json.loads((CONSENT_DIR / IMPORT_FILE).read_text(encoding="utf-8"))
+    tags = [t for t in data["containerVersion"]["tag"] if t.get("name") == ENGINE_TAG]
+    assert len(tags) == 1, f"the import must hold one tag named {ENGINE_TAG}"
+    html = next(p["value"] for p in tags[0]["parameter"] if p.get("key") == "html")
+    assert html.startswith(SCRIPT_OPEN) and html.endswith(SCRIPT_CLOSE), "the engine tag must hold the engine in one script tag"
+    return html[len(SCRIPT_OPEN):-len(SCRIPT_CLOSE)]
+
+
 def built_engine(std=None):
-    """engine.js with the standard filled in, the way the builder will fill it (S-04a-3)."""
+    """engine.js with the standard filled in, the way build_consent.py fills it. With DAM_CONSENT_ENGINE=import the folder's own
+    standard is not filled in again: the engine already built into the folder's import is the one that runs. Another standard
+    is still filled into engine.js, since an import holds one engine, for one standard."""
+    wanted = std if std is not None else standard()
+    if os.environ.get("DAM_CONSENT_ENGINE") == "import" and json.dumps(wanted) == json.dumps(standard()):
+        return engine_in_import()
     raw = raw_engine()
     assert raw.count(MARKER) == 1, "engine.js must hold the standard's marker exactly once"
-    return raw.replace(MARKER, json.dumps(std if std is not None else standard()))
+    return raw.replace(MARKER, json.dumps(wanted))
 
 
 # ── The browser ──────────────────────────────────────────────────────────────
@@ -624,6 +646,14 @@ def apply_edits(folder, edits):
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def mutation_env(folder):
+    """The environment of a mutation's run: the scratch copy of the consent folder, its engine built from that copy's sources
+    whatever the caller set, and a browser required."""
+    return dict(os.environ, DAM_CONSENT_DIR=str(folder), DAM_CONSENT_ENGINE="sources", DAM_REQUIRE_BROWSER="1",
+                PYTHONDONTWRITEBYTECODE="1",
+                COLUMNS="400")                       # wide, so a summary line keeps the "[XPASS(strict)]" that marks an unexpected pass
+
+
 def run_mutations(only=(), jobs=4):
     tests_dir = Path(__file__).resolve().parent
     target = tests_dir / "test_dam_consent_browser.py"
@@ -635,8 +665,7 @@ def run_mutations(only=(), jobs=4):
         shutil.copytree(CONSENT_DIR, folder)
         if m:
             apply_edits(folder, m["edits"])
-        env = dict(os.environ, DAM_CONSENT_DIR=str(folder), DAM_REQUIRE_BROWSER="1", PYTHONDONTWRITEBYTECODE="1",
-                   COLUMNS="400")                       # wide, so a summary line keeps the "[XPASS(strict)]" that marks an unexpected pass
+        env = mutation_env(folder)
         done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rf", "--maxfail=20", str(target)],
                               cwd=str(tests_dir.parent), env=env, capture_output=True, text=True)
         # A failure line is "FAILED path::test[param] - why". An unexpected pass of an xfail(strict) test, and the anchor
