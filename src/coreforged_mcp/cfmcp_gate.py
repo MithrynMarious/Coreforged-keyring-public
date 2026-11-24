@@ -491,6 +491,10 @@ LINE_GAP_NO_KIT = "no served kit declares this gate"
 LINE_GAP_NO_TERMINAL = "this gate doesn't take an answer at the terminal"
 LINE_GAP_NOT_PLAIN = ("a part of the command isn't plain (letters, digits, dots, dashes and underscores, and never first a dash "
                       "or a dot)")
+LINE_GAP_REMOVAL_ASKS_NOTHING = "the command that removes a key doesn't ask first, so none is offered"
+# The owner's own command, `coreforged-mcp keyring remove <name>`, is a removal reply's terminal line only when it asks before it
+# deletes. Until it does, no removal reply carries it, and the reply says why.
+REMOVAL_LINE_OFFERED = False
 
 _OWN_WHYS = (READ_RAISED, READ_TIMED_OUT, READ_NO_VERDICT, READ_ODD_WORD, READ_WHY_WITHHELD)
 # A kit's own reason is a fragment that reads in the middle of a sentence ("step 9's property ID isn't a number Google reads"):
@@ -1617,6 +1621,7 @@ async def answer_from_buyer(
     chat_quote: str | None = None,
     terminal: tuple | None = None,  # the words of this gate's own terminal command, for a gate no served kit declares
     on_page: bool = False,  # the menu page shows this gate's question, for a gate no served kit declares
+    line_withheld: str | None = None,  # why the line built for this gate is held back: the reason given in its place
 ) -> dict:
     """Get the buyer's answer through the sources declared on this gate path.
 
@@ -1785,6 +1790,8 @@ async def answer_from_buyer(
             gap = LINE_GAP_NO_TERMINAL
         elif terminal is not None:
             line, gap = _command(*terminal)
+            if line is not None and line_withheld is not None:  # built and checked, and held back: no command is offered
+                line, gap = None, line_withheld
         else:
             line, gap = _terminal_line(gate, journey_path)
     return _waiting_reply(gate, check, unread=unread, line=line, not_shown=couldnt_ask, line_gap=gap, on_page=on_page)
@@ -3061,6 +3068,7 @@ async def ask_to_remove(ctx, name: str) -> dict:
     with tempfile.TemporaryDirectory() as folder:  # the engine writes a verdict somewhere; this one is read by no one
         result = await answer_from_buyer(ctx, removal_gate(name), "default", os.path.join(folder, "removal.json"),
                                          terminal=("keyring", "remove", name),  # the owner's own command takes the key out
+                                         line_withheld=None if REMOVAL_LINE_OFFERED else LINE_GAP_REMOVAL_ASKS_NOTHING,
                                          on_page=True)  # and the menu page's removal card, which defaults to No, asks it too
     _log_answer(REMOVE_KEY_GATE, result)
     return result
