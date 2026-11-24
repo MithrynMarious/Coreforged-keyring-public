@@ -61,7 +61,14 @@ class BrowserMissing(Exception):
     pass
 
 
-def launch_chromium():
+# Nothing in a test run may reach the network. Every request the page makes is fulfilled or refused by `context.route`, and
+# every WebSocket is taken by `context.route_web_socket`; these two settings are the floor under both. A proxy that nothing
+# listens on takes whatever is not fulfilled (Playwright puts loopback behind it too), and WebRTC may send no UDP except
+# through that proxy. test_the_browser_itself_refuses_every_host_but_the_fixture proves it with a listener on loopback.
+BLOCKED = {"proxy": {"server": "http://127.0.0.1:9"}, "args": ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]}
+
+
+def launch_chromium(block=True):
     """(playwright, browser), or BrowserMissing saying what to install."""
     try:
         from playwright.sync_api import sync_playwright
@@ -69,7 +76,7 @@ def launch_chromium():
         raise BrowserMissing("Playwright is not installed: pip install 'coreforged-mcp[test]'") from exc
     pw = sync_playwright().start()
     try:
-        return pw, pw.chromium.launch()
+        return pw, pw.chromium.launch(**(BLOCKED if block else {}))
     except Exception as exc:
         pw.stop()
         raise BrowserMissing(f"Chromium will not start ({type(exc).__name__}): python -m playwright install chromium") from exc
@@ -131,6 +138,15 @@ INIT_JS = r"""
   wrap(Storage.prototype, 'setItem', 'storage-write');
   wrap(Storage.prototype, 'removeItem', 'storage-remove');
   wrap(Storage.prototype, 'clear', 'storage-clear');
+  wrap(window.cookieStore, 'set', 'cookieStore.set');
+  wrap(window.cookieStore, 'delete', 'cookieStore.delete');
+  ['RTCPeerConnection', 'webkitRTCPeerConnection', 'EventSource', 'WebTransport'].forEach(function (name) {
+    var Orig = window[name];
+    if (typeof Orig !== 'function') return;
+    var Spy = function () { calls.push('construct ' + name); return Reflect.construct(Orig, arguments); };
+    Spy.prototype = Orig.prototype;
+    window[name] = Spy;
+  });
   function watch(proto, prop) {
     var d = Object.getOwnPropertyDescriptor(proto, prop);
     if (!d) return;
@@ -204,6 +220,8 @@ class Visit:
         self.std = std if std is not None else standard()
         self.clock = clock
         self.outside = []
+        self.sockets = []                  # every WebSocket the page opened (it is mocked: nothing is ever connected)
+        self.socket_messages = []          # and what the page sent over them
         self.errors = []
         self.query = query
         gcfg = {"mode": "after", "delay": google} if isinstance(google, int) and not isinstance(google, bool) else {"mode": google}
@@ -219,6 +237,7 @@ class Visit:
         if block_storage:
             self.ctx.add_init_script(BLOCK_STORAGE_JS)
         self.ctx.route("**/*", self._route)
+        self.ctx.route_web_socket(re.compile(".*"), self._socket)       # WebSockets bypass context.route
         self.page = self.ctx.new_page()
         self.page.set_default_timeout(5000)          # a banner that never comes fails a press in 5 s, not 30
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
@@ -228,6 +247,19 @@ class Visit:
             self.page.evaluate("s => { for (const k in s) localStorage.setItem(k, s[k]); }", storage)
         self.page.goto(ORIGIN + "/page" + query)
         self.settle(settle_ms)
+
+    def _socket(self, ws):
+        # Not connected to its server: the page sees an open socket, and Playwright holds the other end.
+        self.sockets.append(ws.url)
+        ws.on_message(lambda message: self.socket_messages.append(str(message)))
+
+    def cookies(self):
+        """The browser's own cookie jar for this context, whatever wrote to it: document.cookie, cookieStore or a header."""
+        try:
+            self.page.evaluate("typeof cookieStore === 'undefined' ? 0 : cookieStore.getAll().then(() => 0)")  # let a pending write land
+        except Exception:
+            pass
+        return self.ctx.cookies()
 
     def _route(self, route):
         url = route.request.url
@@ -344,6 +376,50 @@ class Visit:
               cta: b.querySelectorAll('[data-cta]').length }; }""")
 
 
+class Listener:
+    """Counts what reaches 127.0.0.1: TCP connections (a fetch, a WebSocket, an image, a beacon and a preconnect each open
+    one) and UDP datagrams (WebRTC's STUN). The proof that a browser is cut off from the network."""
+
+    def __init__(self):
+        import socket
+        import threading
+        self.tcp_hits = 0
+        self.udp_hits = 0
+        self._tcp = socket.socket()
+        self._tcp.bind(("127.0.0.1", 0))
+        self._tcp.listen(16)
+        self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._udp.bind(("127.0.0.1", 0))
+        self.tcp_port = self._tcp.getsockname()[1]
+        self.udp_port = self._udp.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+        threading.Thread(target=self._receive, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._tcp.accept()
+            except OSError:
+                return
+            self.tcp_hits += 1
+            conn.close()
+
+    def _receive(self):
+        while True:
+            try:
+                self._udp.recvfrom(2048)
+            except OSError:
+                return
+            self.udp_hits += 1
+
+    def close(self):
+        for sock in (self._tcp, self._udp):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 def full_state(std, *maps, region=True):
     """The state after the given updates, in a visitor's region (every type denied first) or outside it (all granted)."""
     state = {t: ("denied" if region else "granted") for t in std["types"]}
@@ -417,6 +493,29 @@ MUTATIONS = [
     {"id": "gpc-rail-and-to-or", "name": "the GPC rail's && made || (LOW-5)",
      "edits": [("engine.js", "GRANTS.hasOwnProperty(setting) && denies(setting, AD_SIGNALS)",
                 "GRANTS.hasOwnProperty(setting) || denies(setting, AD_SIGNALS)")]},
+    # What CipherWard's notes on the first suite found it let through (2026-11-23): the first four, and the scroll he found caught by accident.
+    {"id": "websocket-on-press", "name": "a WebSocket carrying the page address on each press",
+     "edits": [("engine.js", "window.dataLayer.push(event);",
+                "window.dataLayer.push(event);\n    var ws = new WebSocket('ws://127.0.0.1:9/c');\n"
+                "    ws.onopen = function () { ws.send(window.location.href); };")]},
+    {"id": "cookiestore-id-on-load", "name": "an id cookie set through cookieStore on every load",
+     "edits": [("engine.js", "// ── The address step",
+                "try { window.cookieStore.set('uid', String(Math.random())); } catch (e) {}\n  // ── The address step")]},
+    {"id": "close-grants-accept-all", "name": "the × close control grants Accept all",
+     "edits": [("engine.js", "target.classList.contains('pcb-close')) {\n          closeBanner();",
+                "target.classList.contains('pcb-close')) {\n          choose(CHOICES[CHOICES.length - 1]);")]},
+    {"id": "unanswered-40s-grants", "name": "a banner left unanswered for 40 s grants Accept all",
+     "edits": [("engine.js", "document.body.appendChild(bannerEl);",
+                "document.body.appendChild(bannerEl);\n      setTimeout(function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); }, 40000);")]},
+    {"id": "scroll-grants-accept-all", "name": "a scroll with the banner up grants Accept all",
+     "edits": [("engine.js", "showWhereDenied(0, null);",
+                "window.addEventListener('scroll', function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); });\n  showWhereDenied(0, null);")]},
+]
+
+# A mutation of the standard, which the engine takes as given: the browser tests hold the standard to walkie 377's words.
+STANDARD_MUTATIONS = [
+    {"id": "standard-reject-all-grants-analytics", "name": "the standard's Reject all grants analytics",
+     "edits": [("standard.json", '"none": {\n      "analytics_storage": "denied",', '"none": {\n      "analytics_storage": "granted",')]},
 ]
 
 
@@ -432,7 +531,7 @@ def run_mutations(only=(), jobs=4):
     tests_dir = Path(__file__).resolve().parent
     target = tests_dir / "test_dam_consent_browser.py"
     work = Path(tempfile.mkdtemp(prefix="dam_consent_mutation_"))
-    chosen = [m for m in MUTATIONS if not only or m["id"] in only]
+    chosen = [m for m in MUTATIONS + STANDARD_MUTATIONS if not only or m["id"] in only]
 
     def one(m):
         folder = work / (m["id"] if m else "baseline") / "consent"

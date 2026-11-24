@@ -32,8 +32,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # playwright drives DAM's consent engine in real Chromium (tests/test_dam_consent_browser.py). It needs the browser as well:
-# python -m playwright install chromium. 1.45 is the first release with the fake clock the harness uses.
-test = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.93.0", "python-dotenv>=1.2.1", "playwright>=1.45"]
+# python -m playwright install chromium. The harness needs 1.48: 1.45 added the fake clock it uses, and 1.48 added
+# route_web_socket, which takes every WebSocket (they bypass context.route).
+test = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.93.0", "python-dotenv>=1.2.1", "playwright>=1.48"]
 # The DuckDB/HTML dashboard is the default dashboard, so duckdb moved into the
 # core dependencies above. This extra is kept empty, not removed, so an
 # existing `pip install 'coreforged-mcp[dashboard]'` still resolves.
