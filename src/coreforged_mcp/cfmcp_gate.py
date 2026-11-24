@@ -407,16 +407,18 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 
 # --- A product read never stalls or breaks a gate ---
 # A read can fetch the buyer's site and call the KeyRing. It runs off the gateway's event loop, with one deadline for
-# the whole read, and a read that raises or runs past it is not yet, so the buyer is asked.
+# the whole read, and a read that raises, runs past it or gives no verdict word is a ReadDidNotRun: not yet, never a pass,
+# and the buyer is asked where the buyer can answer.
 READ_DEADLINE_S = 45.0
 
 
 def _safe_read(check: "Check", journey_state: dict):
-    """The read's verdict, or "not_yet" when it raises."""
+    """The read's verdict, or a ReadDidNotRun (it reads as "not_yet", and says why) when it raises or gives no verdict word."""
     try:
-        return check.passes(journey_state)
-    except Exception:  # a KeyRing exception, or an odd reply from Google: not yet, never a raise
-        return "not_yet"
+        verdict = check.passes(journey_state)
+    except Exception:  # a KeyRing exception, or an odd reply from Google: never a raise, and never a pass
+        return ReadDidNotRun(READ_RAISED)
+    return verdict if isinstance(verdict, str) and verdict else ReadDidNotRun(READ_NO_VERDICT)
 
 
 def _read_within(check: "Check", journey_state: dict):
@@ -429,7 +431,7 @@ def _read_within(check: "Check", journey_state: dict):
                               name="gate-read", daemon=True)
     worker.start()
     worker.join(READ_DEADLINE_S)
-    return box.get("verdict", "not_yet")
+    return box.get("verdict", ReadDidNotRun(READ_TIMED_OUT))
 
 
 async def _read_off_loop(check: "Check", journey_state: dict):
@@ -438,7 +440,101 @@ async def _read_off_loop(check: "Check", journey_state: dict):
     try:
         return await asyncio.wait_for(asyncio.to_thread(_safe_read, check, journey_state), READ_DEADLINE_S)
     except asyncio.TimeoutError:
-        return "not_yet"
+        return ReadDidNotRun(READ_TIMED_OUT)
+
+
+class ReadDidNotRun(str):
+    """What a read that never ran to a verdict gives: it raised, ran past its deadline, or gave no verdict word. It reads as
+    "not_yet" everywhere, so it never passes anything, and the buyer is asked as before wherever the buyer can answer. It
+    carries ``why``, so a reply where nobody can answer names the step and the reason in place of waiting."""
+
+    def __new__(cls, why: str):
+        self = super().__new__(cls, "not_yet")
+        self.why = why
+        return self
+
+
+READ_RAISED = "the check raised before it finished"
+READ_TIMED_OUT = "the check ran past its deadline"
+READ_NO_VERDICT = "the check gave no verdict"
+WAITING_DRAFT = "Waiting on the buyer."
+# For the AI, and never a sentence the buyer reads as it stands. The last line is his own words for the one-time terminal step.
+TERMINAL_LINE_DRAFT = ("The question couldn't be shown in the app, so the buyer answers it in their own terminal. Give them "
+                       "this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
+                       "Ask them to click the \"play button\" on the command above.")
+
+
+def read_error_line(step, why: str) -> str:
+    """For the AI: the step's own check couldn't run, and why. The buyer can't change that by answering."""
+    return (f"Step {step}'s own check couldn't run: {why}. The buyer can't fix that by answering, so this isn't waiting on "
+            "them. Put that right, then check the step again.")
+
+
+def read_note(step, why: str) -> str:
+    """For the AI: the step's own check couldn't run, so what the buyer says decides it."""
+    return f"Step {step}'s own check couldn't run ({why}), so the buyer's own answer decides it."
+
+
+def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, unread=None, line: str | None = None) -> dict:
+    """The reply when no source gave a verdict: the one place every "Waiting on the buyer." return is made.
+
+    A read that never ran (``unread``) is named with its step. Where the buyer has some way to answer, the reply says the
+    check didn't run and goes on waiting for them. Where the read alone decides, nobody is waited on, so it is an error
+    that names the step and why, and it is recorded nowhere. ``line`` is the terminal command for a buyer whose in-app
+    question could not be shown, and it goes in a code block of its own."""
+    step = getattr(gate, "step", None)
+    if unread is not None and check is not None and not any(source != "read" for source in check.sources):
+        return {"verdict": "error", "assumption": read_error_line(step, unread.why), "source": "read", "waiting": False,
+                "read_error": unread.why}
+    said = [WAITING_DRAFT]
+    reply = {"verdict": "not_yet", "source": None, "waiting": True}
+    if unread is not None:
+        said.insert(0, read_note(step, unread.why))
+        reply["read_error"] = unread.why
+    if line:
+        said.append(TERMINAL_LINE_DRAFT.format(line=line))
+        reply["terminal_line"] = line
+    reply["assumption"] = " ".join(said)
+    return reply
+
+
+def _kits_with_gates() -> list:
+    try:
+        return gate_kits()
+    except Exception:  # a reply never fails for want of a line
+        return []
+
+
+def _terminal_line(gate: "Gate", journey_path: str | None = None) -> str | None:
+    """The command that answers ``gate`` in the buyer's own terminal, found in the kit that declares it, or None where no
+    served kit does or two do. The kit whose journey file this is comes first, and a gate is matched by what it is
+    (its step, ways and words), so a second copy of the same journey module still finds its kit."""
+    def what(g):
+        return (g.step, tuple(g.paths), tuple(c.buyer_does for c in g.paths.values()))
+
+    here = os.path.normcase(os.path.abspath(journey_path)) if journey_path else None
+    found = []
+    for product, journey in _kits_with_gates():
+        declared = {**(getattr(journey, "QUESTIONS", None) or {}), **journey.GATES}
+        for name, candidate in declared.items():
+            if candidate is gate or what(candidate) == what(gate):
+                own = here is not None and os.path.normcase(os.path.abspath(str(getattr(journey, "JOURNEY_PATH", "")))) == here
+                found.append((own, f"coreforged-mcp gate {product.principal or product.plugin} {name}"))
+                break
+    if any(own for own, _ in found):
+        return next(line for own, line in found if own)
+    return found[0][1] if len(found) == 1 else None
+
+
+def _reopen_line(gates: dict) -> str | None:
+    """The command for the one confirm of the kit whose gates these are, or None where no one served kit holds them."""
+    mine = [product for product, journey in _kits_with_gates() if journey.GATES is gates]
+    return f"coreforged-mcp gate {mine[0].principal or mine[0].plugin} {REOPENED}" if len(mine) == 1 else None
+
+
+def _form_can_be_shown(ctx) -> bool:
+    """Whether the buyer's app could show a form now: it takes forms and none is open already."""
+    return not _elicit_open and _form_session(ctx) is not None
 
 
 def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
@@ -452,10 +548,15 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
                 "source": None, "waiting": False}
 
     check = gate.paths[path_name]
+    unread = None  # a read that never ran to a verdict: why, so the reply names the step and says so
 
     for source in check.sources:
         if source == "read" and check.passes is not None:
             verdict = _read_within(check, journey_state)  # with a deadline
+            if not isinstance(verdict, str):  # None, or anything else that is no verdict word
+                verdict = ReadDidNotRun(READ_NO_VERDICT)
+            if isinstance(verdict, ReadDidNotRun):
+                unread = verdict
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
                 if source in _BUYER_SOURCES:
@@ -477,8 +578,7 @@ def gate_wait(gate: Gate, path_name: str, journey_state: dict) -> dict:
                     return {"verdict": verdict, "assumption": assumption,
                             "source": "read", "waiting": False}
 
-    return {"verdict": "not_yet", "assumption": "Waiting on the buyer.",
-            "source": None, "waiting": True}
+    return _waiting_reply(gate, check, unread=unread)
 
 
 # --- Journey file lock (OS file lock, like docked.json's) ---
@@ -1234,8 +1334,8 @@ async def confirm_reopened(ctx, journey_path: str, gates: dict[str, Gate], label
     else:
         answer, source = await _try_elicit(ctx, check), "elicit"
     if not isinstance(answer, str) or not answer.strip():
-        return {"verdict": "not_yet", "assumption": "Waiting on the buyer.", "source": None, "waiting": True,
-                "steps": covered}
+        unshown = source == "elicit" and not _form_can_be_shown(ctx)  # no form went to the buyer: the terminal line instead
+        return {**_waiting_reply(line=_reopen_line(gates) if unshown else None), "steps": covered}
     verdict, assumption = read_answer(answer, check.expects)
     if source == "elicit":
         assumption = _elicit_reply(verdict, check.expects, again=check.again)
@@ -1443,9 +1543,23 @@ async def answer_from_buyer(
     journey_state = read_journey(journey_path)
     paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
 
+    unread = None  # a read that never ran to a verdict: why, so the reply names the step and says so
+    couldnt_ask = False  # the in-app question could not be shown, so the reply gives the terminal line
+
+    async def ask(question: Check):
+        nonlocal couldnt_ask
+        answer = await _try_elicit(ctx, question)
+        if answer is None and not _form_can_be_shown(ctx):
+            couldnt_ask = True
+        return answer
+
     for source in sources:
         if source == "read" and check.passes is not None:
             verdict = await _read_off_loop(check, journey_state)  # off the loop
+            if not isinstance(verdict, str):  # None, or anything else that is no verdict word
+                verdict = ReadDidNotRun(READ_NO_VERDICT)
+            if isinstance(verdict, ReadDidNotRun):
+                unread = verdict
             if isinstance(verdict, str) and verdict.startswith("resolved_by:"):  # the buyer's word answered it (1e)
                 _, source, why, kind = (verdict.split(":") + ["", "", ""])[:4]
                 if source in _BUYER_SOURCES:
@@ -1476,7 +1590,7 @@ async def answer_from_buyer(
             continue
 
         if source == "elicit" and paused:  # the first prompt; a yes asks the way's own next, and a number is the count
-            answer = await _try_elicit(ctx, pause_check(check))
+            answer = await ask(pause_check(check))
             failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
             if failed:
                 return failed
@@ -1487,7 +1601,7 @@ async def answer_from_buyer(
                 return {"verdict": verdict, "assumption": reply, "source": "elicit", "waiting": False}
             if reading == "yes":  # a yes ends the pause; a number is read as the count, with no pause record
                 pause_passed(journey_path, gate, "elicit")
-                answer = await _try_elicit(ctx, check)
+                answer = await ask(check)
             if answer is not None:
                 failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
                 if failed:
@@ -1498,7 +1612,7 @@ async def answer_from_buyer(
                         "source": "elicit", "waiting": False}
             continue
         if source == "elicit":
-            answer = await _try_elicit(ctx, check)
+            answer = await ask(check)
             if answer is not None and gate.question:  # a discovery question: its choice, never the buyer's words
                 verdict, value = read_question(gate, answer)
                 _record_answer(gate, value, "elicit")
@@ -1558,8 +1672,8 @@ async def answer_from_buyer(
         if source == "tty":
             pass
 
-    return {"verdict": "not_yet", "assumption": "Waiting on the buyer.",
-            "source": None, "waiting": True}
+    line = _terminal_line(gate, journey_path) if couldnt_ask and "tty" in check.sources else None
+    return _waiting_reply(gate, check, unread=unread, line=line)
 
 
 _ELICIT_TIMEOUT_S = 180.0
