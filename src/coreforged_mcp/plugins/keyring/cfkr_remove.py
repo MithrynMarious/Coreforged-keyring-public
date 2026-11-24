@@ -93,12 +93,17 @@ def license_record_refusal(name, store: str | None = None) -> str | None:
     A product's own names name that product. The two legacy names hold the latest claim and name no product, and
     a bare `unclaim` removes every product's record, so the sentence says what each form reaches. Given the
     ``store`` to read (the command's door), it also names the product the legacy keys point at. The tool's door
-    passes none, so a caller it refuses learns nothing from the ring."""
+    passes none, so a caller it refuses learns nothing from the ring. The product of a product's own names is whatever the name
+    that was given says, so it goes into a command only when it is a slug (_SLUG); any other gets a sentence with no command."""
     found = _LICENSE_RECORD.fullmatch(name) if isinstance(name, str) else None
     if found is None:
         return None
     product = found.group("product")
     head = f"'{name}' is part of a license record, which `keyring remove` does not change."
+    if product and not _SLUG.fullmatch(product):
+        return (f"{head} Its product's name isn't plain letters, digits, dots and dashes, so no command is given for it: "
+                "`coreforged-mcp unclaim --product <product>` removes that one product's record, and `coreforged-mcp unclaim` "
+                "with no product removes every product's license record; nothing was removed.")
     if product:
         return f"{head} Run `coreforged-mcp unclaim --product {product}` to remove it; nothing was removed."
     pointed = _pointed_at(store) if store else None

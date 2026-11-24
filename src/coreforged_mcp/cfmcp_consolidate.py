@@ -810,6 +810,22 @@ def cmd_scan(args):
         print(f"  Run `coreforged-mcp consolidate` to load these onto your KeyRing.")
 
 
+def _left_notice(name: str, on_the_ring: bool, plain: bool) -> str:
+    """The lines for a key this run left as it was: already on the ring, or let go of (removed). They carry the `keyring add` command to
+    run only when ``name`` is a plain word (cfkr_held_names.plain_word): the name came out of a file, and a file can say anything."""
+    if on_the_ring:
+        head = f"  Left as it is: {name} is already on your KeyRing, and consolidate never writes over a key. "
+        how, flags = "To replace it", " --replace"
+    else:
+        head = f"  Not added: {name} was on your KeyRing before and was removed, and consolidate never puts a key back. "
+        how, flags = "To put it back", ""
+    if not plain:
+        return (head + f"{how}, add it with `coreforged-mcp keyring add` yourself: its name isn't plain letters, digits, dots and "
+                "dashes, so no command is given for it.")
+    return (head + f"{how}, run this yourself in PowerShell, cmd or macOS Terminal:\n"
+            f"      coreforged-mcp keyring add {name} --prompt --grant CALLER{flags}")
+
+
 def cmd_consolidate(args):
     """Scan, consolidate, and write secrets to the KeyRing store.
 
@@ -928,14 +944,7 @@ def cmd_consolidate(args):
     if conflicts:
         print(f"  Conflicts:     {len(conflicts)} (first value used with --force)")
     for name, on_the_ring in left.items():
-        if on_the_ring:
-            print(f"  Left as it is: {name} is already on your KeyRing, and consolidate never writes over a key. "
-                  "To replace it, run this yourself in PowerShell, cmd or macOS Terminal:\n"
-                  f"      coreforged-mcp keyring add {name} --prompt --grant CALLER --replace")
-        else:
-            print(f"  Not added: {name} was on your KeyRing before and was removed, and consolidate never puts a key "
-                  "back. To put it back, run this yourself in PowerShell, cmd or macOS Terminal:\n"
-                  f"      coreforged-mcp keyring add {name} --prompt --grant CALLER")
+        print(_left_notice(name, on_the_ring, held.plain_word(name)))
     print()
     print("  Your KeyRing is loaded. Restart the program you use to access your AI, so CoreForged uses the new "
           "secrets.")
