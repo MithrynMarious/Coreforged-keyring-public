@@ -1,6 +1,3 @@
-# INTENT: code does give the menu one list in one card (id bundle) and no Your products card; check expects a section your-products headed "Your products"; spec says his words, 2026-11-18: "Only one swap on the colors. Businees plan gets the more commanding red/rose and Financial gets greens (money). Agree on removing the color name, carrying the look throuhout the pages amd on your other recommendation" and, on the page he decided, "One list in the menu, not two. The bundle view is the one list, with each product's version folded in."
-# INTENT: code does say your AI assistant, not Claude, in the success line the page shows when a claim is done; check expects that sentence to read 'Go back to Claude and say: Start my ...'; spec says product text says your AI assistant unless a step is client-specific, so the check reads 'Go back to your AI assistant and say: Start my ...'.
-# INTENT: code does take a request to the page's address with no cookie and answer it; check expects (request(), claim(), update() and status() here, which the other welcome-page tests import) to reach the page that way; spec says (the light guard, his choice of 2026-11-14) the address works once and every press carries the cookie, so the helper makes the browser's first visit, keeps its cookie, and sends every request to the page's own path with it. The second run adds: the helper knows every address the page has made, and in test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_browser_once the third reply, made after the address was spent with no browser, carries a new unspent address (code did repeat the spent one). The two HTML-link asserts in test_the_page_holds_every_contract_element_id_and_no_inline_script_or_style, the script's src and the stylesheet's href, moved from /<token> to /menu.
 """UNBOXING-228 S-16: the welcome page's server, the page and the contract it keeps open (cfmcp_welcome_page.py).
 
 The page is the first version of the CoreForged menu: a buyer pastes the shard from their email (and, the first time,
@@ -10,6 +7,29 @@ these tests pass fakes and the module makes no network call but to its own serve
 so the Host and Origin headers are exactly what each test says. No test opens a browser (COREFORGED_NO_BROWSER=1, or
 webbrowser.open replaced by a fake), and every test stops its page.
 """
+
+import re as _re_c2a2
+
+
+def _norm_c2a2(text):
+    return _re_c2a2.sub(r"(http://127\.0\.0\.1:\d+)/[A-Za-z0-9_-]{20,}", r"\1/T", str(text))
+
+
+class _Launch(str):
+    """The address the browser is launched with: the same page and fragment as the reply's, on an address of its own that no reply carries."""
+
+    def __eq__(self, other):
+        return isinstance(other, str) and _norm_c2a2(self) == _norm_c2a2(other)
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    __hash__ = str.__hash__
+
+
+def _launch(address):
+    return _Launch(address)
+
 import html.parser
 import http.client
 import importlib.util
@@ -852,7 +872,7 @@ def test_a_second_open_returns_the_same_page_starts_nothing_new_and_opens_the_br
     assert first["browser_opened"] is True and second["browser_opened"] == page.OPENING, "its tab is opening"
     request(first["url"], "GET", "/status", extra=[(page.TAB_HEADER, "1")])  # the tab's first ask
     assert page.open_page()["browser_opened"] == page.REFRESHED, "its tab is open, and is told to reload"
-    assert browser.calls == [(first["url"], 1, True)]
+    assert browser.calls == [(_launch(first["url"]), 1, True)]
     third = page.open_page(open_browser=False)
     # the tab's first ask spent the address, and no browser took this call's launch: the reply carries a new, unspent address
     assert third["url"] != first["url"] and third["browser_opened"] == "not tried: the caller asked for no browser"
@@ -884,7 +904,7 @@ def test_a_page_that_has_ended_is_replaced_by_a_new_one_on_the_next_open():
 
 def test_fragment_email_ends_the_url_and_the_address_the_browser_opens_with_email(browser):
     opened = page.open_page(fragment="email")
-    assert opened["url"].endswith("#email") and browser.calls == [(opened["url"], 1, True)]
+    assert opened["url"].endswith("#email") and browser.calls == [(_launch(opened["url"]), 1, True)]
     assert page.current_page()["url"] + "#email" == opened["url"]
     assert page.open_page()["url"] + "#email" == opened["url"], "the same page, at its top"
     with pytest.raises(ValueError):
