@@ -138,6 +138,7 @@ INIT_JS = r"""
   wrap(Storage.prototype, 'setItem', 'storage-write');
   wrap(Storage.prototype, 'removeItem', 'storage-remove');
   wrap(Storage.prototype, 'clear', 'storage-clear');
+  wrap(Storage.prototype, 'getItem', 'storage.read');                  // reads count too (CipherWard, LOW-G); not "storage-", so the write checks stay as they are
   wrap(window.cookieStore, 'set', 'cookieStore.set');
   wrap(window.cookieStore, 'delete', 'cookieStore.delete');
   wrap(window.indexedDB, 'open', 'indexedDB.open');
@@ -233,6 +234,18 @@ def page_html(engines, in_body, pre_body, body):
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Fixture</title>'
             + head + "</head><body>" + inner + "</body></html>")
+
+
+# What the harness measures is read through the prototypes. An <img name=...> or a <form> on the page stands in for any member of
+# document (querySelectorAll, documentElement, body) and for any member of a form, and a harness that read them would go blind:
+# a banners() == 0 assertion could pass on a page that has a banner (CipherWard, LOW-F). `document` itself and the window's own
+# functions can't be shadowed, so these four helpers are all a measurement needs.
+_MEASURE_JS = """
+  const all = s => Document.prototype.querySelectorAll.call(document, s);
+  const rect = e => Element.prototype.getBoundingClientRect.call(e);
+  const text = e => Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get.call(e);
+  const attr = (e, n) => Element.prototype.getAttribute.call(e, n);
+"""
 
 
 class Visit:
@@ -395,13 +408,12 @@ class Visit:
             return None
 
     def count(self, selector):
-        """How many elements match, asked with calls that a page's own element names can't shadow: an <img name=...> on
-        the page replaces document.querySelectorAll and document.body, and a harness that used them would go blind."""
-        return self.page.evaluate("s => Element.prototype.querySelectorAll.call(document.documentElement, s).length", selector)
+        """How many elements match, asked through the prototypes (_MEASURE_JS), so that nothing on the page can stand in for it."""
+        return self.page.evaluate("s => {" + _MEASURE_JS + " return all(s).length; }", selector)
 
     def rects(self, selector):
-        return self.page.evaluate("""s => Array.from(Element.prototype.querySelectorAll.call(document.documentElement, s)).map(e => {
-            const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, text: e.textContent }; })""", selector)
+        return self.page.evaluate("s => {" + _MEASURE_JS + """ return Array.from(all(s)).map(e => {
+            const r = rect(e); return { x: r.x, y: r.y, w: r.width, h: r.height, text: text(e) }; }); }""", selector)
 
     def banners(self):
         return self.count("#pcb-banner")
@@ -412,19 +424,19 @@ class Visit:
 
     def buttons(self):
         """For each button in the banner: its label, its box and the styles that make one louder than another."""
-        return self.page.evaluate("""() => Array.from(document.querySelectorAll('#pcb-banner button.pcb-choice')).map(b => {
-            const r = b.getBoundingClientRect(), s = getComputedStyle(b);
-            return { label: b.textContent, choice: b.getAttribute('data-choice'), x: r.x, y: r.y, w: r.width, h: r.height,
+        return self.page.evaluate("() => {" + _MEASURE_JS + """ return Array.from(all('#pcb-banner button.pcb-choice')).map(b => {
+            const r = rect(b), s = getComputedStyle(b);
+            return { label: text(b), choice: attr(b, 'data-choice'), x: r.x, y: r.y, w: r.width, h: r.height,
               style: [s.fontSize, s.fontWeight, s.color, s.backgroundColor, s.borderTopWidth, s.borderTopColor, s.borderTopStyle,
-                      s.borderRadius, s.opacity, s.paddingTop, s.paddingLeft, s.textDecorationLine].join('|') }; })""")
+                      s.borderRadius, s.opacity, s.paddingTop, s.paddingLeft, s.textDecorationLine].join('|') }; }); }""")
 
     def banner_facts(self):
-        return self.page.evaluate("""() => { const b = document.querySelector('#pcb-banner'); if (!b) return null;
-            const r = b.getBoundingClientRect(), p = b.querySelector('p');
+        return self.page.evaluate("() => {" + _MEASURE_JS + """ const found = all('#pcb-banner'); if (!found.length) return null;
+            const b = found[0], r = rect(b), p = Element.prototype.querySelector.call(b, 'p');
             return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, h: r.height, w: r.width,
               vw: innerWidth, vh: innerHeight, text: parseFloat(getComputedStyle(p).fontSize),
-              bg: getComputedStyle(b).backgroundColor, role: b.getAttribute('role'), label: b.getAttribute('aria-label'),
-              cta: b.querySelectorAll('[data-cta]').length }; }""")
+              bg: getComputedStyle(b).backgroundColor, role: attr(b, 'role'), label: attr(b, 'aria-label'),
+              cta: Element.prototype.querySelectorAll.call(b, '[data-cta]').length }; }""")
 
 
 class Listener:
@@ -585,6 +597,14 @@ MUTATIONS = [
      "edits": [("engine.js", "showWhereDenied(0, null);",
                 "window.addEventListener('pagehide', function () { if (!currentChoice) saveChoice(CHOICES[CHOICES.length - 1]); });\n"
                 "  showWhereDenied(0, null);")]},
+    # What CipherWard's re-judge of the consent rulings found in the harness and its tests (2026-11-24).
+    {"id": "unbuilt-reads-the-device", "name": "an unbuilt engine reads the saved choice before it refuses",
+     "edits": [("engine.js", "window.gtag('consent', 'default', deniedFor(FAIL_CLOSED_TYPES));",
+                "try { window.localStorage.getItem('privacy_choice'); } catch (e) {}\n"
+                "    window.gtag('consent', 'default', deniedFor(FAIL_CLOSED_TYPES));")]},
+    {"id": "late-copy-leaves-the-ads-on", "name": "a late copy no longer lets GPC end a press's ad grant (LOW-C's pin)",
+     "edits": [("engine.js", "if (sendsGlobalPrivacyControl()) window.gtag('consent', 'update', copyOf(ADS_OFF));",
+                "if (sendsGlobalPrivacyControl() && !secondCopy) window.gtag('consent', 'update', copyOf(ADS_OFF));")]},
 ]
 
 # A mutation of the standard, which the engine takes as given: the browser tests hold the standard to walkie 377's words.
