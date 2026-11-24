@@ -341,7 +341,9 @@ def _windows_console(fd: int) -> bool:
 def _at_a_terminal() -> bool:
     """Whether a person is at this run's terminal, so `call` may ask them: stdin and stdout are both the process's own
     and both a terminal, and on Windows a console's. An agent's own shell gives neither, and piped input makes stdin no
-    terminal, so neither is ever asked."""
+    terminal, so a command run there is never asked and refuses what needs a person's word. This tells a real console from a
+    pipe. It doesn't tell a person from code that runs as the owner, which can step around this check, as around any check in a
+    process."""
     for stream, own in ((sys.stdin, sys.__stdin__), (sys.stdout, sys.__stdout__)):
         if stream is None or stream is not own:
             return False
@@ -688,7 +690,8 @@ def _came_early(product: str, gate_name: str) -> bool:
 def run_gate(product: str, gate_name: str, path_name: str) -> int:
     """`coreforged-mcp gate <product> <gate> [path]`: the buyer answers a step at the terminal.
 
-    Only runs behind _at_a_terminal(). The buyer types their answer; the gate reads it loosely
+    Only runs behind _at_a_terminal(), which stops a run with no person at a real terminal (an AI's shell, a pipe, a test runner)
+    and not code that runs as the owner. The buyer types their answer; the gate reads it loosely
     and prints the verdict. A kit's sign-off typed before the work it waits on is done is answered as the page answers it
     (_early_sign_off): said so, and recorded nowhere. Returns 0 on pass, 1 otherwise."""
     if not _at_a_terminal():

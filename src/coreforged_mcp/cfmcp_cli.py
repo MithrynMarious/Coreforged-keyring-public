@@ -292,8 +292,9 @@ def _paid_media_daily_total(keyring, version) -> int:
 
 def cmd_paid_media(args):
     """Paid Media's Google Ads changes in the buyer's own terminal: apply a batch, switch writes back on, or set
-    the daily total. Each asks the person at the terminal (cfmcp_terminal._at_a_terminal), never an agent's shell,
-    and each answer goes to the KeyRing as the buyer's own (source tty)."""
+    the daily total. Each asks the person at the terminal (cfmcp_terminal._at_a_terminal) and refuses a run with no person at a
+    real terminal (an agent's shell, a pipe, a test runner). Code that runs as the owner can step around that check, as around any
+    check in a process. Each answer goes to the KeyRing as the buyer's own (source tty)."""
     from coreforged_mcp import cfmcp_terminal as terminal
     if not terminal._at_a_terminal():
         print("Run this in your own terminal, not through an agent: it asks for your yes.", file=sys.stderr)
