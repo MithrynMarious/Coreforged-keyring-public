@@ -556,8 +556,8 @@ MUTATIONS = [
      "edits": [("engine.js", "target.classList.contains('pcb-close')) {\n          closeBanner();",
                 "target.classList.contains('pcb-close')) {\n          choose(CHOICES[CHOICES.length - 1]);")]},
     {"id": "unanswered-40s-grants", "name": "a banner left unanswered for 40 s grants Accept all",
-     "edits": [("engine.js", "document.body.appendChild(bannerEl);",
-                "document.body.appendChild(bannerEl);\n      setTimeout(function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); }, 40000);")]},
+     "edits": [("engine.js", "getBody().appendChild(bannerEl);",  # the engine's own body, since LOW-1's fix
+                "getBody().appendChild(bannerEl);\n      setTimeout(function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); }, 40000);")]},
     {"id": "scroll-grants-accept-all", "name": "a scroll with the banner up grants Accept all",
      "edits": [("engine.js", "showWhereDenied(0, null);",
                 "window.addEventListener('scroll', function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); });\n  showWhereDenied(0, null);")]},
