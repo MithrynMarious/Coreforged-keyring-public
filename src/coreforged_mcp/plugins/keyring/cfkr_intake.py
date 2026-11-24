@@ -1210,7 +1210,16 @@ def cmd_oauth(args) -> int:
 
 def cmd_remove(args) -> int:
     """Take one secret off the ring, named exactly. Not gated by cfkr_intake_gate: removing a key
-    lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it."""
+    lowers exposure. It edits the files the server reads today, in place, so no seed copy keeps it.
+
+    Nothing brings a removed key back, so a person is asked first, at a real terminal: they type the key's name, and Enter
+    alone keeps it. An agent's shell, a pipe and a test runner give no terminal, so nothing is asked and nothing is removed
+    (the keyring_remove_secret tool has its own owner's yes). A name that isn't exact is refused below, before any question."""
+    _require_terminal("Removing a key")
+    if cfkr_remove.is_exact_name(args.name):
+        _ask_typed(f"This removes the key '{args.name}' from your KeyRing: its value, its manifest entry and its grants. It "
+                   f"can't be undone. To remove it, type the key's name, {args.name}, and press Enter. To keep it, press "
+                   "Enter alone: ", args.name, "nothing was removed")
     store, _ = _store_path()
     manifest, _ = _state_path("secret_manifest.json")
     perms, _ = _state_path("permissions.json")
