@@ -31,7 +31,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.93.0", "python-dotenv>=1.2.1"]
+# playwright drives DAM's consent engine in real Chromium (tests/test_dam_consent_browser.py). It needs the browser as well:
+# python -m playwright install chromium. 1.45 is the first release with the fake clock the harness uses.
+test = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.93.0", "python-dotenv>=1.2.1", "playwright>=1.45"]
 # The DuckDB/HTML dashboard is the default dashboard, so duckdb moved into the
 # core dependencies above. This extra is kept empty, not removed, so an
 # existing `pip install 'coreforged-mcp[dashboard]'` still resolves.
@@ -70,4 +72,5 @@ testpaths = ["tests"]
 markers = [
     "live_gads: makes a real Google Ads API call through a docked KeyRing; skipped unless PMM_LIVE_GADS=1 (needs a live Google Cloud project).",
     "mcpb_slow: builds the Claude Desktop extension and starts it cold (an empty uv cache and no Python) and warm; skipped unless CF_MCPB_SLOW=1 (downloads about 90 MB).",
+    "browser: drives real Chromium through Playwright (DAM's consent engine); skipped when Playwright or Chromium is missing, and a failure instead when DAM_REQUIRE_BROWSER=1.",
 ]
