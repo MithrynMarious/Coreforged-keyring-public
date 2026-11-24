@@ -629,6 +629,17 @@ def add_to_carts(property_id, creds=None, deadline: float | None = None) -> int 
     return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart")
 
 
+def begin_checkouts(property_id, creds=None, deadline: float | None = None) -> int | None:
+    """GA4 Realtime's begin_checkout events for the buyer's property, by the same allowlisted runRealtimeReport call as
+    add_to_carts, or None as it gives None. A checkout hosted elsewhere begins when the visitor clicks Buy (step 17B)."""
+    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_begin_checkouts", event="begin_checkout")
+
+
+def purchases(property_id, creds=None, deadline: float | None = None) -> int | None:
+    """GA4 Realtime's purchase events for the buyer's property, by the same allowlisted call, or None as it gives None."""
+    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_purchases", event="purchase")
+
+
 def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None,
                     minutes: int | None = None) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
