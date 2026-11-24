@@ -468,9 +468,10 @@ class ReadDidNotRun(str):
     carries ``why``, so a reply where nobody can answer names the step and the reason in place of waiting. A kit may build
     one, so ``why`` is passed on only as short, plain text with nothing key-shaped (_plain_why), and is otherwise withheld."""
 
-    def __new__(cls, why: object):
+    def __new__(cls, why: object, theirs: object = None):
         self = super().__new__(cls, "not_yet")
         self.why = _plain_why(why)
+        self.theirs = _plain_theirs(theirs)  # whose side gave no answer, where a kit says so: nothing for the buyer to change
         return self
 
 
@@ -545,8 +546,22 @@ def _plain_why(why: object) -> str:
         return READ_WHY_WITHHELD
 
 
-def read_error_line(step, why: str) -> str:
-    """For the AI: the step's own check couldn't run, and why. The buyer can't change that by answering."""
+_PLAIN_THEIRS = re.compile(r"[A-Za-z]{1,20}")
+
+
+def _plain_theirs(theirs: object) -> str | None:
+    """Whose side gave no answer, as a kit names it: one plain word such as "Google". Anything else gives None."""
+    return theirs if isinstance(theirs, str) and _PLAIN_THEIRS.fullmatch(theirs) else None
+
+
+def read_error_line(step, why: str, theirs: str | None = None) -> str:
+    """For the AI: the step's own check couldn't run, and why. The buyer can't change that by answering. Where a kit says the far
+    side (``theirs``, such as Google) gave no answer, there is nothing for the buyer to put right either, and the line says so,
+    as the kit's own hint does."""
+    if theirs:
+        return (f"Step {step}'s own check couldn't run: {why}. The buyer can't fix that by answering, and there is nothing "
+                f"for them to change, so this isn't waiting on them. A proxy between this computer and {theirs} can give the "
+                "same answer. Check the step again in a few minutes.")
     return (f"Step {step}'s own check couldn't run: {why}. The buyer can't fix that by answering, so this isn't waiting on "
             "them. Put that right, then check the step again.")
 
@@ -569,7 +584,8 @@ def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, 
     step = getattr(gate, "step", None)
     why = _plain_why(getattr(unread, "why", None)) if unread is not None else None
     if unread is not None and check is not None and not any(source != "read" for source in check.sources):
-        return {"verdict": "error", "assumption": read_error_line(step, why), "source": "read", "waiting": False,
+        return {"verdict": "error", "assumption": read_error_line(step, why, getattr(unread, "theirs", None)),
+                "source": "read", "waiting": False,
                 "read_error": why}
     said = [WAITING_DRAFT]
     reply = {"verdict": "not_yet", "source": None, "waiting": True}
