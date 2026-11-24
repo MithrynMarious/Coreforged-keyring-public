@@ -113,8 +113,9 @@ def wait_for_enter() -> None:
 
 
 # Every line the window prints, its errors and WAIT_LINE are fixed buyer text.
-def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_terminal=None, read=input) -> int:
-    """One of KINDS, for ``plugin``: shown, then written on y at a real console. Returns the exit status."""
+def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_terminal=None, read=None) -> int:
+    """One of KINDS, for ``plugin``: shown, then written on y at a real console. Returns the exit status. ``read`` takes the question and
+    gives the line; with none, the question is asked where the answer is read (cfmcp_terminal.ask_at_the_console)."""
     from coreforged_mcp import cfmcp_docked as docked
     from coreforged_mcp import cfmcp_terminal
     request = command_for([kind, plugin] + (["--for", duration] if duration else []))
@@ -147,12 +148,14 @@ def ask_and_write(kind: str, plugin: str, duration: str | None = None, *, at_a_t
                 + (f"until {until:%Y-%m-%d %H:%M} UTC" if until else "with no time limit"))
     else:
         what = f"turn {name} off. It stays off until you turn it on in your CoreForged menu"
-    print(f"This will {what} ({plugin}).")
+    shown = f"This will {what} ({plugin}).\n"
+    print(shown, end="")
     not_dropped = cfmcp_terminal._dropped_before_asking()
     if not_dropped:
         print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
         return 1
-    if read("Type y to agree, anything else to cancel: ").strip().lower() not in ("y", "yes"):
+    ask = read or (lambda question: cfmcp_terminal.ask_at_the_console(question, context=shown))
+    if ask("Type y to agree, anything else to cancel: ").strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")
         return 1
     _load_the_ledger()

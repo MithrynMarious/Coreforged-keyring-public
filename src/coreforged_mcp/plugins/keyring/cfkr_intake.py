@@ -521,6 +521,45 @@ def _console_writer():
         return None
 
 
+def _stdout_shows_on_the_console() -> bool:
+    """True when the process's own stdout is a screen of the console stdin comes from, so what a command printed there is already in
+    front of the person. False for any other stdout, for a replaced one (a test's capture), and when it can't tell."""
+    if sys.stdin is not sys.__stdin__ or sys.stdout is not sys.__stdout__ or sys.stdout is None:
+        return False
+    try:
+        return _output_shows_on_the_console(sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def ask_where_the_answer_is_read(prompt: str, *, context: str = "") -> str:
+    """The line typed in answer to ``prompt``, for a question its caller has already decided to ask: the caller has checked that stdin
+    is a terminal (cfmcp_terminal._at_a_terminal or _stdin_is_terminal) and dropped what was typed before, and this checks neither. The
+    question goes through input() when stdout and stderr are both the console stdin comes from. When either is anything else
+    (_question_misses_the_console) it is written to that console itself (_console_writer) and the answer is read from stdin. Then
+    ``context``, the lines the caller has already printed for the person to read before the question, is written ahead of it when
+    stdout is not that console; where stdout is the console they are in front of the person already. It raises EOFError, as input() does
+    at the end of input, when no console could be written to, the write failed, or no line came, so a caller that takes the end of
+    input for a no needs no new branch; a KeyboardInterrupt passes. It doesn't tell a person from a program that holds the console, and
+    it doesn't stop code that runs as the owner (see _ask_typed). The gateway's yes prompts and the KeyRing's take their question to the
+    console here (cfmcp_terminal.ask_at_the_console reaches it from the gateway)."""
+    if not _question_misses_the_console():
+        return input(prompt)
+    writer = _console_writer()
+    if writer is None:
+        raise EOFError("no console to write the question to")
+    try:
+        with writer:
+            writer.write(prompt if _stdout_shows_on_the_console() else context + prompt)
+            writer.flush()
+        line = sys.stdin.readline()
+    except OSError:
+        raise EOFError("the question could not be written to the console") from None
+    if not line:
+        raise EOFError("no answer came at the console")
+    return line.rstrip("\r\n")
+
+
 def _console_answer(prompt: str) -> str | None:
     """The line typed at the console in answer to ``prompt``, or None when none could be had. It asks only when stdin is this
     process's own terminal (_stdin_is_terminal), and it drops what was typed before the question shows (cfmcp_terminal.
@@ -535,22 +574,11 @@ def _console_answer(prompt: str) -> str | None:
     from coreforged_mcp import cfmcp_terminal
     if cfmcp_terminal._dropped_before_asking():
         return None
-    if _question_misses_the_console():
-        writer = _console_writer()
-        if writer is None:
-            return None
-        try:
-            with writer:
-                writer.write(prompt)
-                writer.flush()
-            line = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            return None
-        return line.rstrip("\r\n") if line else None
     try:
-        return input(prompt)
+        return ask_where_the_answer_is_read(prompt)
     except (EOFError, KeyboardInterrupt, OSError):
-        print()
+        if not _question_misses_the_console():  # input() left the cursor after its prompt
+            print()
         return None
 
 
