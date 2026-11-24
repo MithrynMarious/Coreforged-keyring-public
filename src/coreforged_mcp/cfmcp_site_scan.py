@@ -673,7 +673,7 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
 
 
 # The keys of GA4's own report ([Speculation]: from memory, never checked against the web). A reply's body passes step 10 only if it is empty (no
-# one is there, and the older tests' doubles answer so) or carries one of them: a proxy's JSON error object carries none (X1).
+# one is there, and the older tests' doubles answer so) or carries one of them: a proxy's JSON error object carries none.
 _REPORT_KEYS = frozenset({"dimensionHeaders", "metricHeaders", "rows", "totals", "maximums", "minimums", "rowCount", "propertyQuota", "kind"})
 
 
