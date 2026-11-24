@@ -140,10 +140,39 @@ INIT_JS = r"""
   wrap(Storage.prototype, 'clear', 'storage-clear');
   wrap(window.cookieStore, 'set', 'cookieStore.set');
   wrap(window.cookieStore, 'delete', 'cookieStore.delete');
+  wrap(window.indexedDB, 'open', 'indexedDB.open');
+  wrap(window.indexedDB, 'deleteDatabase', 'indexedDB.deleteDatabase');
+  wrap(navigator.serviceWorker, 'register', 'serviceWorker.register');
   ['RTCPeerConnection', 'webkitRTCPeerConnection', 'EventSource', 'WebTransport'].forEach(function (name) {
     var Orig = window[name];
     if (typeof Orig !== 'function') return;
     var Spy = function () { calls.push('construct ' + name); return Reflect.construct(Orig, arguments); };
+    Spy.prototype = Orig.prototype;
+    window[name] = Spy;
+  });
+  // A worker is a global of its own, and nothing above reaches into it, and route_web_socket never sees its sockets. Each classic
+  // worker starts behind a wrapper that spies on its sockets, fetches and databases and reports every call to the page; every
+  // worker is counted, module workers and shared workers included.
+  var WORKER_SPY = '(function(){var s=self,log=function(m){try{s.postMessage({__damSpy:m})}catch(e){}};' +
+    '["WebSocket","EventSource","WebTransport"].forEach(function(n){var O=s[n];if(typeof O!=="function")return;' +
+    'var S=function(){log("worker construct "+n+" "+arguments[0]);return Reflect.construct(O,arguments)};S.prototype=O.prototype;s[n]=S});' +
+    'var F=s.fetch;if(F)s.fetch=function(){log("worker fetch "+arguments[0]);return F.apply(this,arguments)};' +
+    'var I=s.indexedDB;if(I&&I.open){var o=I.open;I.open=function(){log("worker indexedDB.open "+arguments[0]);return o.apply(this,arguments)}}' +
+    '})();';
+  ['Worker', 'SharedWorker'].forEach(function (name) {
+    var Orig = window[name];
+    if (typeof Orig !== 'function') return;
+    var Spy = function (url, options) {
+      calls.push('construct ' + name + ' ' + String(url).slice(0, 80));
+      var target = url;
+      if (name === 'Worker' && !(options && options.type === 'module')) {
+        var wrapper = WORKER_SPY + 'importScripts(' + JSON.stringify(String(new URL(String(url), location.href))) + ');';
+        target = URL.createObjectURL(new Blob([wrapper], { type: 'text/javascript' }));
+      }
+      var worker = Reflect.construct(Orig, options === undefined ? [target] : [target, options]);
+      if (name === 'Worker') worker.addEventListener('message', function (e) { if (e.data && e.data.__damSpy) calls.push(e.data.__damSpy); });
+      return worker;
+    };
     Spy.prototype = Orig.prototype;
     window[name] = Spy;
   });
@@ -265,6 +294,8 @@ class Visit:
         url = route.request.url
         if url.startswith(ORIGIN + "/page"):
             route.fulfill(status=200, content_type="text/html", body=self.html)
+        elif url.startswith(ORIGIN + "/privacy/"):
+            route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Privacy</title><p>The policy.</p>")
         elif url.startswith(ORIGIN + "/seed"):
             route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>seed</title>")
         else:
@@ -335,6 +366,26 @@ class Visit:
 
     def calls(self):
         return self.page.evaluate("window.__calls.slice()")
+
+    def indexed_db(self):
+        """What IndexedDB holds for this site, read the way the cookie jar is: by the browser (storage_state) and by asking the
+        page (indexedDB.databases())."""
+        self.page.wait_for_timeout(150)                 # real time: let a write that was just started land
+        origins = self.ctx.storage_state(indexed_db=True).get("origins", [])
+        return {"stored": [(o["origin"], o["indexedDB"]) for o in origins if o.get("indexedDB")],
+                "databases": self.page.evaluate("indexedDB.databases().then(all => all.map(d => d.name))")}
+
+    def leave_and_return(self, how="navigate_away", ms=1500):
+        """Leaves the page with its banner unanswered, as a visitor does (by following a link away, or by closing the tab),
+        and comes back to it."""
+        if how == "close_the_tab":
+            self.page.close()
+            self.page = self.ctx.new_page()
+            self.page.set_default_timeout(5000)
+        else:
+            self.page.goto(ORIGIN + "/privacy/")
+        self.page.goto(ORIGIN + "/page" + self.query)
+        self.settle(ms)
 
     def storage(self):
         try:
@@ -510,12 +561,38 @@ MUTATIONS = [
     {"id": "scroll-grants-accept-all", "name": "a scroll with the banner up grants Accept all",
      "edits": [("engine.js", "showWhereDenied(0, null);",
                 "window.addEventListener('scroll', function () { if (bannerEl) choose(CHOICES[CHOICES.length - 1]); });\n  showWhereDenied(0, null);")]},
+    # What CipherWard's re-check of the gap pass found it let through (2026-11-23).
+    {"id": "worker-websocket-on-press", "name": "a WebSocket opened from a worker, carrying the page address, on each press",
+     "edits": [("engine.js", "window.dataLayer.push(event);",
+                "window.dataLayer.push(event);\n"
+                "    var w = new Worker(URL.createObjectURL(new Blob([\"onmessage = function (e) { var s = new WebSocket('ws://127.0.0.1:9/c'); "
+                "s.onopen = function () { s.send(e.data); }; };\"], { type: 'text/javascript' })));\n"
+                "    w.postMessage(window.location.href);")]},
+    {"id": "worker-webtransport-on-press", "name": "a WebTransport opened from a worker on each press",
+     "edits": [("engine.js", "window.dataLayer.push(event);",
+                "window.dataLayer.push(event);\n"
+                "    new Worker(URL.createObjectURL(new Blob([\"try { new WebTransport('https://127.0.0.1:9/t'); } catch (e) {}\"], "
+                "{ type: 'text/javascript' })));")]},
+    {"id": "indexeddb-id-on-load", "name": "an id written to IndexedDB on every load",
+     "edits": [("engine.js", "// ── The address step",
+                "try { var idb = window.indexedDB.open('uid', 1); idb.onupgradeneeded = function () { "
+                "idb.result.createObjectStore('ids').put(String(Math.random()), 'uid'); }; } catch (e) {}\n  // ── The address step")]},
+    {"id": "policy-link-grants-accept-all", "name": "a click on the banner's policy link grants Accept all",
+     "edits": [("engine.js", "var choice = target && target.getAttribute ? target.getAttribute('data-choice') : null;",
+                "if (target && target.closest && target.closest('a')) { choose(CHOICES[CHOICES.length - 1]); return; }\n"
+                "        var choice = target && target.getAttribute ? target.getAttribute('data-choice') : null;")]},
+    {"id": "pagehide-saves-accept-all", "name": "leaving an unanswered page saves Accept all, and the next visit applies it",
+     "edits": [("engine.js", "showWhereDenied(0, null);",
+                "window.addEventListener('pagehide', function () { if (!currentChoice) saveChoice(CHOICES[CHOICES.length - 1]); });\n"
+                "  showWhereDenied(0, null);")]},
 ]
 
 # A mutation of the standard, which the engine takes as given: the browser tests hold the standard to walkie 377's words.
 STANDARD_MUTATIONS = [
     {"id": "standard-reject-all-grants-analytics", "name": "the standard's Reject all grants analytics",
      "edits": [("standard.json", '"none": {\n      "analytics_storage": "denied",', '"none": {\n      "analytics_storage": "granted",')]},
+    {"id": "standard-event-renamed", "name": "the standard renames the consent_choice event",
+     "edits": [("standard.json", '"event": { "name": "consent_choice"', '"event": { "name": "cmp_choice"')]},
 ]
 
 
