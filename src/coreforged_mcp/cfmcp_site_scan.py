@@ -688,8 +688,8 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
                     body={"metrics": [{"name": "activeUsers"}]}, purpose="dam_property_access")
     if not isinstance(reply, dict):
         return None
-    if reply.get("ok") is True and reply.get("status") == 200:
-        return True
+    if reply.get("ok") is True and reply.get("status") == 200 and isinstance(reply.get("data"), dict):
+        return True  # Google's JSON report: a 200 with none in it is some other page's answer, and is no yes
     if reply.get("status") in (403, 404):
         return False
     return None
