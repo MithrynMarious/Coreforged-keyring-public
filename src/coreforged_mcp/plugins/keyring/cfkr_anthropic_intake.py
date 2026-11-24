@@ -299,7 +299,7 @@ def _yes(question: str) -> bool:
         print(f"Error: {not_dropped}.", file=sys.stderr)
         return False
     try:
-        return input(question).strip().lower() in ("y", "yes")
+        return intake.ask_where_the_answer_is_read(question).strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
         print()
         return False

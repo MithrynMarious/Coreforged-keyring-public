@@ -208,6 +208,14 @@ def _ads_amount_micros(amount: str) -> str | None:
     return str(int(micros))
 
 
+def _ask_at_the_console(prompt: str, *, context: str = "") -> str:
+    """The one way the CLI asks a yes or a number of a person at its terminal: input(prompt) with the question shown on the console the
+    answer is read from, whatever stdout and stderr are (cfmcp_terminal.ask_at_the_console). ``context`` is what the command printed for
+    the person to read first. Each caller has checked for a person at a terminal before it asks."""
+    from coreforged_mcp import cfmcp_terminal
+    return cfmcp_terminal.ask_at_the_console(prompt, context=context)
+
+
 def _paid_media_apply(keyring, batch) -> int:
     shown = keyring.ads_terminal_batch(batch)
     listed = shown.get("batch") if isinstance(shown, dict) else None
@@ -215,15 +223,11 @@ def _paid_media_apply(keyring, batch) -> int:
         print(f"error: {shown.get('error', 'Google did not pass this batch.')}", file=sys.stderr)
         return 1
     rows = listed.get("changes") or []
-    print(f"Paid Media's batch {batch}: {len(rows)} change{'' if len(rows) == 1 else 's'} to your Google Ads account.")
-    print()
-    for row in rows:
-        print(f"  {row}")
-    print()
-    for line in listed.get("footer") or []:
-        print(line)
-    print()
-    answer = input(f"Type yes, or the batch's code {batch}, to approve all of them. Anything else is a no: ").strip()
+    shown = "\n".join([f"Paid Media's batch {batch}: {len(rows)} change{'' if len(rows) == 1 else 's'} to your Google Ads account.", "",
+                       *(f"  {row}" for row in rows), "", *(str(line) for line in listed.get("footer") or []), ""]) + "\n"
+    print(shown, end="")
+    answer = _ask_at_the_console(f"Type yes, or the batch's code {batch}, to approve all of them. Anything else is a no: ",
+                                 context=shown).strip()
     if answer not in ("yes", batch):
         print("Not approved. Nothing was sent.")
         return 1
@@ -241,8 +245,8 @@ def _paid_media_writes_on(keyring) -> int:
     if keyring.ads_writes() is True:
         print("Paid Media's Google Ads writes are already on.")
         return 0
-    answer = input("Switch Paid Media's Google Ads writes back on? Each change still waits for your yes. "
-                   "Type yes: ").strip()
+    answer = _ask_at_the_console("Switch Paid Media's Google Ads writes back on? Each change still waits for your yes. "
+                                 "Type yes: ").strip()
     if answer != "yes":
         print("Writes stay off.")
         return 1
@@ -272,9 +276,10 @@ def _paid_media_daily_total(keyring, version) -> int:
     else:
         running = (f"{_ads_money(parts['total'])} a day in all, {_ads_money(parts['paid_media'])} a day of it "
                    f"Paid Media's and {_ads_money(parts['others'])} a day your other budgets")
-    print(DAILY_RUNNING_DRAFT.format(running=running))
-    print(f"Paid Media's daily total: {_ads_money(current) + ' a day' if current else 'not set yet'}.")
-    answer = input(DAILY_PROMPT_DRAFT).strip()
+    shown = (DAILY_RUNNING_DRAFT.format(running=running) + "\n"
+             + f"Paid Media's daily total: {_ads_money(current) + ' a day' if current else 'not set yet'}.\n")
+    print(shown, end="")
+    answer = _ask_at_the_console(DAILY_PROMPT_DRAFT, context=shown).strip()
     if not answer:
         print("The daily total stays as it is.")
         return 0
@@ -1793,8 +1798,8 @@ def cmd_passthrough(args):
     if not_dropped:
         print(f"Error: {not_dropped}. Nothing was approved.", file=sys.stderr)
         sys.exit(1)
-    said = input(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
-                                           keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
+    said = _ask_at_the_console(PASSTHROUGH_PROMPT.format(product=product, names=", ".join(shown),
+                                                         keys=PASSTHROUGH_KEYS.format(keys=", ".join(keys)) if keys else ""))
     if said.strip().lower() not in ("y", "yes"):
         print("Nothing was approved.")
         return
@@ -1861,10 +1866,12 @@ def cmd_dock_held(args):
     if not_dropped:
         print(f"Error: {not_dropped}. Nothing was changed.", file=sys.stderr)
         sys.exit(1)
+    shown = ""
     if keep:
         on = [product_name(plugin) or plugin for plugin, record in held.items() if record.get("by") != "terminal-once"]
-        print(HELD_KEEP_ON.format(on=", ".join(on) or "none"))
-    if input((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines)).strip().lower() not in ("y", "yes"):
+        shown = HELD_KEEP_ON.format(on=", ".join(on) or "none") + "\n"
+        print(shown, end="")
+    if _ask_at_the_console((HELD_KEEP if keep else HELD_CLEAR).format(lines=lines), context=shown).strip().lower() not in ("y", "yes"):
         print("Nothing was changed.")
         return
     try:
@@ -2153,7 +2160,7 @@ def cmd_install_plugin(args):
                     answer = ""
                 else:
                     try:
-                        answer = input(_said(_ACTIVATION_PROMPT, plugin_name))
+                        answer = _ask_at_the_console(_said(_ACTIVATION_PROMPT, plugin_name))
                     except EOFError:
                         answer = ""
                 if answer.strip().lower() == "yes":

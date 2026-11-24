@@ -34,6 +34,7 @@ import cfkr_server  # noqa: E402
 from coreforged_mcp import cfmcp_consolidate, cfmcp_terminal  # noqa: E402
 from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (a person at the terminal, for the one removal here)
 from test_keyring_gates_last import file_backend, home, ring  # noqa: E402,F401  (the KeyRing fixtures these tests share)
+import real_console  # noqa: E402  (COREFORGED_REQUIRE_CONSOLE=1: a console that could not be made fails the test)
 
 WINDOWS = os.name == "nt"
 
@@ -387,6 +388,7 @@ done(seen=seen, code=code, screen=" ".join(screen().split())[:300])
 
 @pytest.mark.skipif(not WINDOWS, reason="a console of its own is made for this test on Windows only")
 def test_on_a_real_console_the_question_shows_there_though_stdout_is_a_real_nul(tmp_path):
+    """Needs a console of its own. COREFORGED_REQUIRE_CONSOLE=1 makes a console that could not be made a failure (tests/real_console.py); without it the test skips."""
     token = "WELDQ" + uuid.uuid4().hex[:6]
     prompt = f"{token} Type k1 and press Enter: "
     (tmp_path / "subject.py").write_text(_filled(_SUBJECT, PLUGIN=PLUGIN, SRC=SRC, PROMPT=prompt, RESULT=tmp_path / "answer.json"),
@@ -400,7 +402,7 @@ def test_on_a_real_console_the_question_shows_there_though_stdout_is_a_real_nul(
     assert (tmp_path / "harness.json").exists(), gone
     said = json.loads((tmp_path / "harness.json").read_text(encoding="utf-8"))
     if said.get("no_console"):
-        pytest.skip(f"no console could be made here ({said.get('why')})")
+        real_console.missing(f"no console could be made here ({said.get('why')})")
     subject_err = (tmp_path / "subject.err").read_text(errors="replace") if (tmp_path / "subject.err").exists() else ""
     assert said["seen"], f"the question never showed on the console: {said} {gone} subject: {subject_err}"
     assert said["code"] == 0, (said, subject_err)
@@ -419,6 +421,7 @@ with open(@RESULT@, "w", encoding="utf-8") as f:
 
 @pytest.mark.skipif(WINDOWS, reason="needs a pty pair")
 def test_on_real_terminals_the_question_shows_on_the_terminal_stdin_is_and_not_on_the_one_stdout_is(tmp_path):
+    """Needs a console of its own. COREFORGED_REQUIRE_CONSOLE=1 makes a console that could not be made a failure (tests/real_console.py); without it the test skips."""
     import pty
     import select
     import time
@@ -426,7 +429,7 @@ def test_on_real_terminals_the_question_shows_on_the_terminal_stdin_is_and_not_o
         stdin_master, stdin_slave = pty.openpty()
         stdout_master, stdout_slave = pty.openpty()
     except OSError as e:
-        pytest.skip(f"no pty here ({type(e).__name__})")
+        real_console.missing(f"no pty here ({type(e).__name__})")
     token = "WELDQ" + uuid.uuid4().hex[:6]
     code = _filled(_POSIX_CHILD, PLUGIN=PLUGIN, SRC=SRC, PROMPT=f"{token} Type k1 and press Enter: ", RESULT=tmp_path / "answer.json")
     child = subprocess.Popen([sys.executable, "-c", code], stdin=stdin_slave, stdout=stdout_slave, stderr=stdout_slave)
