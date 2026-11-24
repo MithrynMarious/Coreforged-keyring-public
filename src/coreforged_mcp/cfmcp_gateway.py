@@ -1014,6 +1014,77 @@ class _KitRefused(Exception):
         self.code = code
 
 
+# A kit's version comes out of its plugin.json, and a folder in the user's plugin directory can hold anything there. It reaches the AI in
+# coreforged_status's "kits", in coreforged_plugin_list and in the gateway's own "behind" sentence, even for a kit-named folder whose dock
+# was refused. So a version is shown and compared only when it is a plain one: a release of up to six numbers of up to six digits, an
+# optional pre-release, post-release or dev mark, an optional local mark of up to five dotted words, and at most 48 characters, with no
+# space, no line break and no number long enough to stop int(). Anything else is shown as _NOT_A_VERSION, and what it held is never echoed.
+_PLAIN_KIT_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,5}(?:(?:a|b|rc)[0-9]{1,6})?(?:\.post[0-9]{1,6})?(?:\.dev[0-9]{1,6})?"
+                            r"(?:\+[0-9A-Za-z]{1,16}(?:\.[0-9A-Za-z]{1,16}){0,4})?")
+_NOT_A_VERSION = "not a version"
+
+
+def _plain_version(version) -> str | None:
+    """``version`` when it is a plain version (_PLAIN_KIT_VERSION), else None. It never raises, whatever ``version`` is."""
+    if isinstance(version, str) and len(version) <= 48 and _PLAIN_KIT_VERSION.fullmatch(version):
+        return version
+    return None
+
+
+def _shown_version(version):
+    """What a kit's version is shown as to the AI: None for none, the version itself when it is a plain one, else _NOT_A_VERSION."""
+    if version is None:
+        return None
+    return _plain_version(version) or _NOT_A_VERSION
+
+
+def _release_of(version) -> tuple[int, ...] | None:
+    """The numbers of a version's release part, (1, 5, 4) for "1.5.4+dam.patch.v0.2"; None when it isn't a string or starts with none.
+    A number of more than six digits gives None, and a seventh number is left off, so this never raises (int() refuses 4,301 digits)."""
+    if not isinstance(version, str):
+        return None
+    found = re.match(r"\s*([0-9]{1,6}(?:\.[0-9]{1,6}){0,5})(?![0-9])", version)
+    return tuple(int(part) for part in found.group(1).split(".")) if found else None
+
+
+def _behind_this_gateway(name: str, manifest: dict) -> str | None:
+    """A sentence when a CoreForged kit from the user's folder is an older release than this gateway's, else None. Every
+    kit in a bundle carries the bundle's release, so an older one is a copy left from an earlier install, not the build
+    this release ships. A version that isn't a plain one is never compared and never in the sentence."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    if manifest.get("_source") == "bundled" or not kit_signature.is_kit(name):
+        return None
+    shown = _plain_version(manifest.get("version"))
+    kit, ours = _release_of(shown), _release_of(GATEWAY_VERSION)
+    if kit is None or ours is None:
+        return None
+    width = max(len(kit), len(ours))
+    if kit + (0,) * (width - len(kit)) >= ours + (0,) * (width - len(ours)):
+        return None
+    release = ".".join(str(part) for part in ours)
+    return (f"{name} {shown} is older than this gateway's release, {release}, so it isn't the build that "
+            f"release ships. Install the {release} kit: coreforged-mcp install-plugin <the kit's .zip>.")
+
+
+def _kits(registry: dict) -> dict:
+    """Each CoreForged kit found here, by name: its version (_shown_version), where it was found and its folder, and a "behind" line
+    when it's an older release than this gateway's."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+
+    kits = {}
+    for name, manifest in registry.items():
+        if not kit_signature.is_kit(name):
+            continue
+        entry = {"version": _shown_version(manifest.get("version")), "source": manifest.get("_source", "unknown"),
+                 "path": manifest.get("_plugin_dir")}
+        behind = _behind_this_gateway(name, manifest)
+        if behind:
+            entry["behind"] = behind
+        kits[name] = entry
+    return kits
+
+
 def _check_kit(name: str, manifest: dict) -> None:
     """Raise _KitRefused unless ``name`` may dock from ``manifest``'s folder. A CoreForged kit (cfmcp_kit_signature
     .is_kit) that isn't the gateway's own copy docks only when its files are the ones the release key signed, as kept
@@ -2096,6 +2167,9 @@ def load_gateway():
                 "description": manifest.get("description", ""),
                 "source": manifest.get("_source", "unknown"),
             }
+            behind = _behind_this_gateway(name, manifest)
+            if behind:  # coreforged_status's "kits" says it too
+                log.warning("%s", behind)
             passthrough = _passthrough_status(name, manifest) if plugin_type == "proxy" else None
             if passthrough:
                 _plugin_status[name]["passthrough"] = passthrough
@@ -2260,6 +2334,7 @@ def coreforged_status(agent_dock: dict | None = None) -> dict:
         "plugins": _plugin_status,
         "total_tools": total_tools,
         "available_plugins": list(registry.keys()),
+        "kits": _kits(registry),
     }
     claimed = _identities()
     if claimed is None:  # the claims couldn't be read, so it can't say whether this computer is registered
@@ -2382,7 +2457,12 @@ def coreforged_plugin_list() -> dict:
             "status": status.get("status", "not loaded"),
             "tools": status.get("tools", 0),
             "source": manifest.get("_source", "unknown"),
+            "version": _shown_version(manifest.get("version")),
+            "path": manifest.get("_plugin_dir"),
         }
+        behind = _behind_this_gateway(name, manifest)
+        if behind:
+            result[name]["behind"] = behind
     return result
 
 
@@ -2745,6 +2825,9 @@ async def _dock_under_the_lock(name: str, manifest: dict, refusal: dict | None, 
             "description": manifest.get("description", ""), "source": manifest.get("_source", "unknown")},
             keys_unreadable)
         _plugin_status[name].update(_activation_line(name))
+        behind = _behind_this_gateway(name, manifest)
+        if behind:  # coreforged_status's "kits" says it too
+            log.warning("%s", behind)
         log.info("  %s (%s): %d tools, docked while running (%.0fms)", name, plugin_type, result["tools"],
                  elapsed * 1000)
         await _tell_the_client(session)
