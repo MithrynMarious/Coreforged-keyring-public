@@ -2787,12 +2787,33 @@ def keyring_add_note(
     return {"status": "appended", "service": service, "subsection": subsection}
 
 
-REMOVE_WAITING_DRAFT = ("The owner hasn't said yes to removing this key, so nothing was removed. Their own screen asks them, in the AI "
-                        "app's prompt, or they can run `coreforged-mcp keyring remove <name>` at their terminal. "
-                        "Call again once they have answered, and never answer for them.")
+try:  # the one switch for offering the owner's own command, `keyring remove`, which the gateway holds: no draft below names it until it asks first
+    from coreforged_mcp.cfmcp_gate import REMOVAL_LINE_OFFERED as _REMOVE_COMMAND_OFFERED
+except ImportError:  # run without the gateway's package, or beside one that predates it: no switch to read, and no command is offered
+    _REMOVE_COMMAND_OFFERED = False
+
+
+def _remove_waiting_draft(command_offered: bool) -> str:
+    """What the AI is told while the owner hasn't answered the removal. They answer in the app's prompt and, when the command is
+    offered, with their terminal's own command; otherwise on the removal card on their menu page."""
+    where = ("or they can run `coreforged-mcp keyring remove <name>` at their terminal. " if command_offered
+             else "or on the removal card on their menu page, which defaults to No. ")
+    return ("The owner hasn't said yes to removing this key, so nothing was removed. Their own screen asks them, in the AI "
+            "app's prompt, " + where + "Call again once they have answered, and never answer for them.")
+
+
+def _remove_no_engine_draft(command_offered: bool) -> str:
+    """What the AI is told when this KeyRing runs without the gateway that asks the owner: their terminal's own command when it is
+    offered, otherwise the removal card on the gateway's menu page."""
+    where = ("The owner can run `coreforged-mcp keyring remove <name>` at their terminal." if command_offered
+             else "With the gateway running, the owner can answer on the removal card on its menu page, which defaults to No.")
+    return ("Removing a key needs the owner's yes on their own screen, and this KeyRing is running without the gateway that "
+            "asks it, so nothing was removed. " + where)
+
+
+REMOVE_WAITING_DRAFT = _remove_waiting_draft(_REMOVE_COMMAND_OFFERED)
 REMOVE_REFUSED_DRAFT = "The owner said no, so the key stays and nothing was removed. Don't ask again unless they bring it up."
-REMOVE_NO_ENGINE_DRAFT = ("Removing a key needs the owner's yes on their own screen, and this KeyRing is running without the gateway that "
-                          "asks it, so nothing was removed. The owner can run `coreforged-mcp keyring remove <name>` at their terminal.")
+REMOVE_NO_ENGINE_DRAFT = _remove_no_engine_draft(_REMOVE_COMMAND_OFFERED)
 
 
 async def _owner_says_remove(ctx, name: str) -> dict | None:
