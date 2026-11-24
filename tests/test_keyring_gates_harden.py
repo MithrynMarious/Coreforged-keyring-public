@@ -1,7 +1,7 @@
 """The KeyRing's gates hold against the two ways round them, and two more commands stop writing over stored keys.
 
 A terminal check alone is passed by a console nobody sits at (a child started with stdin from CONIN$, or in a new hidden
-console), and `keyring remove` is not gated, so `remove NAME` then `add NAME` put a new value on a stored key with no
+console), and `keyring remove` was not gated, so `remove NAME` then `add NAME` put a new value on a stored key with no
 person there. Now:
 
   1. a name the ring held before and let go of counts as a replace (a signed record, held_names.json);
@@ -140,7 +140,7 @@ def _perms(home):
 
 
 def _gone(ring, capsys):
-    """k1 taken off the ring by the ungated `keyring remove`; the files as they are afterwards."""
+    """k1 taken off the ring by `keyring remove`, with the stand-in typing its name (remove_console); the files as they are afterwards."""
     assert intake.main(["remove", "k1"]) == 0
     capsys.readouterr()
     return _tree(ring)
@@ -159,8 +159,16 @@ def test_putting_back_a_removed_name_without_a_terminal_is_refused(ring, newer, 
     assert _tree(ring) == before and _stored("k1") is None and NEW not in err
 
 
-def test_removal_itself_stays_ungated_and_records_the_name(ring):
-    assert intake.main(["remove", "k1"]) == 0, "taking a key off lowers exposure, so it asks for no terminal"
+# INTENT: code does: `keyring remove` refuses with no person at a real terminal, and asks for the key's name before it deletes
+# (cfkr_intake.cmd_remove); check expected: removal goes through at no terminal with no answer ("it asks for no terminal"); spec says
+# (the Magistrate's yes, 2026-11-23, CipherWard's N1 and N2): nothing brings a removed key back, so it asks first and refuses at no terminal.
+def test_removal_needs_a_person_at_a_real_terminal_and_records_the_name(ring, at_a_console, capsys):
+    assert intake.main(["remove", "k1"]) == 1, "nothing brings a removed key back, so it needs a person at a real terminal"
+    assert "Removing a key needs a person at a real terminal" in capsys.readouterr().err
+    assert _stored("k1") == OLD and _held().removed() == frozenset(), "a refused removal removes nothing and records nothing"
+    shown = at_a_console(["k1"])
+    assert intake.main(["remove", "k1"]) == 0
+    assert len(shown) == 1 and "type the key's name, k1" in shown[0]
     assert _held().removed() == frozenset({"k1"})
     assert (ring / ".coreforged" / "keyring" / "held_names.json").exists()
 
