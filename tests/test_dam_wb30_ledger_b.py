@@ -255,3 +255,14 @@ def test_guard_with_no_ledger_the_dashboard_has_no_box_and_no_ledger_notes(world
     db = _dash_db(world, PAGES, QUERIES)
     html, data = _built(world, db)
     assert "Since last time" not in html and not data.get("ledger")
+
+
+def test_an_ingest_that_fails_before_its_data_is_written_does_not_start_a_run(imod, led, tmp_path, monkeypatch):
+    led.propose_many([{"said_by": "ai", "type": "finding", "text": "A finding."}], property_id=PROPERTY)
+    def refused(endpoint, body):
+        raise imod.AuthError("GA4 auth failed (HTTP 403).")
+    monkeypatch.setattr(imod, "_ga4_request", refused)
+    assert imod.ingest(property_id=PROPERTY, days=30, db_path=str(tmp_path / "x.duckdb"))["status"] == "error"
+    assert led.current_run() == 1 and not os.path.exists(os.path.join(led._dam_dir(), "ledger_run.json"))
+    run_ingest(imod, fake_ga4(imod), tmp_path, monkeypatch)
+    assert led.current_run() == 2
