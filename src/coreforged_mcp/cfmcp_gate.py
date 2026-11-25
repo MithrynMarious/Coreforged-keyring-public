@@ -339,12 +339,12 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
 
 def _says_only_yes(text: str) -> bool:
     """Whether every word of a reply is a yes word or filler ("yes", "ok, done", "yes it is"), with no question mark. The filler is the
-    set read_published reads, and a list marker ("1)", "-") is no word of the reply."""
+    set read_published reads, less "just", "now" and "then", and a list marker ("1)", "-") is no word of the reply."""
     lower = (text or "").lower()
     if "?" in lower:
         return False
     words = _reply_words(_LIST_MARKER.sub("", lower, count=1))
-    return bool(words) and all(word in _YES_WORDS or word in _PUBLISHED_FILLER for word in words)
+    return bool(words) and all(word in _YES_WORDS or word in _YES_FILLER for word in words)
 
 
 def read_yes_strict(text: str) -> tuple[Verdict, str]:
@@ -393,18 +393,22 @@ def read_count_shaped(text: str) -> tuple[Verdict, str]:
 
 
 _PUBLISHED_FILLER = frozenset("i ive we weve have has had it its is was been just now already all yes yeah yep ok okay done and then".split())
-# The words that may stand beside "ago" in a reply that says when it was published ("published a minute ago"). They count only with
-# "ago": "published a minute" and "published in a minute" still hold a waiting word, which read_waiting reads as not yet.
-_AGO_WORDS = frozenset(("ago a an few couple of minute minutes min mins second seconds sec secs moment moments while bit hour hours "
-                       "day days long time").split())
+# The words that may stand beside "ago" in a reply that says it was published seconds, minutes or moments ago ("published a minute
+# ago"). They count only with "ago": "published a minute" and "published in a minute" still hold a waiting word, which read_waiting
+# reads as not yet, and a longer span ("published a few days ago", "published hours ago") is asked again.
+_AGO_WORDS = frozenset("ago a an few couple of minute minutes min mins second seconds sec secs moment moments".split())
+# The filler a yes may carry: read_published's, less the three words that lean to not yet ("right now", "ok then", "yes just").
+# read_published keeps them, because "published" fixes the tense: "I published it just now" is published.
+_YES_FILLER = _PUBLISHED_FILLER - {"just", "now", "then"}
 
 
 def read_published(text: str) -> tuple[Verdict, str]:
     """A reply that says it is published ("published", "I published it", "it's published"), as a yes, for a way that asks whether it
     was. A reply that says it isn't, or isn't yet, is not yet. "submitted" says nothing about Publish, so it and any other reply is
     unclear here, and the shapes after this one read it.
-    A reply that says when ("published a minute ago") is published too. The words that tell when count only beside "ago":
-    "published a minute" and "published in a minute" are a wait, which read_waiting reads."""
+    A reply that says it was seconds, minutes or moments ago ("published a minute ago") is published too. Those words count only
+    beside "ago": "published a minute" and "published in a minute" are a wait, which read_waiting reads, and "published hours ago"
+    is unclear."""
     raw = (text or "").strip()
     words = _reply_words(raw)
     unclear = ("unclear", f"You typed '{raw}'. Did you mean yes, or not yet?")
