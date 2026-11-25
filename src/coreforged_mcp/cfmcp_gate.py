@@ -32,7 +32,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
-Shape = Literal["yes", "yes_only", "published", "number", "count_shaped", "id", "choice", "text", "refusal", "url", "clear_yes",
+Shape = Literal["yes", "yes_only", "published", "number", "count_shaped", "waiting", "id", "choice", "text", "refusal", "url", "clear_yes",
                "any_number", "skip"]
 # The shapes this gateway declares. validate_gates refuses a gate that names any other, so a product built for a newer gateway fails
 # when it loads. Five declared shapes have no entry in _READERS (choice, text, url, clear_yes and any_number), so read_answer skips
@@ -386,6 +386,23 @@ def read_published(text: str) -> tuple[Verdict, str]:
     return unclear
 
 
+# The words that say the owner isn't done yet, for a way that asks whether something was done. A reply that holds one is not yet, even
+# when it starts with a yes word, which the 1.5.4 yes rule would pass up to three words.
+_WAITING_WORDS = frozenset("wait waiting sec secs second seconds moment minute minutes min mins brb need soon later almost".split())
+_WAITING_PAIRS = frozenset({("hold", "on"), ("hang", "on"), ("give", "me"), ("about", "to"), ("not", "yet")})
+
+
+def read_waiting(text: str) -> tuple[Verdict, str]:
+    """A reply that says to wait ("one sec", "yes wait", "hold on", "almost", "give me a minute") is not yet, even when it starts with a
+    yes word. Any other reply is unclear here, and the shapes after this one read it. A way that asks whether something was done names
+    this shape before its yes reader, and no other gate does, so the 1.5.4 yes rule stands for every other gate."""
+    raw = (text or "").strip()
+    words = _reply_words(raw)
+    if _WAITING_WORDS.intersection(words) or _WAITING_PAIRS.intersection(zip(words, words[1:])):
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+
+
 SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
 
 
@@ -441,6 +458,7 @@ _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "yes": read_yes,
     "yes_only": read_yes_only,
     "published": read_published,
+    "waiting": read_waiting,
     "count_shaped": read_count_shaped,
     "id": read_id,
     "number": read_number,
