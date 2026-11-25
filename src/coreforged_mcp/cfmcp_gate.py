@@ -353,7 +353,7 @@ _NO_SIDE = _NO_WORDS | {"nah"}
 
 
 def read_skip(text: str) -> tuple[Verdict, str]:
-    """For a question whose choice is yes or skip (the spend question), read leniently, as release 1.5.4 read a yes (round A8's "1) a").
+    """For a question whose choice is yes or skip (the spend question), read leniently, as release 1.5.4 read a yes.
     A clear yes runs it, as read_yes reads it ("y", "sure", "ok", "yes please"). A clear skip skips it: a reply that says
     skip, perhaps led into by a yes word ("ok, skip", "yes, skip it", "go ahead and skip"), or a typed no ("no", "No thanks"). A reply
     that negates skip ("don't skip", "I wouldn't skip it", "skip? no way"), holds a yes and a skip that conflict ("yes, no", "skip it,
