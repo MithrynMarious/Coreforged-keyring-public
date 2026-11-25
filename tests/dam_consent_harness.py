@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dam_fixtures import DAM_DIR
+from checkout_fixtures import child_env
 
 SHIPPED_DIR = DAM_DIR / "consent"
 CONSENT_DIR = Path(os.environ.get("DAM_CONSENT_DIR") or SHIPPED_DIR)
@@ -667,12 +668,12 @@ def apply_edits(folder, edits):
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
-def mutation_env(folder):
+def mutation_child_env(folder):
     """The environment of a mutation's run: the scratch copy of the consent folder, its engine built from that copy's sources
     whatever the caller set, and a browser required."""
-    return dict(os.environ, DAM_CONSENT_DIR=str(folder), DAM_CONSENT_ENGINE="sources", DAM_REQUIRE_BROWSER="1",
-                PYTHONDONTWRITEBYTECODE="1",
-                COLUMNS="400")                       # wide, so a summary line keeps the "[XPASS(strict)]" that marks an unexpected pass
+    return child_env(DAM_CONSENT_DIR=str(folder), DAM_CONSENT_ENGINE="sources", DAM_REQUIRE_BROWSER="1",
+                     PYTHONDONTWRITEBYTECODE="1",
+                     COLUMNS="400")                       # wide, so a summary line keeps the "[XPASS(strict)]" that marks an unexpected pass
 
 
 def run_mutations(only=(), jobs=4):
@@ -690,7 +691,7 @@ def run_mutations(only=(), jobs=4):
         if m:
             apply_edits(folder, m["edits"])
         files = [str(tests_dir / name) for name in (every_file if m is None else m.get("files", [target.name]))]
-        env = mutation_env(folder)
+        env = mutation_child_env(folder)
         done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rf", "--maxfail=20", *files],
                               cwd=str(tests_dir.parent), env=env, capture_output=True, text=True)
         # A failure line is "FAILED path::test[param] - why". An unexpected pass of an xfail(strict) test, and the anchor

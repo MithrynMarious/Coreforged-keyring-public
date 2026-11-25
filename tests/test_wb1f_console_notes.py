@@ -35,6 +35,7 @@ from coreforged_mcp import cfmcp_consolidate, cfmcp_terminal  # noqa: E402
 from remove_console import a_person_at_the_terminal_for_remove  # noqa: E402,F401  (a person at the terminal, for the one removal here)
 from test_keyring_gates_last import file_backend, home, ring  # noqa: E402,F401  (the KeyRing fixtures these tests share)
 import real_console  # noqa: E402  (COREFORGED_REQUIRE_CONSOLE=1: a console that could not be made fails the test)
+from checkout_fixtures import child_env  # noqa: E402
 
 WINDOWS = os.name == "nt"
 
@@ -129,7 +130,7 @@ def test_a_child_whose_stdout_is_a_real_nul_still_has_its_question_written_to_th
     result = tmp_path / "result.json"
     code = _filled(_NUL_CHILD, PLUGIN=PLUGIN, SRC=SRC, RESULT=result)
     with open(tmp_path / "err.txt", "wb") as err:
-        done = subprocess.run([sys.executable, "-c", code], input=b"k1\n", stdout=subprocess.DEVNULL, stderr=err, timeout=120)
+        done = subprocess.run([sys.executable, "-c", code], input=b"k1\n", stdout=subprocess.DEVNULL, stderr=err, env=child_env(), timeout=120)
     said = (tmp_path / "err.txt").read_text(errors="replace")
     assert done.returncode == 0 and result.exists(), said
     child = json.loads(result.read_text(encoding="utf-8"))
@@ -155,7 +156,7 @@ def test_the_stdout_hides_docstring_is_true_of_a_real_nul(tmp_path):
     """_stdout_hides_the_console says a stdout sent to NUL gives False. Run it in a child whose stdout is a real NUL."""
     code = _filled("import sys; sys.path.insert(0, @PLUGIN@); import cfkr_intake as i; "
                    "open(@RESULT@, 'w').write(repr(i._stdout_hides_the_console()))", PLUGIN=PLUGIN, RESULT=tmp_path / "r.txt")
-    subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env(), timeout=120)
     assert (tmp_path / "r.txt").read_text() == "False"
     assert "NUL" in _said(intake._stdout_hides_the_console) and "gives False" in _said(intake._stdout_hides_the_console)
 
@@ -397,7 +398,7 @@ def test_on_a_real_console_the_question_shows_there_though_stdout_is_a_real_nul(
     with open(tmp_path / "harness.err", "wb") as err:
         subprocess.run([sys.executable, str(tmp_path / "harness.py"), str(tmp_path / "subject.py"), str(tmp_path / "harness.json"),
                         token, "k1", "12"], creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=err, timeout=120)
+                       stdout=subprocess.DEVNULL, stderr=err, env=child_env(), timeout=120)
     gone = f"harness: {(tmp_path / 'harness.err').read_text(errors='replace')}"
     assert (tmp_path / "harness.json").exists(), gone
     said = json.loads((tmp_path / "harness.json").read_text(encoding="utf-8"))
@@ -432,7 +433,7 @@ def test_on_real_terminals_the_question_shows_on_the_terminal_stdin_is_and_not_o
         real_console.missing(f"no pty here ({type(e).__name__})")
     token = "WELDQ" + uuid.uuid4().hex[:6]
     code = _filled(_POSIX_CHILD, PLUGIN=PLUGIN, SRC=SRC, PROMPT=f"{token} Type k1 and press Enter: ", RESULT=tmp_path / "answer.json")
-    child = subprocess.Popen([sys.executable, "-c", code], stdin=stdin_slave, stdout=stdout_slave, stderr=stdout_slave)
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=stdin_slave, stdout=stdout_slave, stderr=stdout_slave, env=child_env())
     try:
         shown = b""
         deadline = time.time() + 20

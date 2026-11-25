@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from coreforged_mcp import cfmcp_welcome_page as wp
+from checkout_fixtures import child_env
 
 APP = pathlib.Path(wp.__file__).resolve().parent / "templates" / "welcome_page" / "app.js"
 
@@ -72,7 +73,7 @@ def test_a_card_that_slides_up_is_held_and_one_that_stays_put_is_not(tmp_path):
     body = script[script.index("function renderAsks"):script.index("function askCard")]
     run = tmp_path / "play.js"
     run.write_text(STAGE + body + PLAY, encoding="utf-8")
-    out = subprocess.run(["node", str(run)], capture_output=True, text=True, timeout=60)
+    out = subprocess.run(["node", str(run)], capture_output=True, text=True, env=child_env(), timeout=60)
     assert out.returncode == 0, out.stderr
     seen = json.loads(out.stdout.strip().splitlines()[-1])
     assert seen["atFirst"] == [True, True] and seen["settled"] == [False, False]
