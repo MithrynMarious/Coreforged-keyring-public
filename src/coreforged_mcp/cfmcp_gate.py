@@ -25,14 +25,16 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, get_args
 
 _LOCK_WAIT = 10.0
 _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
-Shape = Literal["yes", "yes_only", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number", "skip"]
+Shape = Literal["yes", "yes_only", "published", "number", "count_shaped", "id", "choice", "text", "refusal", "url", "clear_yes",
+               "any_number", "skip"]
+_SHAPES = get_args(Shape)  # every shape this gateway reads: a gate that names another is refused when its product loads
 Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
 STAKES = ("pacing", "consequential", "unmarked")
@@ -162,6 +164,10 @@ def validate_gates(gates: dict[str, Gate]) -> None:
         for path_name, check in gate.paths.items():
             if not check.sources:
                 raise GateError(step_name, path_name, "path has no sources")
+            unread = [shape for shape in check.expects if shape not in _SHAPES]
+            if unread:
+                raise GateError(step_name, path_name, f"expects {', '.join(map(repr, unread))}, which this gateway has no reader for: "
+                                "the product needs a newer gateway")
             if check.passes is None and "read" in check.sources:
                 raise GateError(step_name, path_name, "read source with no passes function")
             if check.stakes not in STAKES:
@@ -338,6 +344,41 @@ def read_yes_only(text: str) -> tuple[Verdict, str]:
     return verdict, assumption
 
 
+def read_count_shaped(text: str) -> tuple[Verdict, str]:
+    """A number, read as a way's first prompt reads one (read_pause). It is the count only when the whole answer is shaped like a
+    count: the number alone, or with known count words. A negation, a time word, "step", or a number after "in" ("in 10" is a
+    time, though "in" is a count word) is not yet, and any other answer with a number in it is unclear, so "give me 2" and "need 5"
+    never pass. An answer with no number is unclear here, and the shapes after this one read it."""
+    raw = (text or "").strip()
+    words = _count_words(raw)
+    if not (re.search(r"\d", raw) or "none" in words or "zero" in words):
+        return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+    if holds_a_no(raw) or re.search(r"\bin\s+\d", raw.lower()):
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    if count_shaped(raw):
+        return read_number(raw)
+    return "unclear", f"I couldn't read '{raw}' as a count. Did you mean yes, or not yet?"
+
+
+_PUBLISHED_FILLER = frozenset("i ive we weve have has had it its is was been just now already all yes yeah yep ok okay done and then".split())
+
+
+def read_published(text: str) -> tuple[Verdict, str]:
+    """A reply that says it is published ("published", "I published it", "it's published"), as a yes, for a way that asks whether it
+    was. A reply that says it isn't, or isn't yet, is not yet. "submitted" says nothing about Publish, so it and any other reply is
+    unclear here, and the shapes after this one read it."""
+    raw = (text or "").strip()
+    words = _reply_words(raw)
+    unclear = ("unclear", f"You typed '{raw}'. Did you mean yes, or not yet?")
+    if "published" not in words or "?" in raw or any(word.isdigit() for word in words):
+        return unclear
+    if holds_a_negation(raw) or "yet" in words:
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    if all(word == "published" or word in _PUBLISHED_FILLER for word in words):
+        return "pass", f"You typed '{raw}', so I'm taking that as Done. Tell me if that's wrong."
+    return unclear
+
+
 SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
 
 
@@ -392,6 +433,8 @@ _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "skip": read_skip,
     "yes": read_yes,
     "yes_only": read_yes_only,
+    "published": read_published,
+    "count_shaped": read_count_shaped,
     "id": read_id,
     "number": read_number,
     "refusal": read_refusal,
@@ -1006,15 +1049,20 @@ _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number d
 _QUESTION_YES_DRAFT = "I'm taking your answer as a yes."
 
 
+def _asks_a_number(expects: tuple) -> bool:
+    """Whether a way's answer is a count: it reads a number, plain or by the shape of a count."""
+    return "number" in expects or "count_shaped" in expects
+
+
 def unclear_line(check: "Check", verdict: str, assumption: str) -> str:
     """The way's own ask-again line for an unclear count, where it has one, on the page and at the terminal as in elicit
     ; otherwise the line the answer was read with."""
-    return check.again if verdict == "unclear" and check.again and "number" in check.expects else assumption
+    return check.again if verdict == "unclear" and check.again and _asks_a_number(check.expects) else assumption
 
 
 def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, again: str | None = None) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
-    if verdict == "unclear" and "number" in expects:
+    if verdict == "unclear" and _asks_a_number(expects):
         return again or _ELICIT_NUMBER_UNCLEAR  # the way's own line, where it has one
     if question and verdict == "pass":
         return _QUESTION_YES_DRAFT
