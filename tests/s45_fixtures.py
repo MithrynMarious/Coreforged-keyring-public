@@ -200,7 +200,9 @@ class FakeGoogle:
     script, one answer per request, repeating the last. An API answer may be a callable that is
     handed the request's record, so a hostile answer can echo what it received."""
 
-    LOOP_CAP = 8  # past this many requests to one kind of host, the test has found a loop
+    # INTENT: code does make nine requests to Google's APIs in a full ingest (wb24 adds Search Console's page rows); check counted a ninth as a
+    # loop; spec says (the Magistrate, 2026-11-25, "Yes, all three") ingest also pulls Search Console by page, so the cap moves to nine.
+    LOOP_CAP = 9  # past this many requests to one kind of host, the test has found a loop
     API_HOSTS = ("analyticsdata.googleapis.com", "www.googleapis.com")
 
     def __init__(self):
