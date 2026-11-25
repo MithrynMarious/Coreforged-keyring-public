@@ -660,6 +660,41 @@ STANDARD_MUTATIONS = [
 ]
 
 
+# A mutation of the builder, which turns the standard and a site's policy links into the import. The builder's own tests hold it.
+BUILDER_MUTATIONS = [
+    {"id": "builder-paths-not-sorted", "name": "the privacy paths left in the order the links came in",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", 'paths = sorted({urllib.parse.urlsplit(link).path.rstrip("/") for link in links})',
+                'paths = list(dict.fromkeys(urllib.parse.urlsplit(link).path.rstrip("/") for link in links))')]},
+    {"id": "builder-paths-not-escaped", "name": "the privacy paths put into the pattern unescaped",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", r'escaped = [re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) for path in paths]',
+                "escaped = list(paths)")]},
+    {"id": "builder-one-link-wrapped", "name": "a single link wrapped in a group, so one link builds another pattern",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", 'body = escaped[0] if len(escaped) == 1 else "(?:" + "|".join(escaped) + ")"',
+                'body = "(?:" + "|".join(escaped) + ")"')]},
+    {"id": "builder-banner-link-is-the-last", "name": "the banner given the last link and not the first",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", 'std["banner"]["privacy_link"]["href"] = links[0]',
+                'std["banner"]["privacy_link"]["href"] = links[-1]')]},
+    {"id": "builder-pattern-from-the-first-link", "name": "the pattern built from the first link alone",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", '_text_param("arg1", page_pattern(links))', '_text_param("arg1", page_pattern(links[:1]))')]},
+    {"id": "builder-repeats-kept", "name": "a repeated path kept in the pattern",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", 'paths = sorted({urllib.parse.urlsplit(link).path.rstrip("/") for link in links})',
+                'paths = sorted([urllib.parse.urlsplit(link).path.rstrip("/") for link in links])')]},
+    {"id": "builder-no-cap-on-links", "name": "no limit on how many links a build takes",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", "if not links or len(links) > MAX_PRIVACY_LINKS:", "if not links:")]},
+    {"id": "builder-later-links-unchecked", "name": "only the first link checked",
+     "files": ["test_dam_consent_privacy_paths.py"],
+     "edits": [("build_consent.py", "return [check_privacy_link(item) for item in links]",
+                "return [check_privacy_link(links[0])] + links[1:]")]},
+]
+
+
 def apply_edits(folder, edits):
     for name, old, new in edits:
         path = Path(folder) / name
@@ -681,9 +716,9 @@ def run_mutations(only=(), jobs=4):
     target = tests_dir / "test_dam_consent_browser.py"
     # A row runs the files it names ("files"), or the browser file. The baseline runs every file that any row of the table runs,
     # whichever rows were asked for, so that a row can't turn red only because its own file was already red.
-    every_file = sorted({name for m in MUTATIONS + STANDARD_MUTATIONS for name in m.get("files", [target.name])})
+    every_file = sorted({name for m in MUTATIONS + STANDARD_MUTATIONS + BUILDER_MUTATIONS for name in m.get("files", [target.name])})
     work = Path(tempfile.mkdtemp(prefix="dam_consent_mutation_"))
-    chosen = [m for m in MUTATIONS + STANDARD_MUTATIONS if not only or m["id"] in only]
+    chosen = [m for m in MUTATIONS + STANDARD_MUTATIONS + BUILDER_MUTATIONS if not only or m["id"] in only]
 
     def one(m):
         folder = work / (m["id"] if m else "baseline") / "consent"
