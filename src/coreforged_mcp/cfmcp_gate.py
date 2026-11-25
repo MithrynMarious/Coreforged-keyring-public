@@ -34,7 +34,10 @@ Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
 Shape = Literal["yes", "yes_only", "published", "number", "count_shaped", "id", "choice", "text", "refusal", "url", "clear_yes",
                "any_number", "skip"]
-_SHAPES = get_args(Shape)  # every shape this gateway reads: a gate that names another is refused when its product loads
+# The shapes this gateway declares. validate_gates refuses a gate that names any other, so a product built for a newer gateway fails
+# when it loads. Five declared shapes have no entry in _READERS (choice, text, url, clear_yes and any_number), so read_answer skips
+# them: a way that names one and no other shape comes back unclear, which fails closed, and a question gate reads some of them elsewhere.
+_SHAPES = get_args(Shape)
 Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
 STAKES = ("pacing", "consequential", "unmarked")
@@ -348,11 +351,15 @@ def read_count_shaped(text: str) -> tuple[Verdict, str]:
     """A number, read as a way's first prompt reads one (read_pause). It is the count only when the whole answer is shaped like a
     count: the number alone, or with known count words. A negation, a time word, "step", or a number after "in" ("in 10" is a
     time, though "in" is a count word) is not yet, and any other answer with a number in it is unclear, so "give me 2" and "need 5"
-    never pass. An answer with no number is unclear here, and the shapes after this one read it."""
+    never pass. An answer with a question mark is unclear too: a count asked as a question is no count. An answer with a number
+    that isn't read as a count ends the reading as unclear (read_answer), so no yes reader after this one takes "ok, need 5" for
+    a yes. An answer with no number is unclear here, and the shapes after this one read it."""
     raw = (text or "").strip()
     words = _count_words(raw)
     if not (re.search(r"\d", raw) or "none" in words or "zero" in words):
         return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+    if "?" in raw:
+        return "unclear", f"I couldn't read '{raw}' as a count. Did you mean yes, or not yet?"
     if holds_a_no(raw) or re.search(r"\bin\s+\d", raw.lower()):
         return "not_yet", f"You said \"{raw}\", so I'm waiting."
     if count_shaped(raw):
@@ -442,13 +449,16 @@ _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
 
 
 def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
-    """Read an answer against the declared shapes, trying each in order."""
+    """Read an answer against the declared shapes, trying each in order. A reply that holds a number the count_shaped reader
+    couldn't read is unclear, and no shape after it reads the reply."""
     for shape in shapes:
         reader = _READERS.get(shape)
         if reader is None:
             continue
         verdict, assumption = reader(text)
         if verdict != "unclear":
+            return verdict, assumption
+        if shape == "count_shaped" and re.search(r"\d", text or ""):  # a number it couldn't read: no yes reader after it takes it for a yes
             return verdict, assumption
     if shapes:
         reader = _READERS.get(shapes[0])
