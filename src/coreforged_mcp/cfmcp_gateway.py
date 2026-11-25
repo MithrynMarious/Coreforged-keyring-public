@@ -976,6 +976,12 @@ def _replaced_since_dock(name: str) -> bool:
     return kit_signature.installed_fingerprint(folder) != then
 
 
+def _stale_dock_reply(name: str) -> dict:
+    """What a replaced kit's tool answers with: the error helper's body for a business rule, which is never retried, and ``restart`` true, the
+    marker that the AI app has to be quit and opened again so the gateway docks the installed copy."""
+    return cfmcp_errors.tool_error("business", STALE_DOCK_DRAFT.format(name=name), restart=True)
+
+
 def _refusing_when_replaced(fn, name: str):
     """``fn``, a docked kit's tool, in a function of its own kind that answers with STALE_DOCK_DRAFT and runs nothing once the kit was installed
     again after it docked. functools.wraps keeps the signature FastMCP reads the tool's parameters from."""
@@ -983,13 +989,13 @@ def _refusing_when_replaced(fn, name: str):
         @functools.wraps(fn)
         async def guarded(*args, **kwargs):
             if _replaced_since_dock(name):
-                return {"error": STALE_DOCK_DRAFT.format(name=name), "restart": True}
+                return _stale_dock_reply(name)
             return await fn(*args, **kwargs)
     else:
         @functools.wraps(fn)
         def guarded(*args, **kwargs):
             if _replaced_since_dock(name):
-                return {"error": STALE_DOCK_DRAFT.format(name=name), "restart": True}
+                return _stale_dock_reply(name)
             return fn(*args, **kwargs)
     return guarded
 
