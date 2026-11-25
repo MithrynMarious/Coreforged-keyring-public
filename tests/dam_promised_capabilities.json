@@ -1,0 +1,52 @@
+{
+  "about": "What the product page promises DAM does, as the release check reads it. Each capability names the journey steps that deliver it, per path, and the check requires DAM to offer them on its own once step 10 has failed. A capability is added here when the page promises it, and taken out when the page stops.",
+  "page": {
+    "site": "coreforged-sites, read only",
+    "file": "coreforged-com/src/pages/products/DigitalAnalyticsProduct.tsx",
+    "read_at": "main 48ecdfd, 2026-11-24"
+  },
+  "capabilities": [
+    {
+      "name": "consent management",
+      "promise": "DAM handles consent management",
+      "said_at": {
+        "file": "business/products/digital-analytics/research/2026-11-24_playground-walk-b_friction-log-round2.md",
+        "line": 93,
+        "text": "CoreForged advertises that DAM handles consent management and organizes your tags and tracking."
+      },
+      "page_lines": [],
+      "page_note": "The page's own copy has no line about consent at that commit, so this promise stands on the walk's report of what was advertised. The check holds DAM to it all the same.",
+      "steps": {"gtm": ["13"], "none": ["13"]}
+    },
+    {
+      "name": "tag organization",
+      "promise": "DAM organizes your tags",
+      "said_at": {
+        "file": "business/products/digital-analytics/research/2026-11-24_playground-walk-b_friction-log-round2.md",
+        "line": 93,
+        "text": "CoreForged advertises that DAM handles consent management and organizes your tags and tracking."
+      },
+      "page_lines": [
+        {"line": 105, "text": "Finds duplicate tags, orphaned pixels, misconfigured containers, and conversion double-counting."}
+      ],
+      "page_note": "The page's words are about finding the faults in a container, and the promise reported from the walk is that DAM sets the tags in order, which is the tag audit (11) and the GA4 tag (12), or the review of the site's own snippet (11B) on a direct-tag site.",
+      "steps": {"gtm": ["11", "12"], "none": ["11B"]}
+    },
+    {
+      "name": "tracking",
+      "promise": "DAM organizes your tracking",
+      "said_at": {
+        "file": "business/products/digital-analytics/research/2026-11-24_playground-walk-b_friction-log-round2.md",
+        "line": 93,
+        "text": "CoreForged advertises that DAM handles consent management and organizes your tags and tracking."
+      },
+      "page_lines": [
+        {"line": 454, "text": "GA4 reports, realtime, and engagement data"},
+        {"line": 457, "text": "Tag dysfunction detection and conversion audit"},
+        {"line": 524, "text": "dam_dysfunction_scan  — tag & tracking issues"}
+      ],
+      "page_note": "The page names tracking as data DAM reads and faults it finds. The promise reported from the walk is that DAM builds it: the event plan (14), the events (15), the key events (16) and the test conversion (17).",
+      "steps": {"gtm": ["14", "15", "16", "17"], "none": ["14", "15", "16", "17"]}
+    }
+  ]
+}
