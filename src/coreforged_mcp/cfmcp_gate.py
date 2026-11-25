@@ -25,14 +25,19 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, get_args
 
 _LOCK_WAIT = 10.0
 _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number", "skip"]
+Shape = Literal["yes", "yes_only", "yes_strict", "published", "number", "count_shaped", "waiting", "id", "choice", "text", "refusal", "url",
+               "clear_yes", "any_number", "skip"]
+# The shapes this gateway declares. validate_gates refuses a gate that names any other, so a product built for a newer gateway fails
+# when it loads. Five declared shapes have no entry in _READERS (choice, text, url, clear_yes and any_number), so read_answer skips
+# them: a way that names one and no other shape comes back unclear, which fails closed, and a question gate reads some of them elsewhere.
+_SHAPES = get_args(Shape)
 Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
 STAKES = ("pacing", "consequential", "unmarked")
@@ -162,6 +167,10 @@ def validate_gates(gates: dict[str, Gate]) -> None:
         for path_name, check in gate.paths.items():
             if not check.sources:
                 raise GateError(step_name, path_name, "path has no sources")
+            unread = [shape for shape in check.expects if shape not in _SHAPES]
+            if unread:
+                raise GateError(step_name, path_name, f"expects {', '.join(map(repr, unread))}, which this gateway has no reader for: "
+                                "the product needs a newer gateway")
             if check.passes is None and "read" in check.sources:
                 raise GateError(step_name, path_name, "read source with no passes function")
             if check.stakes not in STAKES:
@@ -328,6 +337,111 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
         return "not_yet", "That's 0 \u2014 not yet."
     return "unclear", ""
 
+def _says_only_yes(text: str) -> bool:
+    """Whether every word of a reply is a yes word or filler ("yes", "ok, done", "yes it is"), with no question mark. The filler is the
+    set read_published reads, less "just", "now" and "then", and a list marker ("1)", "-") is no word of the reply."""
+    lower = (text or "").lower()
+    if "?" in lower:
+        return False
+    words = _reply_words(_LIST_MARKER.sub("", lower, count=1))
+    return bool(words) and all(word in _YES_WORDS or word in _YES_FILLER for word in words)
+
+
+def read_yes_strict(text: str) -> tuple[Verdict, str]:
+    """A yes, for a way that asks whether something was done. It reads as read_yes does, except that a yes passes only when every word
+    of the reply is a yes word or filler, so "yes tomorrow", "ok, on it" and "yes, publishing now" are unclear and the buyer is asked
+    again: a list of words to refuse can't close that class. A reply with a question mark is unclear too, "yes?" among them. A no word still
+    refuses and "not yet" is still not yet. Put it after "waiting" in a way's shapes, so a waiting word says not yet first."""
+    raw = (text or "").strip()
+    unclear = ("unclear", f"You typed '{raw}'. Did you mean yes, or not yet?")
+    if "?" in raw:
+        return unclear
+    verdict, assumption = read_yes(raw)
+    if verdict == "pass" and not _says_only_yes(raw):
+        return unclear
+    return verdict, assumption
+
+
+def read_yes_only(text: str) -> tuple[Verdict, str]:
+    """A yes, for a way whose own refusal reader holds the words that clearly refuse. It reads as read_yes_strict does, except that a
+    no word, bare or past tense ("no", "refused", "declined"), is never a refusal here: it is unclear, so the buyer is asked
+    again, as a reply that says "not yet" is. Put it after "refusal" in a way's shapes."""
+    verdict, assumption = read_yes_strict(text)
+    if verdict == "refuse":
+        return "unclear", f"You typed '{text.strip()}'. Did you mean yes, or not yet?"
+    return verdict, assumption
+
+
+def read_count_shaped(text: str) -> tuple[Verdict, str]:
+    """A number, read as a way's first prompt reads one (read_pause). It is the count only when the whole answer is shaped like a
+    count: the number alone, or with known count words. A negation, a time word, "step", or a number after "in" ("in 10" is a
+    time, though "in" is a count word) is not yet, and any other answer with a number in it is unclear, so "give me 2" and "need 5"
+    never pass. An answer with a question mark is unclear too: a count asked as a question is no count. An answer with a number
+    that isn't read as a count ends the reading as unclear (read_answer), so no yes reader after this one takes "ok, need 5" for
+    a yes. An answer with no number is unclear here, and the shapes after this one read it."""
+    raw = (text or "").strip()
+    words = _count_words(raw)
+    if not (re.search(r"\d", raw) or "none" in words or "zero" in words):
+        return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+    if "?" in raw:
+        return "unclear", f"I couldn't read '{raw}' as a count. Did you mean yes, or not yet?"
+    if holds_a_no(raw) or re.search(r"\bin\s+\d", raw.lower()):
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    if count_shaped(raw):
+        return read_number(raw)
+    return "unclear", f"I couldn't read '{raw}' as a count. Did you mean yes, or not yet?"
+
+
+_PUBLISHED_FILLER = frozenset("i ive we weve have has had it its is was been just now already all yes yeah yep ok okay done and then".split())
+# The words that may stand beside "ago" in a reply that says it was published seconds, minutes or moments ago ("published a minute
+# ago"). They count only with "ago": "published a minute" and "published in a minute" still hold a waiting word, which read_waiting
+# reads as not yet, and a longer span ("published a few days ago", "published hours ago") is asked again.
+_AGO_WORDS = frozenset("ago a an few couple of minute minutes min mins second seconds sec secs moment moments".split())
+# The filler a yes may carry: read_published's, less the three words that lean to not yet ("right now", "ok then", "yes just").
+# read_published keeps them, because "published" fixes the tense: "I published it just now" is published.
+_YES_FILLER = _PUBLISHED_FILLER - {"just", "now", "then"}
+
+
+def read_published(text: str) -> tuple[Verdict, str]:
+    """A reply that says it is published ("published", "I published it", "it's published"), as a yes, for a way that asks whether it
+    was. A reply that says it isn't, or isn't yet, is not yet. "submitted" says nothing about Publish, so it and any other reply is
+    unclear here, and the shapes after this one read it.
+    A reply that says it was seconds, minutes or moments ago ("published a minute ago") is published too. Those words count only
+    beside "ago": "published a minute" and "published in a minute" are a wait, which read_waiting reads, and "published hours ago"
+    is unclear."""
+    raw = (text or "").strip()
+    words = _reply_words(raw)
+    unclear = ("unclear", f"You typed '{raw}'. Did you mean yes, or not yet?")
+    if "published" not in words or "?" in raw or any(word.isdigit() for word in words):
+        return unclear
+    if holds_a_negation(raw) or "yet" in words:
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    allowed = _PUBLISHED_FILLER | _AGO_WORDS if "ago" in words else _PUBLISHED_FILLER
+    if all(word == "published" or word in allowed for word in words):
+        return "pass", f"You typed '{raw}', so I'm taking that as Done. Tell me if that's wrong."
+    return unclear
+
+
+# The words that say the owner isn't done yet, for a way that asks whether something was done. A reply that holds one is not yet, even
+# when it starts with a yes word, which the 1.5.4 yes rule would pass up to three words.
+_WAITING_WORDS = frozenset("wait waiting sec secs second seconds moment minute minutes min mins brb need soon later almost".split())
+_WAITING_PAIRS = frozenset({("hold", "on"), ("hang", "on"), ("give", "me"), ("about", "to"), ("not", "yet")})
+
+
+def read_waiting(text: str) -> tuple[Verdict, str]:
+    """A reply that says to wait ("one sec", "yes wait", "hold on", "almost", "give me a minute") is not yet, even when it starts with a
+    yes word. A reply with a question mark is unclear, since it asks something.
+    Any other reply is unclear here, and the shapes after this one read it. A way that asks whether something was done names
+    this shape before its yes reader, and no other gate does, so the 1.5.4 yes rule stands for every other gate."""
+    raw = (text or "").strip()
+    words = _reply_words(raw)
+    if "?" in raw:
+        return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+    if _WAITING_WORDS.intersection(words) or _WAITING_PAIRS.intersection(zip(words, words[1:])):
+        return "not_yet", f"You said \"{raw}\", so I'm waiting."
+    return "unclear", f"You typed '{raw}'. Did you mean yes, or not yet?"
+
+
 SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
 
 
@@ -381,6 +495,11 @@ def read_skip(text: str) -> tuple[Verdict, str]:
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "skip": read_skip,
     "yes": read_yes,
+    "yes_only": read_yes_only,
+    "yes_strict": read_yes_strict,
+    "published": read_published,
+    "waiting": read_waiting,
+    "count_shaped": read_count_shaped,
     "id": read_id,
     "number": read_number,
     "refusal": read_refusal,
@@ -388,13 +507,16 @@ _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
 
 
 def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
-    """Read an answer against the declared shapes, trying each in order."""
+    """Read an answer against the declared shapes, trying each in order. A reply that holds a number the count_shaped reader
+    couldn't read is unclear, and no shape after it reads the reply."""
     for shape in shapes:
         reader = _READERS.get(shape)
         if reader is None:
             continue
         verdict, assumption = reader(text)
         if verdict != "unclear":
+            return verdict, assumption
+        if shape == "count_shaped" and re.search(r"\d", text or ""):  # a number it couldn't read: no yes reader after it takes it for a yes
             return verdict, assumption
     if shapes:
         reader = _READERS.get(shapes[0])
@@ -995,15 +1117,20 @@ _ELICIT_NUMBER_UNCLEAR = "I couldn't find a number in your answer. What number d
 _QUESTION_YES_DRAFT = "I'm taking your answer as a yes."
 
 
+def _asks_a_number(expects: tuple) -> bool:
+    """Whether a way's answer is a count: it reads a number, plain or by the shape of a count."""
+    return "number" in expects or "count_shaped" in expects
+
+
 def unclear_line(check: "Check", verdict: str, assumption: str) -> str:
     """The way's own ask-again line for an unclear count, where it has one, on the page and at the terminal as in elicit
     ; otherwise the line the answer was read with."""
-    return check.again if verdict == "unclear" and check.again and "number" in check.expects else assumption
+    return check.again if verdict == "unclear" and check.again and _asks_a_number(check.expects) else assumption
 
 
 def _elicit_reply(verdict: str, expects: tuple = (), question: bool = False, again: str | None = None) -> str:
     """The reply to an answer given through elicit: how it was read, without the buyer's words."""
-    if verdict == "unclear" and "number" in expects:
+    if verdict == "unclear" and _asks_a_number(expects):
         return again or _ELICIT_NUMBER_UNCLEAR  # the way's own line, where it has one
     if question and verdict == "pass":
         return _QUESTION_YES_DRAFT
