@@ -32,7 +32,7 @@ _LOCK_POLL = 0.05
 
 Verdict = Literal["pass", "not_yet", "refuse", "error", "unclear"]
 Source = Literal["read", "elicit", "page", "tty", "chat"]
-Shape = Literal["yes", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number", "skip"]
+Shape = Literal["yes", "yes_only", "number", "id", "choice", "text", "refusal", "url", "clear_yes", "any_number", "skip"]
 Stakes = Literal["pacing", "consequential", "unmarked"]
 Verb = Literal["spends", "publishes", "sends", "deletes", "uses a key"]
 STAKES = ("pacing", "consequential", "unmarked")
@@ -328,6 +328,16 @@ def read_refusal(text: str) -> tuple[Verdict, str]:
         return "not_yet", "That's 0 \u2014 not yet."
     return "unclear", ""
 
+def read_yes_only(text: str) -> tuple[Verdict, str]:
+    """A yes, for a way whose own refusal reader holds the words that clearly refuse. It reads as read_yes does, except that a
+    no word, bare or past tense ("no", "refused", "declined"), is never a refusal here: it is unclear, so the buyer is asked
+    again, as a reply that says "not yet" is. Put it after "refusal" in a way's shapes."""
+    verdict, assumption = read_yes(text)
+    if verdict == "refuse":
+        return "unclear", f"You typed '{text.strip()}'. Did you mean yes, or not yet?"
+    return verdict, assumption
+
+
 SPEND_READ_AS_SKIP_DRAFT = 'You said "{reply}", so the run is skipped and nothing is sent.'
 
 
@@ -381,6 +391,7 @@ def read_skip(text: str) -> tuple[Verdict, str]:
 _READERS: dict[Shape, Callable[[str], tuple[Verdict, str]]] = {
     "skip": read_skip,
     "yes": read_yes,
+    "yes_only": read_yes_only,
     "id": read_id,
     "number": read_number,
     "refusal": read_refusal,
