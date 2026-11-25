@@ -164,6 +164,7 @@ _loadout_not_found: str | None = None
 _plugin_list: list[str] | None = None
 # The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
 _docked_tools: dict[str, list[str]] = {}
+_docked_copy: dict[str, tuple] = {}  # a kit's name -> (the folder it docked from, the fingerprint of the copy that docked), to tell it was installed again
 
 
 def _scan_plugins(search_dir: str) -> dict[str, dict]:
@@ -958,6 +959,41 @@ def _docked_fn(fn, who, tool_name: str):
     return cfmcp_errors.flag_failures(own, tool_name, around=lambda: cfmcp_principal.running_as(who, tool_name))
 
 
+STALE_DOCK_DRAFT = ("{name} was installed again on this computer after this gateway docked it, so the copy that is running is not the "
+                    "one installed. Quit your AI app and open it again, so the gateway docks the installed copy. Until then none of its "
+                    "tools run.")
+
+
+def _replaced_since_dock(name: str) -> bool:
+    """Whether the kit ``name`` was installed again after this gateway docked it: the folder it docked from now holds a kit with another signed
+    manifest, so the code that is running is not the code that is installed. False for a plugin that isn't docked, a copy the gateway ships and
+    a kit with no record to compare."""
+    held = _docked_copy.get(name)
+    if held is None or name not in _docked_tools:
+        return False
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    folder, then = held
+    return kit_signature.installed_fingerprint(folder) != then
+
+
+def _refusing_when_replaced(fn, name: str):
+    """``fn``, a docked kit's tool, in a function of its own kind that answers with STALE_DOCK_DRAFT and runs nothing once the kit was installed
+    again after it docked. functools.wraps keeps the signature FastMCP reads the tool's parameters from."""
+    if _runs_async(fn):
+        @functools.wraps(fn)
+        async def guarded(*args, **kwargs):
+            if _replaced_since_dock(name):
+                return {"error": STALE_DOCK_DRAFT.format(name=name), "restart": True}
+            return await fn(*args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def guarded(*args, **kwargs):
+            if _replaced_since_dock(name):
+                return {"error": STALE_DOCK_DRAFT.format(name=name), "restart": True}
+            return fn(*args, **kwargs)
+    return guarded
+
+
 def _ledger_docking(name: str, principal: str, docked: bool) -> None:
     """A line in the KeyRing's checkout ledger for ``principal``, plugin ``name``'s, as it docks or undocks, naming who
     asked while the gateway runs: a claim, the menu or the agent (_changed_by), and for a dock, the yes it docked on
@@ -1081,6 +1117,8 @@ def _kits(registry: dict) -> dict:
         behind = _behind_this_gateway(name, manifest)
         if behind:
             entry["behind"] = behind
+        if _replaced_since_dock(name):  # the version above is the installed copy's; the copy running is older
+            entry["restart"] = STALE_DOCK_DRAFT.format(name=name)
         kits[name] = entry
     return kits
 
@@ -1172,12 +1210,22 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         _check_tool_names(name, [tool.name for tool in tools])
         who = _principal_of(name)
         added = []
+        fingerprint = (kit_signature.installed_fingerprint(plugin_path)
+                       if manifest.get("_source") != "bundled" and kit_signature.is_kit(name) else None)
+        kept = fingerprint is not None  # only a kit with a signed record can be told apart from the copy that replaces it
+        if kept:
+            _docked_copy[name] = (plugin_path, fingerprint)
+        else:
+            _docked_copy.pop(name, None)
         for tool in tools:
             try:
                 # meta carries the tool's marks, such as the one the terminal route refuses a tool by
                 # (cfmcp_terminal.STARTS_A_PROGRAM_WITH_A_KEY), so it must survive docking, as must the annotations
                 # that tell a client which tools only read and which change or spend.
-                gateway.add_tool(_docked_fn(tool.fn, who, tool.name), name=tool.name, description=tool.description,
+                docked_fn = _docked_fn(tool.fn, who, tool.name)
+                if kept:  # a kit's tool stops answering once the kit is installed again over the copy that docked
+                    docked_fn = _refusing_when_replaced(docked_fn, name)
+                gateway.add_tool(docked_fn, name=tool.name, description=tool.description,
                                  annotations=tool.annotations, meta=tool.meta)
                 added.append(tool.name)
             except Exception as e:

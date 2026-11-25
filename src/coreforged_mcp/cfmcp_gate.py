@@ -2055,6 +2055,18 @@ def product_journey(plugin: str):
     return module if holds_gates(module) else None
 
 
+def installed_journey(plugin: str):
+    """The journey module of the copy of ``plugin`` installed in the buyer's home, loaded for this call alone (and, once a release key is
+    pinned, only after its folder passes check_installed), or None. Unlike product_journey it never answers with the docked copy, so a
+    caller can tell the copy that is running from the copy that is installed."""
+    folder = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin)
+    path = os.path.join(folder, "journey.py")
+    if not os.path.isfile(path):
+        return None
+    module = _load_installed_journey(plugin, folder, path)
+    return module if module is not None and isinstance(getattr(module, "GATES", None), dict) else None
+
+
 def _serves(journey) -> bool:
     """Whether a journey gives the owner a step to answer: one that declares at least one gate. A journey whose GATES is
     empty has none, so it is not served, and nothing raises."""

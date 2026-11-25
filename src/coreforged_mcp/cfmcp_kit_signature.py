@@ -304,6 +304,17 @@ def keep_record(archive: zipfile.ZipFile, plugin_dir: str) -> None:
         raise KitRefused("bad_record") from None
 
 
+def installed_fingerprint(plugin_dir: str) -> str | None:
+    """The sha-256 of the signed manifest install-plugin kept in ``plugin_dir`` (RECORD_DIR), which names every file the kit signed: the
+    same kit put there again gives the same fingerprint, and another release or build gives another. None for a folder with no record,
+    such as a copy the gateway ships or one nothing signed, and for a record that can't be read."""
+    try:
+        with open(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST), "rb") as handle:
+            return hashlib.sha256(handle.read(1024 * 1024)).hexdigest()
+    except OSError:
+        return None
+
+
 # The warning the gateway logs at docking and install-plugin prints at install when the buyer's copy of a plugin
 # docks in place of the one the gateway ships. Its wording is fixed buyer text; it is said here, not in
 # cfmcp_plugin_copy.

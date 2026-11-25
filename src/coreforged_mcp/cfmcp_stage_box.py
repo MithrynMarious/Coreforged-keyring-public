@@ -647,6 +647,22 @@ TOOL_DOC = (
 )
 
 
+NO_BOX_DRAFT = ("No kit by that name that has a stage box is docked or installed here. Check the kit's name, and that its current release is "
+                "installed (coreforged-mcp install-plugin <the kit's .zip>) and docked: quit your AI app and open it again.")
+OLDER_DOCKED_DRAFT = ("The copy of {kit} this gateway docked has no stage box, but the copy installed on this computer has one: it was installed "
+                      "after the gateway docked. Quit your AI app and open it again, so the gateway docks the installed copy, then call the "
+                      "box again. Until then the docked copy can't be trusted to hold a boxed step.")
+
+
+def _installed_journey(plugin: str):
+    """The journey of the copy of ``plugin`` installed in the buyer's home, or None; it never raises."""
+    try:
+        from coreforged_mcp.cfmcp_gate import installed_journey
+        return installed_journey(plugin)
+    except Exception:
+        return None
+
+
 def _step_id(stage: object) -> str:
     return re.sub(r"^(?:step|s)[\s-]*", "", str(stage or "").strip(), flags=re.IGNORECASE).upper()
 
@@ -666,7 +682,10 @@ def run(kit: object, stage: object, action: object = "open", output: object = ""
     found = (resolve or _resolve)(kit)
     make = getattr(found[1] if found else None, "stage_box", None)
     if not callable(make):
-        return {"error": "No kit by that name that has a stage box is docked or installed here."}
+        plugin = getattr(found[0], "plugin", None) if found else None
+        if isinstance(plugin, str) and callable(getattr(_installed_journey(plugin), "stage_box", None)):
+            return {"error": OLDER_DOCKED_DRAFT.format(kit=plugin)}  # the installed copy has a box, and the one that docked has none
+        return {"error": NO_BOX_DRAFT}
     try:
         box = make()
     except Exception:
