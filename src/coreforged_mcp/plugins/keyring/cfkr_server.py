@@ -1641,7 +1641,7 @@ def _ads_deny(caller, reason: str, message: str) -> dict:
 
 
 def _google_ads_request(caller: str, method, endpoint, params, body, purpose) -> dict:
-    """service='google-ads' with secret_name='cf-gads-refresh-token' (S-72): the three reads, and the
+    """service='google-ads' with secret_name='cf-gads-refresh-token': the three reads, and the
     one write. A write holds the ledger's lock from its first check against the ledger to its
     read-back, so the gateway and the buyer's terminal never both pass a check before either writes."""
     verb = method.upper() if isinstance(method, str) else ""
