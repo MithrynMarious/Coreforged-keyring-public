@@ -672,14 +672,22 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
     return total
 
 
-# The keys of GA4's own report ([Speculation]: from memory, never checked against the web). A reply's body passes step 10 only if it is empty (no
-# one is there, and the older tests' doubles answer so) or carries one of them: a proxy's JSON error object carries none.
-_REPORT_KEYS = frozenset({"dimensionHeaders", "metricHeaders", "rows", "totals", "maximums", "minimums", "rowCount", "propertyQuota", "kind"})
+# The keys DAM's own code reads from a real GA4 report: rows and rowCount (ingest's pulls and its stored-address scan, and the KeyRing's GA4
+# adapter, which takes a reply with either one for a report), and the two headers (that adapter's report parser and DAM's report tool). A body
+# passes step 10 only if it is an object with at least one of them, each of its own kind. A proxy's empty object, or its JSON error object,
+# has none. GA4 leaves rows out when no one is there, so any one of the four will do.
+_REPORT_LISTS = ("rows", "dimensionHeaders", "metricHeaders")
 
 
 def _is_report(data) -> bool:
-    """Whether a reply's body looks like a GA4 report: an object that is empty or has one of the report's own keys."""
-    return isinstance(data, dict) and (not data or bool(_REPORT_KEYS & data.keys()))
+    """Whether a reply's body is shaped like a GA4 report: an object with at least one of rows, rowCount and the two headers, the rows
+    and the headers being lists and rowCount a count."""
+    if not isinstance(data, dict):
+        return False
+    seen = [key for key in (*_REPORT_LISTS, "rowCount") if key in data]
+    return bool(seen) and all(
+        isinstance(data[key], list) if key in _REPORT_LISTS else isinstance(data[key], int) and not isinstance(data[key], bool)
+        for key in seen)
 
 
 def property_access(property_id, creds=None, deadline: float | None = None) -> bool | None:
