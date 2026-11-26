@@ -723,9 +723,14 @@ def _seed_shape_check(journey):
 
 def _typed_count(name: str, count: int) -> bool:
     """The question an import asks before it writes anything, the way a gate asks for its answer: the file's name and how many seeds it holds, and the owner types that number to go ahead. Any other answer, and no
-    answer, imports nothing. The caller has checked that someone is at a terminal (_at_a_terminal), and the answer is as good as that check."""
+    answer, imports nothing. The caller has checked that someone is at a terminal (_at_a_terminal), and the answer is as good as that check. What was typed
+    before the question shows is dropped first (_dropped_before_asking), so only a count typed for it answers it; when that can't be done, nothing is asked."""
     shown = f"{name} holds {count} seed{'' if count == 1 else 's'}. Each would go into DAM's ledger as a proposal, and none counts for anything until you say yes to it on its own card."
     print(shown)
+    not_dropped = _dropped_before_asking()  # a count typed before the question shows can't answer it
+    if not_dropped:
+        print(f"Error: {not_dropped}. Nothing was imported.", file=sys.stderr)
+        return False
     try:
         typed = ask_at_the_console(f"Type {count} to import {'it' if count == 1 else 'them'}, or anything else to import nothing: ", context=shown)
     except EOFError:  # no answer can be had
