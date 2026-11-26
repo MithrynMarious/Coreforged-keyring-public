@@ -624,29 +624,32 @@ def key_events(property_id, creds=None, deadline: float | None = None, minutes: 
     return _realtime_count(property_id, creds, deadline, "keyEvents", "dam_conversion_gate", minutes=minutes)
 
 
+# The commerce gate's three reads below (add_to_cart, begin_checkout, purchase) send the filter they were merged with, with no case flag: a merged HumanGate test
+# (test_hg_s07_r6b_the_commerce_gate) pins it. Their count is exact all the same, since _realtime_count checks each row's name and a row under another spelling never counts.
 def add_to_carts(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
     """GA4 Realtime's add_to_cart events for the buyer's property, by the same allowlisted runRealtimeReport call as
     key_events, or None as it gives None."""
-    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart", minutes=minutes)
+    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_cart_adds", event="add_to_cart", minutes=minutes, case_sensitive=False)
 
 
 def begin_checkouts(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
     """GA4 Realtime's begin_checkout events for the buyer's property, by the same allowlisted runRealtimeReport call as
     add_to_carts, or None as it gives None. A checkout hosted elsewhere begins when the visitor clicks Buy (step 17B)."""
     return _realtime_count(property_id, creds, deadline, "eventCount", "dam_begin_checkouts", event="begin_checkout",
-                           minutes=minutes)
+                           minutes=minutes, case_sensitive=False)
 
 
 def purchases(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
     """GA4 Realtime's purchase events for the buyer's property, by the same allowlisted call, or None as it gives None."""
-    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_purchases", event="purchase", minutes=minutes)
+    return _realtime_count(property_id, creds, deadline, "eventCount", "dam_purchases", event="purchase", minutes=minutes, case_sensitive=False)
 
 
 def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None,
-                    minutes: int | None = None) -> int | None:
+                    minutes: int | None = None, case_sensitive: bool = True) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
-    the deadline, or an odd one. With ``event``, only the rows named exactly that count: GA4's event names are case-sensitive, and its filter is told so, and each
-    row's name is checked here as well. The KeyRing alone touches the key."""
+    the deadline, or an odd one. With ``event``, only the rows named exactly that count: GA4's event names are case-sensitive, so each row's name is checked here, and
+    the filter is told so too unless ``case_sensitive`` is false, which only the commerce gate's reads say (their filter keeps the shape it was merged with, and this check
+    alone keeps their count exact whatever GA4's case default is). The KeyRing alone touches the key."""
     if creds is None or not property_id:
         return None
     try:
@@ -654,7 +657,7 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
     except Exception:
         return None
     reply = _within(REALTIME_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
-                    f"v1beta/properties/{prop}:runRealtimeReport", body=_realtime_body(metric, event, minutes),
+                    f"v1beta/properties/{prop}:runRealtimeReport", body=_realtime_body(metric, event, minutes, case_sensitive),
                     purpose=purpose)
     if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
         return None
@@ -802,7 +805,7 @@ def live_hits(property_id, creds=None, deadline: float | None = None, events=(),
     hits = {}
     for name in names:
         seen = [] if reported is None else [reported.get(name, 0)]
-        live = _realtime_count(property_id, creds, deadline, "eventCount", "dam_event_hits", event=name, minutes=29)
+        live = _realtime_count(property_id, creds, deadline, "eventCount", "dam_event_hits", event=name, minutes=29, case_sensitive=True)
         if live is not None:
             seen.append(live)
         if not seen:
@@ -827,13 +830,14 @@ def key_event_counts(property_id, creds=None, deadline: float | None = None, day
     return {name: number for name, number in counts.items() if number > 0}
 
 
-def _realtime_body(metric: str, event: str | None, minutes: int | None = None) -> dict:
+def _realtime_body(metric: str, event: str | None, minutes: int | None = None, case_sensitive: bool = True) -> dict:
     """The Realtime request: one metric; with ``event``, only that event's rows; with ``minutes``, only the last that
-    many minutes, up to the 29 Realtime keeps."""
+    many minutes, up to the 29 Realtime keeps. An event's filter is case-sensitive, since GA4's event names are and its filter ignores case unless told, except where
+    ``case_sensitive`` is false: only the commerce gate's reads say so, to keep the filter they were merged with."""
     body = {"metrics": [{"name": metric}]}
     if minutes:
         body["minuteRanges"] = [{"startMinutesAgo": max(0, min(29, int(minutes))), "endMinutesAgo": 0}]
     if event:
         body["dimensions"] = [{"name": "eventName"}]
-        body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event, "caseSensitive": True}}}  # GA4's filter ignores case unless told
+        body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event, **({"caseSensitive": True} if case_sensitive else {})}}}  # GA4's filter ignores case unless told
     return body
