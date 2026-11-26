@@ -159,6 +159,12 @@ def cmd_gate(args):
     return run_gate(args.product, args.gate, args.path or "default")
 
 
+def cmd_import_seeds(args):
+    """Put a seed file's entries in a product's ledger as proposals, for the owner's own yes (cfmcp_terminal.run_import_seeds)."""
+    from coreforged_mcp.cfmcp_terminal import run_import_seeds
+    return run_import_seeds(args.product, args.file, args.property)
+
+
 INIT_STANDING_LEAD_DRAFT = ("One more answer, so the first key you add works with no other command: confirm this name, the "
                             "one your AI app launches as.")
 INIT_STANDING_NOT_YET_DRAFT = ("'{caller}' is not a standing caller yet. At a real terminal, run: coreforged-mcp keyring "
@@ -3867,6 +3873,10 @@ def main():
                              help=GATE_ALL_HELP_DRAFT)
     gate_parser.add_argument("path", nargs="?", default=None,
                              help="Which way, if the step has more than one. Leave it out if you're not sure.")
+    import_seeds = sub.add_parser("import-seeds", help="Put a seed file's entries in a product's ledger as proposals, for your own yes, in your own terminal")
+    import_seeds.add_argument("product", help="Which product")
+    import_seeds.add_argument("file", help='The seed file: JSON with a list of entries under "seeds"')
+    import_seeds.add_argument("property", nargs="?", default=None, help="The GA4 property (the journey's, if left out)")
     paid_media = sub.add_parser("paid-media", help="Approve Paid Media's Google Ads changes in your own terminal")
     paid_media_sub = paid_media.add_subparsers(dest="pm_command")
     paid_media_apply = paid_media_sub.add_parser("apply", help="Show a batch of Google Ads changes, and approve it")
@@ -4109,6 +4119,7 @@ def main():
         **dict.fromkeys(("dock", "dock-allow", "dock-revoke"), cmd_dock_yes),
         **dict.fromkeys(("dock-keep", "dock-clear"), cmd_dock_held),
         "gate": cmd_gate,
+        "import-seeds": cmd_import_seeds,
         "paid-media": cmd_paid_media,
         "init": cmd_init,
         "setup": cmd_setup,
