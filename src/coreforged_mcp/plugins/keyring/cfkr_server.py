@@ -1271,14 +1271,18 @@ _ads_needles = cli_bridge._route_needles
 
 
 def _scrubbed(obj, needles: list[str]):
-    """``obj`` with every needle replaced in every string in it, keys included."""
-    if isinstance(obj, str):
-        return cli_bridge._scrub(obj, needles)
-    if isinstance(obj, dict):
-        return {_scrubbed(k, needles): _scrubbed(v, needles) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_scrubbed(v, needles) for v in obj]
-    return obj
+    """``obj`` with every needle replaced in every string in it, keys included. The needles are made ready once for the whole walk (cli_bridge._Scrubber), not for each string in it."""
+    scrub = cli_bridge._Scrubber(needles)
+
+    def walk(item):
+        if isinstance(item, str):
+            return scrub(item)
+        if isinstance(item, dict):
+            return {walk(k): walk(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [walk(v) for v in item]
+        return item
+    return walk(obj)
 
 
 def _ads_send(url: str, method: str, data: bytes | None, bearer: str,
