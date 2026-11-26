@@ -63,6 +63,10 @@ REOPENED_DRAFT = ("The step was opened again, or its receipt is gone, while this
                   "check again.")
 
 
+LEDGER_NONE_DRAFT = "The ledger check: DAM has no ledger for this property yet, so there is no entry for the plan to cite."
+LEDGER_EMPTY_DRAFT = ("The ledger check: DAM's ledger holds no open Context or Exclusion entry from the owner for this property, so there is no entry for the plan to cite.")
+
+
 class ChecklistError(ValueError):
     """A checklist that can't be used: its stage stays closed until the file reads."""
 
@@ -71,13 +75,18 @@ def _no_unmet(stage: str, state: dict) -> list:
     return []
 
 
+def _no_ledger(stage: str, state: dict):
+    return None
+
+
 @dataclass(frozen=True)
 class Kit:
     """What a kit tells the box about itself.
 
     ``checklists`` and the manual's files are paths under ``roots``, looked for in order, first hit wins, and never
     outside a root. ``data_roots`` are the only folders an output file may be read from. ``unmet`` gives the steps a
-    stage still waits on, so the box opens a stage only when the journey has reached it."""
+    stage still waits on, so the box opens a stage only when the journey has reached it. ``ledger`` gives the ids of the owner's open ledger entries that a stage's plan must cite, read from the
+    kit's own ledger and never from the AI's work: None when the kit has no ledger."""
     name: str
     journey_path: str
     boxed: tuple
@@ -85,6 +94,7 @@ class Kit:
     roots: tuple
     data_roots: tuple = ()
     unmet: Callable = _no_unmet
+    ledger: Callable = _no_ledger
 
 
 @dataclass(frozen=True)
@@ -96,7 +106,7 @@ class Item:
     marks: tuple = ()     # compiled patterns: any one of them in the text meets the point
     needs_all: tuple = ()  # compiled patterns: every one of them must be in the text
     see: tuple = ()       # the manual sections that cover the point, as "file § heading"
-    check: str = ""       # a built-in check instead of marks: "tabs"
+    check: str = ""       # a built-in check instead of marks: "tabs" or "ledger"
 
 
 @dataclass(frozen=True)
@@ -108,7 +118,7 @@ class Stage:
     items: tuple
 
 
-_CHECKS = ("tabs",)
+_CHECKS = ("tabs", "ledger")
 _STAGE = re.compile(r"^##[ \t]+Stage[ \t]+([0-9A-Za-z-]+)[ \t]*:[ \t]*(.+?)[ \t]*$")
 _OUTPUT = re.compile(r"^Output:[ \t]*(.+?)[ \t]*$")
 _BULLET = re.compile(r"^-[ \t]+(.+?)[ \t]*$")
@@ -533,16 +543,30 @@ def _meets(item: Item, text: str) -> bool:
     return not item.marks or any(pattern.search(text) for pattern in item.marks)
 
 
-def evaluate(stage: Stage, output: str) -> dict:
-    """The stage's list against an output: {"passed", "count", "missing"}. Each miss gives the point, what it needs,
-    the tabs that lack it, and where the manual covers it."""
+def _uncited(ids, output: str) -> list:
+    """The ids, of those the kit's ledger says are open, that the output never names. An id counts only as a whole word, so it is never found inside a longer one."""
+    return [entry_id for entry_id in ids if not re.search(r"(?<![0-9A-Za-z])" + re.escape(str(entry_id)) + r"(?![0-9A-Za-z])", output, re.IGNORECASE)]
+
+
+def evaluate(stage: Stage, output: str, ledger=None) -> dict:
+    """The stage's list against an output: {"passed", "count", "missing"}, and "notes" when a check passed for want of anything to check. Each miss gives the point, what it needs,
+    the tabs that lack it, the ledger ids it never cites, and where the manual covers it. ``ledger`` is what the kit's ledger says is open (a list of ids), or None for no ledger."""
     tabs = _tabs(output)
     sections = tabs or [("(no tab sections found)", output)]
     missing = []
+    notes: list = []
     for item in stage.items:
         lacking: list = []
+        uncited: list = []
         if item.check == "tabs":
             met = bool(tabs)
+        elif item.check == "ledger":
+            if ledger is None:
+                notes.append(LEDGER_NONE_DRAFT)
+            elif not ledger:
+                notes.append(LEDGER_EMPTY_DRAFT)
+            uncited = _uncited(ledger or (), output)
+            met = not uncited
         elif item.scope == "tab":
             lacking = [name for name, body in sections if not _meets(item, body)]
             met = not lacking
@@ -552,8 +576,10 @@ def evaluate(stage: Stage, output: str) -> dict:
             miss = {"id": item.id, "needs": item.needs, "see": list(item.see)}
             if lacking:
                 miss["missing_in"] = lacking[:12]
+            if uncited:
+                miss["missing_ids"] = uncited
             missing.append(miss)
-    return {"passed": not missing, "count": len(stage.items), "missing": missing}
+    return {"passed": not missing, "count": len(stage.items), "missing": missing, **({"notes": notes} if notes else {})}
 
 
 def _output_text(kit: Kit, output: str, output_path: str) -> tuple:
@@ -599,7 +625,11 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     text, why = _output_text(kit, output, output_path)
     if text is None:
         return {"error": why}
-    result = evaluate(stage, text)
+    try:
+        cited = kit.ledger(stage_id, state)
+    except Exception:  # a ledger that can't be read is no ledger: the check says so, and asks for nothing
+        cited = None
+    result = evaluate(stage, text) if cited is None else evaluate(stage, text, cited)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     at = _now()
 
@@ -619,12 +649,12 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     if result["passed"]:
         return {"stage": stage_id, "title": stage.title, "passed": True, "checked": result["count"],
                 "tell_the_owner": PASS_LINE_DRAFT.format(title=stage.title, count=result["count"]),
-                "next": f"Passed. Step {stage_id} can advance once its own work is done."}
+                "next": f"Passed. Step {stage_id} can advance once its own work is done.", **({"notes": result["notes"]} if result.get("notes") else {})}
     cover: list = []
     for miss in result["missing"]:
         cover.extend(ref for ref in miss["see"] if ref not in cover)
     return {"stage": stage_id, "title": stage.title, "passed": False, "checked": result["count"],
-            "missing": result["missing"], "go_back_to": cover, "next": MISS_NEXT_DRAFT}
+            "missing": result["missing"], "go_back_to": cover, "next": MISS_NEXT_DRAFT, **({"notes": result["notes"]} if result.get("notes") else {})}
 
 
 def status_of(kit: Kit, stage_id: str) -> dict:
