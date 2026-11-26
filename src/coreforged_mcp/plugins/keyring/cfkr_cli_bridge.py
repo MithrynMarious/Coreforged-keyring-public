@@ -678,6 +678,64 @@ def _scrub(text: str, needles: list[str]) -> str:
     return text
 
 
+_WALK_MEMORY = 50_000  # texts one walk remembers: all of a page of repeated values, and a bound on a page of all-different ones
+
+
+class _Scrubber:
+    """_scrub(text, needles) for one needle list over many texts, as a walk over a response needs it. It returns what _scrub returns, text for text, and spends less on each: the needles' bytes are worked out
+    once and not for every text; a text shorter than every needle isn't searched for them, and one shorter than a base64 run (8 characters) isn't searched for a run; a run too short to decode to as many
+    bytes as the shortest needle isn't decoded; and a text already scrubbed in this walk isn't scrubbed again. A walk makes its own, so nothing is carried from one response to the next. Needles that
+    aren't all non-empty text, which _scrub reads its own way, go through _scrub itself. tests/test_keyring_walk_cost.py runs this and the earlier walk side by side and pins the output equal."""
+
+    def __init__(self, needles):
+        self._needles = list(needles)
+        self._plain = all(isinstance(n, str) and n for n in self._needles)
+        self._shortest = min((len(n) for n in self._needles), default=0) if self._plain else 0
+        wanted = [n.encode("utf-8") for n in self._needles if self._plain and len(n) >= _DECODED_FLOOR]
+        wanted += [n.encode("utf-16-le") for n in self._needles if self._plain and len(n) >= _DECODED_FLOOR]
+        self._wanted = sorted(set(wanted), key=len)  # shortest first: a longer needle can't be in a run that decodes to fewer bytes
+        self._smallest = len(self._wanted[0]) if self._wanted else 0
+        self._seen: dict[str, str] = {}
+
+    def __call__(self, text: str) -> str:
+        if not self._plain:
+            return _scrub(text, self._needles)
+        if type(text) is not str:
+            return self._scrub_one(text)
+        done = self._seen.get(text)
+        if done is None:
+            done = self._scrub_one(text)
+            if len(self._seen) < _WALK_MEMORY:
+                self._seen[text] = done
+        return done
+
+    def _scrub_one(self, text: str) -> str:
+        if self._needles and len(text) >= self._shortest:
+            for needle in self._needles:
+                text = text.replace(needle, _REDACTED)
+        if self._wanted and len(text) >= 8:
+            text = _BASE64_RUN.sub(self._cut, text)
+        return text
+
+    def _cut(self, match) -> str:
+        run = match.group(0)
+        standard = run.replace("-", "+").replace("_", "/").rstrip("=")
+        if (3 * len(standard)) // 4 < self._smallest:  # no alignment of this run decodes to as many bytes as the shortest needle
+            return run
+        for start in range(4):
+            body = standard[start:]
+            try:
+                decoded = base64.b64decode(body + "=" * (-len(body) % 4))
+            except ValueError:
+                continue
+            for wanted in self._wanted:
+                if len(wanted) > len(decoded):
+                    break
+                if wanted in decoded:
+                    return _REDACTED
+        return run
+
+
 def _redact_command(command: list[str]) -> list[str]:
     """Redact file paths from command for ledger logging."""
     redacted = [command[0]] if command else []

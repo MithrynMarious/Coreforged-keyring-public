@@ -308,11 +308,40 @@ def installed_fingerprint(plugin_dir: str) -> str | None:
     """The sha-256 of the signed manifest install-plugin kept in ``plugin_dir`` (RECORD_DIR), which names every file the kit signed: the
     same kit put there again gives the same fingerprint, and another release or build gives another. None for a folder with no record,
     such as a copy the gateway ships or one nothing signed, and for a record that can't be read."""
+    return record_reading(plugin_dir)[1]
+
+
+def record_reading(plugin_dir: str) -> tuple[str, str | None]:
+    """What the record install-plugin kept in ``plugin_dir`` (RECORD_DIR) says now, as (state, fingerprint). ``read``: the fingerprint is the
+    sha-256 of the signed manifest, as installed_fingerprint gives it. ``gone``: the folder or the record isn't there, as for a kit that was
+    removed, a copy the gateway ships, one nothing signed or an install that is part-way through. ``unreadable``: it is there and won't open
+    now, as when an antivirus scan or a file sync holds it. Only the last is a moment's trouble; the other two say what is on the disk."""
     try:
         with open(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST), "rb") as handle:
-            return hashlib.sha256(handle.read(1024 * 1024)).hexdigest()
+            return "read", hashlib.sha256(handle.read(1024 * 1024)).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone", None
+    except OSError:
+        return "unreadable", None
+
+
+def record_identity(plugin_dir: str) -> tuple[int, int, tuple[int, int] | None] | None:
+    """What one os.stat says of the record's manifest: its size, its modified time in nanoseconds and its file ID, or None when the disk can't
+    say. The file ID is (st_dev, st_ino), the volume and the file index on NTFS. A held file still answers it, as it answers the rest, so a
+    record that can't be read can still be told to be the file it was; and a file written in staging and renamed over the record, as
+    install-plugin replaces one, has another, whatever its modified time is set to. Where the volume gives no file ID (st_ino 0) the ID is
+    None, and the identity is the size and the modified time alone: a held record then passes as unchanged when those two are what they were."""
+    try:
+        seen = os.stat(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST))
     except OSError:
         return None
+    return seen.st_size, seen.st_mtime_ns, ((seen.st_dev, seen.st_ino) if seen.st_ino else None)
+
+
+def record_stamp(plugin_dir: str) -> tuple[int, int] | None:
+    """The size and the modified time, in nanoseconds, of the record's manifest, or None when the disk can't say (record_identity, less its file ID)."""
+    identity = record_identity(plugin_dir)
+    return None if identity is None else identity[:2]
 
 
 # The warning the gateway logs at docking and install-plugin prints at install when the buyer's copy of a plugin

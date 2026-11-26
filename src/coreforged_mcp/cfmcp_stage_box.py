@@ -253,26 +253,43 @@ def _inside(base: str, path: str) -> bool:
         return False
 
 
-def _unbound(kit: Kit, rel: str, path: str) -> str | None:
-    """Why the file at ``path`` isn't the one the installed kit's signed record lists for ``rel``, or None when it is, or when there is no record to hold it
-    to. A guide that is still sealed is no guide yet, and is handed over as sealed."""
+def _decoded(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_bytes(path: str, limit: int) -> bytes | None:
+    """Up to ``limit`` + 1 bytes of the file at ``path``, from one open, or None when it can't be read here."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+
+
+def _off_record(kit: Kit, rel: str, data: bytes | None) -> str | None:
+    """Why ``data``, the bytes of the file called ``rel``, aren't what the installed kit's signed record lists for it, or None when they are, or when there is
+    no record to hold them to. A guide that is still sealed is no guide yet, and is handed over as sealed."""
     if kit.signed is None:
         return None
     wanted = dict(kit.signed).get(rel)
     if wanted is None:
         return f"{rel} isn't in the installed kit's signed record"
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read(MAX_FILE_BYTES + 1)
-    except OSError:
+    if data is None:
         return f"{rel} can't be read here"
     if len(data) > MAX_FILE_BYTES:
         return f"{rel} is larger than the box reads"
-    if _sealed(data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")):
+    if _sealed(_decoded(data)):
         return None
     if hashlib.sha256(data).hexdigest() != wanted:
         return f"{rel} isn't the file the installed kit's signed record lists: its sha-256 differs"
     return None
+
+
+def _unbound(kit: Kit, rel: str, path: str) -> str | None:
+    """Why the file at ``path`` isn't the one the installed kit's signed record lists for ``rel``, or None when it is, or when there is no record to hold it
+    to. It reads the file only to say so, for the box's messages and its source: what the box parses is read by _read_bound."""
+    listed = kit.signed is not None and dict(kit.signed).get(rel) is not None
+    return _off_record(kit, rel, _read_bytes(path, MAX_FILE_BYTES) if listed else None)
 
 
 def _unbound_files(kit: Kit, rels) -> list:
@@ -313,8 +330,27 @@ def _found(kit: Kit, rel: str) -> tuple:
 
 
 def _find(kit: Kit, rel: str) -> str | None:
-    """The first file called ``rel`` under one of the kit's roots."""
+    """The first file called ``rel`` under one of the kit's roots that the signed record lists: its path, and nothing read from it. What the box parses
+    comes from _read_bound."""
     return _found(kit, rel)[0]
+
+
+def _read_bound(kit: Kit, rel: str, limit: int = MAX_FILE_BYTES) -> tuple:
+    """(path, text): the first file called ``rel`` under one of the kit's roots that is the file the installed kit's signed record lists, when the kit has one,
+    and its text; or (None, None). The file is opened once, and the bytes that are hashed against the record are the bytes that are decoded and parsed, so a
+    writer can't have the hash see one version and the box read another. The text is None when the file can't be read or is longer than ``limit``."""
+    for root in kit.roots:
+        if not root:
+            continue
+        base = os.path.realpath(root)
+        path = os.path.realpath(os.path.join(base, rel))
+        if not (_inside(base, path) and os.path.isfile(path)):
+            continue
+        listed = kit.signed is None or dict(kit.signed).get(rel) is not None
+        data = _read_bytes(path, max(limit, MAX_FILE_BYTES)) if listed else None
+        if _off_record(kit, rel, data) is None:
+            return path, None if data is None or len(data) > limit else _decoded(data)
+    return None, None
 
 
 def _read_text(path: str, limit: int = MAX_FILE_BYTES) -> str | None:
@@ -325,7 +361,7 @@ def _read_text(path: str, limit: int = MAX_FILE_BYTES) -> str | None:
             data = handle.read(limit + 1)
     except OSError:
         return None
-    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return _decoded(data)
 
 
 def _sealed(text: str) -> bool:
@@ -400,12 +436,11 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
     why = f"No checklist in this kit's folders names step {stage_id}."
     gone = False
     for rel in kit.checklists:
-        path = _find(kit, rel)
+        path, text = _read_bound(kit, rel, MAX_CHECKLIST_BYTES)
         gone = path is None
         if path is None:
             why = f"{rel} isn't in this kit's folders here, so the step stays closed." + _left_out_note(kit, [rel])
             continue
-        text = _read_text(path, MAX_CHECKLIST_BYTES)
         if text is None:
             why = f"{rel} can't be read here, so the step stays closed."
             continue
@@ -469,11 +504,10 @@ def _hand_over(kit: Kit, stage: Stage) -> tuple:
     handed, missing = [], []
     for ref in stage.manual:
         rel, heading = _split_ref(ref)
-        path = _find(kit, rel)
+        path, text = _read_bound(kit, rel)
         if path is None:
             missing.append({"ref": ref, "why": f"{rel} isn't in this kit's folders here." + _left_out_note(kit, [rel])})
             continue
-        text = _read_text(path)
         if text is not None and _sealed(text):
             missing.append({"ref": ref, "why": SEALED_DRAFT.format(rel=rel), "sealed": True})
             continue

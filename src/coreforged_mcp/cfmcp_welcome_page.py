@@ -733,6 +733,27 @@ def _gate_owner(gate_name: str, plugin: object = None) -> tuple[object, str] | N
     return owners[0] if len(owners) == 1 else None
 
 
+def _kit_of_the_gate(gate_name: str, plugin: object) -> str | None:
+    """The plugin of the kit _gate_owner takes ``gate_name`` for: the one the payload names, else, for an old payload that names none, the one
+    kit of those that sent none whose journey declares the name; None when there isn't exactly one."""
+    if isinstance(plugin, str):
+        return plugin
+    from coreforged_mcp.cfmcp_gate import gate_kits
+    names = [product.plugin for product, journey in gate_kits() if product.plugin in _KITS_THAT_SENT_NO_PRODUCT
+             and (gate_name in journey.GATES or gate_name in (getattr(journey, "QUESTIONS", None) or {}))]
+    return names[0] if len(names) == 1 else None
+
+
+def _kit_waiting(kit_waits, plugin: object, gate_name: str) -> str | None:
+    """The words a kit's gate answer waits with, from the gateway's ``kit_waits`` hook, or None when it can be taken: no hook, no kit named, or a
+    kit that can answer. A hook that raises raises here, so the route records nothing."""
+    if kit_waits is None:
+        return None
+    named = _kit_of_the_gate(gate_name, plugin)
+    words = kit_waits(named) if named is not None else None
+    return words if isinstance(words, str) and words else None
+
+
 def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
     """The page's answer to one confirm for all: {"gate": "reopened", "product": <plugin>,
     "answer": str}. Each product keeps its own journey, so the payload names the product, and the gateway finds its
@@ -857,7 +878,7 @@ def _page_asks(owner_screen: bool) -> list:
         return []
 
 
-def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict]:
+def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) -> tuple[int, dict]:
     """POST /<token>/gate: the buyer's answer to a gate question from the page.
 
     The payload is {"gate": str, "product": <plugin>, "answer": str}. A "path" is accepted and ignored: the gateway picks
@@ -874,6 +895,11 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict
     ``owner_screen`` says whether the page's cookie came from a visit by an address the gateway launched in the buyer's own browser
     and no reply held. A way that spends, publishes, sends, deletes or uses a key, or declares nothing, takes the answer only then:
     on any other page it comes back with ANSWERED_ELSEWHERE_DRAFT and nothing is recorded. A way marked pacing takes it as before.
+
+    ``kit_waits``, the gateway's hook (open_page), says for a kit's plugin the words its gate answer waits with while the copy the gateway runs
+    isn't the one installed (a kit installed again or removed since it docked, or a record that can't be read now): the answer comes back 200
+    "not_yet" with those words and ``restart`` true, and the journey's reads aren't run and nothing is recorded, as the kit's own tools wait. A
+    page the gateway doesn't run passes none.
     """
     if payload is None:
         return 400, {"error": "bad_request"}
@@ -886,6 +912,12 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict
         return 400, {"error": "bad_request"}
     from coreforged_mcp.cfmcp_gate import REMOVE_KEY_GATE, REOPENED, SPEND_GATE
     if gate_name == REOPENED:
+        try:
+            held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
+        except Exception:
+            return 500, {"error": "server_error"}
+        if held is not None:
+            return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
         return _confirm_answer(payload.get("product"), answer)
     if gate_name == REMOVE_KEY_GATE:
         return _removal_answer(answer, owner_screen, payload.get("name"))
@@ -901,6 +933,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool) -> tuple[int, dict
     from coreforged_mcp.cfmcp_gate import (answer_from_buyer, asked_as, consequential_way, read_journey, resolve_page_path,
                                            waiting_on_question)
     try:
+        held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
+        if held is not None:  # the copy the gateway runs isn't the installed one: the answer waits for the restart, its reads unrun
+            return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
@@ -1189,7 +1224,7 @@ class _Page:
                  dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
                  standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
                  add_key: AddKey | None = None, claimed_products: ClaimedProducts | None = None,
-                 expect: tuple[str, ...] = ()):
+                 expect: tuple[str, ...] = (), kit_waits=None):
         self._pipeline = pipeline or _no_pipeline
         self._list_products = list_products or _no_products
         self._email_status = email_status or _no_email_status
@@ -1205,8 +1240,9 @@ class _Page:
         self._result: dict | None = None  # the last claim's result, shown while the page is in done
         self._before: set[str] | None = None  # the plugins claimed when the running claim began; None when nothing says
         self._waiting: list[dict] = []  # the installed products no licence is claimed for when the running claim began
+        self.kit_waits = kit_waits  # what a kit's gate answer waits with while its running copy isn't the installed one (_gate_answer)
         self._hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
-                       switch_standing_yes, add_key, claimed_products)  # as passed, so open_page can tell a call that passes others (_same_hooks)
+                       switch_standing_yes, add_key, claimed_products, kit_waits)  # as passed, so open_page can tell a call that passes others (_same_hooks)
         self._grace_s = grace_s
         self.token = secrets.token_urlsafe(32)  # the page's address: a key that works once
         self._token = self.token.encode("ascii")
@@ -2039,7 +2075,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             switch = _standing_fields(payload)
             return self._json(*page.switch_standing_yes(*switch)) if switch else self._refuse(400, "bad_request")
         if route == _GATE_ROUTE:
-            return self._json(*_gate_answer(payload, owner_screen=page.owner_screen()))
+            return self._json(*_gate_answer(payload, owner_screen=page.owner_screen(), kit_waits=page.kit_waits))
         if route == _AGAIN_ROUTE:
             return self._json(*page.again()) if payload == {} else self._refuse(400, "bad_request")
         if route == _PROGRESS_ROUTE:
@@ -2205,7 +2241,7 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
               dock_product: DockProduct | None = None, undock_product: DockProduct | None = None,
               standing_yes: StandingYes | None = None, switch_standing_yes: SwitchStandingYes | None = None,
               add_key: AddKey | None = None, claimed_products: ClaimedProducts | None = None,
-              expect: tuple[str, ...] = (), fresh: bool = False,
+              expect: tuple[str, ...] = (), fresh: bool = False, kit_waits=None,
               fragment: str | None = None, open_browser: bool = True, lifetime_s: float = LIFETIME_S,
               tries: int = TRIES, grace_s: float = GRACE_S) -> dict:
     """Start the page, or find the live one, and open it in the buyer's browser, once.
@@ -2228,12 +2264,13 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
     one, POST /standing answers the code no_session. ``expect`` names, by plugin, the products the caller opened the menu for:
     the page says it waits for them until a licence is claimed for each. ``fresh`` retires a live page, whatever tab has it
     open, and starts a new one; a page a claim runs on is kept. With add_key the page offers its Add a key form, and
-    claimed_products says which plugins a licence is claimed for."""
+    claimed_products says which plugins a licence is claimed for. ``kit_waits`` says, for a kit's plugin, the words its gate answer waits with
+    while the copy the gateway runs isn't the one installed (_gate_answer), or None when the kit can answer."""
     global _page
     if fragment not in (None, "email"):
         raise ValueError("fragment is None or 'email'")
     hooks = (pipeline, list_products, email_status, update_email, dock_product, undock_product, standing_yes,
-             switch_standing_yes, add_key, claimed_products)
+             switch_standing_yes, add_key, claimed_products, kit_waits)
     with _pages:
         page = _page
         summary = page.summary() if page is not None else None
@@ -2249,7 +2286,7 @@ def open_page(*, pipeline: Pipeline | None = None, list_products: ListProducts |
                 page.stop("a new page replaced it")
             page = _page = _Page(pipeline, list_products, email_status, update_email, lifetime_s, tries, grace_s,
                                  dock_product, undock_product, standing_yes, switch_standing_yes, add_key,
-                                 claimed_products, expect)
+                                 claimed_products, expect, kit_waits)
             summary = page.summary()
         elif expect:
             page.set_expect(expect)
