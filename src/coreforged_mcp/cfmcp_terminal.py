@@ -721,9 +721,26 @@ def _seed_shape_check(journey):
     return getattr(module, "_ledger_checked", None)
 
 
+def _typed_count(name: str, count: int) -> bool:
+    """The question an import asks before it writes anything, the way a gate asks for its answer: the file's name and how many seeds it holds, and the owner types that number to go ahead. Any other answer, and no
+    answer, imports nothing. The caller has checked that someone is at a terminal (_at_a_terminal), and the answer is as good as that check."""
+    shown = f"{name} holds {count} seed{'' if count == 1 else 's'}. Each would go into DAM's ledger as a proposal, and none counts for anything until you say yes to it on its own card."
+    print(shown)
+    try:
+        typed = ask_at_the_console(f"Type {count} to import {'it' if count == 1 else 'them'}, or anything else to import nothing: ", context=shown)
+    except EOFError:  # no answer can be had
+        print("No answer came, so nothing was imported.")
+        return False
+    if str(typed).strip() != str(count):
+        print(f"That wasn't {count}, so nothing was imported.")
+        return False
+    return True
+
+
 def run_import_seeds(product: str, seed_file: str, property_id: str | None = None) -> int:
     """`coreforged-mcp import-seeds <product> <file> [property]`: the owner puts a seed file's entries in the product's ledger as proposals, each waiting for their own yes (coreforged-mcp gate <product> ledger).
-    Only behind _at_a_terminal(), as a gate is: an AI's shell can't run it, and no tool can, so the entries are the owner's to bring in. Returns 0 when it imported, 1 otherwise."""
+    Only behind _at_a_terminal(), as a gate is: an AI's shell can't run it, and no tool can, so the entries are the owner's to bring in. Before it writes anything it shows the file's name and its seed count and waits for the owner to type that count (_typed_count): any other answer, or none,
+    imports nothing. Returns 0 when it imported, 1 otherwise."""
     if not _at_a_terminal():
         print("Importing seeds is yours to do. Open your own terminal or PowerShell and run the same command there.", file=sys.stderr)
         return 1
@@ -737,9 +754,11 @@ def run_import_seeds(product: str, seed_file: str, property_id: str | None = Non
         print("error: the checks that keep an email address, an ID or a key out of the ledger couldn't be loaded, so nothing was imported.", file=sys.stderr)
         return 1
     try:
-        result = importer(seed_file, property_id, check=check)
+        result = importer(seed_file, property_id, check=check, confirm=_typed_count)
     except (ValueError, OSError) as e:  # a refused file or seed says what is wrong, in words
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    if result.get("declined"):  # _typed_count has said why
         return 1
     proposed, skipped = result["proposed"], result["skipped"]
     print(f"Imported {len(proposed)} entries from {result['file']} as proposals for property {result['property']}." + (f" {len(skipped)} already there, left alone." if skipped else ""))

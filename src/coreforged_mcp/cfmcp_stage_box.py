@@ -67,6 +67,7 @@ LEDGER_NONE_DRAFT = "The ledger check: DAM has no ledger for this property yet, 
 LEDGER_EMPTY_DRAFT = ("The ledger check: DAM's ledger holds no open Context or Exclusion entry from the owner for this property, so there is no entry for the plan to cite.")
 LEDGER_UNREADABLE_DRAFT = ("DAM couldn't read its ledger: {why}. The plan can't be checked against it, so nothing was recorded. Ask the owner to look at DAM's folder, then check again.")
 LEDGER_MOVED_DRAFT = "Step {stage}'s plan passed the ledger check before the owner confirmed {ids}. Cite {them} in the plan and check it again."
+LEDGER_OLDER_DRAFT = "Step {stage}'s plan passed the box under an older DAM, which didn't record the ledger's entries, so DAM can't tell whether it cites {ids}. Check the plan again."
 
 
 class ChecklistError(ValueError):
@@ -453,7 +454,7 @@ def _wants_ledger(stage: Stage) -> bool:
 
 
 def _why_unreadable(error: Exception) -> str:
-    return (str(error).strip() or error.__class__.__name__)[:160]
+    return (str(error).strip() or error.__class__.__name__)[:1200]
 
 
 def _ledger_moved(kit: Kit, stage_id: str, state: dict) -> dict | None:
@@ -467,11 +468,13 @@ def _ledger_moved(kit: Kit, stage_id: str, state: dict) -> dict | None:
     except Exception as e:
         return {"error": LEDGER_UNREADABLE_DRAFT.format(why=_why_unreadable(e)), "stage_box": {"stage": stage_id, "state": "missed", "missing": ["ledger"]},
                 "hint": f"Once the ledger reads, call {_call(kit, stage_id, 'check')} again."}
-    before = {str(item) for item in ((_entry(state, stage_id).get("pass") or {}).get("ledger") or [])}
+    recorded = _entry(state, stage_id).get("pass") or {}
+    before = {str(item) for item in (recorded.get("ledger") or [])}
     new = [str(item) for item in (now or []) if str(item) not in before]
     if not new:
         return None
-    return {"error": LEDGER_MOVED_DRAFT.format(stage=stage_id, ids=", ".join(new), them="it" if len(new) == 1 else "them"),
+    # a pass with no "ledger" in it is one an older DAM recorded: it kept no ids, so what was confirmed after the pass can't be told from what was confirmed before it
+    return {"error": (LEDGER_MOVED_DRAFT if "ledger" in recorded else LEDGER_OLDER_DRAFT).format(stage=stage_id, ids=", ".join(new), them="it" if len(new) == 1 else "them"),
             "stage_box": {"stage": stage_id, "state": "missed", "missing": ["ledger"], "missing_ids": new, "do": MISSED_DO_DRAFT.format(call=_call(kit, stage_id, "check"))},
             "hint": f"Call {_call(kit, stage_id, 'check')} again with the plan citing {', '.join(new)}."}
 
@@ -670,7 +673,7 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
             return REOPENED_DRAFT
         if result["passed"]:
             entry["pass"] = {"at": at, "receipt": entry["receipt"]["id"], "output_sha256": digest,
-                             "chars": len(text), "points": result["count"], **({"ledger": [str(item) for item in cited]} if cited is not None else {})}
+                             "chars": len(text), "points": result["count"], **({"ledger": None if cited is None else [str(item) for item in cited]} if _wants_ledger(stage) else {})}
             entry.pop("last_check", None)
         else:
             entry["last_check"] = {"at": at, "missing": [miss["id"] for miss in result["missing"]]}
