@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -75,6 +75,12 @@ NOT_THE_INSTALLED_DRAFT = ("The guide for the installed kit isn't in a folder th
                            "the guide with `coreforged-mcp claim`.")
 
 
+STALE_UNBOUND_DO_DRAFT = ("The receipt was made before the box held a receipt to its checklist and its source, so it can't count. Call {call} again, and "
+                         "the work is checked against the copy the box reads now.")
+STALE_UNBOUND_DRAFT = ("The receipt was made before the box held a receipt to its checklist and its source, so it can't count. Open it again with {call}, so "
+                       "the work is checked against the copy the box reads now.")
+
+
 class ChecklistError(ValueError):
     """A checklist that can't be used: its stage stays closed until the file reads."""
 
@@ -99,6 +105,7 @@ class Kit:
     unmet: Callable = _no_unmet
     labels: tuple = ()   # what each of the roots is, in words, so that the box can say which one it read
     ignored: tuple = ()  # remembered folders the kit left out, each a (folder, why) pair, so that the box can say so
+    signed: tuple | None = None  # the installed kit's signed record, (entry, sha-256) pairs: a guide file is read only if it is the one listed
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,7 @@ class Stage:
     output: str           # what the stage's output is, in a line
     manual: tuple         # "file § heading" for each section handed over; a bare file name is the whole file
     items: tuple
+    checklist_sha: str = ""  # the sha-256 of the checklist this stage was read from, which a receipt binds
 
 
 _CHECKS = ("tabs",)
@@ -232,15 +240,61 @@ def _inside(base: str, path: str) -> bool:
         return False
 
 
+def _unbound(kit: Kit, rel: str, path: str) -> str | None:
+    """Why the file at ``path`` isn't the one the installed kit's signed record lists for ``rel``, or None when it is, or when there is no record to hold it
+    to. A guide that is still sealed is no guide yet, and is handed over as sealed."""
+    if kit.signed is None:
+        return None
+    wanted = dict(kit.signed).get(rel)
+    if wanted is None:
+        return f"{rel} isn't in the installed kit's signed record"
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return f"{rel} can't be read here"
+    if len(data) > MAX_FILE_BYTES:
+        return f"{rel} is larger than the box reads"
+    if _sealed(data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")):
+        return None
+    if hashlib.sha256(data).hexdigest() != wanted:
+        return f"{rel} isn't the file the installed kit's signed record lists: its sha-256 differs"
+    return None
+
+
+def _unbound_files(kit: Kit, rels) -> list:
+    """The files under the kit's roots that the signed record doesn't list as they are, each {"file", "why"}: left out of what the box reads, and named."""
+    found = []
+    for rel in dict.fromkeys(rels):
+        for root in kit.roots:
+            if not root:
+                continue
+            base = os.path.realpath(root)
+            path = os.path.realpath(os.path.join(base, rel))
+            if _inside(base, path) and os.path.isfile(path):
+                why = _unbound(kit, rel, path)
+                if why:
+                    found.append({"file": path, "why": why})
+    return found
+
+
+def _left_out_note(kit: Kit, rels) -> str:
+    """What the box says about a guide file it left out because it isn't the one the signed record lists, and how the owner gets the right one."""
+    left = _unbound_files(kit, rels)
+    if not left:
+        return ""
+    return " The box left out " + "; ".join(f"{item['file']} ({item['why']})" for item in left) + ". " + NOT_THE_INSTALLED_DRAFT
+
+
 def _found(kit: Kit, rel: str) -> tuple:
-    """(path, the index of the root it was found under), or (None, None): the first file called ``rel`` under one of the kit's roots. A name
-    that climbs out of a root finds nothing."""
+    """(path, the index of the root it was found under), or (None, None): the first file called ``rel`` under one of the kit's roots that is the file the
+    installed kit's signed record lists, when the kit has one. A name that climbs out of a root finds nothing."""
     for index, root in enumerate(kit.roots):
         if not root:
             continue
         base = os.path.realpath(root)
         path = os.path.realpath(os.path.join(base, rel))
-        if _inside(base, path) and os.path.isfile(path):
+        if _inside(base, path) and os.path.isfile(path) and _unbound(kit, rel, path) is None:
             return path, index
     return None, None
 
@@ -321,7 +375,8 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
     for rel in kit.checklists:
         path = _find(kit, rel)
         if path is None:
-            why = f"{rel} isn't in this kit's folders here, so the step stays closed. The owner opens the guide with `coreforged-mcp claim`."
+            why = (f"{rel} isn't in this kit's folders here, so the step stays closed. The owner opens the guide with `coreforged-mcp claim`."
+                   + _left_out_note(kit, [rel]))
             continue
         text = _read_text(path, MAX_CHECKLIST_BYTES)
         if text is None:
@@ -335,7 +390,7 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
         except ChecklistError as err:
             return None, f"{rel} can't be used ({err}), so the step stays closed."
         if stage_id in stages:
-            return stages[stage_id], None
+            return replace(stages[stage_id], checklist_sha=hashlib.sha256(text.encode("utf-8")).hexdigest()), None
     return None, why + _ignored_note(kit)
 
 
@@ -389,7 +444,7 @@ def _hand_over(kit: Kit, stage: Stage) -> tuple:
         rel, heading = _split_ref(ref)
         path = _find(kit, rel)
         if path is None:
-            missing.append({"ref": ref, "why": f"{rel} isn't in this kit's folders here."})
+            missing.append({"ref": ref, "why": f"{rel} isn't in this kit's folders here." + _left_out_note(kit, [rel])})
             continue
         text = _read_text(path)
         if text is not None and _sealed(text):
@@ -444,7 +499,10 @@ def _receipt_is_current(kit: Kit, stage_id: str, entry: dict) -> bool:
     """Whether the receipt's hashes are those of the manual as it is now. A manual that can't be read now matches
     nothing, and a section that has gone or come since the receipt makes it differ."""
     current = _current_sections(kit, stage_id)
-    return current is not None and _has_receipt(entry) and current == entry["receipt"]["sections"]
+    if current is None or not _has_receipt(entry) or current != entry["receipt"]["sections"]:
+        return False
+    receipt, stage = entry["receipt"], load_stage(kit, stage_id)[0]
+    return stage is not None and isinstance(receipt.get("source"), dict) and receipt.get("checklist") == stage.checklist_sha
 
 
 def _released(kit: Kit, stage_id: str, entry: dict) -> bool:
@@ -494,6 +552,8 @@ def view(kit: Kit, stage_id: str, state: dict) -> dict:
         if was:
             return {"stage": stage_id, "state": "stale", "receipt_read_from": was, "source": now,
                     "do": STALE_OTHER_DO_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open"))}
+        if not isinstance(entry["receipt"].get("source"), dict):
+            return {"stage": stage_id, "state": "stale", "do": STALE_UNBOUND_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
         return {"stage": stage_id, "state": "stale", "do": STALE_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
     if _bound(entry):
         return {"stage": stage_id, "state": "passed", "do": PASSED_DO_DRAFT}
@@ -546,6 +606,9 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
     source = _source(kit, stage)
     result = {"stage": stage_id, "title": stage.title, "output_wanted": stage.output,
               "manual": handed, "not_found": missing, "source": source}
+    left = _unbound_files(kit, list(kit.checklists) + [_split_ref(ref)[0] for ref in stage.manual]) if kit.signed is not None else []
+    if left:
+        result["ignored_files"] = left
     if kit.ignored:
         result["ignored"] = _ignored(kit)
         result["ignored_note"] = _ignored_note(kit).strip()
@@ -561,7 +624,8 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
         (stage_id + receipt_at + "".join(sorted(sections.values()))).encode("utf-8")).hexdigest()[:16]
 
     def record(entry: dict):
-        entry["receipt"] = {"id": receipt_id, "at": receipt_at, "sections": sections, "source": {"read": source.get("read"), "folder": source.get("folder")}}
+        entry["receipt"] = {"id": receipt_id, "at": receipt_at, "sections": sections, "checklist": stage.checklist_sha,
+                            "source": {"read": source.get("read"), "folder": source.get("folder")}}
         entry.pop("last_check", None)
         entry.pop("pass", None)  # a pass that follows no receipt of this record is not a pass
 
@@ -672,7 +736,8 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
         if was:
             return {"error": STALE_OTHER_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open")),
                     "do": _call(kit, stage_id, "open"), "source": now, "receipt_read_from": was}
-        return {"error": STALE_DRAFT.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open"), "source": now}
+        text_of = STALE_DRAFT if isinstance(held["receipt"].get("source"), dict) else STALE_UNBOUND_DRAFT
+        return {"error": text_of.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open"), "source": now}
     receipt_id = held["receipt"]["id"]
     text, why = _output_text(kit, output, output_path)
     if text is None:

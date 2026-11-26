@@ -143,14 +143,14 @@ def _a_link(path: str) -> bool:
 def _read_regular(path: str, limit: int) -> bytes | None:
     """The bytes of the regular file at ``path``, or None when it isn't one, is bigger than ``limit`` or can't be read. It is
     opened without waiting, so a pipe put in its place holds nothing up, and read only once fstat says it is a regular file,
-    as cfmcp_docked's readers do."""
+    as cfmcp_docked's readers do. A path that can't be opened at all, a name with a NUL in it among them, is no file."""
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    except (OSError, ValueError):
         return None
     try:
         opened = os.fdopen(fd, "rb")
-    except OSError:
+    except (OSError, ValueError):
         os.close(fd)
         return None
     try:
@@ -158,7 +158,7 @@ def _read_regular(path: str, limit: int) -> bytes | None:
             if not stat.S_ISREG(os.fstat(opened.fileno()).st_mode):
                 return None
             data = opened.read(limit + 1)
-    except OSError:
+    except (OSError, ValueError):
         return None
     return data if len(data) <= limit else None
 
@@ -416,20 +416,27 @@ def _why_not_installed(folder: str, theirs: bytes | None, record: bytes) -> str:
 
 
 def box_folders(plugin: str, plugin_dir: str, own: tuple) -> dict:
-    """Where a kit's stage box looks for its guide and checklist, in order, and what it leaves out and why:
-    {"roots": (...), "labels": (...), "ignored": ((folder, why), ...), "installed": bool}.
+    """Where a kit's stage box looks for its guide and checklist, in order, what it leaves out and why, and the signed record each file is held to:
+    {"roots": (...), "labels": (...), "ignored": ((folder, why), ...), "installed": bool, "signed": ((entry, sha-256), ...) or None}.
 
-    With a kit installed (``plugin_dir`` keeps the signed record install-plugin wrote), the installed kit comes first: its own folders, ``own``. A
-    remembered folder follows only if its signed record is, byte for byte, the installed copy's, since install-plugin installs plugin/ and nothing
-    beside it, so the guide of the installed release sits in the folder that was unzipped. Any other remembered folder, another release or another
-    signed record, is left out and named in ``ignored`` with its reason, so an older copy's checklist and manual are never handed over for the
-    installed kit. With no kit installed there is no record to hold a folder to: the remembered folders come first, newest first, then ``own``, and
-    the labels say so."""
+    With a kit installed (``plugin_dir`` keeps the signed record install-plugin wrote), the installed kit comes first: its own folder, ``plugin_dir``
+    and no other, since the folder above it holds every installed kit. A remembered folder follows only if its signed record is, byte for byte, the
+    installed copy's, since install-plugin installs plugin/ and nothing beside it, so the guide of the installed release sits in the folder that was
+    unzipped. Any other remembered folder, another release or another signed record, is left out and named in ``ignored`` with its reason. ``signed``
+    is the installed record's list of files and their sha-256: the box reads a guide file only if it is the one the record lists. A record that can't be
+    read or checked leaves the box nothing to read. With no kit installed there is no record to hold a folder or a file to: the remembered folders
+    come first, newest first, then ``own``, and the labels say so."""
     remembered = recorded(plugin)
     record = _installed_record(plugin_dir)
     if record is None:
         roots = (*remembered, *own)
-        return {"roots": roots, "labels": (*([BOX_REMEMBERED] * len(remembered)), *([BOX_TREE] * len(own))), "ignored": (), "installed": False}
+        return {"roots": roots, "labels": (*([BOX_REMEMBERED] * len(remembered)), *([BOX_TREE] * len(own))), "ignored": (), "installed": False, "signed": None}
+    try:
+        files = _signed_files(plugin_dir, plugin, record)
+    except (kit_signature.KitRefused, ValueError, KeyError, TypeError, RecursionError):
+        return {"roots": (), "labels": (), "installed": True, "signed": (),
+                "ignored": ((plugin_dir, "the installed kit's signed record can't be read or checked, so no guide file is trusted"),)}
+    signed = tuple(sorted((entry, digest) for entry, digest in files.items() if isinstance(entry, str) and isinstance(digest, str)))
     kept, ignored = [], []
     for folder in remembered:
         theirs = _manifest_of(folder)
@@ -437,7 +444,7 @@ def box_folders(plugin: str, plugin_dir: str, own: tuple) -> dict:
             kept.append(folder)
         else:
             ignored.append((folder, _why_not_installed(folder, theirs, record)))
-    return {"roots": (*own, *kept), "labels": (*([BOX_OWN] * len(own)), *([BOX_UNZIPPED] * len(kept))), "ignored": tuple(ignored), "installed": True}
+    return {"roots": (plugin_dir, *kept), "labels": (BOX_OWN, *([BOX_UNZIPPED] * len(kept))), "ignored": tuple(ignored), "installed": True, "signed": signed}
 
 
 def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, str]]) -> dict:
