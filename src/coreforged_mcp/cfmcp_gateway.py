@@ -164,6 +164,8 @@ _loadout_not_found: str | None = None
 _plugin_list: list[str] | None = None
 # The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
 _docked_tools: dict[str, list[str]] = {}
+_docked_stamp: dict[str, tuple | None] = {}  # a kit's name -> the size, modified time and file ID of its record when it docked, which a held record still answers
+_docked_version: dict[str, str] = {}  # a kit's name -> the version that docked, which the folder's version stops being once it is installed again
 _docked_copy: dict[str, tuple] = {}  # a kit's name -> (the folder it docked from, the fingerprint of the copy that docked), to tell it was installed again
 
 
@@ -964,38 +966,147 @@ STALE_DOCK_DRAFT = ("{name} was installed again on this computer after this gate
                     "tools run.")
 
 
-def _replaced_since_dock(name: str) -> bool:
-    """Whether the kit ``name`` was installed again after this gateway docked it: the folder it docked from now holds a kit with another signed
-    manifest, so the code that is running is not the code that is installed. False for a plugin that isn't docked, a copy the gateway ships and
-    a kit with no record to compare."""
+REMOVED_DOCK_DRAFT = ("{name} was removed from this computer after this gateway docked it, or an install of it is still running, so the copy "
+                      "that is running is not an installed one. If an install is running, wait for it to finish and ask again. If the kit was "
+                      "removed, install it again (coreforged-mcp install-plugin <the kit's .zip>), then quit your AI app and open it again. "
+                      "Until then none of its tools run.")
+UNREADABLE_DOCK_DRAFT = ("{name}'s signed record can't be read on this computer right now, so this gateway can't tell whether the copy that is "
+                         "running is the one installed. Another program may be holding it, such as an antivirus scan, a file sync or an install. "
+                         "Ask again in a moment. If it keeps answering this, quit your AI app and open it again. Until then none of its tools run.")
+_DOCK_DRAFTS = {"replaced": STALE_DOCK_DRAFT, "removed": REMOVED_DOCK_DRAFT, "unreadable": UNREADABLE_DOCK_DRAFT}
+# How long a look at a kit's record waits between tries while it isn't there or won't open: a program holding it for a scan, or an install that has
+# taken the old record away and not yet put the new one down. About a third of a second in all, and then the answer is given.
+_RECORD_PAUSES_S = (0.05, 0.1, 0.2)
+
+
+def _dock_trouble(name: str, pauses: tuple = _RECORD_PAUSES_S) -> str | None:
+    """Why the copy of the kit ``name`` this gateway docked can't be taken for the one installed now, or None when it can.
+    ``replaced``: the folder it docked from holds a record with another signed manifest, so the code that is running isn't the code that is
+    installed. ``removed``: the record is gone, as for a kit taken off this computer or one whose install is part-way through.
+    ``unreadable``: the record is there and won't open, as when an antivirus scan or a file sync holds it, and it isn't the file it was when the
+    kit docked (record_identity: its size, modified time and file ID, which a held file still answers), so a lock can't hide a kit installed
+    again, not even one whose record was given the modified time of the one before. A held record that is the file it was passes, since
+    nothing has been installed over it. Where the volume gives no file ID, that is the size and the modified time alone. A record that isn't
+    there or won't open is looked at again after each of ``pauses`` before it counts.
+    A kit that docked while its record was held through every look has no fingerprint yet (``then`` is None), and is guarded all the same: the
+    first time its record reads, it is taken for the docked copy's only if it is the file it was when the kit docked, and its fingerprint is
+    kept from then on. Any other file is a record put there since, and the kit is ``replaced``. None too for a plugin that isn't docked, a
+    copy the gateway ships and a kit with no record to compare."""
     held = _docked_copy.get(name)
     if held is None or name not in _docked_tools:
-        return False
+        return None
     from coreforged_mcp import cfmcp_kit_signature as kit_signature
     folder, then = held
-    return kit_signature.installed_fingerprint(folder) != then
+    for pause in (*pauses, None):
+        state, now = kit_signature.record_reading(folder)
+        if state == "read":
+            if then is None:  # docked while held: the record that reads now is the docked copy's only if it is the file it was
+                identity = kit_signature.record_identity(folder)
+                if identity is None or identity != _docked_stamp.get(name):
+                    return "replaced"
+                _docked_copy[name] = (folder, now)  # from here on it is guarded as a kit whose record read at dock
+                return None
+            return None if now == then else "replaced"
+        if pause is not None:
+            time.sleep(pause)
+    if state == "unreadable":
+        identity = kit_signature.record_identity(folder)
+        return None if identity is not None and identity == _docked_stamp.get(name) else "unreadable"
+    return "removed"
 
 
-def _stale_dock_reply(name: str) -> dict:
-    """What a replaced kit's tool answers with: the error helper's body for a business rule, which is never retried, and ``restart`` true, the
-    marker that the AI app has to be quit and opened again so the gateway docks the installed copy."""
-    return cfmcp_errors.tool_error("business", STALE_DOCK_DRAFT.format(name=name), restart=True)
+def _replaced_since_dock(name: str) -> bool:
+    """Whether the kit ``name``'s running copy can't be taken for the installed one (_dock_trouble says why)."""
+    return _dock_trouble(name) is not None
+
+
+def _dock_words(name: str, trouble: str) -> str:
+    """What the kit ``name``'s tools, its status row and the page say for a _dock_trouble."""
+    return _DOCK_DRAFTS[trouble].format(name=name)
+
+
+def _stale_dock_reply(name: str, trouble: str = "replaced") -> dict:
+    """What a kit's tool answers with while its running copy can't be taken for the installed one. For a copy installed again or removed: the
+    error helper's body for a business rule, which is never retried, and ``restart`` true, the marker that the AI app has to be quit and opened
+    again so the gateway docks the installed copy. For a record that can't be read now: a transient failure, which is asked again."""
+    if trouble == "unreadable":
+        return cfmcp_errors.tool_error("transient", _dock_words(name, trouble))
+    return cfmcp_errors.tool_error("business", _dock_words(name, trouble), restart=True)
+
+
+def _dock_notes(name: str) -> dict:
+    """The lines a kit's row in the status and in the plugin list adds while its running copy can't be taken for the installed one, or nothing:
+    ``running_version``, the version that docked (the row's own ``version`` is the folder's, which is the installed copy's), and ``restart``,
+    or ``record`` for a record that can't be read now, which waits for no restart."""
+    trouble = _dock_trouble(name)
+    if trouble is None:
+        return {}
+    notes = {("record" if trouble == "unreadable" else "restart"): _dock_words(name, trouble)}
+    if name in _docked_version:
+        notes["running_version"] = _docked_version[name]
+    return notes
+
+
+def _kit_waits_for_the_page(plugin: str) -> str | None:
+    """What the page answers a gate of the kit ``plugin`` with while the copy running isn't the one installed (_dock_trouble): the words the kit's
+    own tools answer with, or None when the kit can answer. The page runs the docked copy's reads and records its verdicts, so it waits as its
+    tools do."""
+    trouble = _dock_trouble(plugin)
+    return None if trouble is None else _dock_words(plugin, trouble)
+
+
+def _read_record_at_dock(folder: str) -> tuple[str, str | None]:
+    """The record in ``folder`` as (state, fingerprint) (record_reading), looked at again after each pause while another program holds it (a
+    scan, a sync), so a kit that docks in that moment can still be told from the copy that replaces it. The state is the last one seen:
+    ``unreadable`` where the record stayed held through every look."""
+    from coreforged_mcp import cfmcp_kit_signature as kit_signature
+    for pause in (*_RECORD_PAUSES_S, None):
+        state, fingerprint = kit_signature.record_reading(folder)
+        if state != "unreadable" or pause is None:
+            return state, fingerprint
+        time.sleep(pause)
+    return "unreadable", None
+
+
+def _record_at_dock(folder: str) -> str | None:
+    """The fingerprint of the record in ``folder`` (_read_record_at_dock): None for a folder with no record, or one that stayed unreadable."""
+    return _read_record_at_dock(folder)[1]
+
+
+def _removed_but_docked(registry: dict) -> list[str]:
+    """The kits this gateway docked from a folder that is gone from this computer and whose copy still runs. A registry finds plugins by their
+    folders, so it has none of them, but their tools are docked and answer _dock_trouble's ``removed``: the status and the plugin list keep them."""
+    return [name for name in list(_docked_copy) if name not in registry and name in _docked_tools and _dock_trouble(name) == "removed"]
+
+
+def _removed_row(name: str) -> dict:
+    """A removed kit's row, for the status and the plugin list: where it docked from, the version that is running, and the line that says it
+    was removed and what to do. It has no installed version: nothing is installed."""
+    row = {"version": None, "source": "removed", "path": _docked_copy[name][0], "restart": _dock_words(name, "removed")}
+    if name in _docked_version:
+        row["running_version"] = _docked_version[name]
+    return row
 
 
 def _refusing_when_replaced(fn, name: str):
-    """``fn``, a docked kit's tool, in a function of its own kind that answers with STALE_DOCK_DRAFT and runs nothing once the kit was installed
-    again after it docked. functools.wraps keeps the signature FastMCP reads the tool's parameters from."""
+    """``fn``, a docked kit's tool, in a function of its own kind that answers with the words for a _dock_trouble (_stale_dock_reply) and runs
+    nothing while the kit's running copy can't be taken for the installed one. functools.wraps keeps the signature FastMCP reads the tool's
+    parameters from."""
     if _runs_async(fn):
         @functools.wraps(fn)
         async def guarded(*args, **kwargs):
-            if _replaced_since_dock(name):
-                return _stale_dock_reply(name)
+            trouble = _dock_trouble(name, pauses=())  # one look, which costs the event loop nothing
+            if trouble in ("removed", "unreadable"):  # a held record or an install part-way through is looked at again, off the loop
+                trouble = await asyncio.to_thread(_dock_trouble, name)
+            if trouble is not None:
+                return _stale_dock_reply(name, trouble)
             return await fn(*args, **kwargs)
     else:
         @functools.wraps(fn)
         def guarded(*args, **kwargs):
-            if _replaced_since_dock(name):
-                return _stale_dock_reply(name)
+            trouble = _dock_trouble(name)
+            if trouble is not None:
+                return _stale_dock_reply(name, trouble)
             return fn(*args, **kwargs)
     return guarded
 
@@ -1123,9 +1234,10 @@ def _kits(registry: dict) -> dict:
         behind = _behind_this_gateway(name, manifest)
         if behind:
             entry["behind"] = behind
-        if _replaced_since_dock(name):  # the version above is the installed copy's; the copy running is older
-            entry["restart"] = STALE_DOCK_DRAFT.format(name=name)
+        entry.update(_dock_notes(name))  # the version above is the installed copy's; the copy running may be another
         kits[name] = entry
+    for name in _removed_but_docked(registry):  # taken off this computer, and still running
+        kits[name] = _removed_row(name)
     return kits
 
 
@@ -1216,13 +1328,20 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         _check_tool_names(name, [tool.name for tool in tools])
         who = _principal_of(name)
         added = []
-        fingerprint = (kit_signature.installed_fingerprint(plugin_path)
-                       if manifest.get("_source") != "bundled" and kit_signature.is_kit(name) else None)
-        kept = fingerprint is not None  # only a kit with a signed record can be told apart from the copy that replaces it
+        if manifest.get("_source") != "bundled" and kit_signature.is_kit(name):
+            seen, fingerprint = _read_record_at_dock(plugin_path)
+        else:
+            seen, fingerprint = "gone", None
+        # Only a kit with a signed record can be told apart from the copy that replaces it. One whose record stayed held through every look is
+        # kept too, with no fingerprint yet: its record's size, time and file ID stand for it until the record reads (_dock_trouble).
+        kept = fingerprint is not None or seen == "unreadable"
         if kept:
             _docked_copy[name] = (plugin_path, fingerprint)
+            _docked_stamp[name] = kit_signature.record_identity(plugin_path)
+            _docked_version[name] = _shown_version(manifest.get("version"))
         else:
-            _docked_copy.pop(name, None)
+            for held in (_docked_copy, _docked_stamp, _docked_version):
+                held.pop(name, None)
         for tool in tools:
             try:
                 # meta carries the tool's marks, such as the one the terminal route refuses a tool by
@@ -2517,6 +2636,10 @@ def coreforged_plugin_list() -> dict:
         behind = _behind_this_gateway(name, manifest)
         if behind:
             result[name]["behind"] = behind
+        result[name].update(_dock_notes(name))  # the installed version above, the version running, and the line to restart
+    for name in _removed_but_docked(registry):  # taken off this computer, and still running
+        result[name] = {"description": "", "default": False, "status": _plugin_status.get(name, {}).get("status", "docked"),
+                        "tools": len(_docked_tools.get(name, [])), **_removed_row(name)}
     return result
 
 
@@ -2687,7 +2810,8 @@ async def coreforged_welcome(ctx: Context, show: Literal["menu", "email"] = "men
     # this page gets the standing yes's switch, since only here is a KeyRing docked to keep its ledger lines.
     opened = await asyncio.to_thread(page.open_page, **_welcome_hooks(), list_products=_menu_products_for_page,
                                      standing_yes=_standing_yes_for_page, switch_standing_yes=_switch_and_report,
-                                     expect=expect, fresh=fresh is True, fragment=fragment)
+                                     expect=expect, fresh=fresh is True, fragment=fragment,
+                                     kit_waits=_kit_waits_for_the_page)  # the page's gate answers wait as the kit's tools do
     if opened["browser_opened"] == page.REFRESHED:
         said = "agent_line_email_refreshed" if fragment else "agent_line_refreshed"
     elif opened["browser_opened"] is True:
