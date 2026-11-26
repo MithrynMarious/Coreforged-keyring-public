@@ -75,10 +75,12 @@ NOT_THE_INSTALLED_DRAFT = ("The guide for the installed kit isn't in a folder th
                            "the guide with `coreforged-mcp claim`.")
 
 
-STALE_UNBOUND_DO_DRAFT = ("The receipt was made before the box held a receipt to its checklist and its source, so it can't count. Call {call} again, and "
-                         "the work is checked against the copy the box reads now.")
-STALE_UNBOUND_DRAFT = ("The receipt was made before the box held a receipt to its checklist and its source, so it can't count. Open it again with {call}, so "
-                       "the work is checked against the copy the box reads now.")
+STALE_UNBOUND_DO_DRAFT = ("The receipt came from an older DAM, made before the box held a receipt to its checklist and its source, so it can't count. Call "
+                         "{call} again, and the work is checked against the copy the box reads now.")
+STALE_UNBOUND_DRAFT = ("The receipt came from an older DAM, made before the box held a receipt to its checklist and its source, so it can't count. Open it "
+                       "again with {call}, so the work is checked against the copy the box reads now.")
+STALE_UNBOUND_ERROR_DRAFT = ("Step {stage} runs in the stage box, and its receipt came from an older DAM, made before the box held a receipt to its checklist "
+                             "and its source. Open the step again, so the work is checked against the copy the box reads now.")
 
 
 class ChecklistError(ValueError):
@@ -283,7 +285,7 @@ def _left_out_note(kit: Kit, rels) -> str:
     left = _unbound_files(kit, rels)
     if not left:
         return ""
-    return " The box left out " + "; ".join(f"{item['file']} ({item['why']})" for item in left) + ". " + NOT_THE_INSTALLED_DRAFT
+    return " The box left out " + "; ".join(f"{item['file']} ({item['why']})" for item in left) + "."
 
 
 def _found(kit: Kit, rel: str) -> tuple:
@@ -350,11 +352,24 @@ def _ignored(kit: Kit) -> list:
 
 
 def _ignored_note(kit: Kit) -> str:
-    """What the box says when the kit left a remembered folder out, and how the owner gets the right one remembered."""
+    """What the box says when the kit left a remembered folder out."""
     if not kit.ignored:
         return ""
-    which = "; ".join(f"{folder} ({why})" for folder, why in kit.ignored)
-    return " " + IGNORED_NOTE_DRAFT.format(n=len(kit.ignored), which=which) + " " + NOT_THE_INSTALLED_DRAFT
+    return " " + IGNORED_NOTE_DRAFT.format(n=len(kit.ignored), which="; ".join(f"{folder} ({why})" for folder, why in kit.ignored))
+
+
+def _way_back(kit: Kit) -> str:
+    """What the owner does when the box can't read the guide. With a kit installed, the unzipped folder of its release has to be remembered, and only
+    install-plugin does that, so the words are the ones the box gives when it ignores a folder. With none installed, the owner opens the guide."""
+    if kit.signed is not None:
+        return " " + NOT_THE_INSTALLED_DRAFT
+    return " The owner opens the guide with `coreforged-mcp claim`."
+
+
+def _older_receipt(entry: dict) -> bool:
+    """A receipt from before the box held a receipt to its checklist and its source: it records no source, or no checklist."""
+    receipt = entry.get("receipt") if isinstance(entry.get("receipt"), dict) else {}
+    return not isinstance(receipt.get("source"), dict) or "checklist" not in receipt
 
 
 def _was_other_copy(entry: dict, now: dict):
@@ -372,11 +387,12 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
     if stage_id not in kit.boxed:
         return None, f"Step {stage_id} isn't boxed."
     why = f"No checklist in this kit's folders names step {stage_id}."
+    gone = False
     for rel in kit.checklists:
         path = _find(kit, rel)
+        gone = path is None
         if path is None:
-            why = (f"{rel} isn't in this kit's folders here, so the step stays closed. The owner opens the guide with `coreforged-mcp claim`."
-                   + _left_out_note(kit, [rel]))
+            why = f"{rel} isn't in this kit's folders here, so the step stays closed." + _left_out_note(kit, [rel])
             continue
         text = _read_text(path, MAX_CHECKLIST_BYTES)
         if text is None:
@@ -391,7 +407,7 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
             return None, f"{rel} can't be used ({err}), so the step stays closed."
         if stage_id in stages:
             return replace(stages[stage_id], checklist_sha=hashlib.sha256(text.encode("utf-8")).hexdigest()), None
-    return None, why + _ignored_note(kit)
+    return None, why + _ignored_note(kit) + (_way_back(kit) if gone else "")
 
 
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
@@ -552,8 +568,9 @@ def view(kit: Kit, stage_id: str, state: dict) -> dict:
         if was:
             return {"stage": stage_id, "state": "stale", "receipt_read_from": was, "source": now,
                     "do": STALE_OTHER_DO_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open"))}
-        if not isinstance(entry["receipt"].get("source"), dict):
-            return {"stage": stage_id, "state": "stale", "do": STALE_UNBOUND_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
+        if _older_receipt(entry):
+            return {"stage": stage_id, "state": "stale", "older_receipt": True,
+                    "do": STALE_UNBOUND_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
         return {"stage": stage_id, "state": "stale", "do": STALE_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
     if _bound(entry):
         return {"stage": stage_id, "state": "passed", "do": PASSED_DO_DRAFT}
@@ -575,7 +592,9 @@ def refusal(kit: Kit, stage_id: str, state: dict) -> dict | None:
         return None
     return {
         "error": ((STALE_OTHER_ERROR_DRAFT.format(stage=stage_id, was=shown["receipt_read_from"]["folder"], now=shown["source"]["folder"])
-                   if shown.get("receipt_read_from") else STALE_ERROR_DRAFT.format(stage=stage_id)) if shown["state"] == "stale"
+                   if shown.get("receipt_read_from")
+                   else (STALE_UNBOUND_ERROR_DRAFT if shown.get("older_receipt") else STALE_ERROR_DRAFT).format(stage=stage_id))
+                  if shown["state"] == "stale"
                   else f"Step {stage_id} runs in the stage box, and its work hasn't passed the box yet."),
         "stage_box": shown,
         "hint": f"Call {_call(kit, stage_id, 'open')} first. The box hands over the step's manual, checks the work "
@@ -601,7 +620,7 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
     if not handed:
         sealed = [m for m in missing if m.get("sealed")]
         why = (sealed[0]["why"] if sealed and len(sealed) == len(missing)
-               else "This step's manual can't be read here, so the step stays closed.")
+               else "This step's manual can't be read here, so the step stays closed." + (_way_back(kit) if kit.signed is not None else ""))
         return {"error": why, "not_found": missing}
     source = _source(kit, stage)
     result = {"stage": stage_id, "title": stage.title, "output_wanted": stage.output,
@@ -736,7 +755,7 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
         if was:
             return {"error": STALE_OTHER_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open")),
                     "do": _call(kit, stage_id, "open"), "source": now, "receipt_read_from": was}
-        text_of = STALE_DRAFT if isinstance(held["receipt"].get("source"), dict) else STALE_UNBOUND_DRAFT
+        text_of = STALE_UNBOUND_DRAFT if _older_receipt(held) else STALE_DRAFT
         return {"error": text_of.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open"), "source": now}
     receipt_id = held["receipt"]["id"]
     text, why = _output_text(kit, output, output_path)
