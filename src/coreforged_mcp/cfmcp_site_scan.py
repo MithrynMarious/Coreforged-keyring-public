@@ -46,6 +46,7 @@ FETCH_TIMEOUT_S = 8.0  # each socket read
 FETCH_DEADLINE_S = 8.0  # the whole page, however slowly it drips
 PAGESPEED_DEADLINE_S = 30.0  # PageSpeed's lab run, through the KeyRing
 REALTIME_DEADLINE_S = 5.0  # GA4 Realtime, through the KeyRing
+REPORT_DEADLINE_S = 8.0  # one GA4 report, through the KeyRing
 _MAX_HTML_BYTES = 2_000_000
 _UA_ID = re.compile(r"\bUA-\d{4,12}-\d{1,4}\b")
 _G_ID = re.compile(r"\bG-[A-Z0-9]{4,14}\b")
@@ -711,6 +712,73 @@ def property_access(property_id, creds=None, deadline: float | None = None) -> b
     if reply.get("status") in (403, 404):
         return False
     return None
+
+
+def _report_rows(property_id, creds, deadline, body: dict, purpose: str) -> list | None:
+    """The rows of one GA4 report through the product's KeyRing door, by its read-only runReport call, or None with no door, no property, no answer by
+    the deadline, or an odd one. GA4 leaves rows out when there are none. The KeyRing alone touches the key."""
+    if creds is None or not property_id:
+        return None
+    try:
+        prop = creds.validate_property_id(str(property_id))
+    except Exception:
+        return None
+    reply = _within(REPORT_DEADLINE_S if deadline is None else deadline, creds.request, creds.SERVICE_GA4, "POST",
+                    f"v1beta/properties/{prop}:runReport", body=body, purpose=purpose)
+    if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("data"), dict):
+        return None
+    rows = reply["data"].get("rows", [])
+    return rows if isinstance(rows, list) else None
+
+
+def _by_event(rows) -> dict | None:
+    """{event name: its number} from the rows of a report with one dimension, the event's name, and one metric, or None when a row is odd."""
+    found: dict = {}
+    for row in rows:
+        try:
+            name = row["dimensionValues"][0]["value"]
+            number = int(row["metricValues"][0]["value"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        found[name] = found.get(name, 0) + number
+    return found
+
+
+def live_hits(property_id, creds=None, deadline: float | None = None, events=(), days: int = 7) -> dict | None:
+    """How many times GA4 has counted each of ``events``, as {event: hits}: the larger of the last ``days`` days' report and Realtime's last 29 minutes, so a
+    hit too new for the report still shows. None with no door, no property, or no answer for an event. One function for every step that asks whether an event
+    has had a live hit. Both reads are the KeyRing's read-only report calls."""
+    if creds is None or not property_id:
+        return None
+    names = [str(event) for event in events if str(event).strip()]
+    if not names:
+        return {}
+    rows = _report_rows(property_id, creds, deadline, {
+        "dateRanges": [{"startDate": f"{max(1, int(days))}daysAgo", "endDate": "today"}], "dimensions": [{"name": "eventName"}],
+        "metrics": [{"name": "eventCount"}],
+        "dimensionFilter": {"filter": {"fieldName": "eventName", "inListFilter": {"values": names}}}}, "dam_event_hits")
+    reported = _by_event(rows) if rows is not None else None
+    hits = {}
+    for name in names:
+        seen = [] if reported is None else [reported.get(name, 0)]
+        live = _realtime_count(property_id, creds, deadline, "eventCount", "dam_event_hits", event=name, minutes=29)
+        if live is not None:
+            seen.append(live)
+        if not seen:
+            return None
+        hits[name] = max(seen)
+    return hits
+
+
+def key_event_counts(property_id, creds=None, deadline: float | None = None, days: int = 90) -> dict | None:
+    """How many key events GA4 counted for each event name in the last ``days`` days, as {event: count} with the events that counted none left out, or None
+    with no door, no property or no answer. GA4 counts a key event from when it was marked, so an event marked and not hit since isn't here. The KeyRing's
+    read-only report call is all this makes: the Admin API's list of key events isn't reachable."""
+    rows = _report_rows(property_id, creds, deadline, {
+        "dateRanges": [{"startDate": f"{max(1, int(days))}daysAgo", "endDate": "today"}], "dimensions": [{"name": "eventName"}],
+        "metrics": [{"name": "keyEvents"}], "limit": 250}, "dam_key_event_audit")
+    counts = _by_event(rows) if rows is not None else None
+    return None if counts is None else {name: number for name, number in counts.items() if number > 0}
 
 
 def _realtime_body(metric: str, event: str | None, minutes: int | None = None) -> dict:
