@@ -645,7 +645,8 @@ def purchases(property_id, creds=None, deadline: float | None = None, minutes: i
 def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None,
                     minutes: int | None = None) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
-    the deadline, or an odd one. The KeyRing alone touches the key."""
+    the deadline, or an odd one. With ``event``, only the rows named exactly that count: GA4's event names are case-sensitive, and its filter is told so, and each
+    row's name is checked here as well. The KeyRing alone touches the key."""
     if creds is None or not property_id:
         return None
     try:
@@ -665,12 +666,23 @@ def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, eve
         values = row.get("metricValues") if isinstance(row, dict) else None
         if not isinstance(values, list):
             return None
+        if event and _row_event(row, event) != event:
+            continue  # another spelling (lead_form for Lead_Form) is another event, whatever GA4's filter let through
         for value in values:
             try:
                 total += int(value["value"])
             except (KeyError, TypeError, ValueError):
                 return None
     return total
+
+
+def _row_event(row: dict, asked: str) -> str:
+    """The event name a Realtime row carries. A row with no name is read as the one asked for: GA4 names every row when the event dimension is asked for, so only a
+    stand-in sends one, and it counts as it did."""
+    try:
+        return row["dimensionValues"][0]["value"]
+    except (KeyError, IndexError, TypeError):
+        return asked
 
 
 # The keys DAM's own code reads from a real GA4 report: rows and rowCount (ingest's pulls and its stored-address scan, and the KeyRing's GA4
@@ -775,7 +787,8 @@ def _by_event(rows) -> dict | None:
 def live_hits(property_id, creds=None, deadline: float | None = None, events=(), days: int = 7) -> dict | None:
     """How many times GA4 has counted each of ``events``, as {event: hits}: the larger of the last ``days`` days' report and Realtime's last 29 minutes, so a
     hit too new for the report still shows. None with no door, no property, or no answer for an event. One function for every step that asks whether an event
-    has had a live hit. Both reads are the KeyRing's read-only report calls."""
+    has had a live hit. Each name counts by its exact spelling, since GA4's event names are case-sensitive and both filters are told so: Lead_Form's hits are not
+    lead_form's. Both reads are the KeyRing's read-only report calls."""
     if creds is None or not property_id:
         return None
     names = [str(event) for event in events if str(event).strip()]
@@ -784,7 +797,7 @@ def live_hits(property_id, creds=None, deadline: float | None = None, events=(),
     rows = _report_rows(property_id, creds, deadline, {
         "dateRanges": [{"startDate": f"{max(1, int(days))}daysAgo", "endDate": "today"}], "dimensions": [{"name": "eventName"}],
         "metrics": [{"name": "eventCount"}],
-        "dimensionFilter": {"filter": {"fieldName": "eventName", "inListFilter": {"values": names}}}}, "dam_event_hits")
+        "dimensionFilter": {"filter": {"fieldName": "eventName", "inListFilter": {"values": names, "caseSensitive": True}}}}, "dam_event_hits")
     reported = _by_event(rows) if rows is not None else None
     hits = {}
     for name in names:
@@ -822,5 +835,5 @@ def _realtime_body(metric: str, event: str | None, minutes: int | None = None) -
         body["minuteRanges"] = [{"startMinutesAgo": max(0, min(29, int(minutes))), "endMinutesAgo": 0}]
     if event:
         body["dimensions"] = [{"name": "eventName"}]
-        body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event}}}
+        body["dimensionFilter"] = {"filter": {"fieldName": "eventName", "stringFilter": {"value": event, "caseSensitive": True}}}  # GA4's filter ignores case unless told
     return body
