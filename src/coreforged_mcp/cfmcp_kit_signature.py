@@ -308,11 +308,31 @@ def installed_fingerprint(plugin_dir: str) -> str | None:
     """The sha-256 of the signed manifest install-plugin kept in ``plugin_dir`` (RECORD_DIR), which names every file the kit signed: the
     same kit put there again gives the same fingerprint, and another release or build gives another. None for a folder with no record,
     such as a copy the gateway ships or one nothing signed, and for a record that can't be read."""
+    return record_reading(plugin_dir)[1]
+
+
+def record_reading(plugin_dir: str) -> tuple[str, str | None]:
+    """What the record install-plugin kept in ``plugin_dir`` (RECORD_DIR) says now, as (state, fingerprint). ``read``: the fingerprint is the
+    sha-256 of the signed manifest, as installed_fingerprint gives it. ``gone``: the folder or the record isn't there, as for a kit that was
+    removed, a copy the gateway ships, one nothing signed or an install that is part-way through. ``unreadable``: it is there and won't open
+    now, as when an antivirus scan or a file sync holds it. Only the last is a moment's trouble; the other two say what is on the disk."""
     try:
         with open(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST), "rb") as handle:
-            return hashlib.sha256(handle.read(1024 * 1024)).hexdigest()
+            return "read", hashlib.sha256(handle.read(1024 * 1024)).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone", None
+    except OSError:
+        return "unreadable", None
+
+
+def record_stamp(plugin_dir: str) -> tuple[int, int] | None:
+    """The size and the modified time, in nanoseconds, of the record's manifest, or None when the disk can't say. A held file answers this
+    when it won't answer a read, so a record that can't be read can still be told to be the file it was."""
+    try:
+        seen = os.stat(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST))
     except OSError:
         return None
+    return seen.st_size, seen.st_mtime_ns
 
 
 # The warning the gateway logs at docking and install-plugin prints at install when the buyer's copy of a plugin
