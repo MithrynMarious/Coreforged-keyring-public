@@ -164,7 +164,7 @@ _loadout_not_found: str | None = None
 _plugin_list: list[str] | None = None
 # The names of the tools each plugin added to the gateway, by plugin, set when it docks: what undocking it takes away.
 _docked_tools: dict[str, list[str]] = {}
-_docked_stamp: dict[str, tuple | None] = {}  # a kit's name -> the size and modified time of its record when it docked, which a held record still answers
+_docked_stamp: dict[str, tuple | None] = {}  # a kit's name -> the size, modified time and file ID of its record when it docked, which a held record still answers
 _docked_version: dict[str, str] = {}  # a kit's name -> the version that docked, which the folder's version stops being once it is installed again
 _docked_copy: dict[str, tuple] = {}  # a kit's name -> (the folder it docked from, the fingerprint of the copy that docked), to tell it was installed again
 
@@ -984,9 +984,14 @@ def _dock_trouble(name: str, pauses: tuple = _RECORD_PAUSES_S) -> str | None:
     ``replaced``: the folder it docked from holds a record with another signed manifest, so the code that is running isn't the code that is
     installed. ``removed``: the record is gone, as for a kit taken off this computer or one whose install is part-way through.
     ``unreadable``: the record is there and won't open, as when an antivirus scan or a file sync holds it, and it isn't the file it was when the
-    kit docked (record_stamp, which a held file still answers), so a lock can't hide a kit installed again. A held record that is the file it was
-    passes, since nothing has been installed over it. A record that isn't there or won't open is looked at again after each of ``pauses`` before
-    it counts. None too for a plugin that isn't docked, a copy the gateway ships and a kit with no record to compare."""
+    kit docked (record_identity: its size, modified time and file ID, which a held file still answers), so a lock can't hide a kit installed
+    again, not even one whose record was given the modified time of the one before. A held record that is the file it was passes, since
+    nothing has been installed over it. Where the volume gives no file ID, that is the size and the modified time alone. A record that isn't
+    there or won't open is looked at again after each of ``pauses`` before it counts.
+    A kit that docked while its record was held through every look has no fingerprint yet (``then`` is None), and is guarded all the same: the
+    first time its record reads, it is taken for the docked copy's only if it is the file it was when the kit docked, and its fingerprint is
+    kept from then on. Any other file is a record put there since, and the kit is ``replaced``. None too for a plugin that isn't docked, a
+    copy the gateway ships and a kit with no record to compare."""
     held = _docked_copy.get(name)
     if held is None or name not in _docked_tools:
         return None
@@ -995,12 +1000,18 @@ def _dock_trouble(name: str, pauses: tuple = _RECORD_PAUSES_S) -> str | None:
     for pause in (*pauses, None):
         state, now = kit_signature.record_reading(folder)
         if state == "read":
+            if then is None:  # docked while held: the record that reads now is the docked copy's only if it is the file it was
+                identity = kit_signature.record_identity(folder)
+                if identity is None or identity != _docked_stamp.get(name):
+                    return "replaced"
+                _docked_copy[name] = (folder, now)  # from here on it is guarded as a kit whose record read at dock
+                return None
             return None if now == then else "replaced"
         if pause is not None:
             time.sleep(pause)
     if state == "unreadable":
-        stamp = kit_signature.record_stamp(folder)
-        return None if stamp is not None and stamp == _docked_stamp.get(name) else "unreadable"
+        identity = kit_signature.record_identity(folder)
+        return None if identity is not None and identity == _docked_stamp.get(name) else "unreadable"
     return "removed"
 
 
@@ -1044,16 +1055,37 @@ def _kit_waits_for_the_page(plugin: str) -> str | None:
     return None if trouble is None else _dock_words(plugin, trouble)
 
 
-def _record_at_dock(folder: str) -> str | None:
-    """The fingerprint of the record in ``folder``, looked at again while another program holds it (a scan, a sync), so a kit that docks in that
-    moment is still told from the copy that replaces it. None for a folder with no record, or one that stays unreadable."""
+def _read_record_at_dock(folder: str) -> tuple[str, str | None]:
+    """The record in ``folder`` as (state, fingerprint) (record_reading), looked at again after each pause while another program holds it (a
+    scan, a sync), so a kit that docks in that moment can still be told from the copy that replaces it. The state is the last one seen:
+    ``unreadable`` where the record stayed held through every look."""
     from coreforged_mcp import cfmcp_kit_signature as kit_signature
     for pause in (*_RECORD_PAUSES_S, None):
         state, fingerprint = kit_signature.record_reading(folder)
         if state != "unreadable" or pause is None:
-            return fingerprint
+            return state, fingerprint
         time.sleep(pause)
-    return None
+    return "unreadable", None
+
+
+def _record_at_dock(folder: str) -> str | None:
+    """The fingerprint of the record in ``folder`` (_read_record_at_dock): None for a folder with no record, or one that stayed unreadable."""
+    return _read_record_at_dock(folder)[1]
+
+
+def _removed_but_docked(registry: dict) -> list[str]:
+    """The kits this gateway docked from a folder that is gone from this computer and whose copy still runs. A registry finds plugins by their
+    folders, so it has none of them, but their tools are docked and answer _dock_trouble's ``removed``: the status and the plugin list keep them."""
+    return [name for name in list(_docked_copy) if name not in registry and name in _docked_tools and _dock_trouble(name) == "removed"]
+
+
+def _removed_row(name: str) -> dict:
+    """A removed kit's row, for the status and the plugin list: where it docked from, the version that is running, and the line that says it
+    was removed and what to do. It has no installed version: nothing is installed."""
+    row = {"version": None, "source": "removed", "path": _docked_copy[name][0], "restart": _dock_words(name, "removed")}
+    if name in _docked_version:
+        row["running_version"] = _docked_version[name]
+    return row
 
 
 def _refusing_when_replaced(fn, name: str):
@@ -1204,6 +1236,8 @@ def _kits(registry: dict) -> dict:
             entry["behind"] = behind
         entry.update(_dock_notes(name))  # the version above is the installed copy's; the copy running may be another
         kits[name] = entry
+    for name in _removed_but_docked(registry):  # taken off this computer, and still running
+        kits[name] = _removed_row(name)
     return kits
 
 
@@ -1294,12 +1328,16 @@ def _dock_native_plugin(name: str, manifest: dict) -> dict:
         _check_tool_names(name, [tool.name for tool in tools])
         who = _principal_of(name)
         added = []
-        fingerprint = (_record_at_dock(plugin_path)
-                       if manifest.get("_source") != "bundled" and kit_signature.is_kit(name) else None)
-        kept = fingerprint is not None  # only a kit with a signed record can be told apart from the copy that replaces it
+        if manifest.get("_source") != "bundled" and kit_signature.is_kit(name):
+            seen, fingerprint = _read_record_at_dock(plugin_path)
+        else:
+            seen, fingerprint = "gone", None
+        # Only a kit with a signed record can be told apart from the copy that replaces it. One whose record stayed held through every look is
+        # kept too, with no fingerprint yet: its record's size, time and file ID stand for it until the record reads (_dock_trouble).
+        kept = fingerprint is not None or seen == "unreadable"
         if kept:
             _docked_copy[name] = (plugin_path, fingerprint)
-            _docked_stamp[name] = kit_signature.record_stamp(plugin_path)
+            _docked_stamp[name] = kit_signature.record_identity(plugin_path)
             _docked_version[name] = _shown_version(manifest.get("version"))
         else:
             for held in (_docked_copy, _docked_stamp, _docked_version):
@@ -2599,6 +2637,9 @@ def coreforged_plugin_list() -> dict:
         if behind:
             result[name]["behind"] = behind
         result[name].update(_dock_notes(name))  # the installed version above, the version running, and the line to restart
+    for name in _removed_but_docked(registry):  # taken off this computer, and still running
+        result[name] = {"description": "", "default": False, "status": _plugin_status.get(name, {}).get("status", "docked"),
+                        "tools": len(_docked_tools.get(name, [])), **_removed_row(name)}
     return result
 
 

@@ -325,14 +325,23 @@ def record_reading(plugin_dir: str) -> tuple[str, str | None]:
         return "unreadable", None
 
 
-def record_stamp(plugin_dir: str) -> tuple[int, int] | None:
-    """The size and the modified time, in nanoseconds, of the record's manifest, or None when the disk can't say. A held file answers this
-    when it won't answer a read, so a record that can't be read can still be told to be the file it was."""
+def record_identity(plugin_dir: str) -> tuple[int, int, tuple[int, int] | None] | None:
+    """What one os.stat says of the record's manifest: its size, its modified time in nanoseconds and its file ID, or None when the disk can't
+    say. The file ID is (st_dev, st_ino), the volume and the file index on NTFS. A held file still answers it, as it answers the rest, so a
+    record that can't be read can still be told to be the file it was; and a file written in staging and renamed over the record, as
+    install-plugin replaces one, has another, whatever its modified time is set to. Where the volume gives no file ID (st_ino 0) the ID is
+    None, and the identity is the size and the modified time alone: a held record then passes as unchanged when those two are what they were."""
     try:
         seen = os.stat(os.path.join(plugin_dir, RECORD_DIR, RECORD_MANIFEST))
     except OSError:
         return None
-    return seen.st_size, seen.st_mtime_ns
+    return seen.st_size, seen.st_mtime_ns, ((seen.st_dev, seen.st_ino) if seen.st_ino else None)
+
+
+def record_stamp(plugin_dir: str) -> tuple[int, int] | None:
+    """The size and the modified time, in nanoseconds, of the record's manifest, or None when the disk can't say (record_identity, less its file ID)."""
+    identity = record_identity(plugin_dir)
+    return None if identity is None else identity[:2]
 
 
 # The warning the gateway logs at docking and install-plugin prints at install when the buyer's copy of a plugin
