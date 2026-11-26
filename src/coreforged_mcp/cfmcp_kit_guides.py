@@ -383,6 +383,63 @@ def _sweep(folder: str, files: dict) -> None:
                     pass
 
 
+BOX_OWN = "the installed kit's own folder"
+BOX_UNZIPPED = "the unzipped folder of the installed kit (its signed record is the installed copy's)"
+BOX_REMEMBERED = "a remembered unzipped folder (no installed kit's record here to check it against)"
+BOX_TREE = "the kit's own folder (no installed kit's record here)"
+
+
+def _release_of(raw: bytes | None) -> str | None:
+    """The release a signed record names, when it names one."""
+    try:
+        data = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return None
+    for holder in (data, data.get("manifest") if isinstance(data, dict) else None):
+        if isinstance(holder, dict):
+            for key in ("version", "release", "kit_version"):
+                if isinstance(holder.get(key), (str, int, float)) and not isinstance(holder.get(key), bool):
+                    return str(holder[key])[:40]
+    return None
+
+
+def _why_not_installed(folder: str, theirs: bytes | None, record: bytes) -> str:
+    """Why a remembered folder isn't the installed kit's, in words."""
+    if not os.path.isdir(folder):
+        return "the folder is gone"
+    if theirs is None:
+        return "it has no signed record the box can read (signature/manifest.json)"
+    mine, other = _release_of(record), _release_of(theirs)
+    if mine and other and mine != other:
+        return f"it is release {other} of the kit, and the installed kit is release {mine}"
+    return "its signed record isn't the installed kit's, so it isn't this release of the kit"
+
+
+def box_folders(plugin: str, plugin_dir: str, own: tuple) -> dict:
+    """Where a kit's stage box looks for its guide and checklist, in order, and what it leaves out and why:
+    {"roots": (...), "labels": (...), "ignored": ((folder, why), ...), "installed": bool}.
+
+    With a kit installed (``plugin_dir`` keeps the signed record install-plugin wrote), the installed kit comes first: its own folders, ``own``. A
+    remembered folder follows only if its signed record is, byte for byte, the installed copy's, since install-plugin installs plugin/ and nothing
+    beside it, so the guide of the installed release sits in the folder that was unzipped. Any other remembered folder, another release or another
+    signed record, is left out and named in ``ignored`` with its reason, so an older copy's checklist and manual are never handed over for the
+    installed kit. With no kit installed there is no record to hold a folder to: the remembered folders come first, newest first, then ``own``, and
+    the labels say so."""
+    remembered = recorded(plugin)
+    record = _installed_record(plugin_dir)
+    if record is None:
+        roots = (*remembered, *own)
+        return {"roots": roots, "labels": (*([BOX_REMEMBERED] * len(remembered)), *([BOX_TREE] * len(own))), "ignored": (), "installed": False}
+    kept, ignored = [], []
+    for folder in remembered:
+        theirs = _manifest_of(folder)
+        if theirs is not None and theirs == record:
+            kept.append(folder)
+        else:
+            ignored.append((folder, _why_not_installed(folder, theirs, record)))
+    return {"roots": (*own, *kept), "labels": (*([BOX_OWN] * len(own)), *([BOX_UNZIPPED] * len(kept))), "ignored": tuple(ignored), "installed": True}
+
+
 def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, str]]) -> dict:
     """Open the sealed guides in ``folder``, the kit's unzipped folder, with ``records``, the claim this computer has saved
     for the product: each guide the installed copy's signed manifest lists (sealable_guide), once it is the signed

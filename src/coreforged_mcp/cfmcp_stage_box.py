@@ -63,6 +63,18 @@ REOPENED_DRAFT = ("The step was opened again, or its receipt is gone, while this
                   "check again.")
 
 
+STALE_OTHER_DO_DRAFT = ("The receipt came from another copy of the manual ({was}), and the box now reads {now}. A pass made against the other "
+                       "copy doesn't count. Call {call} again.")
+STALE_OTHER_ERROR_DRAFT = ("Step {stage} runs in the stage box, and its work was checked against another copy of the manual ({was}); the box now "
+                           "reads {now}. Open the step again, so the work is checked against this one.")
+STALE_OTHER_DRAFT = ("The receipt came from another copy of the manual ({was}), and the box now reads {now}. Open it again with {call}, so the "
+                     "work is checked against this one.")
+IGNORED_NOTE_DRAFT = "The box ignored {n} remembered folder(s) that aren't the installed kit's: {which}."
+NOT_THE_INSTALLED_DRAFT = ("The guide for the installed kit isn't in a folder the box can use. The owner unzips the installed release's zip, keeps the zip beside the "
+                           "folder it unzipped into, runs `coreforged-mcp install-plugin` on the zip again so that CoreForged remembers that folder, and then opens "
+                           "the guide with `coreforged-mcp claim`.")
+
+
 class ChecklistError(ValueError):
     """A checklist that can't be used: its stage stays closed until the file reads."""
 
@@ -85,6 +97,8 @@ class Kit:
     roots: tuple
     data_roots: tuple = ()
     unmet: Callable = _no_unmet
+    labels: tuple = ()   # what each of the roots is, in words, so that the box can say which one it read
+    ignored: tuple = ()  # remembered folders the kit left out, each a (folder, why) pair, so that the box can say so
 
 
 @dataclass(frozen=True)
@@ -218,16 +232,22 @@ def _inside(base: str, path: str) -> bool:
         return False
 
 
-def _find(kit: Kit, rel: str) -> str | None:
-    """The first file called ``rel`` under one of the kit's roots. A name that climbs out of a root finds nothing."""
-    for root in kit.roots:
+def _found(kit: Kit, rel: str) -> tuple:
+    """(path, the index of the root it was found under), or (None, None): the first file called ``rel`` under one of the kit's roots. A name
+    that climbs out of a root finds nothing."""
+    for index, root in enumerate(kit.roots):
         if not root:
             continue
         base = os.path.realpath(root)
         path = os.path.realpath(os.path.join(base, rel))
         if _inside(base, path) and os.path.isfile(path):
-            return path
-    return None
+            return path, index
+    return None, None
+
+
+def _find(kit: Kit, rel: str) -> str | None:
+    """The first file called ``rel`` under one of the kit's roots."""
+    return _found(kit, rel)[0]
 
 
 def _read_text(path: str, limit: int = MAX_FILE_BYTES) -> str | None:
@@ -248,6 +268,49 @@ def _sealed(text: str) -> bool:
     except ImportError:
         return False
     return bool(decode.WHOLE_FILE_ENVELOPE_V3.match(text) or decode.WHOLE_FILE_ENVELOPE.match(text))
+
+
+def _label(kit: Kit, index) -> str:
+    return kit.labels[index] if isinstance(index, int) and index < len(kit.labels) else ""
+
+
+def _source(kit: Kit, stage) -> dict:
+    """Which folder the box reads the step from, in words: where the checklist and the manual's files are found, first hit as ever. ``also_read``
+    names any other folder one of them came from. {"read": None} when none is found."""
+    used = []
+    refs = list(kit.checklists) + ([_split_ref(ref)[0] for ref in stage.manual] if stage is not None else [])
+    for rel in refs:
+        index = _found(kit, rel)[1]
+        if index is not None and index not in used:
+            used.append(index)
+    if not used:
+        return {"read": None, "folder": None}
+    first = {"read": _label(kit, used[0]) or "a folder of the kit's", "folder": kit.roots[used[0]]}
+    if len(used) > 1:
+        first["also_read"] = [{"read": _label(kit, i) or "a folder of the kit's", "folder": kit.roots[i]} for i in used[1:]]
+    return first
+
+
+def _ignored(kit: Kit) -> list:
+    return [{"folder": folder, "why": why} for folder, why in kit.ignored]
+
+
+def _ignored_note(kit: Kit) -> str:
+    """What the box says when the kit left a remembered folder out, and how the owner gets the right one remembered."""
+    if not kit.ignored:
+        return ""
+    which = "; ".join(f"{folder} ({why})" for folder, why in kit.ignored)
+    return " " + IGNORED_NOTE_DRAFT.format(n=len(kit.ignored), which=which) + " " + NOT_THE_INSTALLED_DRAFT
+
+
+def _was_other_copy(entry: dict, now: dict):
+    """The source a receipt was made from, when it isn't the folder the box reads now; else None."""
+    receipt = entry.get("receipt") if isinstance(entry.get("receipt"), dict) else {}
+    was = receipt.get("source")
+    if not isinstance(was, dict) or not was.get("folder") or not now.get("folder"):
+        return None
+    same = os.path.normcase(os.path.realpath(str(was["folder"]))) == os.path.normcase(os.path.realpath(str(now["folder"])))
+    return None if same else was
 
 
 def load_stage(kit: Kit, stage_id: str) -> tuple:
@@ -273,7 +336,7 @@ def load_stage(kit: Kit, stage_id: str) -> tuple:
             return None, f"{rel} can't be used ({err}), so the step stays closed."
         if stage_id in stages:
             return stages[stage_id], None
-    return None, why
+    return None, why + _ignored_note(kit)
 
 
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
@@ -426,6 +489,11 @@ def view(kit: Kit, stage_id: str, state: dict) -> dict:
     if not _has_receipt(entry):
         return {"stage": stage_id, "state": "closed", "do": CLOSED_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
     if not _receipt_is_current(kit, stage_id, entry):
+        now = _source(kit, load_stage(kit, stage_id)[0])
+        was = _was_other_copy(entry, now)
+        if was:
+            return {"stage": stage_id, "state": "stale", "receipt_read_from": was, "source": now,
+                    "do": STALE_OTHER_DO_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open"))}
         return {"stage": stage_id, "state": "stale", "do": STALE_DO_DRAFT.format(call=_call(kit, stage_id, "open"))}
     if _bound(entry):
         return {"stage": stage_id, "state": "passed", "do": PASSED_DO_DRAFT}
@@ -446,7 +514,8 @@ def refusal(kit: Kit, stage_id: str, state: dict) -> dict | None:
     if shown["state"] == "passed":
         return None
     return {
-        "error": (STALE_ERROR_DRAFT.format(stage=stage_id) if shown["state"] == "stale"
+        "error": ((STALE_OTHER_ERROR_DRAFT.format(stage=stage_id, was=shown["receipt_read_from"]["folder"], now=shown["source"]["folder"])
+                   if shown.get("receipt_read_from") else STALE_ERROR_DRAFT.format(stage=stage_id)) if shown["state"] == "stale"
                   else f"Step {stage_id} runs in the stage box, and its work hasn't passed the box yet."),
         "stage_box": shown,
         "hint": f"Call {_call(kit, stage_id, 'open')} first. The box hands over the step's manual, checks the work "
@@ -474,8 +543,12 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
         why = (sealed[0]["why"] if sealed and len(sealed) == len(missing)
                else "This step's manual can't be read here, so the step stays closed.")
         return {"error": why, "not_found": missing}
+    source = _source(kit, stage)
     result = {"stage": stage_id, "title": stage.title, "output_wanted": stage.output,
-              "manual": handed, "not_found": missing}
+              "manual": handed, "not_found": missing, "source": source}
+    if kit.ignored:
+        result["ignored"] = _ignored(kit)
+        result["ignored_note"] = _ignored_note(kit).strip()
     if missing:
         result["note"] = "Part of the manual isn't here. Tell the owner which part, and use what was handed over."
     if _released(kit, stage_id, _entry(state, stage_id)):
@@ -488,7 +561,7 @@ def open_stage(kit: Kit, stage_id: str) -> dict:
         (stage_id + receipt_at + "".join(sorted(sections.values()))).encode("utf-8")).hexdigest()[:16]
 
     def record(entry: dict):
-        entry["receipt"] = {"id": receipt_id, "at": receipt_at, "sections": sections}
+        entry["receipt"] = {"id": receipt_id, "at": receipt_at, "sections": sections, "source": {"read": source.get("read"), "folder": source.get("folder")}}
         entry.pop("last_check", None)
         entry.pop("pass", None)  # a pass that follows no receipt of this record is not a pass
 
@@ -594,12 +667,18 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
                          f"nothing has been handed over for step {stage_id}.", "do": _call(kit, stage_id, "open")}
     held = _entry(state, stage_id)
     if not _receipt_is_current(kit, stage_id, held):  # the receipt is for a manual that has since changed
-        return {"error": STALE_DRAFT.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open")}
+        now = _source(kit, stage)
+        was = _was_other_copy(held, now)
+        if was:
+            return {"error": STALE_OTHER_DRAFT.format(was=was["folder"], now=now["folder"], call=_call(kit, stage_id, "open")),
+                    "do": _call(kit, stage_id, "open"), "source": now, "receipt_read_from": was}
+        return {"error": STALE_DRAFT.format(call=_call(kit, stage_id, "open")), "do": _call(kit, stage_id, "open"), "source": now}
     receipt_id = held["receipt"]["id"]
     text, why = _output_text(kit, output, output_path)
     if text is None:
         return {"error": why}
     result = evaluate(stage, text)
+    source = _source(kit, stage)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     at = _now()
 
@@ -619,12 +698,12 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     if result["passed"]:
         return {"stage": stage_id, "title": stage.title, "passed": True, "checked": result["count"],
                 "tell_the_owner": PASS_LINE_DRAFT.format(title=stage.title, count=result["count"]),
-                "next": f"Passed. Step {stage_id} can advance once its own work is done."}
+                "next": f"Passed. Step {stage_id} can advance once its own work is done.", "source": source}
     cover: list = []
     for miss in result["missing"]:
         cover.extend(ref for ref in miss["see"] if ref not in cover)
     return {"stage": stage_id, "title": stage.title, "passed": False, "checked": result["count"],
-            "missing": result["missing"], "go_back_to": cover, "next": MISS_NEXT_DRAFT}
+            "missing": result["missing"], "go_back_to": cover, "next": MISS_NEXT_DRAFT, "source": source}
 
 
 def status_of(kit: Kit, stage_id: str) -> dict:
@@ -632,7 +711,11 @@ def status_of(kit: Kit, stage_id: str) -> dict:
     state = read_journey(kit.journey_path)
     if not state.get("version"):
         return {"error": "Journey not started. Run discovery first."}
-    return view(kit, stage_id, state)
+    shown = view(kit, stage_id, state)
+    shown.setdefault("source", _source(kit, load_stage(kit, stage_id)[0]))
+    if kit.ignored:
+        shown["ignored"] = _ignored(kit)
+    return shown
 
 
 # --- the tool ---
