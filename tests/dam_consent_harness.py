@@ -280,7 +280,7 @@ class Visit:
     """
 
     def __init__(self, browser, *, country="DE", google="now", gpc=False, storage=None, std=None, engines=1,
-                 in_body=False, pre_body="", unbuilt=False, query="", viewport=(1366, 768), body=BODY, hook=True,
+                 in_body=False, pre_body="", unbuilt=False, query="", path="/page", viewport=(1366, 768), body=BODY, hook=True,
                  block_storage=False, clock=True, settle_ms=1500):
         self.std = std if std is not None else standard()
         self.clock = clock
@@ -289,6 +289,7 @@ class Visit:
         self.socket_messages = []          # and what the page sent over them
         self.errors = []
         self.query = query
+        self.path = path                   # the fixture page answers at this path: a conversion page's, say
         gcfg = {"mode": "after", "delay": google} if isinstance(google, int) and not isinstance(google, bool) else {"mode": google}
         cfg = {"country": country, "hook": hook, "event": self.std["event"]["name"], "google": gcfg}
         text = raw_engine() if unbuilt else built_engine(self.std)
@@ -310,7 +311,7 @@ class Visit:
         if storage is not None and not block_storage:
             self.page.goto(ORIGIN + "/seed")
             self.page.evaluate("s => { for (const k in s) localStorage.setItem(k, s[k]); }", storage)
-        self.page.goto(ORIGIN + "/page" + query)
+        self.page.goto(ORIGIN + path + query)
         self.settle(settle_ms)
 
     def _socket(self, ws):
@@ -328,7 +329,7 @@ class Visit:
 
     def _route(self, route):
         url = route.request.url
-        if url.startswith(ORIGIN + "/page"):
+        if url.startswith(ORIGIN + self.path):
             route.fulfill(status=200, content_type="text/html", body=self.html)
         elif url.startswith(ORIGIN + "/privacy/"):
             route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Privacy</title><p>The policy.</p>")
@@ -420,7 +421,7 @@ class Visit:
             self.page.set_default_timeout(5000)
         else:
             self.page.goto(ORIGIN + "/privacy/")
-        self.page.goto(ORIGIN + "/page" + self.query)
+        self.page.goto(ORIGIN + self.path + self.query)
         self.settle(ms)
 
     def storage(self):
