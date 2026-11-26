@@ -65,6 +65,8 @@ REOPENED_DRAFT = ("The step was opened again, or its receipt is gone, while this
 
 LEDGER_NONE_DRAFT = "The ledger check: DAM has no ledger for this property yet, so there is no entry for the plan to cite."
 LEDGER_EMPTY_DRAFT = ("The ledger check: DAM's ledger holds no open Context or Exclusion entry from the owner for this property, so there is no entry for the plan to cite.")
+LEDGER_UNREADABLE_DRAFT = ("DAM couldn't read its ledger: {why}. The plan can't be checked against it, so nothing was recorded. Ask the owner to look at DAM's folder, then check again.")
+LEDGER_MOVED_DRAFT = "Step {stage}'s plan passed the ledger check before the owner confirmed {ids}. Cite {them} in the plan and check it again."
 
 
 class ChecklistError(ValueError):
@@ -446,6 +448,34 @@ def view(kit: Kit, stage_id: str, state: dict) -> dict:
     return {"stage": stage_id, "state": "open", "do": OPEN_DO_DRAFT.format(call=_call(kit, stage_id, "check"))}
 
 
+def _wants_ledger(stage: Stage) -> bool:
+    return any(item.check == "ledger" for item in stage.items)
+
+
+def _why_unreadable(error: Exception) -> str:
+    return (str(error).strip() or error.__class__.__name__)[:160]
+
+
+def _ledger_moved(kit: Kit, stage_id: str, state: dict) -> dict | None:
+    """None, or what the advance returns for a step whose plan passed before the kit's ledger gained an entry the plan must cite: the ledger as it stands now against the ids the pass was recorded with. A ledger
+    that can't be read holds the advance too."""
+    stage, _why = load_stage(kit, stage_id)
+    if stage is None or not _wants_ledger(stage):
+        return None
+    try:
+        now = kit.ledger(stage_id, state)
+    except Exception as e:
+        return {"error": LEDGER_UNREADABLE_DRAFT.format(why=_why_unreadable(e)), "stage_box": {"stage": stage_id, "state": "missed", "missing": ["ledger"]},
+                "hint": f"Once the ledger reads, call {_call(kit, stage_id, 'check')} again."}
+    before = {str(item) for item in ((_entry(state, stage_id).get("pass") or {}).get("ledger") or [])}
+    new = [str(item) for item in (now or []) if str(item) not in before]
+    if not new:
+        return None
+    return {"error": LEDGER_MOVED_DRAFT.format(stage=stage_id, ids=", ".join(new), them="it" if len(new) == 1 else "them"),
+            "stage_box": {"stage": stage_id, "state": "missed", "missing": ["ledger"], "missing_ids": new, "do": MISSED_DO_DRAFT.format(call=_call(kit, stage_id, "check"))},
+            "hint": f"Call {_call(kit, stage_id, 'check')} again with the plan citing {', '.join(new)}."}
+
+
 def refusal(kit: Kit, stage_id: str, state: dict) -> dict | None:
     """What a kit's advance returns for a boxed step whose work hasn't passed the box, or None for a step that isn't
     boxed or has been released: its pass follows a receipt that matches the manual as it is now. It reads the state
@@ -454,7 +484,7 @@ def refusal(kit: Kit, stage_id: str, state: dict) -> dict | None:
         return None
     shown = view(kit, stage_id, state)
     if shown["state"] == "passed":
-        return None
+        return _ledger_moved(kit, stage_id, state)
     return {
         "error": (STALE_ERROR_DRAFT.format(stage=stage_id) if shown["state"] == "stale"
                   else f"Step {stage_id} runs in the stage box, and its work hasn't passed the box yet."),
@@ -625,10 +655,12 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
     text, why = _output_text(kit, output, output_path)
     if text is None:
         return {"error": why}
-    try:
-        cited = kit.ledger(stage_id, state)
-    except Exception:  # a ledger that can't be read is no ledger: the check says so, and asks for nothing
-        cited = None
+    cited = None
+    if _wants_ledger(stage):
+        try:
+            cited = kit.ledger(stage_id, state)
+        except Exception as e:  # a ledger that can't be read is not an empty one: the check refuses, and records nothing
+            return {"error": LEDGER_UNREADABLE_DRAFT.format(why=_why_unreadable(e))}
     result = evaluate(stage, text) if cited is None else evaluate(stage, text, cited)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     at = _now()
@@ -638,7 +670,7 @@ def check_stage(kit: Kit, stage_id: str, output: str = "", output_path: str = ""
             return REOPENED_DRAFT
         if result["passed"]:
             entry["pass"] = {"at": at, "receipt": entry["receipt"]["id"], "output_sha256": digest,
-                             "chars": len(text), "points": result["count"]}
+                             "chars": len(text), "points": result["count"], **({"ledger": [str(item) for item in cited]} if cited is not None else {})}
             entry.pop("last_check", None)
         else:
             entry["last_check"] = {"at": at, "missing": [miss["id"] for miss in result["missing"]]}
