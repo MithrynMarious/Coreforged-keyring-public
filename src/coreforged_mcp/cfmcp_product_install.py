@@ -208,6 +208,12 @@ def check_package(zip_path: str, product: Product) -> Plan:
         return _check(archive, product)
 
 
+def default_plugins_dir() -> str:
+    """~/.coreforged/plugins, worked out when called: where install_package puts a product, and where a claim looks for the copy
+    it would replace."""
+    return os.path.abspath(os.path.join(os.path.expanduser("~"), ".coreforged", "plugins"))
+
+
 def install_package(zip_path: str, product: Product, plugins_dir: str | None = None) -> Installed:
     """Check the package at ``zip_path`` (check_package), then install it as ``product`` in ``plugins_dir``.
 
@@ -220,7 +226,7 @@ def install_package(zip_path: str, product: Product, plugins_dir: str | None = N
     """
     _not_bundled(product)
     if plugins_dir is None:
-        plugins_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
+        plugins_dir = default_plugins_dir()
     plugins_dir = os.path.abspath(plugins_dir)
     try:
         with open(zip_path, "rb") as package, _open_package(package) as archive:

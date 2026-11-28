@@ -188,6 +188,12 @@ WORDS: dict[str, str] = {
     "done_no_product": DONE_NO_PRODUCT_DRAFT,
     # Shown under the message, as notices, without ending the try.
     "restart": DOCKS_WHEN_NEEDED_DRAFT,
+    # What a claim did about the copy of the product already installed (the pipeline's _keep_held and _name_the_replaced). Each notice
+    # carries the fills named here: the product, the versions and the signed record's fingerprint, as the claim log gives them.
+    "kit_kept": ("Your signed {product} {version} (record {record}) is the same as or newer than the {offered} your "
+                 "account holds, so CoreForged kept it and installed nothing over it."),
+    "kit_replaced": ("CoreForged replaced your {product} {old} ({record}) with {offered}, the copy your account "
+                     "holds."),
     "email_not_saved": "This computer couldn't keep your email safely, so CoreForged will ask for it each time.",
     # The email row and the email on file.
     "email_label": "The email you bought with",
@@ -454,6 +460,7 @@ WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
 STEP_STATUSES = ("pending", "running", "done", "failed", "skipped")
 RUNNING = ("sending", "verifying", "downloading", "installing", "decrypting", "docking")
+FILLED_NOTICES = ("kit_kept", "kit_replaced")  # the notices that carry named fills (Steps.notice's ``fills``)
 PIPELINE_STOPS = ("wrong_shard", "not_found", "revoked", "download_limit", "network_error", "server_error",
                   "email_needed", "email_check", "email_mismatch", "kit_refused")
 STATES = ("ready", *RUNNING, "done", *PIPELINE_STOPS, "wrong_email", "expired", "too_many_tries")
@@ -535,14 +542,27 @@ class Steps:
             raise ValueError("phase takes a running state")
         self._page._phase(self._number, state)
 
-    def notice(self, key: str, n: int | None = None) -> None:
+    def notice(self, key: str, n: int | None = None, fills: dict[str, str] | None = None) -> None:
         """Add the WORDS sentence ``key`` under the message, without ending the try. Each shows once. ``n``, a number of
-        guides, fills the sentence's {n}: a sentence that has one needs it, and one that has none ignores it."""
+        guides, fills the sentence's {n}: a sentence that has one needs it, and one that has none ignores it. ``fills``
+        fill its other fields, each a short line of printable text by name (the claim's kept and replaced notices: the
+        product, the versions, the signed record); a notice in FILLED_NOTICES needs them, and no other takes any."""
         if key not in WORDS or not (n is None or (isinstance(n, int) and not isinstance(n, bool) and n >= 0)):
             raise ValueError("notice takes a key of WORDS, and a count or None")
         if n is None and "{n}" in WORDS[key]:
             raise ValueError(f"{key} needs the count")
-        self._page._notice(self._number, key, n)
+        if (fills is not None) != (key in FILLED_NOTICES):
+            raise ValueError(f"{key} {'takes no fills' if key not in FILLED_NOTICES else 'needs its fills'}")
+        if fills is not None:
+            if not (isinstance(fills, dict) and all(isinstance(name, str) and isinstance(value, str)
+                                                    and 0 < len(value) <= 200 and value.isprintable()
+                                                    for name, value in fills.items())):
+                raise ValueError("notice's fills are short lines of printable text, by name")
+            try:
+                WORDS[key].format(**fills)
+            except (KeyError, IndexError):
+                raise ValueError(f"{key} needs a fill the call left out") from None
+        self._page._notice(self._number, key, n, fills)
 
     def fail(self, state: str, masked_email: str | None = None, refusal: str | None = None) -> None:
         """End the try in one of the pipeline's stop states, or in wrong_email when a stricter check than the page's
@@ -1263,6 +1283,7 @@ class _Page:
         self._notes: dict[str, str | None] = dict.fromkeys(STEP_IDS)
         self._notices: list[str] = []
         self._notice_counts: dict[str, int] = {}  # the {n} of each notice that carries one
+        self._notice_fills: dict[str, dict[str, str]] = {}  # the named fills of each notice in FILLED_NOTICES
         self._masked: str | None = None
         # The sentence kit_refused shows, from the claim that ended in it. Not _refusal: that is the page's own method.
         self._kit_refusal: str | None = None
@@ -1430,8 +1451,7 @@ class _Page:
                 "steps": [{"id": step, "label": WORDS["step_" + step], "status": self._steps[step],
                            "note": WORDS[self._notes[step]] if self._notes[step] else None} for step in STEP_IDS],
                 "message": self._message(),
-                "notices": [WORDS[key].format(n=self._notice_counts[key]) if key in self._notice_counts else WORDS[key]
-                            for key in self._notices],
+                "notices": [self._notice_sentence(key) for key in self._notices],
                 "tries_left": self.tries_left,
                 "expires_at": _iso(self._expires),
                 "product": self.product,
@@ -1507,7 +1527,7 @@ class _Page:
             self._steps = dict.fromkeys(STEP_IDS, "pending")
             self._notes = dict.fromkeys(STEP_IDS)
             self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
-            self._notice_counts = {}
+            self._notice_counts, self._notice_fills = {}, {}
             shard = _shard(raw_shard)
             if shard is None:
                 self._stop_in("wrong_shard")
@@ -1654,12 +1674,21 @@ class _Page:
             if self._is_open(number):
                 self.state = state
 
-    def _notice(self, number: int, key: str, n: int | None = None) -> None:
+    def _notice(self, number: int, key: str, n: int | None = None, fills: dict[str, str] | None = None) -> None:
         with self._lock:
             if self._is_open(number) and key not in self._notices:
                 self._notices.append(key)
                 if n is not None:
                     self._notice_counts[key] = n
+                if fills is not None:
+                    self._notice_fills[key] = dict(fills)
+
+    def _notice_sentence(self, key: str) -> str:
+        """The sentence of notice ``key`` as the page shows it: its words, with its count and its fills in."""
+        fills = dict(self._notice_fills.get(key, {}))
+        if key in self._notice_counts:
+            fills["n"] = self._notice_counts[key]
+        return WORDS[key].format(**fills) if fills else WORDS[key]
 
     def _fail(self, number: int, state: str, masked: str | None, refusal: str | None = None) -> None:
         with self._lock:
@@ -1750,7 +1779,7 @@ class _Page:
             if self.state == "done":
                 self._steps, self._notes = dict.fromkeys(STEP_IDS, "pending"), dict.fromkeys(STEP_IDS)
                 self._notices, self._masked, self.product, self._kit_refusal = [], None, None, None
-                self._notice_counts, self._result, self.state = {}, None, "ready"
+                self._notice_counts, self._notice_fills, self._result, self.state = {}, {}, None, "ready"
                 self._deadline = max(self._full_deadline, _clock() + self._grace_s)
                 self._expires = max(self._full_expires, datetime.now(timezone.utc) + timedelta(seconds=self._grace_s))
                 self._changed.notify_all()

@@ -10,7 +10,13 @@ reports through the page's Steps:
    is questioned once, since it is most likely a typo, and sending it again confirms it. A typed email is kept on file
    once the download service has taken it.
 3. The package is fetched into a temporary folder and installed in ~/.coreforged/plugins/<plugin>, and its file and
-   folder are removed whatever happens.
+   folder are removed whatever happens. A copy already installed there is read first (S-42, DAM walk B #33): a copy whose
+   signed record can't be read, or fails, stops the claim before it uses a download, and nothing is replaced. The account's
+   release has its version only in its package (the download service's answer carries none), so the package is fetched and
+   read, and then a checked, signed copy of the same version or a newer one (cfmcp_plugin_copy.version_key; at one number
+   the installed copy stays, since a patch keeps its number under a new signed record) is kept and nothing is installed
+   over it. The claim says what it kept, or what it replaced and by what record, on the page and in the claim log. The
+   guides and the dock go on over the copy kept.
 4. The guides are opened in place. If they can't be, the product is installed all the same.
 5. The product joins the docked list, ~/.coreforged/docked.json, which no gateway docks from at start any more, and
    the product docks at once in the gateway, which passes its dock in. A claim adds to the list, so the products
@@ -29,6 +35,7 @@ which docks every plugin as it is imported, so the gateway passes its dock in.
 """
 import contextlib
 import http.client
+import json
 import logging
 import os
 import re
@@ -36,6 +43,7 @@ import shutil
 import tempfile
 import threading
 import urllib.error
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -47,6 +55,7 @@ from coreforged_mcp import cfmcp_kit_guides
 from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_download as download
 from coreforged_mcp import cfmcp_product_install as products
+from coreforged_mcp.cfmcp_plugin_copy import version_key
 from coreforged_mcp.cfmcp_welcome_page import ClaimRequest, Steps
 
 log = logging.getLogger("coreforged.products")
@@ -239,6 +248,7 @@ def _download_and_install(request: ClaimRequest, slug: str, email: str, product:
                           steps: Steps) -> products.Installed:
     """Ask the download service for the package and keep a typed email it took, then fetch the package into a
     temporary folder and install it. The folder and the file in it are removed whatever happens."""
+    held = _held_kit(product)  # first, so a record that can't be read or fails stops the claim before it uses a download
     steps.step("download", "running")
     _go_on(steps, "request_download")
     try:
@@ -260,18 +270,123 @@ def _download_and_install(request: ClaimRequest, slug: str, email: str, product:
                 raise _Abandoned("fetch_package") from None
             raise _download_stop(refused) from None
         _check_package_signature(package, product, (request.shard, slug))
-        steps.phase("installing")
-        _go_on(steps, "install_package")
-        try:
-            installed = products.install_package(package, product)
-        except products.PackageRefused as refused:
-            raise _Stop("server_error", f"package {refused.code}") from None
+        offered = _offered_version(package, product)
+        if held is not None and _is_kept(held, offered):
+            installed = _keep_held(held, product, offered, steps)
+        else:
+            steps.phase("installing")
+            _go_on(steps, "install_package")
+            try:
+                installed = products.install_package(package, product)
+            except products.PackageRefused as refused:
+                raise _Stop("server_error", f"package {refused.code}") from None
+            if held is not None:
+                _name_the_replaced(held, product, installed.version, steps)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         if os.path.lexists(folder):
             log.warning("The download's temporary folder could not be removed")
     steps.step("download", "done")
     return installed
+
+
+@dataclass(frozen=True)
+class _Held:
+    """The copy of a product already installed, as a claim reads it before it downloads: its folder, its version (a short
+    line of printable text, "" when its plugin.json gives none), the fingerprint of the signed record it keeps (None when
+    it keeps none) and whether that record verified with the release key and every file is the one it signed (checked)."""
+    folder: str
+    version: str
+    fingerprint: str | None
+    checked: bool
+
+
+@dataclass(frozen=True)
+class _KeptKit(products.Installed):
+    """The installed copy a claim kept as it stood. Nothing after the install (the guides' hold) removes it."""
+
+
+def _held_kit(product: products.Product) -> _Held | None:
+    """The copy of ``product`` already installed, or None for a computer with none (the claim then installs as it always
+    did). A copy with no signed record, or with none checked because no release key is pinned, is read as it stands and is
+    never kept: the claim installs over it and says so. A copy whose signed record can't be read just now, or fails
+    (cfmcp_kit_signature.check_installed), stops the claim in kit_refused with its reason, and nothing is replaced: no
+    failing or unreadable record ever makes a replace."""
+    folder = os.path.join(products.default_plugins_dir(), product.plugin)
+    if not os.path.isdir(folder):
+        return None
+    version = _installed_version(folder)
+    if not kit_signature.enforcing():
+        return _Held(folder, version, None, False)
+    state, fingerprint = kit_signature.record_reading(folder)
+    if state == "gone":
+        return _Held(folder, version, None, False)
+    if state == "unreadable":
+        raise _Stop("kit_refused", "installed record_unreadable", _held_refusal(product, None))
+    try:
+        kit_signature.check_installed(folder, product.plugin)
+    except kit_signature.KitRefused as refused:
+        raise _Stop("kit_refused", f"installed {refused.code}", _held_refusal(product, refused.code)) from None
+    return _Held(folder, version, fingerprint, True)
+
+
+def _installed_version(folder: str) -> str:
+    """The version the plugin.json in ``folder`` declares, as a short line of printable text, or "" when it gives none."""
+    try:
+        with open(os.path.join(folder, "plugin.json"), "rb") as handle:
+            data = handle.read(products.MAX_MANIFEST_BYTES + 1)
+        version = json.loads(data.decode("utf-8")).get("version") if len(data) <= products.MAX_MANIFEST_BYTES else None
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return version if isinstance(version, str) and len(version) <= 64 and version.isprintable() else ""
+
+
+def _held_refusal(product: products.Product, code: str | None) -> str:
+    """The sentence the page shows when the copy of ``product`` already installed stops the claim. ``code`` is why its
+    signed record failed (cfmcp_kit_signature.REASONS), or None for a record that can't be read just now."""
+    name = kit_signature.shown(product.plugin)
+    if code is None:
+        return (f"{name} is already installed, but its signed record can't be read just now: an antivirus scan or a file "
+                "sync may be holding it. The claim stopped and changed nothing. Close whatever holds it, then claim again.")
+    return (f"{name} is already installed, but it isn't the signed copy: {kit_signature.REASONS.get(code, code)}. The "
+            "claim stopped and changed nothing. To go on, install the signed kit again with install-plugin, or remove the "
+            f"{product.plugin} folder in your CoreForged plugins folder and claim again.")
+
+
+def _offered_version(package: str, product: products.Product) -> str:
+    """The version of the account's release, which only its package says: plugin.json's, as products.check_package reads it."""
+    try:
+        return products.check_package(package, product).version
+    except products.PackageRefused as refused:
+        raise _Stop("server_error", f"package {refused.code}") from None
+
+
+def _is_kept(held: _Held, offered: str) -> bool:
+    """Does ``held`` stay? It does when it is checked and signed and its version is the same as the account's release or
+    newer (version_key, which compares by number). At one number the installed copy stays, since a patch keeps its number
+    under a new signed record. A version that can't be read, on either side, leaves nothing to compare, and the claim
+    installs as it always did."""
+    have, want = version_key({"version": held.version}), version_key({"version": offered})
+    return held.checked and have is not None and want is not None and have >= want
+
+
+def _keep_held(held: _Held, product: products.Product, offered: str, steps: Steps) -> products.Installed:
+    """Keep ``held`` as it stands and say so, in the claim log and on the page: its version and its signed record's fingerprint."""
+    _say(logging.INFO, "Kept signed %s (record %s)", held.version, held.fingerprint)
+    steps.notice("kit_kept", fills={"product": kit_signature.shown(product.plugin), "version": held.version,
+                                    "record": held.fingerprint, "offered": offered})
+    return _KeptKit(product.plugin, held.version, held.folder, os.path.join(held.folder, products.GUIDE_FOLDER))
+
+
+def _name_the_replaced(held: _Held, product: products.Product, new_version: str, steps: Steps) -> None:
+    """Say what the install replaced, in the claim log and on the page: its version, and its signed record's fingerprint or
+    that it had none. The install keeps no backup of it (an earlier copy is removed)."""
+    record = f"record {held.fingerprint}" if held.fingerprint else "no signed record"
+    old = held.version or "copy with no readable version"
+    new = new_version or "a copy with no readable version"
+    _say(logging.INFO, "Replaced %s (%s) with %s", old, record, new)
+    steps.notice("kit_replaced", fills={"product": kit_signature.shown(product.plugin), "old": old, "record": record,
+                                        "offered": new})
 
 
 def _download_stop(refused: download.DownloadRefused) -> _Stop:
@@ -360,6 +475,12 @@ def _hold_opened_guides(installed: products.Installed, product: products.Product
     try:
         kit_signature.check_guides(installed.path, product.plugin, claimed=lambda: [record])
     except kit_signature.KitRefused as refused:
+        if isinstance(installed, _KeptKit):  # the buyer's own copy, kept as it stood: the claim stops, and removes nothing
+            refusal = (f"{kit_signature.shown(product.plugin)} {installed.version} was kept, but its guides are not the "
+                       f"ones CoreForged signed: {kit_signature.REASONS.get(refused.code, refused.code)}. Nothing was "
+                       "removed. Install the signed kit again with install-plugin to restore them.")
+            log.warning("%s", refusal)
+            raise _Stop("kit_refused", f"guides {refused.code}", refusal) from None
         shutil.rmtree(installed.path, ignore_errors=True)
         if os.path.lexists(installed.path):
             log.warning("The refused install's folder could not be removed")
