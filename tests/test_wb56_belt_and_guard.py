@@ -210,7 +210,7 @@ def test_a_child_under_a_test_home_is_refused_by_the_home_and_by_the_switch(monk
 
 def test_only_the_belt_stands_the_guard_aside_not_pytest_alone(monkeypatch):
     arm(monkeypatch, own_home=False)
-    assert guard.refusal(modules={"pytest": object(), "_pytest": object()}) == HOME_REFUSAL
+    assert guard.refusal(modules={"pytest": object(), "_pytest": object()}) == "a test run is in this process"
     assert guard.refusal(modules={guard.BELT_MODULE: object()}) is None
     assert guard.BELT_MODULE in sys.modules, "conftest.py loads the belt before any test module"
 
