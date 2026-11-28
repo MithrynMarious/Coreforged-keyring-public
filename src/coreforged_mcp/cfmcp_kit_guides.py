@@ -23,6 +23,10 @@ reads only a regular file, so a pipe put in the manifest's or a guide's place ho
 reads or logs an Activation code or a key: the saved claim's records go to the decoder and no further, and every line it
 logs is a count or a code. The decoder stays the terminal's fallback.
 
+The records of the folders it remembers, with the installed copy's, also tell install-plugin which skills in
+~/.claude/skills are the kit's own (skill_records, own_skill_record, at the end of this file): it replaces those
+without asking, and asks only about a skill its owner wrote.
+
 The saved code is read in one place, saved_claim. Moving the codes into the KeyRing changes that function alone;
 a test holds this module to it.
 """
@@ -30,9 +34,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import tempfile
 import time
+from typing import NamedTuple
 
 from coreforged_mcp import cfmcp_kit_signature as kit_signature
 from coreforged_mcp import cfmcp_product_install as products
@@ -652,3 +658,78 @@ def after_install(zip_path: str, plugin: str, plugin_dir: str) -> dict:
     except Exception as error:
         log.warning("The kit's folder wasn't remembered for %s (%s)", plugin, type(error).__name__)
     return {**open_for(plugin, plugin_dir), "scan": why}
+
+
+# --- Which skills in ~/.claude/skills are the kit's own ---------------------------------------------------------------
+# install-plugin stopped on every skill in the skills folder whose text wasn't the new copy's, so a skill an earlier release
+# of the kit had written (DAM's newTag, which most releases change) stopped an install just as a skill its owner wrote did.
+# The answer was already on the disk: a kit's signed manifest lists the sha-256 of every skills/*.md the kit shipped. A skill
+# folder whose SKILL.md has its hash in such a record holds text CoreForged shipped, so replacing it takes nothing the owner
+# wrote. Two records count, each only once the release key verifies it for this kit, as the dock's own check does: the
+# installed copy's (_kit_signature/manifest.json beside manifest.sig), and a remembered kit folder's (signature/manifest.json
+# beside manifest.sig, in a folder the buyer unzipped an earlier release into). A record that is missing, can't be read, is
+# signed by another key or for another product, or was altered after it was signed counts for nothing, and so does every
+# record while no release key is pinned. The skill's file is hashed as it lies and with each CRLF read as LF: the zip's lines
+# end in LF, and the install writes them CRLF on Windows. A skill that is a link, or whose SKILL.md is, is never the kit's
+# own, since replacing it would write through the link.
+
+SKILL_ENTRY = re.compile(r"skills/[^/]+\.md")  # the zip entries install-plugin installs as skills, as the manifest names them
+MAX_SKILL_BYTES = 1024 * 1024  # a SKILL.md over this is no kit's skill
+RECORD_INSTALLED, RECORD_FOLDER = "installed", "folder"  # where a record was found
+
+
+class SkillRecord(NamedTuple):
+    """A checked record: ``where`` it was found, its ``fingerprint`` (the sha-256 of the signed manifest, as
+    cfmcp_kit_signature.installed_fingerprint gives it) and the sha-256 of each skill it lists."""
+    where: str
+    fingerprint: str
+    skills: frozenset
+
+
+def _checked_skill_record(manifest_path: str, signature_path: str, plugin: str, where: str) -> SkillRecord | None:
+    """The record at ``manifest_path`` once the release key verifies ``signature_path``'s signature over those bytes and the
+    manifest is ``plugin``'s, else None. Each is read as a regular file only, so a pipe put in its place holds nothing up."""
+    signed = _read_regular(manifest_path, kit_signature.MAX_RECORD_BYTES)
+    signature = _read_regular(signature_path, kit_signature._MAX_SIGNATURE_BYTES)
+    if signed is None or signature is None:
+        return None
+    try:
+        manifest = kit_signature._verified(signed, signature, plugin, None)
+    except (kit_signature.KitRefused, ValueError):
+        return None
+    skills = frozenset(digest for entry, digest in manifest["files"].items() if SKILL_ENTRY.fullmatch(entry))
+    return SkillRecord(where, hashlib.sha256(signed).hexdigest(), skills) if skills else None
+
+
+def skill_records(plugin: str, plugin_dir: str) -> list[SkillRecord]:
+    """The checked records of kit ``plugin`` that list a skill: the installed copy's at ``plugin_dir`` first, then each
+    remembered kit folder's, newest first. A remembered folder that is a link is never looked in."""
+    record = os.path.join(plugin_dir, kit_signature.RECORD_DIR)
+    found = [_checked_skill_record(os.path.join(record, kit_signature.RECORD_MANIFEST),
+                                   os.path.join(record, kit_signature.RECORD_SIGNATURE), plugin, RECORD_INSTALLED)]
+    for folder in recorded(plugin):
+        if not _a_link(folder):
+            found.append(_checked_skill_record(os.path.join(folder, *MANIFEST_ENTRY.split("/")),
+                                               os.path.join(folder, *kit_signature.SIGNATURE_ENTRY.split("/")),
+                                               plugin, RECORD_FOLDER))
+    return [record for record in found if record is not None]
+
+
+def _skill_digests(folder: str) -> set[str]:
+    """The sha-256 of the SKILL.md in ``folder``, as it lies and with each CRLF read as LF. Empty when the folder or the
+    file is a link, or the file isn't a regular one that can be read."""
+    path = os.path.join(folder, "SKILL.md")
+    if _a_link(folder) or os.path.islink(path):
+        return set()
+    data = _read_regular(path, MAX_SKILL_BYTES)
+    if data is None:
+        return set()
+    return {hashlib.sha256(data).hexdigest(), hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()}
+
+
+def own_skill_record(folder: str, records: list[SkillRecord]) -> SkillRecord | None:
+    """The first of ``records`` that lists the text of the skill in ``folder``, which makes it the kit's own, or None."""
+    if not records:
+        return None
+    digests = _skill_digests(folder)
+    return next((record for record in records if digests & record.skills), None)
