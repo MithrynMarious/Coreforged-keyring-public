@@ -21,9 +21,12 @@ the
 2. The switch survives an environment that is rebuilt: the terminal route keeps it, the tests' MCP route and child_env
 hand it on.
 3. No opener is added without asking the check.
+4. A belt under the check: an audit hook (window_fixtures.py) stops a real os.startfile and a real console launch,
+   which a stand-in that calls through to the real launcher would reach and no check in src can see.
 """
 import ast
 import logging
+import os
 import subprocess
 import sys
 import types
@@ -34,6 +37,7 @@ import anyio
 import pytest
 
 import checkout_fixtures as checkout
+import window_fixtures as windows
 from checkout_fixtures import child_env
 from terminal_fixtures import (HASH_SEED, first_run_done, home_of, install_probe, mcp_params, pin_emptied, project_of,
                                write_entry)
@@ -181,12 +185,27 @@ def test_open_page_keeps_its_older_rule_a_test_run_closes_it_whatever_its_launch
 
 
 def test_a_launch_whose_layer_a_test_replaced_is_left_to_its_fakes(monkeypatch):
-    """The merged tests of webbrowser's children keep the real webbrowser.open and replace the subprocess.Popen under
-    it."""
+    """The merged tests of webbrowser's children keep the real webbrowser.open, empty its try order, and replace the
+    subprocess.Popen under it."""
     arm(monkeypatch, own_home=False, test_run="modules")
+    monkeypatch.setattr(webbrowser, "_tryorder", [])
     assert guard.refusal("browser") == "a test run is in this process"
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: None)
     assert guard.refusal("browser") is None and guard.refusal("console") is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="windows-default opens through os.startfile only on Windows")
+@pytest.mark.parametrize("order", [None, ["windows-default", "chrome"]], ids=["not registered yet", "default first"])
+def test_on_windows_a_fake_popen_under_the_default_try_order_replaces_nothing(monkeypatch, order):
+    """webbrowser's windows-default browser opens through os.startfile and never through subprocess.Popen, so a fake
+    Popen under it stands in front of nothing, and the menu and OAuth still reach a real window. A fake startfile
+    does."""
+    arm(monkeypatch, own_home=False, test_run="modules")
+    monkeypatch.setattr(webbrowser, "_tryorder", order)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: None)
+    assert guard.refusal("browser") == "a test run is in this process"
+    monkeypatch.setattr(os, "startfile", lambda *args, **kwargs: None)
+    assert guard.refusal("browser") is None
 
 
 def test_a_buyers_process_may_open_a_window_as_it_does_today(monkeypatch):
@@ -317,3 +336,66 @@ def test_every_place_the_package_opens_a_window_asks_the_guard_first():
                     asks.add(where)
     assert opens == EXPECTED_OPENERS, f"a window opener the list doesn't know: {sorted(opens ^ EXPECTED_OPENERS)}"
     assert opens <= asks, f"an opener that doesn't ask cfmcp_window_guard.why_not: {sorted(opens - asks)}"
+
+
+# --- A switch of any value closes every opener ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["0", "false"])
+@pytest.mark.parametrize("opener", OPENERS)
+def test_a_switch_set_to_zero_or_false_closes_every_opener_too(monkeypatch, opener, value):
+    """Any value counts, as open_page always counted it. The menu and the terminal once closed only at 1."""
+    seen = []
+    install(monkeypatch, opener, seen, dressed=False)
+    arm(monkeypatch)
+    monkeypatch.setenv("COREFORGED_NO_BROWSER", value)
+    assert guard.refusal("browser") == "COREFORGED_NO_BROWSER is set"
+    assert not OPENERS[opener][3](OPENERS[opener][2]()) and seen == []
+
+
+# --- The belt under the check -----------------------------------------------------------------------------------------
+
+def test_the_belt_stops_a_real_startfile_and_a_console_launch_and_nothing_else():
+    before = len(windows.ATTEMPTS)
+    console = ["python", "-m", "coreforged_mcp.cfmcp_cli", "dock", "x", request.WAIT_FLAG]
+    with pytest.raises(PermissionError):
+        sys.audit("os.startfile", "wb56-page.html", "open")
+    with pytest.raises(PermissionError):
+        sys.audit("os.startfile/2", "wb56-page.html", "open", None, None, 1)
+    with pytest.raises(PermissionError):
+        sys.audit("subprocess.Popen", "python", console, None, None)
+    sys.audit("subprocess.Popen", "python", ["python", "-c", "pass"], None, None)  # an ordinary child is left alone
+    assert [event for event, _ in windows.ATTEMPTS[before:]] == ["os.startfile", "os.startfile/2", "subprocess.Popen"]
+    del windows.ATTEMPTS[before:]  # conftest fails a test that leaves an attempt behind
+    assert windows.CONSOLE_FLAG == request.WAIT_FLAG
+
+
+@pytest.mark.skipif(os.name != "nt", reason="windows-default is a Windows controller")
+def test_a_spy_that_calls_through_to_the_real_browser_ends_at_the_belt(monkeypatch):
+    """A spy records the call and then calls webbrowser.open itself, so the guard stands aside for it. The real
+    windows-default browser opens through os.startfile, where the hook stops it. os.startfile here is a stand-in that
+    raises the audit event the real one raises and does nothing else: this test launches nothing."""
+    real_open, seen = webbrowser.open, []
+    arm(monkeypatch, own_home=False, test_run="modules")
+    monkeypatch.setattr(webbrowser, "_tryorder", ["windows-default"])
+    monkeypatch.setattr(webbrowser, "_browsers", {"windows-default": [webbrowser.WindowsDefault, None]})
+    monkeypatch.setattr(os, "startfile", lambda path, *args, **kwargs: sys.audit("os.startfile", path, "open"))
+
+    def spy(url, *args, **kwargs):
+        seen.append(url)
+        return real_open(url, *args, **kwargs)
+
+    monkeypatch.setattr(webbrowser, "open", spy)
+    before = len(windows.ATTEMPTS)
+    assert oauth.open_browser("http://127.0.0.1:9/") is False
+    assert seen == ["http://127.0.0.1:9/"] and [event for event, _ in windows.ATTEMPTS[before:]] == ["os.startfile"]
+    del windows.ATTEMPTS[before:]
+
+
+# --- A proxied plugin's server keeps the switch -----------------------------------------------------------------------
+
+def test_a_proxied_servers_environment_carries_the_switch_and_no_other_coreforged_variable(monkeypatch):
+    from coreforged_mcp import cfmcp_gateway as gateway
+    monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
+    monkeypatch.setenv("COREFORGED_CALLER", "_admin")
+    env = gateway._proxy_env({})
+    assert env.get("COREFORGED_NO_BROWSER") == "1" and "COREFORGED_CALLER" not in env

@@ -13,6 +13,7 @@ import pytest
 
 import checkout_fixtures as checkout
 import home_fixtures as homes  # points HOME and USERPROFILE at a scratch folder as it is imported: keep it this early
+import window_fixtures as windows  # stops a real os.startfile or console launch, whatever a test replaced
 # The stand-in launcher every test sees first (EPIC-UNBOXING-228 S-33), so init for Claude Desktop doesn't depend on this machine.
 from desktop_launcher_fixtures import _stand_in_launcher, _the_launcher_every_test_sees_is_a_stand_in  # noqa: F401
 
@@ -59,6 +60,21 @@ def _no_test_opens_a_real_browser(monkeypatch):
     real launch path deletes the switch and replaces webbrowser.open with a fake. On 2026-10-19 one test without this
     opened a real window on the Magistrate's screen every time the suite ran."""
     monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
+
+
+@pytest.fixture(autouse=True)
+def _a_test_never_reaches_a_real_window_launch():
+    """The belt under cfmcp_window_guard (wb56): a real os.startfile, or a console opened for a person (a Popen with
+    --wait-for-enter), is stopped by an audit hook (window_fixtures.py) whatever a test replaced. The test that reached
+    one fails here, by name: a stand-in that calls through to the real launcher would have opened a window."""
+    already = len(windows.ATTEMPTS)
+    yield
+    reached = windows.ATTEMPTS[already:]
+    assert not reached, (
+        "this test reached a real window launch, which no test may: "
+        + "; ".join(f"{event} ({what})" for event, what in reached[:8])
+        + ". The launch was stopped. A test replaces the launcher with a stand-in that opens nothing, and never calls "
+        "through to the real one.")
 
 
 def pytest_configure(config):

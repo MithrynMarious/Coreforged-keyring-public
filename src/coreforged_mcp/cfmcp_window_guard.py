@@ -19,15 +19,15 @@ looked gone.
 
 A buyer's gateway runs under the account's own home with no switch, so for a buyer none of this changes what opens.
 
-(b) and (c) stand guard at the real launcher. A test that replaces what a window opens through, webbrowser.open or
-subprocess.Popen (the browser's children start through it), has put a fake in the way, and merged tests check each
-opener's launch path that way after deleting the switch, so (b) and (c) leave a launch whose chain a test has replaced
-to
-its fakes. (a) never stands aside. One opener keeps an older rule (strict_in_tests): open_page has refused under a test
-run
-whatever its launcher, since the shared page, and test_shared_progress_page and test_w2_one_no_browser_switch pin that
-and
-clear it on purpose.
+(b) and (c) stand guard at the real launcher. A test that replaces what a window opens through, webbrowser.open,
+subprocess.Popen (the browser's children start through it) or, for the default browser on Windows, os.startfile, has put
+a fake in the way, and merged tests check each opener's launch path that way after deleting the switch, so (b) and (c)
+leave a launch whose chain a test has replaced to its fakes. (a) never stands aside. One opener keeps an older rule
+(strict_in_tests): open_page has refused under a test run whatever its launcher, since the shared page, and
+test_shared_progress_page and test_w2_one_no_browser_switch pin that and clear it on purpose.
+
+A stand-in that records a call and then calls through to the real launcher is the one thing no check here can see.
+tests/window_fixtures.py sits under it: an audit hook that stops a real os.startfile and a real console launch.
 
 The openers keep their own launch calls (test_w2_one_no_browser_switch pins where webbrowser.open is called). This
 module
@@ -47,9 +47,20 @@ SWITCH = "COREFORGED_NO_BROWSER"
 SWITCHES = (SWITCH, "CFMCP_NO_BROWSER", "EOM_NO_BROWSER")
 
 # The launchers a window opens through, as the standard library names them: (__module__, __qualname__).
-_STDLIB_LAUNCHERS = {("webbrowser", "open"), ("subprocess", "Popen")}
+_STDLIB_LAUNCHERS = {("webbrowser", "open"), ("subprocess", "Popen"), ("nt", "startfile")}
+
+
+def _browser_chain() -> tuple:
+    """webbrowser.open, then what its first browser starts through. On Windows the default browser opens through
+    ShellExecute (os.startfile) with no subprocess.Popen on the way, so a fake Popen there replaces nothing."""
+    order = getattr(webbrowser, "_tryorder", None)
+    if os.name == "nt" and (order is None or order[:1] == ["windows-default"]):
+        return (webbrowser.open, os.startfile)
+    return (webbrowser.open, subprocess.Popen)
+
+
 # What each kind of window passes through on its way to the desktop, read when the opener asks, so a fake shows.
-_CHAINS = {"browser": lambda: (webbrowser.open, subprocess.Popen), "console": lambda: (subprocess.Popen,)}
+_CHAINS = {"browser": _browser_chain, "console": lambda: (subprocess.Popen,)}
 
 
 def _windows_profile() -> str | None:
