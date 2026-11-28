@@ -15,7 +15,7 @@ from pathlib import Path
 
 import anyio
 
-from checkout_fixtures import SRC, child_env
+from checkout_fixtures import NO_WINDOW, SRC, child_env
 
 # What a shell could hold that the gateway must never see (the variables the module docstring of cfmcp_terminal names).
 POISON = {
@@ -134,19 +134,29 @@ def entry_args_of(project: Path) -> list:
     return list(data["mcpServers"]["coreforged"].get("args") or [])
 
 
+def mcp_params(home: Path, project: Path):
+    """How a client starts the gateway for this project's entry: the entry's command, args and env block, which the SDK
+    puts
+    over its default environment. That environment holds nothing of this test's, so the block carries
+    COREFORGED_NO_BROWSER
+    too (wb56): a gateway that reached a page without it opened a real browser on 2026-11-27."""
+    from mcp import StdioServerParameters
+    # The entry's command is the coreforged-mcp console script, and this checkout's module stands in for it.
+    return StdioServerParameters(
+        command=sys.executable, args=["-m", "coreforged_mcp.cfmcp_cli", *entry_args_of(project)], cwd=str(project),
+        env=pin_emptied({**entry_env_of(project), "PYTHONPATH": str(SRC), "PYTHONHASHSEED": HASH_SEED,
+                         "HOME": str(home), "USERPROFILE": str(home), **NO_WINDOW}))
+
+
 def _over_mcp(home: Path, project: Path, work):
     """Start the gateway as a client starts it for this project's entry (the entry's command, args and env block, over
     the SDK's default environment) and run ``work(session)`` against it over a real stdio connection."""
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
     # The welcome prints to stdout on a machine's first command, which would not be the MCP route's doing.
     first_run_done(home)
-    # The entry's command is the coreforged-mcp console script, and this checkout's module stands in for it.
-    params = StdioServerParameters(
-        command=sys.executable, args=["-m", "coreforged_mcp.cfmcp_cli", *entry_args_of(project)], cwd=str(project),
-        env=pin_emptied({**entry_env_of(project), "PYTHONPATH": str(SRC), "PYTHONHASHSEED": HASH_SEED,
-                         "HOME": str(home), "USERPROFILE": str(home)}))
+    params = mcp_params(home, project)
 
     async def go():
         with open(home / "mcp-route.err", "w", encoding="utf-8") as errlog:

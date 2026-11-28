@@ -50,9 +50,14 @@ def _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one(tmp_path
 @pytest.fixture(autouse=True)
 def _no_test_opens_a_real_browser(monkeypatch):
     """COREFORGED_NO_BROWSER=1 for every test, so nothing a test runs opens a window on the machine running the suite:
-    not in this process, and not in a child it starts, since child_env copies the environment. A test of the real launch
-    path deletes it and replaces webbrowser.open with a fake. On 2026-10-19 one test without this opened a real window on
-    the Magistrate's screen every time the suite ran."""
+    in this
+    process, and in a child that child_env starts (it sets the switch last). A child started any other way gets it only
+    if
+    the test hands it over (terminal_fixtures.mcp_params does), and the terminal route keeps it through its rebuilt
+    environment (cfmcp_terminal.KEPT_FROM_SHELL). On 2026-11-27 a gateway child without it opened a real browser, so
+    cfmcp_window_guard also keeps a window shut in any process whose home folder is not the account's own. A test of the
+    real launch path deletes the switch and replaces webbrowser.open with a fake. On 2026-10-19 one test without this
+    opened a real window on the Magistrate's screen every time the suite ran."""
     monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
 
 

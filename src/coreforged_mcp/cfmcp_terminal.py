@@ -251,6 +251,16 @@ class Project:
         return [f"{entry['error']} {entry['fix']}" for entry in missing.values()]
 
 
+# The one variable of the shell's that the rebuilt environment keeps (wb56). It only ever turns windows off, so it can't
+# change who runs or what docks, and a gateway that lost it here opened a real browser from a test on 2026-11-27.
+KEPT_FROM_SHELL = ("COREFORGED_NO_BROWSER",)
+
+
+def kept_from_shell(shell: Mapping[str, str]) -> dict[str, str]:
+    """What of ``shell``'s environment the rebuilt one keeps: KEPT_FROM_SHELL's names, when the shell holds them."""
+    return {name: shell[name] for name in KEPT_FROM_SHELL if name in shell}
+
+
 def open_project(start: str | os.PathLike | None = None) -> Project:
     """Find the project's entry, put the gateway's environment together from it, import the gateway (which docks its
     plugins) and refuse an identity that is not an agent's to run as. Raises Refused. The gateway is imported only
@@ -258,8 +268,10 @@ def open_project(start: str | os.PathLike | None = None) -> Project:
     path, entry = find_entry(start)
     values = launch_values_of(entry)
     env = launch_env(values, _sdk_inherited())
+    kept = kept_from_shell(os.environ)
     os.environ.clear()
     os.environ.update(env)
+    os.environ.update(kept)
 
     # The gateway logs its docking at INFO; a command line has no use for that, and a warning still reaches stderr.
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="[coreforged] %(message)s")
