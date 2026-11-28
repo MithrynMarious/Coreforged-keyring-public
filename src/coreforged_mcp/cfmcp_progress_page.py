@@ -361,7 +361,7 @@ def open_page(path) -> bool:
     that isn't the account's own. Building the page never opens it."""
     import webbrowser
     from coreforged_mcp import cfmcp_window_guard
-    if cfmcp_window_guard.why_not("open_page", "browser", modules=sys.modules, strict_in_tests=True):
+    if cfmcp_window_guard.why_not("open_page", strict_modules=sys.modules):
         return False
     return bool(webbrowser.open(Path(path).resolve().as_uri()))
 

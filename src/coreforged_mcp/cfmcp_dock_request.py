@@ -79,7 +79,7 @@ def open_terminal(args: list[str]) -> dict:
     window waits for Enter after its last line (WAIT_FLAG); the command shown is the one a person runs, which doesn't."""
     shown = command_for(args)
     from coreforged_mcp import cfmcp_window_guard
-    if cfmcp_window_guard.why_not("open_terminal", "console"):
+    if cfmcp_window_guard.why_not("open_terminal"):
         return {"opened": False, "command": shown}
     argv = [sys.executable, "-m", "coreforged_mcp.cfmcp_cli", *args, WAIT_FLAG]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}

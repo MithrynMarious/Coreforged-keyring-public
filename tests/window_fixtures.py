@@ -1,33 +1,84 @@
-"""A belt under cfmcp_window_guard (wb56, DAM-patch-v0.6): no test reaches a real window launch, whatever it replaced.
+"""The belt (wb56, DAM-patch-v0.6): no test reaches a real window launch, whatever it replaced or calls through to.
 
-cfmcp_window_guard stands aside for a launcher a test replaced, so a stand-in that records a call and then calls
-through to the real launcher is outside what any check in src can see.
-This audit hook sits where the real launch happens:
+cfmcp_window_guard asks (a) the switch and (b) the home folder, and in a process that has this module loaded it asks
+nothing else: a real launch is impossible here, so an opener may call its launcher, which a test has replaced with a
+fake. Three parts make it impossible, installed as this module is imported (conftest.py imports it before any test
+module is collected):
 
-- the real os.startfile, which webbrowser's windows-default browser opens a page through, and
-- a real Popen of the console the menu opens for a person, whose command line ends with --wait-for-enter.
+1. webbrowser has no browser registered (_tryorder = [], _browsers = {}). A call that reaches the real
+   webbrowser.open finds none and answers False. A test that registers a browser of its own still can.
+2. An audit hook raises RealWindowLaunch on a launch that would open a window for a person: os.startfile (which
+   webbrowser's windows-default browser opens a page through), a Popen of the console the menu opens (its command
+   line holds --wait-for-enter), and a Popen of a browser's launcher (msedge, chrome, firefox, xdg-open and the others
+   in BROWSERS). The exception is a RuntimeError and not an OSError: webbrowser's controllers read an OSError as "no
+   program for this address" and go on to the next browser.
+3. conftest.py's autouse fixture fails the test that reached a launch, by name (ATTEMPTS).
 
-Each raises PermissionError and is recorded in ATTEMPTS, and conftest.py fails the test that reached one, by name. A
-stand-in raises no audit event, so a test that only replaces a launcher is never touched. The hook is installed as this
-module is imported, as home_fixtures' is: conftest.py imports it before any test module is collected. It covers this
-process only; a child a test starts is covered by the switch it is handed and by the guard's home check.
+A fake raises no audit event, so a test that only replaces a launcher is never touched. The hook covers this process
+only: a child a test starts is covered by the switch it is handed and by the guard's home check. It doesn't see a
+program reached through a shell (cmd /c start ...), or a browser by a name that isn't in BROWSERS.
 """
+import os
 import sys
+import webbrowser
 
 ATTEMPTS: list[tuple[str, str]] = []  # (audit event, what was launched), for each launch the hook stopped
 # cfmcp_dock_request.WAIT_FLAG, which only the window the menu opens for a person carries (a test checks the two agree).
 CONSOLE_FLAG = "--wait-for-enter"
+# The basenames, lower case and without .exe, of the programs that open a browser window.
+BROWSERS = frozenset({
+    "msedge", "chrome", "chromium", "firefox", "brave", "opera", "iexplore", "safari", "open", "xdg-open",
+    "sensible-browser", "x-www-browser", "gnome-open", "kfmclient", "www-browser", "google-chrome",
+    "chromium-browser", "microsoft-edge"})
+
+
+class RealWindowLaunch(RuntimeError):
+    """Not an OSError: webbrowser's controllers catch OSError and fall through to the next browser."""
+
+
+webbrowser._tryorder = []
+webbrowser._browsers = {}
+
+
+def _program_names(executable, argv) -> list[str]:
+    """The names of the program a Popen starts: its executable, and the first word of its command line. On Windows
+    subprocess has already joined the list into one string, which may quote the program."""
+    firsts = []
+    if executable:
+        firsts.append(executable)
+    if isinstance(argv, str):
+        line = argv.lstrip()
+        firsts.append(line[1:].split('"', 1)[0] if line.startswith('"') else (line.split(None, 1) or [""])[0])
+    elif argv:
+        firsts.append(argv[0])
+    names = []
+    for first in firsts:
+        name = os.fsdecode(first).replace("\\", "/").rsplit("/", 1)[-1].lower()
+        names.append(name[:-4] if name.endswith(".exe") else name)
+    return names
+
+
+def _launch_of(event, args) -> str | None:
+    """What a real window launch this audit event is, or None."""
+    if event.startswith("os.startfile"):  # "os.startfile" and, from Python 3.10, "os.startfile/2"
+        return "os.startfile"
+    if event == "subprocess.Popen" and len(args) > 1:
+        if CONSOLE_FLAG in repr(args[1]):
+            return "a console that waits for Enter"
+        for name in _program_names(args[0], args[1]):
+            if name in BROWSERS:
+                return f"a browser's launcher ({name})"
+    return None
 
 
 def _stop(event, args) -> None:
-    if event.startswith("os.startfile"):  # "os.startfile" and, from Python 3.10, "os.startfile/2"
-        launched = "os.startfile"
-    elif event == "subprocess.Popen" and len(args) > 1 and CONSOLE_FLAG in repr(args[1]):
-        launched = "a console that waits for Enter"
-    else:
+    try:
+        launched = _launch_of(event, args)
+    except Exception:  # odd arguments are none of the belt's business
         return
-    ATTEMPTS.append((event, launched))
-    raise PermissionError(f"a test reached a real window launch ({event}): see cfmcp_window_guard")
+    if launched:
+        ATTEMPTS.append((event, launched))
+        raise RealWindowLaunch(f"a test reached a real window launch ({launched}): see cfmcp_window_guard")
 
 
 sys.addaudithook(_stop)
