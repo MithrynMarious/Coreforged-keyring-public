@@ -2203,8 +2203,11 @@ def _children_detached():
 def _open_browser(url: str, wanted: bool) -> bool | str:
     if not wanted:
         return "not tried: the caller asked for no browser"
-    if os.environ.get("COREFORGED_NO_BROWSER") == "1":
-        return "not tried: COREFORGED_NO_BROWSER is 1"
+    from coreforged_mcp import cfmcp_window_guard
+    # The switch, or a home folder that isn't the account's own, closes the window.
+    reason = cfmcp_window_guard.why_not("_open_browser")
+    if reason:
+        return f"not tried: {reason}"
     try:
         with _children_detached():
             return bool(webbrowser.open(url, new=1, autoraise=True))

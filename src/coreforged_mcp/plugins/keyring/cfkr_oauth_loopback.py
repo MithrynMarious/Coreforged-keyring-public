@@ -115,9 +115,13 @@ class AccessToken:
 
 
 def open_browser(url: str) -> bool:
-    """Open ``url`` in the default browser; False when none could be started. A seam, so a
+    """Open ``url`` in the default browser; False when none could be started, or when no window may open (a switch, or a
+    home folder that isn't the account's own: cfmcp_window_guard). A seam, so a
     test can stand in for the browser and for Google's consent page."""
     try:
+        from coreforged_mcp import cfmcp_window_guard
+        if cfmcp_window_guard.why_not("oauth.open_browser"):
+            return False
         return bool(webbrowser.open(url, new=1, autoraise=True))
     except Exception:
         return False

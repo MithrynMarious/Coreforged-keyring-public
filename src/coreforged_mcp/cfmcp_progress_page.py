@@ -354,14 +354,15 @@ def page_line(path) -> str:
 
 
 def open_page(path) -> bool:
-    """Open the page in the owner's browser, unless a test run or COREFORGED_NO_BROWSER (the one switch every page honours,
-    with the older CFMCP_NO_BROWSER and EOM's EOM_NO_BROWSER) says not to. Building the page never opens it."""
-    if (os.environ.get("COREFORGED_NO_BROWSER") or os.environ.get("CFMCP_NO_BROWSER") or os.environ.get("EOM_NO_BROWSER")
-            or os.environ.get("PYTEST_CURRENT_TEST")):
-        return False
-    if "pytest" in sys.modules:
-        return False
+    """Open the page in the owner's browser, unless cfmcp_window_guard says no window may open: COREFORGED_NO_BROWSER
+    (the
+    one switch every page honours, with the older CFMCP_NO_BROWSER and EOM's EOM_NO_BROWSER), a test run, or a home
+    folder
+    that isn't the account's own. Building the page never opens it."""
     import webbrowser
+    from coreforged_mcp import cfmcp_window_guard
+    if cfmcp_window_guard.why_not("open_page", strict_modules=sys.modules):
+        return False
     return bool(webbrowser.open(Path(path).resolve().as_uri()))
 
 

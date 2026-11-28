@@ -74,10 +74,12 @@ def command_for(args: list[str]) -> str:
 
 def open_terminal(args: list[str]) -> dict:
     """Open a terminal window on the person's desktop running `coreforged-mcp <args>`: {"opened", "command"}, where
-    command is what to run when no window opened. Nothing a test runs opens a window (COREFORGED_NO_BROWSER=1). The
+    command is what to run when no window opened. Nothing a test or a scratch run opens a window (cfmcp_window_guard).
+    The
     window waits for Enter after its last line (WAIT_FLAG); the command shown is the one a person runs, which doesn't."""
     shown = command_for(args)
-    if os.environ.get("COREFORGED_NO_BROWSER") == "1":
+    from coreforged_mcp import cfmcp_window_guard
+    if cfmcp_window_guard.why_not("open_terminal"):
         return {"opened": False, "command": shown}
     argv = [sys.executable, "-m", "coreforged_mcp.cfmcp_cli", *args, WAIT_FLAG]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}

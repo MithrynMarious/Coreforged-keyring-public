@@ -13,6 +13,7 @@ import pytest
 
 import checkout_fixtures as checkout
 import home_fixtures as homes  # points HOME and USERPROFILE at a scratch folder as it is imported: keep it this early
+import window_fixtures as windows  # stops a real os.startfile or console launch, whatever a test replaced
 # The stand-in launcher every test sees first (EPIC-UNBOXING-228 S-33), so init for Claude Desktop doesn't depend on this machine.
 from desktop_launcher_fixtures import _stand_in_launcher, _the_launcher_every_test_sees_is_a_stand_in  # noqa: F401
 
@@ -50,10 +51,30 @@ def _every_test_runs_under_a_scratch_home_and_never_writes_the_real_one(tmp_path
 @pytest.fixture(autouse=True)
 def _no_test_opens_a_real_browser(monkeypatch):
     """COREFORGED_NO_BROWSER=1 for every test, so nothing a test runs opens a window on the machine running the suite:
-    not in this process, and not in a child it starts, since child_env copies the environment. A test of the real launch
-    path deletes it and replaces webbrowser.open with a fake. On 2026-10-19 one test without this opened a real window on
-    the Magistrate's screen every time the suite ran."""
+    in this
+    process, and in a child that child_env starts (it sets the switch last). A child started any other way gets it only
+    if
+    the test hands it over (terminal_fixtures.mcp_params does), and the terminal route keeps it through its rebuilt
+    environment (cfmcp_terminal.KEPT_FROM_SHELL). On 2026-11-27 a gateway child without it opened a real browser, so
+    cfmcp_window_guard also keeps a window shut in any process whose home folder is not the account's own. A test of the
+    real launch path deletes the switch and replaces webbrowser.open with a fake. On 2026-10-19 one test without this
+    opened a real window on the Magistrate's screen every time the suite ran."""
     monkeypatch.setenv("COREFORGED_NO_BROWSER", "1")
+
+
+@pytest.fixture(autouse=True)
+def _a_test_never_reaches_a_real_window_launch():
+    """The belt under cfmcp_window_guard (wb56): a real os.startfile, or a console opened for a person (a Popen with
+    --wait-for-enter), is stopped by an audit hook (window_fixtures.py) whatever a test replaced. The test that reached
+    one fails here, by name: a stand-in that calls through to the real launcher would have opened a window."""
+    already = len(windows.ATTEMPTS)
+    yield
+    reached = windows.ATTEMPTS[already:]
+    assert not reached, (
+        "this test reached a real window launch, which no test may: "
+        + "; ".join(f"{event} ({what})" for event, what in reached[:8])
+        + ". The launch was stopped. A test replaces the launcher with a stand-in that opens nothing, and never calls "
+        "through to the real one.")
 
 
 def pytest_configure(config):

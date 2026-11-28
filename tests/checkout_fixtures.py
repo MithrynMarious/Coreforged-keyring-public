@@ -19,6 +19,9 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parents[1]
 SRC = CHECKOUT / "src"
 PACKAGE = "coreforged_mcp"
+# What every child a test starts is handed (wb56): the switch that keeps a page, the menu and the terminal from opening
+# a window.
+NO_WINDOW = {"COREFORGED_NO_BROWSER": "1"}
 
 
 def _normal(path) -> str:
@@ -64,7 +67,9 @@ def child_env(home=None, *, checkout: bool = True, drop=(), **extra) -> dict:
     PYTHONPATH names src/ and nothing else, which also drops whatever the developer's shell had on it. A child
     that must run a scratch copy of the package laid out as a bare install is (``checkout=False``) gets no
     PYTHONPATH at all, so nothing but that copy is there to answer. ``home`` makes it the child's home folder;
-    ``drop`` names variables to remove; ``extra`` sets others.
+    ``drop`` names variables to remove; ``extra`` sets others. COREFORGED_NO_BROWSER=1 is set last whatever either says,
+    so
+    no child a test starts opens a window (cfmcp_window_guard).
     """
     env = dict(os.environ)
     for name in drop:
@@ -76,4 +81,5 @@ def child_env(home=None, *, checkout: bool = True, drop=(), **extra) -> dict:
     if home is not None:
         env["HOME"] = env["USERPROFILE"] = str(home)
     env.update(extra)
+    env.update(NO_WINDOW)
     return env
