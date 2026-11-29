@@ -2036,6 +2036,11 @@ def _land_skills(skills: list):
     return skills_installed, skills_not_installed, skills_why, replaced
 
 
+# What install-plugin says of a zip the menu won't install (args.kits_only): only a CoreForged kit that the release key signed goes in from the menu.
+KITS_ONLY_DRAFT = ("Error: the menu installs only CoreForged kits that CoreForged's release key signed, so nothing was installed. "
+                   "If you trust where it came from, run coreforged-mcp install-plugin on the file at your terminal.")
+
+
 def cmd_install_plugin(args):
     """Install a plugin from a zip file. A CoreForged kit (cfmcp_kit_signature.is_kit) installs only when the release
     key signed it as it stands, and its signed record is kept beside it for the gateway's check at each dock.
@@ -2056,19 +2061,20 @@ def cmd_install_plugin(args):
     from coreforged_mcp.cfmcp_product_install import _swap, unsafe_name
 
     zip_path = args.path
+    held = getattr(args, "archive", None)  # the menu's held bytes (cfmcp_menu_extras): the zip it counted, so the file on disk is never read again
     zip_name = os.path.basename(zip_path)  # a line names the zip by its file name alone
     zip_shown = _quoted(zip_name)  # quoted as _zip_refused does, so both quotes show where it ends
-    if not os.path.isfile(zip_path):
+    if held is None and not os.path.isfile(zip_path):
         print(f"Error: {zip_shown} not found", file=sys.stderr)
         sys.exit(1)
-    if os.path.getsize(zip_path) > package.MAX_PACKAGE_BYTES:
+    if (os.path.getsize(zip_path) if held is None else len(held)) > package.MAX_PACKAGE_BYTES:
         _install_refused(f"{zip_shown} is over {package.MAX_PACKAGE_BYTES // 2**20} MB")
 
     user_dir = os.path.join(os.path.expanduser("~"), ".coreforged", "plugins")
     skills_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 
     try:
-        archive = zipfile.ZipFile(zip_path, "r")
+        archive = zipfile.ZipFile(zip_path if held is None else io.BytesIO(held), "r")
     except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError):  # not a zip, cut short, or names unread
         _zip_refused(os.path.basename(zip_path), "isn't a zip that can be read: it's damaged or cut short")
     with archive as zf:
@@ -2120,6 +2126,9 @@ def cmd_install_plugin(args):
 
         from coreforged_mcp import cfmcp_kit_signature as kit_signature
         kit = kit_signature.is_kit(plugin_name)
+        if getattr(args, "kits_only", False) and not (kit and kit_signature.enforcing()):  # the menu takes only a kit the release key signs
+            print(KITS_ONLY_DRAFT, file=sys.stderr)
+            sys.exit(1)
         if kit and not kit_signature.enforcing():
             print(kit_signature.unchecked_note(plugin_name, zip_shown, "installed"), file=sys.stderr)
         elif kit:  # before the licence check and before any earlier copy is touched

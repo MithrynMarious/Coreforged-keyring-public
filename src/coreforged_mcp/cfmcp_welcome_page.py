@@ -100,7 +100,7 @@ answer, an address or a header. The answer is {"name", "added", "code", "restart
 A page the gateway opened in the owner's own browser (owner_screen) also offers to install a kit and to import seeds (cfmcp_menu_extras): POST /menu/extras/count
 takes a chosen file as {"kind", "name", "data" (base64), "product", "property"} and answers what it would do, /extras/confirm acts on exactly that file by its id and
 SHA-256, and /extras/cancel drops the count. Only the owner's own page takes any of them: on any other the answer is ANSWERED_ELSEWHERE_DRAFT, and the body is
-neither parsed nor written. GET /status carries the controls and the counts waiting ("extras") on that page alone.
+neither parsed nor written, and no larger than MAX_BODY. GET /status carries the controls and the counts waiting ("extras") on that page alone.
 
 Every sentence the buyer reads is in WORDS, whose wording is fixed. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
@@ -2101,6 +2101,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _answer(self) -> None:
         page: _Page = self.server.page
+        page.extras.expire()  # a count out of time goes with its scratch copy at any request, not only at a poll or a confirm
         if self.headers.get_all("Host") != [page.host]:
             return self._refuse(403, "forbidden")
         # The path as sent, from the request line: self.path has a leading "//" folded to "/" (gh-87389), which would
@@ -2151,7 +2152,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             return self._refuse(415, "not_json")
         length = self._length()
-        if not length or length > (menu_extras.MAX_UPLOAD_BODY if route == menu_extras.COUNT_ROUTE else MAX_BODY):  # a count carries a file
+        # A count carries a file, and only the owner's own page may send one: any other page has MAX_BODY, as for every other route, before a byte is read.
+        if not length or length > (menu_extras.MAX_UPLOAD_BODY if route == menu_extras.COUNT_ROUTE and page.owner_screen() else MAX_BODY):
             return self._refuse(413, "too_large")
         raw = self.rfile.read(length)
         self._body_read = True
