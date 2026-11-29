@@ -820,6 +820,16 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         return 1
 
     gate = gates[gate_name] if gate_name in gates else questions[gate_name]
+    if gate.idle:  # nothing to ask now: said as it is, and no "Your answer:" follows it. A records failure is said as a failure.
+        print(gate.idle, file=sys.stderr if gate.idle_failed else sys.stdout)
+        return 1 if gate.idle_failed else 0
+    if gate.overview is not None:  # what else is waiting beside this question, listed before it is asked
+        try:
+            listed = gate.overview()
+        except Exception:
+            listed = ""
+        if listed:
+            print(f"\n{listed}")
 
     journey_state = _read_product_journey(product)
     from coreforged_mcp.cfmcp_gate import waiting_on_question

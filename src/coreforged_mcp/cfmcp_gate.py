@@ -110,6 +110,19 @@ class Gate:
     # For a step gate whose refused way acts on the journey (on_refused_way): the line that names the way back, which goes to the
     # AI with the owner's refusal in the chat, even when the walk moves on to another way.
     undo_note: str = ""
+    # For a question whose answer the chat may carry only against the one card the owner was shown (the findings ledger): the chat takes the
+    # owner's words only with the ask id the question gave with that card (walk_gate's ask_id). A call without it, or with an id that is not
+    # the open ask's, takes nothing.
+    chat_needs_ask_id: bool = False
+    # For a question with nothing to ask now (the ledger with nothing waiting, or whose records could not be opened): the line to say in its
+    # place. The terminal prints it and asks nothing, so no "Your answer:" follows it; idle_failed says the line is a failure.
+    idle: str = ""
+    idle_failed: bool = False
+    # A line the terminal prints before it asks the question: what else is waiting beside it.
+    overview: Callable[[], str] | None = None
+    # For a question whose card offers "later": a reply that reads as not yet (later, not now) leaves it waiting. The terminal's one sitting
+    # records nothing, says it is left waiting and moves on, and does not count it as a failure.
+    later: bool = False
 
 # The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
 # terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
@@ -1770,7 +1783,66 @@ def _asks_url(gate: "Gate") -> bool:
     return any("url" in check.expects for check in gate.paths.values())
 
 
-async def answer_from_buyer(
+import contextvars  # noqa: E402  (the chat answer's proof)
+
+# The proof behind the chat answer being recorded right now: the owner's words and the ask id they came with. It is set around one call of
+# answer_from_buyer and is None at any other time, so an answer's action that anything else runs sees no proof.
+CHAT_PROOF: contextvars.ContextVar = contextvars.ContextVar("cfmcp_chat_proof", default=None)
+
+
+def chat_proof() -> dict | None:
+    """What stands behind the chat answer being recorded now ({"words", "ask_id", "reading", "quote"}), or None at any other time. A question's
+    action (Gate.on_answer) reads it to decide whether the chat's answer counts: the owner's words and the ask id of the card shown must both be there."""
+    proof = CHAT_PROOF.get()
+    return dict(proof) if isinstance(proof, dict) else None
+
+
+def keep_proof(journey_path: str, key: str, words: str | None) -> bool:
+    """Keep the owner's words as the proof of what a question's action did with their chat answer, under the journey's gate_words and the key
+    it names, on their own computer. True when they were written; False for empty words or a journey that could not be written."""
+    return _keep_words(journey_path, key, words)
+
+
+def chat_outcome(applied: bool, said: str = "") -> None:
+    """A question's action says what it did with the chat answer: ``applied`` False means nothing was recorded, and ``said`` is the line for the AI.
+    Does nothing outside a chat answer."""
+    proof = CHAT_PROOF.get()
+    if isinstance(proof, dict):
+        proof["outcome"] = {"applied": bool(applied), "said": said}
+
+
+async def answer_from_buyer(ctx, gate: Gate, path_name: str, journey_path: str, *, page_answer: str | None = None,
+                            chat_answer: str | None = None, chat_reading: str | None = None, chat_quote: str | None = None,
+                            chat_ask_id: str | None = None, terminal: tuple | None = None, on_page: bool = False,
+                            line_withheld: str | None = None) -> dict:
+    """The buyer's answer through the sources declared on this gate path (_answer_from_buyer says how). A chat answer runs with its proof in view
+    of the question's action (chat_proof): the owner's words and the ask id they came with. When that action says what it did (chat_outcome), the
+    result says so: ``recorded`` True after it kept the answer, and, when it kept nothing, not_yet with ``recorded`` False and the action's own
+    line, so the AI never reads back an answer that was not kept."""
+    kept = dict(page_answer=page_answer, chat_answer=chat_answer, chat_reading=chat_reading, chat_quote=chat_quote, terminal=terminal,
+                on_page=on_page, line_withheld=line_withheld)
+    if chat_answer is None or page_answer is not None:
+        return await _answer_from_buyer(ctx, gate, path_name, journey_path, **kept)
+    proof = {"words": chat_answer, "ask_id": chat_ask_id, "reading": chat_reading, "quote": chat_quote}
+    token = CHAT_PROOF.set(proof)
+    try:
+        result = await _answer_from_buyer(ctx, gate, path_name, journey_path, **kept)
+    finally:
+        CHAT_PROOF.reset(token)
+    outcome = proof.get("outcome")
+    if gate.chat_needs_ask_id and not isinstance(outcome, dict) and result.get("verdict") in ("pass", "refuse", "error"):
+        outcome = {"applied": False, "said": NOT_KEPT_DRAFT}  # the question's action said nothing about the answer: fail closed, never read back as recorded
+    if isinstance(outcome, dict):
+        if outcome.get("applied"):
+            result["recorded"] = True
+        else:
+            result.update({"verdict": "not_yet", "waiting": False, "recorded": False})
+        if outcome.get("said"):
+            result["assumption"] = outcome["said"]
+    return result
+
+
+async def _answer_from_buyer(
     ctx,
     gate: Gate,
     path_name: str,
@@ -2119,28 +2191,49 @@ def resolve_page_path(gate: Gate, journey_state: dict) -> str:
 
 
 def _load_installed_journey(plugin: str, folder: str, path: str):
-    """The journey.py of the copy installed at ``folder``, loaded for this call alone, or None for one that is refused or
+    """The journey.py of the copy installed at ``folder``, loaded for this call alone (as a module of a package of its own, so its
+    relative imports find the files beside it), or None for one that is refused or
     won't load. Once a release key is pinned (cfmcp_kit_signature.enforcing), a CoreForged kit's is read only after its
     folder passes check_installed, and then from its source alone: check_installed lets a timestamp .pyc stand, because
     no kit is loaded from a cache, so the default loader could run bytecode that the signed file never produced. Any
     failure to check counts as a refusal. With no key pinned, or for a name that is not a kit, it loads as it always did."""
     import importlib.util
+    import re as _re
+    import sys
+    import types
     from coreforged_mcp import cfmcp_kit_signature as kit_signature
 
-    name = f"_coreforged_gate_journey_{plugin}"
+    package = "_coreforged_gate_" + _re.sub(r"\W", "_", plugin)
+    name = f"{package}.journey"
     loader = None
     if kit_signature.is_kit(plugin) and kit_signature.enforcing():
         try:
             kit_signature.check_installed(folder, plugin)
+            kit_signature.load_from_source(folder)  # the journey's siblings are read from their source alone too, never from a cache
         except Exception:
             return None
         loader = kit_signature.SourceOnlyLoader(name, path)
+
+    def _forget() -> None:
+        for key in [key for key in sys.modules if key == package or key.startswith(package + ".")]:
+            del sys.modules[key]
+
+    # The journey is a module of a package of its own whose folder is the installed copy's, as the gateway docks the same folder: its relative
+    # imports (the ledger, the ingest, the site scan) then find the files beside it, and a copy loaded as a lone top-level module would find none
+    # of them. This call's copy replaces the last call's.
+    _forget()
+    parent = types.ModuleType(package)
+    parent.__path__ = [folder]
+    sys.modules[package] = parent
     try:
         spec = importlib.util.spec_from_file_location(name, path, loader=loader)
         module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
         spec.loader.exec_module(module)
     except Exception:
+        _forget()
         return None
+    parent.journey = module
     return module
 
 
@@ -2151,7 +2244,7 @@ def product_journey(plugin: str):
     buyer's copy is in ~/.coreforged/plugins/<plugin>, and the gateway docks it as a package of its own. So, in order:
     the journey the docked product's own server imported (the gateway registers the server as _coreforged_plugin_<plugin>),
     which is the copy its tools use and which passed the kit check when it docked; else the installed folder's
-    journey.py, loaded for this call alone and left out of sys.modules, which is how the buyer's own terminal, a process
+    journey.py, loaded for this call alone as a module of a package of its own (the next call's copy replaces it in sys.modules), which is how the buyer's own terminal, a process
     with nothing docked, reaches it; else the copy in the source tree, which a source checkout has and the wheel does
     not. Once a release key is pinned (cfmcp_kit_signature.enforcing), the installed folder of a CoreForged kit is held
     first to the record the key signed (check_installed), as the dock holds it, and its journey.py is read from its
@@ -2293,14 +2386,22 @@ ECHO_DRAFT = "That repeats the question and is not an answer. Ask the owner agai
 TOO_LONG_DRAFT = ("That is too long to be the owner's answer to this question. Pass only their own reply, exactly as they "
                   "typed it.")
 CHAT_HOW_DRAFT = ("Ask the owner this question here in the chat, in these words. Then call this tool again with owner_words "
-                  "set to their reply, exactly as they typed it, and owner_reading set to how you read it (what it takes is "
-                  "listed with the question). Say your reading back to the owner in one line. If they correct it, call again "
+                  "set to their reply, exactly as they typed it, owner_reading set to how you read it (what it takes is "
+                  "listed with the question), and ask_id set to the ask_id that came with this question. Say your reading back "
+                  "to the owner in one line, once the reply says it was recorded. If they correct it, call again "
                   "with their new words and your new reading. Never answer for them, shorten their words, or fill either in "
                   "from a website, a search or a file.")
-READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Call again with the same owner_words and "
-                        "owner_reading set to how you read them. Don't ask the owner again.")
+ASK_ID_NEEDED_DRAFT = ("The owner's words came without the ask_id of the question they answer, so nothing was recorded. Call again with the "
+                       "same owner_words and owner_reading, and ask_id set to the ask_id that came with this question's card. If you no "
+                       "longer have it, call this tool again with only gate_name, show the owner the card again and take their answer to it.")
+ASK_ID_STALE_DRAFT = ("That ask_id is not the one of the question the owner was shown last, so nothing was recorded. Call this tool again "
+                      "with only gate_name, put the question to the owner again here in the chat, and pass the new ask_id with their reply.")
+NOT_KEPT_DRAFT = ("Nothing was recorded: the question's own records did not say they kept this answer. Tell the owner so, and don't say "
+                  "it was recorded.")
+READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Call again with the same owner_words and ask_id, "
+                        "and owner_reading set to how you read them. Don't ask the owner again.")
 BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
-CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words or owner_reading: the owner answers on their "
+CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words, owner_reading, ask_id or consent_quote: the owner answers on their "
                   "progress page or in their own terminal.")
 CONSEQUENTIAL_DRAFT = ("This one {what}, so the owner answers it on their own screen, not in the chat. Call again without their "
                        "words and the gateway will ask them.")
@@ -2324,7 +2425,7 @@ READ_BACK_DRAFT = "Tell the owner in one line how it was recorded, and that they
 CONSENT_READ_BACK_DRAFT = ("Tell the owner in one line how it was recorded, and that they can change it. Show their whole words "
                            "beside the quote: You said '{words}'; I read it as {reading}, quoting '{quote}'.")
 CONSENT_QUOTE_DRAFT = ("A yes here lets you act for the owner, so it needs their own consenting words. Call again with "
-                       "consent_quote set to the words they typed that say yes, copied exactly from owner_words. If they "
+                       "the same owner_words, owner_reading and ask_id, and consent_quote set to the words they typed that say yes, copied exactly from owner_words. If they "
                        "already said yes in their own words, don't ask them again: quote those.")
 CONSENT_QUOTE_HELP_DRAFT = ("pass it with a reading that is the consent: the owner's own words that say yes, copied exactly "
                             "from owner_words")
@@ -2522,11 +2623,12 @@ def _take_reading(gate: Gate, reading) -> str | dict:
     return {"yes": "yes", "no": "no", "not_yet": "not yet"}[said.lower()]
 
 
-def _keep_words(journey_path: str, step: str, words: str | None) -> None:
-    """Keep the owner's words beside a question's answer, as a verdict keeps them: under the journey's gate_words, on their own computer."""
+def _keep_words(journey_path: str, step: str, words: str | None) -> bool:
+    """Keep the owner's words beside a question's answer, as a verdict keeps them: under the journey's gate_words, on their own computer. True
+    when they were written; False when there were no words to keep or the journey could not be written."""
     said = words.strip() if isinstance(words, str) else ""
     if not said:
-        return
+        return False
 
     def _updater(state: dict) -> dict:
         kept = state.get("gate_words")
@@ -2537,7 +2639,8 @@ def _keep_words(journey_path: str, step: str, words: str | None) -> None:
     try:
         update_journey(journey_path, _updater)
     except (OSError, JourneyLockBusy):
-        pass
+        return False
+    return True
 
 
 def _keep_quote(journey_path: str, step: str, quote: str | None) -> None:
@@ -2608,7 +2711,7 @@ def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None, q
     different one runs the action for the new answer, so the journey follows the owner's last answer; where the gate says the
     action cannot be taken back (undo_note), the AI is told so. Returns {"unchanged": True}, {"undo_note": ...} or {}."""
     prior = _last_reading(journey_path, gate.step)
-    if prior == value:
+    if prior == value and not gate.chat_needs_ask_id:  # a ledger card is its own answer: the step's last reading belongs to another card
         return {"unchanged": True}
     _record_answer(gate, value, "chat")
     _set_reading(journey_path, gate.step, value)
@@ -2669,13 +2772,24 @@ def _echoes(said: str, asked: str, choices: tuple = ()) -> bool:
     return len(a) >= 16 and (a in b or b in a)
 
 
-def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str) -> dict | None:
-    """Why the words handed over as the owner's are not taken now, as a result to hand back, or None when they may be read."""
+def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str, ask_id: str | None = None) -> dict | None:
+    """Why the words handed over as the owner's are not taken now, as a result to hand back, or None when they may be read. A question that
+    takes the chat only against the card shown (Gate.chat_needs_ask_id) also needs the ask id of the open ask: without it, or with another
+    ask's, nothing is read and nothing is recorded. An ask id that is given is checked on any question, so an old or made-up one takes nothing."""
     asks = read_journey(journey_path).get(CHAT_ASKS)
     ask = asks.get(gate.step) if isinstance(asks, dict) else None
     if not (isinstance(ask, dict) and ask.get("digest") == _digest(ask_text)):
         return {"verdict": "not_yet", "assumption": NO_ASK_YET_DRAFT, "source": None, "waiting": True,
                 **_chat_ask(journey_path, gate, ask_text)}
+    if gate.chat_needs_ask_id or (isinstance(ask_id, str) and ask_id.strip()):  # an ask id that is given is checked on any question
+        import secrets
+        given = ask_id.strip() if isinstance(ask_id, str) else ""
+        if not given:
+            return {"verdict": "not_yet", "assumption": ASK_ID_NEEDED_DRAFT, "source": "chat", "waiting": False, "ask_id_needed": True,
+                    "recorded": False}
+        if not (isinstance(ask.get("id"), str) and secrets.compare_digest(given.encode("utf-8"), ask["id"].encode("utf-8"))):
+            return {"verdict": "not_yet", "assumption": ASK_ID_STALE_DRAFT, "source": "chat", "waiting": False, "stale_ask": True,
+                    "recorded": False}
     if len(said) > _CHAT_MAX_CHARS:
         return {"verdict": "unclear", "assumption": TOO_LONG_DRAFT, "source": "chat", "waiting": False}
     if _echoes(said, ask_text, gate.choices):
@@ -2743,7 +2857,7 @@ def _read_back(gate: Gate, result: dict, reading, quote, words: str) -> str:
 
 
 async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
-                    owner_reading: str | None = None, consent_quote: str | None = None) -> dict:
+                    owner_reading: str | None = None, consent_quote: str | None = None, ask_id: str | None = None) -> dict:
     """Try the gate's paths in order and record the verdict (_walk_gate says how). The owner's words are cleaned, and any key
     shape is cut out of them, before anything reads, compares or keeps them; the result then carries ``key_cut`` and
     KEY_CUT_DRAFT for the AI."""
@@ -2757,7 +2871,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
     elif consent_quote is not None:
         quote = ""  # not text: no quote
     result = await _walk_gate(ctx, gate, journey_path, start_path, owner_words=owner_words, owner_reading=owner_reading,
-                              consent_quote=quote)
+                              consent_quote=quote, ask_id=ask_id)
     if key_cut:
         result["key_cut"] = True
         result["assumption"] = f"{result.get('assumption') or ''} {KEY_CUT_DRAFT}".strip()
@@ -2765,7 +2879,7 @@ async def walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *,
 
 
 async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *, owner_words: str | None = None,
-                     owner_reading: str | None = None, consent_quote: str | None = None) -> dict:
+                     owner_reading: str | None = None, consent_quote: str | None = None, ask_id: str | None = None) -> dict:
     """Try paths in order. On refuse + next_path, move to the next path. When all paths
     refuse or on_refuse is human_guide, return refuse with routed_to='human_guide'.
 
@@ -2803,6 +2917,11 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
     nothing, is answered on the owner's own screen: a call that passes owner_words, owner_reading or consent_quote to it comes back
     not_yet with CONSEQUENTIAL_DRAFT, nothing is read or recorded, and the next call without their words asks them there.
 
+    A question that takes the chat only against the card shown (Gate.chat_needs_ask_id, the findings ledger) takes the owner's words only with ``ask_id``,
+    the id of the open ask that came with that card. Without it, or with an id an older or another ask had, the call comes back not_yet with
+    ASK_ID_NEEDED_DRAFT or ASK_ID_STALE_DRAFT, and nothing is read or recorded. A question's action may say that it kept nothing (chat_outcome): the
+    result then has ``recorded`` False and no read_back, and ``recorded`` True after it kept the answer.
+
     With "chat" out of cfmcp_buyer.BUYER_SOURCES, a call that passes owner_words, owner_reading or consent_quote comes back unclear with
     CHAT_OFF_DRAFT before anything else is read, and nothing is recorded; the page, the terminal and the form answer as before.
 
@@ -2839,13 +2958,13 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
         chat = chat_allowed(check)
         if said and chat:
             ask_text = _ask_text(gate, path_name, check, state)
-            refused = (_chat_refusal(journey_path, gate, ask_text, said)
+            refused = (_chat_refusal(journey_path, gate, ask_text, said, ask_id=ask_id)
                        or _consent_refusal(gate, owner_reading, said, consent_quote, ask_text))
             if refused is not None:
                 refused["path"] = path_name
                 return refused
         result = await answer_from_buyer(ctx, gate, path_name, journey_path, chat_answer=said or None,
-                                         chat_reading=owner_reading, chat_quote=consent_quote)
+                                         chat_reading=owner_reading, chat_quote=consent_quote, chat_ask_id=ask_id)
         result["path"] = path_name
         noted = result.get("undo_note") or noted
         if chat and result.get("waiting"):  # nothing answered yet: ask in the chat, where the owner is
@@ -2933,6 +3052,10 @@ SITTING_DONE_DRAFT = 'That is every open question. Go back to your AI chat and s
 SITTING_PARTIAL_DRAFT = ("Some answers were not recorded (listed above). Run the same command again to answer them, then go "
                          'back to your AI chat and say "carry on".')
 SITTING_NONE_DRAFT = "{name} has no open questions for you right now."
+SITTING_LEFT_ONE_DRAFT = "  Left waiting, as you said."
+SITTING_LEFT_HEAD_DRAFT = "Left waiting, as you said:"
+SITTING_LEFT_DRAFT = ("Those stay waiting. Run the same command again when you want to answer them, then go back to your AI chat and "
+                      'say "carry on".')
 SITTING_NOT_READ_DRAFT = "I couldn't read that, so nothing was recorded for this question."
 SITTING_LOST_DRAFT = "It didn't save."
 SITTING_RETRY_OR_SKIP_DRAFT = 'Type "retry" to save it again, or "skip" to move on. '
@@ -2994,7 +3117,7 @@ def _open_question_names(journey, questions: dict, state: dict) -> list[str]:
 
 
 def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tuple[str, str]:
-    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, timeout. When the answer
+    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, later, timeout. When the answer
     was read and didn't save, ``keep["stored"]`` holds it, so the sitting can save it again."""
     for _attempt in range(2):
         reply = ask("  > ")
@@ -3003,6 +3126,8 @@ def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tu
         if not reply.strip():
             return "skipped", ""
         verdict, value = read_question(gate, reply)
+        if gate.later and verdict == "not_yet" and value is None:  # "later": the question stays waiting, and the sitting goes on
+            return "later", ""
         stored = value
         if stored is None and not _asks_id(gate):
             stored = {"pass": "yes", "refuse": "no"}.get(verdict)
@@ -3104,7 +3229,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
     if not todo:
         say(SITTING_NONE_DRAFT.format(name=terminal._display_name(product)))
         return 0
-    recorded, failed = [], []
+    recorded, failed, left = [], [], []
     for name in todo:
         gate = questions[name]
         check = next((c for c in gate.paths.values() if "tty" in c.sources), None)
@@ -3126,6 +3251,9 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
             say(SITTING_RECORDED_ONE_DRAFT.format(label=label))
+        elif outcome == "later":  # the owner left it waiting: nothing recorded, and no failure
+            left.append(name)
+            say(SITTING_LEFT_ONE_DRAFT)
         elif outcome not in ("skipped", "kept"):  # kept: a newer answer on record stands, as the owner chose
             failed.append((name, {"not_read": SITTING_NOT_READ_DRAFT, "lost": SITTING_LOST_DRAFT,
                                   "timeout": SITTING_NO_REPLY_DRAFT}[outcome]))
@@ -3140,7 +3268,11 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         say(SITTING_NOT_RECORDED_HEAD_DRAFT)
         for name, why in failed:
             say(f"  {name}: {why}")
-    say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
+    if left:
+        say(SITTING_LEFT_HEAD_DRAFT)
+        for name in left:
+            say(f"  {name}")
+    say(SITTING_PARTIAL_DRAFT if failed else SITTING_LEFT_DRAFT if left else SITTING_DONE_DRAFT)
     try:
         say(owner_log_line())  # the owner's log, checked: whole, or the first broken entry, and whether logging has stopped
     except Exception:
