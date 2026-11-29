@@ -1997,7 +1997,12 @@ def _plan_skills(zf, names, args, skills_dir, plugin=None) -> list:
                 if record is not None:
                     own[name] = record
         asked = [name for name, _folder in taken if name not in own]
-        if asked and not getattr(args, "replace_skills", False):
+        if asked and getattr(args, "leave_owners_skills", False):
+            # The menu's rule (cfmcp_menu_extras): a skill the owner wrote or changed is never replaced and never stops the install. It is left as it is,
+            # named in args.left_skills for the count, and the kit's other skills install.
+            args.left_skills = list(asked)
+            skills = [one for one in skills if one[0] not in asked]
+        elif asked and not getattr(args, "replace_skills", False):
             named = ", ".join(_quoted(name, 80) for name in asked)
             print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
                   file=sys.stderr)
@@ -2143,6 +2148,13 @@ def cmd_install_plugin(args):
             members.append((member, rel))
 
         skills = _plan_skills(zf, names, args, skills_dir, plugin_name)
+
+        plan = getattr(args, "plan", None)
+        if plan is not None:  # the menu's count (cfmcp_menu_extras): every check above has run, and nothing is asked, written or changed
+            plan.update(plugin=plugin_name, version=manifest_data.get("version"), kit=bool(kit), signed=bool(kit and kit_signature.enforcing()),
+                        license_required=bool(manifest_data.get("license_required", False)), files=len(members), skills=skills,
+                        left=list(getattr(args, "left_skills", [])))
+            return
 
         if manifest_data.get("license_required", False) and not args.key:
             args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))

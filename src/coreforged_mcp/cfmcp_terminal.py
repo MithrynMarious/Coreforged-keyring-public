@@ -777,11 +777,17 @@ def run_import_seeds(product: str, seed_file: str, property_id: str | None = Non
         return 1
     if result.get("declined"):  # _typed_count has said why
         return 1
-    proposed, skipped = result["proposed"], result["skipped"]
-    print(f"Imported {len(proposed)} entries from {result['file']} as proposals for property {result['property']}." + (f" {len(skipped)} already there, left alone." if skipped else ""))
+    proposed = result["proposed"]
+    print(imported_line(result))
     if proposed:
         print(f"Each waits for your own yes, one card at a time: coreforged-mcp gate {product} ledger")
     return 0
+
+
+def imported_line(result: dict) -> str:
+    """What an import says it did, as the terminal and the menu both say it: how many entries went in as proposals, from which file, for which property, and how many were already there and left alone."""
+    proposed, skipped = result["proposed"], result["skipped"]
+    return f"Imported {len(proposed)} entries from {result['file']} as proposals for property {result['property']}." + (f" {len(skipped)} already there, left alone." if skipped else "")
 
 
 def run_gate(product: str, gate_name: str, path_name: str) -> int:

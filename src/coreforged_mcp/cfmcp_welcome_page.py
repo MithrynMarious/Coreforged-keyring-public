@@ -97,6 +97,11 @@ else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
 answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}.
 
+A page the gateway opened in the owner's own browser (owner_screen) also offers to install a kit and to import seeds (cfmcp_menu_extras): POST /menu/extras/count
+takes a chosen file as {"kind", "name", "data" (base64), "product", "property"} and answers what it would do, /extras/confirm acts on exactly that file by its id and
+SHA-256, and /extras/cancel drops the count. Only the owner's own page takes any of them: on any other the answer is ANSWERED_ELSEWHERE_DRAFT, and the body is
+neither parsed nor written. GET /status carries the controls and the counts waiting ("extras") on that page alone.
+
 Every sentence the buyer reads is in WORDS, whose wording is fixed. LIFETIME_S, TRIES, GRACE_S,
 HEARTBEAT_S, TAB_OPEN_S and OPENING_S are draft figures for the security review.
 """
@@ -123,6 +128,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+from coreforged_mcp import cfmcp_menu_extras as menu_extras
 from coreforged_mcp import cfmcp_product_identity as product_identity
 
 log = logging.getLogger("coreforged.welcome_page")
@@ -456,6 +462,7 @@ ASK_SENDING_DRAFT = "Sending your answer..."
 ASK_LATER_DRAFT = "Later"
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT})
+WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -483,6 +490,7 @@ _GATE_ROUTE = "/gate"
 _AGAIN_ROUTE = "/again"
 _KEY_ROUTE = "/key"
 _PROGRESS_ROUTE = "/progress"
+_EXTRAS_ROUTES = menu_extras.ROUTES  # the owner's install of a kit and import of seeds: count, confirm, cancel
 _PLUGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # cfmcp_product_install's: no other shape reaches a hook
 _CODE = re.compile(r"[a-z][a-z_]{0,47}")  # what a dock answer's code may be: never a path or an error's text
 # A standing yes's since, in UTC to the second, and its by, as cfmcp_docked keeps them: a terminal's y, or for a yes
@@ -895,6 +903,11 @@ def _kit_card_answer(answer: str, owner_screen: bool, name: object) -> tuple[int
     return 200, {"verdict": reply.get("verdict"), "assumption": reply.get("assumption", ""), "source": reply.get("source")}
 
 
+def _extras_elsewhere() -> dict:
+    """The answer to an install or a seed import asked on a page that isn't the owner's own: the words a card's answer gets there. Nothing was read or written."""
+    return {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "message": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+
+
 def _page_log(owner_screen: bool) -> str | None:
     """The owner's log, checked, in a line for GET /status (cfmcp_gate.owner_log_line): whole, or the first broken entry. Only on a page
     the gateway opened in the owner's own browser."""
@@ -1281,6 +1294,7 @@ class _Page:
         self._claimed_products = claimed_products
         self._expect = tuple(expect)  # the plugins' names of the products a caller opened the menu for
         self._key_busy = False  # a key is being added
+        self.extras = menu_extras.Extras()  # the install and the seed import: the owner's own page only (extras_answer)
         self._visit: list[dict] = []  # the products finished since the page opened, in order: {"name", "key", "docked"}
         self._result: dict | None = None  # the last claim's result, shown while the page is in done
         self._before: set[str] | None = None  # the plugins claimed when the running claim began; None when nothing says
@@ -1491,6 +1505,8 @@ class _Page:
             checked = _page_log(self._owner_screen)  # the owner's log, checked, on their own page only
             if checked:
                 answer["log"] = checked
+            if self._owner_screen:  # install and import-seeds, and the counts waiting: the owner's own page only
+                answer["extras"] = self.extras.offer()
             if self.state == "done" and self._result is not None:
                 answer["result"] = dict(self._result)
             return answer
@@ -1683,6 +1699,7 @@ class _Page:
             log.info("The CoreForged menu stopped (%s).", reason)
         self._server.shutdown()
         self._server.server_close()
+        self.extras.close()  # the scratch copies of any counts go with the page
 
     # --- What a pipeline's Steps call, each for its own try. ---
 
@@ -1834,6 +1851,27 @@ class _Page:
             with self._lock:
                 self._key_busy = False
         return 200, _key_outcome(fields.name, answer)
+
+    def extras_answer(self, route: str, raw: bytes) -> tuple[int, dict]:
+        """POST /extras/count, /extras/confirm and /extras/cancel: the owner's install of a kit and import of seeds (cfmcp_menu_extras). First, as for a card:
+        only the owner's own page hears anything, and on any other the answer is ANSWERED_ELSEWHERE_DRAFT, with the body unparsed and nothing written. Then
+        its gates are Dock's: 410 once the page has ended, 409 while a claim, an email update, a dock or another extra runs. It never takes a try."""
+        with self._lock:
+            if not self._owner_screen:
+                return 200, _extras_elsewhere()
+            refusal = self._refusal(("expired", "too_many_tries"), docking_too=True)
+            if refusal:
+                return refusal
+            if _clock() >= self._deadline:  # a finished page past its time is ended, though its server hasn't stopped yet
+                return 410, {"error": "ended", "state": self.state}
+            self._docking = True  # a change to the products runs: no claim, dock or other extra beside it
+        try:
+            return self.extras.take(route, _json_object(raw))
+        except Exception:  # its text can name a path, so it goes nowhere
+            return 500, {"error": "server_error"}
+        finally:
+            with self._lock:
+                self._docking = False
 
     def open_progress(self, name: str) -> tuple[int, dict]:
         """Open a product's progress page in the buyer's browser, by the launch the menu itself took: the file is
@@ -2090,7 +2128,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if route == "/products":
                 return self._json(*page.products())
         elif route in ("/claim", "/email", *_DOCK_ROUTES, _STANDING_ROUTE, _GATE_ROUTE, _AGAIN_ROUTE, _KEY_ROUTE,
-                       _PROGRESS_ROUTE):
+                       _PROGRESS_ROUTE, *_EXTRAS_ROUTES):
             return self._post(page, route)
         self._refuse(404, "no_such_page")
 
@@ -2113,10 +2151,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             return self._refuse(415, "not_json")
         length = self._length()
-        if not length or length > MAX_BODY:
+        if not length or length > (menu_extras.MAX_UPLOAD_BODY if route == menu_extras.COUNT_ROUTE else MAX_BODY):  # a count carries a file
             return self._refuse(413, "too_large")
-        payload = _json_object(self.rfile.read(length))
+        raw = self.rfile.read(length)
         self._body_read = True
+        if route in _EXTRAS_ROUTES:  # parsed only for the owner's own page (extras_answer): no other page has anything decoded
+            return self._json(*page.extras_answer(route, raw))
+        payload = _json_object(raw)
         if route == "/claim":
             fields = _claim_fields(payload)
             return self._json(*page.claim(*fields)) if fields else self._refuse(400, "bad_request")

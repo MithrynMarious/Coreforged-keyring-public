@@ -107,6 +107,25 @@
 <p id="key-message" class="message" role="status"></p>
 </section>
 
+<section id="extras" class="card" hidden>
+<h2>{{extras_head}}</h2>
+<p class="lede">{{extras_lede}}</p>
+<div class="field">
+<label for="extras-kit-file">{{extras_install_label}}</label>
+<input id="extras-kit-file" type="file" accept=".zip,application/zip">
+</div>
+<div id="extras-seeds" class="field" hidden>
+<label for="extras-seeds-product">{{extras_product}}</label>
+<select id="extras-seeds-product"></select>
+<label for="extras-seeds-property">{{extras_property}}</label>
+<input id="extras-seeds-property" type="text" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+<label for="extras-seeds-file">{{extras_seeds_label}}</label>
+<input id="extras-seeds-file" type="file" accept=".json,application/json">
+</div>
+<ul id="extras-counts" class="ask-list" aria-live="polite"></ul>
+<p id="extras-message" class="message" role="status"></p>
+</section>
+
 <section id="email-on-file" class="card">
 <h2>{{your_email}}</h2>
 <p id="email-masked" class="email-masked"></p>
