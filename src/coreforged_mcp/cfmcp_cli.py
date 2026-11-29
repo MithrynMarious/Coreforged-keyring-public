@@ -1955,14 +1955,18 @@ def _sealed_guide_records(plugin_name: str, bundle=None) -> list[tuple[str, str]
     return [(shard, slug) for slug in products.slugs_for(str(plugin_name).casefold())] if shard else []
 
 
-def _plan_skills(zf, names, args, skills_dir) -> list:
-    """The skills in the open zip ``zf`` to install: each name is checked, and none already in ``skills_dir`` is
-    replaced unless the person asked. A skill that can't be installed ends the run with exit 1, before anything is
-    written. Used by install-plugin, and by install-bundle for the KeyRing's kit."""
+def _plan_skills(zf, names, args, skills_dir, plugin=None) -> list:
+    """The skills in the open zip ``zf`` to install, each as (name, folder, text, record): each name is checked, and
+    none already in ``skills_dir`` is replaced unless the person asked, but the kit's own. A skill is the kit's own
+    when its text has its hash in a record of kit ``plugin`` that the release key verifies, the installed copy's or a
+    remembered kit folder's (cfmcp_kit_guides); ``record`` is that record, else None. The kit's own is replaced
+    without asking and named in the reply, and only a skill the person wrote or changed stops the run. A skill that
+    can't be installed ends the run with exit 1, before anything is written. Used by install-plugin, and by
+    install-bundle for the KeyRing's kit."""
     import zipfile
     import zlib
 
-    skills = []
+    skills, own = [], {}  # own: the kit's own skills among those already there, by name, each with the record that says so
     if not getattr(args, "no_skills", False):
         for member in sorted(n for n in names if re.match(r"^skills/[^/]+\.md$", n)):
             try:
@@ -1983,28 +1987,48 @@ def _plan_skills(zf, names, args, skills_dir) -> list:
             skills.append((skill_name, folder, skill_text))
         if len({name.casefold() for name, _, _ in skills}) < len(skills):
             _install_refused("two of the plugin's skills have the same name")
-        taken = [name for name, folder, text in skills if os.path.lexists(folder) and not _same_skill(folder, text)]
-        if taken and not getattr(args, "replace_skills", False):
-            named = ", ".join(_quoted(name, 80) for name in taken)
+        taken = [(name, folder) for name, folder, text in skills
+                 if os.path.lexists(folder) and not _same_skill(folder, text)]
+        if taken and plugin:
+            from coreforged_mcp import cfmcp_kit_guides as kit_guides
+            records = kit_guides.skill_records(plugin, os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", plugin))
+            for name, folder in taken:
+                record = kit_guides.own_skill_record(folder, records)
+                if record is not None:
+                    own[name] = record
+        asked = [name for name, _folder in taken if name not in own]
+        if asked and not getattr(args, "replace_skills", False):
+            named = ", ".join(_quoted(name, 80) for name in asked)
             print(f"Error: the skills folder already has a skill named {named}, so nothing was installed.",
                   file=sys.stderr)
             print("  Run it again with --replace-skills to replace it, or with --no-skills to install the plugin "
                   "without its skills.", file=sys.stderr)
             sys.exit(1)
-    return skills
+    return [(name, folder, text, own.get(name)) for name, folder, text in skills]
 
 
 def _land_skills(skills: list):
-    """Write each skill ``_plan_skills`` returned. Returns the folders that landed, how many didn't, and why each
-    didn't."""
-    skills_installed, skills_not_installed, skills_why = [], 0, []
-    for skill_name, _folder, skill_text in skills:  # each one checked before anything was written
+    """Write each skill ``_plan_skills`` returned. Returns the folders that landed, how many didn't, why each didn't,
+    and the kit's own skills it replaced without asking, as (name, record). A skill that was the kit's own when it was
+    planned is checked again just before it is written, since the key prompt and the swap came between the two: one
+    that no longer has a text its record lists is the owner's now, and is left as it is."""
+    skills_installed, skills_not_installed, skills_why, replaced = [], 0, [], []
+    for skill_name, folder, skill_text, record in skills:  # each one checked before anything was written
+        if record is not None:
+            from coreforged_mcp import cfmcp_kit_guides as kit_guides
+            if kit_guides.own_skill_record(folder, [record]) is None:  # the record found when it was planned, held here
+                skills_not_installed += 1
+                skills_why.append(_skill_not_installed(skill_name, _SKILL_CHANGED))
+                continue
         landed = _install_skill(skill_name, skill_text, skills_why)
         if landed is None:
             skills_not_installed += 1
-        elif landed not in skills_installed:  # each folder once, as it lands on disk
+            continue
+        if landed not in skills_installed:  # each folder once, as it lands on disk
             skills_installed.append(landed)
-    return skills_installed, skills_not_installed, skills_why
+        if record is not None:  # the kit's own, replaced without asking
+            replaced.append((skill_name, record))
+    return skills_installed, skills_not_installed, skills_why, replaced
 
 
 def cmd_install_plugin(args):
@@ -2014,7 +2038,8 @@ def cmd_install_plugin(args):
     Every check runs before anything is changed: the plugin's name and each skill's name must be one folder name, and
     every file's path must stay inside the plugin's folder. The copy is unpacked in a staging folder and swapped in, so
     an earlier copy stays until the new one has taken its place. A skill already in ~/.claude/skills is replaced only
-    with --replace-skills."""
+    with --replace-skills, but one the kit shipped before, which a record the release key signed lists by its hash, is
+    replaced without it (_plan_skills), and the reply names it."""
     import http.client
     import io
     import secrets
@@ -2117,7 +2142,7 @@ def cmd_install_plugin(args):
                 sys.exit(1)
             members.append((member, rel))
 
-        skills = _plan_skills(zf, names, args, skills_dir)
+        skills = _plan_skills(zf, names, args, skills_dir, plugin_name)
 
         if manifest_data.get("license_required", False) and not args.key:
             args.key = _key_typed_here(plugin_name, show=getattr(args, "show", None))
@@ -2241,7 +2266,7 @@ def cmd_install_plugin(args):
         elif shadow:
             print(shadow, file=sys.stderr)
 
-        skills_installed, skills_not_installed, skills_why = _land_skills(skills)
+        skills_installed, skills_not_installed, skills_why, replaced = _land_skills(skills)
 
     from coreforged_mcp.cfmcp_licensing import _said_quoted
     print(_said_quoted(_INSTALLED, plugin_name))  # a plain name only, and no path under the home folder
@@ -2254,6 +2279,8 @@ def cmd_install_plugin(args):
             print(line)  # a guide that stayed sealed, or a folder that couldn't be used, is told
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
+    for line in _replaced_lines(replaced):  # each of the kit's own skills it replaced without asking, and the record
+        print(line)
     for line in skills_why:  # each skill that wasn't installed, and why; the plugin itself is in place
         print(line, file=sys.stderr)
     if not getattr(args, "in_bundle", False):  # install-bundle ends once, with the one next step for every kit
@@ -2267,8 +2294,10 @@ INSTALL_BUNDLE_HELP_DRAFT = ("Install every kit in a release zip, or in a folder
                              "that can't be installed stops nothing else")
 INSTALL_BUNDLE_PATH_HELP_DRAFT = "A release .zip that holds kit .zip files, or a folder of kit .zip files"
 INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT = "Don't install the kits' bundled skills/*.md to ~/.claude/skills/"
-INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT = ("Replace a skill already in ~/.claude/skills/ that has the same name as one of "
-                                            "a kit's")
+INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT = ("Also replace a skill in ~/.claude/skills/ that has the same name as one of a "
+                                            "kit's, when it is one you wrote or changed. A skill a kit shipped earlier is "
+                                            "replaced without this flag when a signed record of the kit on this PC "
+                                            "lists it")
 INSTALL_BUNDLE_KIT_DRAFT = "Kit {number} of {total}: {zip}"
 INSTALL_BUNDLE_OK_DRAFT = "  {zip}: installed"
 INSTALL_BUNDLE_FAILED_DRAFT = "  {zip}: NOT installed. {why}"
@@ -2423,10 +2452,13 @@ def _install_the_keyring_kit(zf, names, args, zip_shown) -> None:
     except kit_signature.KitRefused as refused:
         print(kit_signature.install_refusal(zip_shown, package.KEYRING_KIT, refused.code), file=sys.stderr)
         sys.exit(1)
-    skills_installed, skills_not_installed, skills_why = _land_skills(_plan_skills(zf, names, args, skills_dir))
+    skills_installed, skills_not_installed, skills_why, replaced = _land_skills(
+        _plan_skills(zf, names, args, skills_dir, package.KEYRING_KIT))
     print(INSTALL_BUNDLE_KEYRING_DRAFT)
     if skills_installed or skills_not_installed:
         print(_skills_line(skills_installed, skills_not_installed))
+    for line in _replaced_lines(replaced):  # each of the kit's own skills it replaced without asking, and the record
+        print(line)
     for line in skills_why:  # each skill that wasn't installed, and why
         print(line, file=sys.stderr)
     args.keyring_kit = True
@@ -2553,6 +2585,31 @@ _SKILLS_INSTALLED = "Installed {count} skill(s) to ~/.claude/skills/{listed}."  
 
 
 _SKILLS_NAMED_AT_MOST = 3  # the skills line quotes at most this many names, so several can't spell a sentence
+# What install-plugin says of each skill it replaced without asking, because the kit shipped that text: its name and the
+# signed record that says so (cfmcp_kit_guides.SkillRecord), by where it was found and the first characters of its fingerprint.
+_SKILL_REPLACED = "Replaced the skill '{name}' with the kit's new copy. It was the kit's own: its text is in {record}."
+_SKILLS_REPLACED_UNNAMED = "Replaced {count} more of the kit's own skills, whose names aren't shown here."
+_RECORD_WORDS = {  # keyed by cfmcp_kit_guides.RECORD_INSTALLED and RECORD_FOLDER
+    "installed": "the signed record of the kit installed here (record {fingerprint})",
+    "folder": "the signed record in a kit folder you unzipped before (record {fingerprint})",
+}
+
+
+def _replaced_lines(replaced: list) -> list[str]:
+    """The lines for the kit's own skills a run replaced without asking, as (name, record): each skill's name in quotes
+    with the record that made it the kit's own. Only a plain name shows, by the rule the skills line follows
+    (_skills_line), and the rest are counted, so no skill file can word a line."""
+    from coreforged_mcp.cfmcp_licensing import _UNNAMED_PRODUCT, _shown_name
+    lines, unnamed = [], 0
+    for name, record in replaced:
+        if _shown_name(name) != name or name == _UNNAMED_PRODUCT:
+            unnamed += 1
+            continue
+        where = _RECORD_WORDS[record.where].format(fingerprint=record.fingerprint[:12])
+        lines.append(_SKILL_REPLACED.format(name=name, record=where))
+    if unnamed:
+        lines.append(_SKILLS_REPLACED_UNNAMED.format(count=unnamed))
+    return lines
 
 
 def _install_skill(skill_name: str, skill_text: str, not_installed: list | None = None):
@@ -2601,6 +2658,8 @@ _SKILL_REFUSED = "the disk refused it"
 _SKILL_REFUSED_PERMISSION = "the disk refused it (permission denied)"
 _SKILL_REFUSED_FULL = "the disk refused it (the disk is full)"
 _SKILL_NAME_KEPT = "its name is the installer's own word for a name it doesn't show"
+_SKILL_CHANGED = ("it changed after CoreForged checked it, so it was left as it is. To replace it, run the install again "
+                  "with --replace-skills")
 
 
 def _skill_refused_why(e: OSError) -> str:
@@ -3913,7 +3972,9 @@ def main():
     )
     install.add_argument(
         "--replace-skills", action="store_true",
-        help="Replace a skill already in ~/.claude/skills/ that has the same name as one of the plugin's",
+        help="Also replace a skill in ~/.claude/skills/ that has the same name as one of the plugin's, when it is one you "
+             "wrote or changed. A skill this kit shipped earlier is replaced without this flag when a signed record "
+             "of the kit on this PC lists it",
     )
     install_bundle = sub.add_parser("install-bundle", help=INSTALL_BUNDLE_HELP_DRAFT)
     install_bundle.add_argument("path", help=INSTALL_BUNDLE_PATH_HELP_DRAFT)
