@@ -174,6 +174,24 @@ def _legacy_modules_use_the_file_master_key_backend(request, monkeypatch):
         monkeypatch.setenv("COREFORGED_MASTER_KEY_BACKEND", "file")
 
 
+# These modules load DAM's journey bare (dam_fixtures.load_journey), with DAM's plugin folder off sys.path, and step
+# 25's stage box reads DAM's ledger. A real install always has that folder first on sys.path (the gateway's plugin
+# loader and DAM's server.py put it there), so the journey's bare import of its ledger finds it. Since a ledger that
+# can't be loaded refuses plainly instead of passing silently, these modules passed only when an earlier module had
+# left the folder importable. The Magistrate's ruling (2026-11-29) is to run exactly these modules with the folder first
+# on sys.path, undone after each test, and with their assertions unchanged.
+_DAM_FOLDER_ON_PATH_MODULES = {
+    "test_dam_journey", "test_dam_wb28_box_items", "test_stage_box", "test_stage_box_bound_to_record",
+    "test_stage_box_installed_first", "test_stage_box_manual",
+}
+
+
+@pytest.fixture(autouse=True)
+def _dam_modules_load_the_journey_with_its_folder_on_the_path(request, monkeypatch):
+    if request.module.__name__ in _DAM_FOLDER_ON_PATH_MODULES:
+        monkeypatch.syspath_prepend(str(checkout.SRC / "coreforged_mcp" / "plugins" / "digital-analytics"))
+
+
 _DAM_MODULES: dict = {}
 
 
