@@ -622,3 +622,6 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+/* The menu's install and seed import: a count is an ask card, and what a confirm or a refusal says keeps its line breaks. */
+#extras-message { white-space: pre-line; overflow-wrap: anywhere; }
+#extras select, #extras input[type="file"] { max-width: 100%; }

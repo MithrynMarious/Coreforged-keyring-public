@@ -44,6 +44,17 @@
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
   const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
+  const extrasCard = byId("extras"); // install a kit and import seeds: the owner's own page only (the status carries "extras" for no other)
+  const extrasCounts = byId("extras-counts");
+  const extrasMessage = byId("extras-message");
+  const kitFile = byId("extras-kit-file");
+  const seedsBlock = byId("extras-seeds");
+  const seedsFile = byId("extras-seeds-file");
+  const seedsProduct = byId("extras-seeds-product");
+  const seedsProperty = byId("extras-seeds-property");
+  const shownCounts = new Map(); // count id -> its list item, kept across statuses so a count never moves while it waits
+  let extrasLimit = 16 * 1024 * 1024; // the server's MAX_UPLOAD_BYTES, from the status
+  let extrasBusy = false; // a file is being read or sent
   const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no, later: WORDS.ask_later };
   const ASK_HOLD_MS = 1500; // a card's buttons wait this long after it appears or moves, so a click meant for another lands nowhere
   const shownAsks = new Map(); // card id -> its list item, kept across statuses so a card never moves while it stays
@@ -247,6 +258,7 @@
     showVisit(status);
     renderAsks(status.asks);
     renderLog(status.log);
+    renderExtras(status.extras);
   }
 
   function renderLog(line) {
@@ -255,6 +267,131 @@
     if (ownerLog.textContent !== shown) ownerLog.textContent = shown;
     ownerLog.hidden = shown === "";
   }
+
+  // The extras: install a kit and import seeds, each as choose a file, see the count, confirm. The page reads the chosen file as base64 and posts it to
+  // /extras/count, which answers with what the terminal's own command would do with it. The count then shows from the status, in the server's words as
+  // text, with the file's fingerprint. A confirm posts the count's id and the file's SHA-256 as the server gave it, and acts on exactly that file.
+  function extrasSay(text) {
+    if (extrasMessage) extrasMessage.textContent = text;
+  }
+
+  function renderExtras(found) {
+    if (!extrasCard || !extrasCounts) return;
+    if (!isObject(found)) {
+      extrasCard.hidden = true;
+      return;
+    }
+    extrasCard.hidden = false;
+    if (typeof found.limit_mb === "number") extrasLimit = found.limit_mb * 1024 * 1024;
+    const kits = Array.isArray(found.seeds) ? found.seeds.filter((one) => isObject(one) && typeof one.product === "string" && typeof one.name === "string") : [];
+    if (seedsBlock && seedsProduct) {
+      seedsBlock.hidden = kits.length === 0;
+      const wanted = kits.map((one) => one.product).join("|");
+      if (seedsProduct.dataset.listed !== wanted) {
+        seedsProduct.dataset.listed = wanted;
+        while (seedsProduct.firstChild) seedsProduct.removeChild(seedsProduct.firstChild);
+        for (const one of kits) {
+          const option = document.createElement("option");
+          option.value = one.product;
+          option.textContent = one.name;
+          seedsProduct.appendChild(option);
+        }
+      }
+    }
+    const counts = Array.isArray(found.pending) ? found.pending.filter((one) => isObject(one) && typeof one.id === "string" &&
+      typeof one.kind === "string" && typeof one.sha256 === "string" && Array.isArray(one.lines)) : [];
+    const open = new Set(counts.map((one) => one.id));
+    for (const [id, item] of shownCounts) {
+      if (!open.has(id)) { item.remove(); shownCounts.delete(id); } // a confirmed, cancelled or timed-out count goes; the others stay put
+    }
+    counts.forEach((count, place) => {
+      let item = shownCounts.get(count.id);
+      if (!item) {
+        item = countItem(count);
+        shownCounts.set(count.id, item);
+      }
+      if (extrasCounts.children[place] !== item) extrasCounts.insertBefore(item, extrasCounts.children[place] || null);
+    });
+  }
+
+  function countItem(count) {
+    const item = document.createElement("li");
+    item.className = "ask";
+    const text = document.createElement("p");
+    text.className = "ask-text";
+    text.textContent = count.lines.filter((line) => typeof line === "string").join("\n") + "\n" + WORDS.extras_fingerprint + ": " + count.sha256.slice(0, 12);
+    const row = document.createElement("div");
+    row.className = "actions";
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "button button-primary";
+    yes.textContent = count.kind === "seeds" ? WORDS.extras_confirm_seeds : WORDS.extras_confirm_install;
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "button";
+    no.textContent = WORDS.extras_cancel;
+    const decide = async (route, body) => {
+      yes.disabled = true; // one answer: the buttons wait while it is sent
+      no.disabled = true;
+      extrasSay(WORDS.extras_working);
+      const reply = await post(route, body, [200, 400, 409, 410]);
+      extrasSay(reply && typeof reply.message === "string" ? reply.message : WORDS.extras_failed);
+      refresh();
+    };
+    yes.addEventListener("click", () => decide("/extras/confirm", { id: count.id, sha256: count.sha256 }));
+    no.addEventListener("click", () => decide("/extras/cancel", { id: count.id }));
+    row.appendChild(yes);
+    row.appendChild(no);
+    item.appendChild(text);
+    item.appendChild(row);
+    return item;
+  }
+
+  function readAsBase64(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === "string" ? reader.result : "";
+        const at = text.indexOf(",");
+        resolve(at < 0 ? null : text.slice(at + 1));
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function chooseFile(kind, input) {
+    const file = input.files && input.files[0];
+    if (!file || extrasBusy) return;
+    const tooBig = WORDS.extras_too_big.replace("{mb}", String(Math.floor(extrasLimit / 1048576)));
+    if (file.size > extrasLimit) {
+      input.value = "";
+      extrasSay(tooBig);
+      return;
+    }
+    extrasBusy = true;
+    extrasSay(WORDS.extras_reading);
+    const data = await readAsBase64(file);
+    input.value = ""; // so choosing the same file again counts it again
+    if (data === null) {
+      extrasBusy = false;
+      extrasSay(WORDS.extras_failed);
+      return;
+    }
+    const body = { kind, name: file.name, data };
+    if (kind === "seeds") {
+      body.product = seedsProduct ? seedsProduct.value : "";
+      const number = seedsProperty ? seedsProperty.value.trim() : "";
+      if (number !== "") body.property = number;
+    }
+    const reply = await post("/extras/count", body, [200, 400, 409, 410, 413]);
+    extrasBusy = false;
+    extrasSay(reply && typeof reply.message === "string" ? reply.message : reply && reply.error === "too_large" ? tooBig : WORDS.extras_failed);
+    refresh();
+  }
+
+  if (kitFile) kitFile.addEventListener("change", () => chooseFile("plugin", kitFile));
+  if (seedsFile) seedsFile.addEventListener("change", () => chooseFile("seeds", seedsFile));
 
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
   // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
