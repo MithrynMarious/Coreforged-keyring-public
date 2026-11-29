@@ -1,4 +1,4 @@
-"""The one check every place that opens a window on the owner's desktop asks first (wb56, DAM-patch-v0.6).
+"""The one check every place that opens a window on the owner's desktop asks first.
 
 A window opens for a person at their own account, and for nobody else. why_not() says no, and logs why, when:
 
@@ -10,11 +10,10 @@ A window opens for a person at their own account, and for nobody else. why_not()
       nothing, whatever its environment says.
   (c) A test run is in this process and no belt is: PYTEST_CURRENT_TEST is set, or pytest is among the modules.
 
-Why (b): on 2026-11-27 a test started a gateway child with a rebuilt environment, so with no switch in it, and a
-pytest temp home. The child opened DAM's progress page in a real browser. Chrome wasn't running, so Chrome itself
-started under that home, and it stayed the Magistrate's browser overnight: his downloads went to Temp and his
-signed-in identities looked gone. A buyer's gateway runs under the account's own home with no switch, so for a buyer
-none of this changes what opens.
+Why (b): a gateway child that a test starts with a rebuilt environment has no switch in it, and a temp home. If it
+opens a page while no browser is running, the browser itself starts under that home and keeps it after the test ends,
+so its downloads and profiles point into a folder that is gone. A buyer's gateway runs under the account's own home
+with no switch, so for a buyer none of this changes what opens.
 
 A test session that has the belt is asked (a) and nothing else. The belt is tests/window_fixtures.py, and a real window
 launch cannot happen under it: webbrowser has no browser registered, and an audit hook raises on os.startfile, on the
