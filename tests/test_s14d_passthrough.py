@@ -2,8 +2,9 @@
 
 A proxied plugin's manifest may name variables of the gateway's environment to pass through ("env_passthrough"). A
 name reaches the plugin's server only when the person's yes for that dock, given at the terminal, approved it, and the
-question showed it. The City's own variables (COREFORGED_*, KEYRING_*) never pass, whatever the manifest says. An
-unnamed variable never passes, and a manifest that names more after the yes gets nothing new.
+question showed it. The City's own variables (COREFORGED_*, KEYRING_*) pass only as the gateway sorts them: the window
+switch always, a harmless setting with the person's yes, and the rest, with any name not sorted, never, whatever the
+manifest says. An unnamed variable never passes, and a manifest that names more after the yes gets nothing new.
 
 Safety: nothing is started and nothing is written. The variables are stand-ins, never credentials, and the dock's
 inner steps are stand-ins that record what they were given.
@@ -45,7 +46,7 @@ def test_a_named_variable_reaches_the_child_only_after_the_yes(variables):
 def test_a_denied_name_never_passes_whatever_the_manifest_says(denied, variables):
     manifest = _manifest(denied)
     env = gw._proxy_env(manifest, frozenset({denied, denied.upper()}))
-    assert not any(key.upper().startswith(("COREFORGED_", "KEYRING_")) for key in env)
+    assert {key.upper() for key in env if key.upper().startswith(("COREFORGED_", "KEYRING_"))} <= {"COREFORGED_NO_BROWSER"}
     assert gw._passthrough_names(manifest) == ()
 
 

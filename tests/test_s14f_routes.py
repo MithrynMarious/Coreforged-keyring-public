@@ -85,4 +85,4 @@ def test_proxy_env_denies_the_gateways_own_variables_even_if_the_name_list_lets_
 
     env = gw._proxy_env({"type": "proxy"}, frozenset({"COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER"}))
 
-    assert not any(key.upper().startswith(("COREFORGED_", "KEYRING_")) for key in env)
+    assert {key.upper() for key in env if key.upper().startswith(("COREFORGED_", "KEYRING_"))} <= {"COREFORGED_NO_BROWSER"}
