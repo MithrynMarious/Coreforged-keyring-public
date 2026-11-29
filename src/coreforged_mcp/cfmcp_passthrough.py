@@ -3,8 +3,10 @@
 The buyer gives it once, in their own terminal, before the gateway starts: `coreforged-mcp passthrough approve <plugin>`
 shows the names and records their yes for that exact list, and `coreforged-mcp passthrough revoke <plugin>` takes it
 back. Only that command writes an approval, and only after a real terminal's yes. The gateway's startup dock reads it:
-a name passes only if the manifest lists it, the approval holds it, it is set, and it is past the deny list, the name
-check and the cap (cfmcp_gateway._passthrough_names).
+a name passes only if the manifest lists it, the approval holds it, it is set, and it is past the gateway's own
+variables' groups (a caller name, a secret or the gateway's routing never passes, and any other COREFORGED_ or KEYRING_
+name stays denied until it is sorted: cfmcp_gateway._passthrough_denied), the name check and the cap
+(cfmcp_gateway._passthrough_names).
 
 The record is ~/.coreforged/passthrough_approvals.json, signed as the standing yes is: each write is recorded in the
 KeyRing's control-file signatures (cfkr_control_signing, with its control-signing key), and each read checks the bytes
