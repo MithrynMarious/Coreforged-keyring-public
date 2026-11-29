@@ -1876,6 +1876,33 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
     return cfmcp_errors.tool_error(category, sentence, retryable=False, plugin=pname, from_plugin=kept, **detail)
 
 
+# The gateway's own variables (the COREFORGED_ and KEYRING_ names) are sorted by what a proxied plugin's server may be
+# given of them. Each name is held in upper case and matches in any case, as Windows' names do.
+#   never: whatever its manifest says and the buyer approves. The caller names, which are the KeyRing's credential,
+#     because a key is used only by a process running as the caller it was granted to, so a server holding one could
+#     act as the person; the secrets, and where they or their keystore live; and the gateway's own routing, which an
+#     outside server has no use for.
+#   with yes: a harmless setting. It passes when its manifest names it and the buyer approves it at the terminal, as
+#     any other name does.
+#   always: it can only turn windows off, so it goes with no manifest and no yes (_PROXY_ENV_PASSED).
+# Any other COREFORGED_ or KEYRING_ name stays denied until someone sorts it into a group, so a new name fails closed.
+# A test reads the package's source and fails on a name of these that sits in no group, or in two.
+# KILL: if a name in _PASSTHROUGH_WITH_YES turns out to carry authority or a secret, it moves to _PASSTHROUGH_NEVER.
+_PASSTHROUGH_NEVER = frozenset({
+    # authority: the caller names
+    "COREFORGED_CALLER", "KEYRING_DEFAULT_CALLER", "COREFORGED_DESKTOP_CALLER",
+    # secrets, or where they live
+    "COREFORGED_KEY_PASSPHRASE", "KEYRING_SECRET_STORE", "COREFORGED_KEYSTORE_DIR", "COREFORGED_KEYSTORE_SERVICE",
+    "COREFORGED_KEYSTORE_KEYCHAIN", "COREFORGED_KEYSTORE_ACCOUNT", "COREFORGED_MASTER_KEY_BACKEND",
+    "COREFORGED_CONTROL_SIGN_ACCOUNT",
+    # the gateway's own routing
+    "COREFORGED_LOADOUT", "COREFORGED_PLUGINS", "COREFORGED_PRODUCTS", "KEYRING_NODE_DIR",
+})
+_PASSTHROUGH_WITH_YES = frozenset({"COREFORGED_SHOW_TYPING"})
+_PASSTHROUGH_ALWAYS = frozenset({"COREFORGED_NO_BROWSER"})
+_PASSTHROUGH_OWN_PREFIXES = ("COREFORGED_", "KEYRING_")
+
+
 # What a proxied plugin's server is started with: the variables a program needs to start, find its files and reach
 # the network, and the ones its manifest names. Nothing else of the gateway's environment goes with it, such as keys
 # in a client's config or the caller's identity.
@@ -1885,27 +1912,36 @@ _PROXY_ENV_PASSED = frozenset({
     "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME", "USER", "LOGNAME", "SHELL",
     "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
-    "COREFORGED_NO_BROWSER",  # the one COREFORGED_ variable that goes: it only turns windows off (wb56)
-})
+}) | _PASSTHROUGH_ALWAYS  # and the always group: the one COREFORGED_ variable that goes, as it only turns windows off (wb56)
 
 
 # A proxied plugin's manifest may name variables of the gateway's environment to pass through to its server, as
 # "env_passthrough": ["NAME", ...]. A name passes only when the person approved it with their yes for that dock, at the
-# terminal, where the question shows the names. No manifest can lift the deny: the gateway's own variables (COREFORGED_*
-# and KEYRING_*), which hold the caller's name and the launch's settings, never pass.
+# terminal, where the question shows the names. No manifest can lift the deny of the gateway's own variables, sorted
+# above: the caller names, the secrets and where they live, and the gateway's routing never pass; COREFORGED_NO_BROWSER
+# always goes, so it is never asked about; COREFORGED_SHOW_TYPING passes like any other name, with the yes; and any
+# other COREFORGED_ or KEYRING_ name stays denied until it is sorted.
 PASSTHROUGH_KEY = "env_passthrough"
 _PASSTHROUGH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-_PASSTHROUGH_DENIED = ("COREFORGED_", "KEYRING_")
 _PASSTHROUGH_MAX = 16
 
 
 def _passthrough_denied(name: str) -> bool:
-    return name.upper().startswith(_PASSTHROUGH_DENIED)
+    """Whether a manifest's naming ``name``, with the person's yes, still can't pass it, in any case: a name of the never
+    group, whatever else holds it; a name of the always group, which goes with no naming and no yes (_PROXY_ENV_PASSED)
+    and so is never asked about; and a COREFORGED_ or KEYRING_ name that no group holds, which stays denied until it is
+    sorted. A name of the with-yes group can pass, and so can any name that isn't the gateway's own."""
+    upper = name.upper()
+    if upper in _PASSTHROUGH_NEVER:
+        return True
+    if upper in _PASSTHROUGH_WITH_YES:
+        return False
+    return upper in _PASSTHROUGH_ALWAYS or upper.startswith(_PASSTHROUGH_OWN_PREFIXES)
 
 
 def _passthrough_names(manifest: dict) -> tuple[str, ...]:
     """The variables ``manifest`` names to pass through, in order, once each: a name that isn't a variable's, or that
-    the deny covers, is dropped, and at most _PASSTHROUGH_MAX are kept."""
+    _passthrough_denied covers, is dropped, and at most _PASSTHROUGH_MAX are kept."""
     named = manifest.get(PASSTHROUGH_KEY) if isinstance(manifest, dict) else None
     if not isinstance(named, list):
         return ()
@@ -1919,7 +1955,8 @@ def _passthrough_names(manifest: dict) -> tuple[str, ...]:
 
 def _passed(manifest: dict, approved=frozenset()) -> dict:
     """The variables passed through to a proxied plugin's server, with their values: each one the manifest names
-    (_passthrough_names) that the person approved (``approved``, the names their yes was given for) and that is set."""
+    (_passthrough_names) that the person approved (``approved``, the names their yes was given for) and that is set.
+    A name _passthrough_denied covers never passes here, whatever names it: the always group goes by _proxy_env."""
     allowed = {name.upper() for name in approved}
     passed = {}
     for name in _passthrough_names(manifest):
