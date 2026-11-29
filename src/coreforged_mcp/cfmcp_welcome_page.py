@@ -190,8 +190,8 @@ WORDS: dict[str, str] = {
     "restart": DOCKS_WHEN_NEEDED_DRAFT,
     # What a claim did about the copy of the product already installed (the pipeline's _keep_held and _name_the_replaced). Each notice
     # carries the fills named here: the product, the versions and the signed record's fingerprint, as the claim log gives them.
-    "kit_kept": ("Your signed {product} {version} (record {record}) is the same as or newer than the {offered} your "
-                 "account holds, so CoreForged kept it and installed nothing over it."),
+    "kit_kept": ("Your signed {product} {version} (record {record}) was kept, and nothing was installed over it, because "
+                 "the {offered} your account holds isn't shown to be newer."),
     "kit_replaced": ("CoreForged replaced your {product} {old} ({record}) with {offered}, the copy your account "
                      "holds."),
     "email_not_saved": "This computer couldn't keep your email safely, so CoreForged will ask for it each time.",

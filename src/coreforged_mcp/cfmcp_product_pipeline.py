@@ -13,10 +13,14 @@ reports through the page's Steps:
    folder are removed whatever happens. A copy already installed there is read first (S-42, DAM walk B #33): a copy whose
    signed record can't be read, or fails, stops the claim before it uses a download, and nothing is replaced. The account's
    release has its version only in its package (the download service's answer carries none), so the package is fetched and
-   read, and then a checked, signed copy of the same version or a newer one (cfmcp_plugin_copy.version_key; at one number
-   the installed copy stays, since a patch keeps its number under a new signed record) is kept and nothing is installed
-   over it. The claim says what it kept, or what it replaced and by what record, on the page and in the claim log. The
-   guides and the dock go on over the copy kept.
+   read, and then a checked, signed copy is kept, and nothing is installed over it, unless the release is shown to be newer:
+   both versions can be read (cfmcp_plugin_copy.version_key) and the release's is higher. At one number the installed copy
+   stays, since a patch keeps its number under a new signed record, and a version that can't be read, on either side,
+   never makes a replace of a checked copy. A record folder that is there but reads as gone (emptied, its manifest
+   missing, a file in its place) is a record that fails, and stops the claim. The claim says what it kept, or what it
+   replaced and by what record, on the page and in the claim log. The guides and the dock go on over the copy kept. A kit
+   install-plugin put there has no guide folder, so it has none to open or hold here: the guides in the folder the buyer
+   unzipped are open_for's.
 4. The guides are opened in place. If they can't be, the product is installed all the same.
 5. The product joins the docked list, ~/.coreforged/docked.json, which no gateway docks from at start any more, and
    the product docks at once in the gateway, which passes its dock in. A claim adds to the list, so the products
@@ -308,10 +312,11 @@ class _KeptKit(products.Installed):
 
 def _held_kit(product: products.Product) -> _Held | None:
     """The copy of ``product`` already installed, or None for a computer with none (the claim then installs as it always
-    did). A copy with no signed record, or with none checked because no release key is pinned, is read as it stands and is
-    never kept: the claim installs over it and says so. A copy whose signed record can't be read just now, or fails
+    did). A copy with no record folder at all, or with none checked because no release key is pinned, is read as it stands
+    and is never kept: the claim installs over it and says so. A copy whose signed record can't be read just now, or fails
     (cfmcp_kit_signature.check_installed), stops the claim in kit_refused with its reason, and nothing is replaced: no
-    failing or unreadable record ever makes a replace."""
+    failing or unreadable record ever makes a replace. A record folder that is there but reads as gone (emptied, its
+    manifest missing, a file in its place) fails too: keep_signature makes that folder for a signed package only."""
     folder = os.path.join(products.default_plugins_dir(), product.plugin)
     if not os.path.isdir(folder):
         return None
@@ -320,6 +325,8 @@ def _held_kit(product: products.Product) -> _Held | None:
         return _Held(folder, version, None, False)
     state, fingerprint = kit_signature.record_reading(folder)
     if state == "gone":
+        if os.path.lexists(os.path.join(folder, kit_signature.RECORD_DIR)):  # there, and reads as gone: a record that fails
+            raise _Stop("kit_refused", "installed unsigned", _held_refusal(product, "unsigned"))
         return _Held(folder, version, None, False)
     if state == "unreadable":
         raise _Stop("kit_refused", "installed record_unreadable", _held_refusal(product, None))
@@ -362,19 +369,21 @@ def _offered_version(package: str, product: products.Product) -> str:
 
 
 def _is_kept(held: _Held, offered: str) -> bool:
-    """Does ``held`` stay? It does when it is checked and signed and its version is the same as the account's release or
-    newer (version_key, which compares by number). At one number the installed copy stays, since a patch keeps its number
-    under a new signed record. A version that can't be read, on either side, leaves nothing to compare, and the claim
-    installs as it always did."""
+    """Does ``held`` stay? A checked, signed copy stays unless the account's release is shown to be newer: both versions can
+    be read (version_key, which compares by number) and the release's is higher. At one number the installed copy stays,
+    since a patch keeps its number under a new signed record. A version that can't be read, on either side ("1.5.3-rc1",
+    "v1.5.3", none, a bare number), shows nothing, so it never makes a replace of a checked copy."""
     have, want = version_key({"version": held.version}), version_key({"version": offered})
-    return held.checked and have is not None and want is not None and have >= want
+    return held.checked and not (have is not None and want is not None and want > have)
 
 
 def _keep_held(held: _Held, product: products.Product, offered: str, steps: Steps) -> products.Installed:
     """Keep ``held`` as it stands and say so, in the claim log and on the page: its version and its signed record's fingerprint."""
-    _say(logging.INFO, "Kept signed %s (record %s)", held.version, held.fingerprint)
-    steps.notice("kit_kept", fills={"product": kit_signature.shown(product.plugin), "version": held.version,
-                                    "record": held.fingerprint, "offered": offered})
+    version = held.version or "copy with no readable version"  # a fill can't be empty, and a version that can't be read still stays
+    release = offered or "release with no readable version"
+    _say(logging.INFO, "Kept signed %s (record %s)", version, held.fingerprint)
+    steps.notice("kit_kept", fills={"product": kit_signature.shown(product.plugin), "version": version,
+                                    "record": held.fingerprint, "offered": release})
     return _KeptKit(product.plugin, held.version, held.folder, os.path.join(held.folder, products.GUIDE_FOLDER))
 
 
@@ -454,15 +463,25 @@ def _open_guides(installed: products.Installed, steps: Steps) -> None:
     # becomes of the installed copy's own. open_for never raises. The step's note is for the installed copy's own locked guides
     # alone (guides_locked); each cause the kit's folder has is a notice of its own, with its count (_kit_folder_notices).
     there = cfmcp_kit_guides.open_for(installed.plugin, installed.path)
-    try:
-        counts = products.decode_guides(installed.guide_path)
-    except (ValueError, ScanRefused, OSError) as error:
-        log.warning("The guides weren't opened: %s", _kind(error))
-        steps.step("guides", "failed", "guides_failed")
-        return
-    steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
+    if _kept_without_guides(installed):  # the guides are in the folder the buyer unzipped, and open_for has opened those
+        steps.step("guides", "done")
+    else:
+        try:
+            counts = products.decode_guides(installed.guide_path)
+        except (ValueError, ScanRefused, OSError) as error:
+            log.warning("The guides weren't opened: %s", _kind(error))
+            steps.step("guides", "failed", "guides_failed")
+            return
+        steps.step("guides", "done", "guides_locked" if counts["locked"] else None)
     for key, n in _kit_folder_notices(there):
         steps.notice(key, n)
+
+
+def _kept_without_guides(installed: products.Installed) -> bool:
+    """Is ``installed`` a copy the claim kept that has no guide folder? install-plugin puts a kit's plugin files in the plugin
+    folder and leaves its guides in the folder the buyer unzipped it from, so a kit it installed has none to open or hold
+    here. Asking for them would stop the claim in a state install-plugin leaves again."""
+    return isinstance(installed, _KeptKit) and not os.path.lexists(installed.guide_path)
 
 
 def _hold_opened_guides(installed: products.Installed, product: products.Product, record: tuple[str, str]) -> None:
@@ -470,13 +489,14 @@ def _hold_opened_guides(installed: products.Installed, product: products.Product
     to it as it now sits on disk: its signed bytes, or still sealed and opening with the claim's ``record`` to them
     (cfmcp_kit_signature.check_guides). Anything else rolls the install back, so the refusal's "Nothing was installed"
     holds and no guide text the release key didn't sign stays on disk, and the claim stops in kit_refused."""
-    if not kit_signature.enforcing():
+    if not kit_signature.enforcing() or _kept_without_guides(installed):
         return None
     try:
         kit_signature.check_guides(installed.path, product.plugin, claimed=lambda: [record])
     except kit_signature.KitRefused as refused:
         if isinstance(installed, _KeptKit):  # the buyer's own copy, kept as it stood: the claim stops, and removes nothing
-            refusal = (f"{kit_signature.shown(product.plugin)} {installed.version} was kept, but its guides are not the "
+            refusal = (f"{kit_signature.shown(product.plugin)} {installed.version or 'copy with no readable version'} was kept, "
+                       "but its guides are not the "
                        f"ones CoreForged signed: {kit_signature.REASONS.get(refused.code, refused.code)}. Nothing was "
                        "removed. Install the signed kit again with install-plugin to restore them.")
             log.warning("%s", refusal)
