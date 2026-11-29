@@ -120,6 +120,9 @@ class Gate:
     idle_failed: bool = False
     # A line the terminal prints before it asks the question: what else is waiting beside it.
     overview: Callable[[], str] | None = None
+    # For a question whose card offers "later": a reply that reads as not yet (later, not now) leaves it waiting. The terminal's one sitting
+    # records nothing, says it is left waiting and moves on, and does not count it as a failure.
+    later: bool = False
 
 # The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
 # terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
@@ -1794,10 +1797,10 @@ def chat_proof() -> dict | None:
     return dict(proof) if isinstance(proof, dict) else None
 
 
-def keep_proof(journey_path: str, key: str, words: str | None) -> None:
+def keep_proof(journey_path: str, key: str, words: str | None) -> bool:
     """Keep the owner's words as the proof of what a question's action did with their chat answer, under the journey's gate_words and the key
-    it names, on their own computer. Empty words keep nothing."""
-    _keep_words(journey_path, key, words)
+    it names, on their own computer. True when they were written; False for empty words or a journey that could not be written."""
+    return _keep_words(journey_path, key, words)
 
 
 def chat_outcome(applied: bool, said: str = "") -> None:
@@ -1827,6 +1830,8 @@ async def answer_from_buyer(ctx, gate: Gate, path_name: str, journey_path: str, 
     finally:
         CHAT_PROOF.reset(token)
     outcome = proof.get("outcome")
+    if gate.chat_needs_ask_id and not isinstance(outcome, dict) and result.get("verdict") in ("pass", "refuse", "error"):
+        outcome = {"applied": False, "said": NOT_KEPT_DRAFT}  # the question's action said nothing about the answer: fail closed, never read back as recorded
     if isinstance(outcome, dict):
         if outcome.get("applied"):
             result["recorded"] = True
@@ -2391,10 +2396,12 @@ ASK_ID_NEEDED_DRAFT = ("The owner's words came without the ask_id of the questio
                        "longer have it, call this tool again with only gate_name, show the owner the card again and take their answer to it.")
 ASK_ID_STALE_DRAFT = ("That ask_id is not the one of the question the owner was shown last, so nothing was recorded. Call this tool again "
                       "with only gate_name, put the question to the owner again here in the chat, and pass the new ask_id with their reply.")
+NOT_KEPT_DRAFT = ("Nothing was recorded: the question's own records did not say they kept this answer. Tell the owner so, and don't say "
+                  "it was recorded.")
 READING_NEEDED_DRAFT = ("The owner's words came without your reading of them. Call again with the same owner_words and ask_id, "
                         "and owner_reading set to how you read them. Don't ask the owner again.")
 BAD_READING_DRAFT = "That reading is not one this question takes. Read the owner's words again and pass a reading it names."
-CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words, owner_reading or ask_id: the owner answers on their "
+CHAT_OFF_DRAFT = ("Answering in the chat is switched off. Don't pass owner_words, owner_reading, ask_id or consent_quote: the owner answers on their "
                   "progress page or in their own terminal.")
 CONSEQUENTIAL_DRAFT = ("This one {what}, so the owner answers it on their own screen, not in the chat. Call again without their "
                        "words and the gateway will ask them.")
@@ -2616,11 +2623,12 @@ def _take_reading(gate: Gate, reading) -> str | dict:
     return {"yes": "yes", "no": "no", "not_yet": "not yet"}[said.lower()]
 
 
-def _keep_words(journey_path: str, step: str, words: str | None) -> None:
-    """Keep the owner's words beside a question's answer, as a verdict keeps them: under the journey's gate_words, on their own computer."""
+def _keep_words(journey_path: str, step: str, words: str | None) -> bool:
+    """Keep the owner's words beside a question's answer, as a verdict keeps them: under the journey's gate_words, on their own computer. True
+    when they were written; False when there were no words to keep or the journey could not be written."""
     said = words.strip() if isinstance(words, str) else ""
     if not said:
-        return
+        return False
 
     def _updater(state: dict) -> dict:
         kept = state.get("gate_words")
@@ -2631,7 +2639,8 @@ def _keep_words(journey_path: str, step: str, words: str | None) -> None:
     try:
         update_journey(journey_path, _updater)
     except (OSError, JourneyLockBusy):
-        pass
+        return False
+    return True
 
 
 def _keep_quote(journey_path: str, step: str, quote: str | None) -> None:
@@ -2702,7 +2711,7 @@ def _chat_answer(journey_path: str, gate: Gate, value: str, words: str | None, q
     different one runs the action for the new answer, so the journey follows the owner's last answer; where the gate says the
     action cannot be taken back (undo_note), the AI is told so. Returns {"unchanged": True}, {"undo_note": ...} or {}."""
     prior = _last_reading(journey_path, gate.step)
-    if prior == value:
+    if prior == value and not gate.chat_needs_ask_id:  # a ledger card is its own answer: the step's last reading belongs to another card
         return {"unchanged": True}
     _record_answer(gate, value, "chat")
     _set_reading(journey_path, gate.step, value)
@@ -2766,13 +2775,13 @@ def _echoes(said: str, asked: str, choices: tuple = ()) -> bool:
 def _chat_refusal(journey_path: str, gate: Gate, ask_text: str, said: str, ask_id: str | None = None) -> dict | None:
     """Why the words handed over as the owner's are not taken now, as a result to hand back, or None when they may be read. A question that
     takes the chat only against the card shown (Gate.chat_needs_ask_id) also needs the ask id of the open ask: without it, or with another
-    ask's, nothing is read and nothing is recorded."""
+    ask's, nothing is read and nothing is recorded. An ask id that is given is checked on any question, so an old or made-up one takes nothing."""
     asks = read_journey(journey_path).get(CHAT_ASKS)
     ask = asks.get(gate.step) if isinstance(asks, dict) else None
     if not (isinstance(ask, dict) and ask.get("digest") == _digest(ask_text)):
         return {"verdict": "not_yet", "assumption": NO_ASK_YET_DRAFT, "source": None, "waiting": True,
                 **_chat_ask(journey_path, gate, ask_text)}
-    if gate.chat_needs_ask_id:
+    if gate.chat_needs_ask_id or (isinstance(ask_id, str) and ask_id.strip()):  # an ask id that is given is checked on any question
         import secrets
         given = ask_id.strip() if isinstance(ask_id, str) else ""
         if not given:
@@ -3043,6 +3052,10 @@ SITTING_DONE_DRAFT = 'That is every open question. Go back to your AI chat and s
 SITTING_PARTIAL_DRAFT = ("Some answers were not recorded (listed above). Run the same command again to answer them, then go "
                          'back to your AI chat and say "carry on".')
 SITTING_NONE_DRAFT = "{name} has no open questions for you right now."
+SITTING_LEFT_ONE_DRAFT = "  Left waiting, as you said."
+SITTING_LEFT_HEAD_DRAFT = "Left waiting, as you said:"
+SITTING_LEFT_DRAFT = ("Those stay waiting. Run the same command again when you want to answer them, then go back to your AI chat and "
+                      'say "carry on".')
 SITTING_NOT_READ_DRAFT = "I couldn't read that, so nothing was recorded for this question."
 SITTING_LOST_DRAFT = "It didn't save."
 SITTING_RETRY_OR_SKIP_DRAFT = 'Type "retry" to save it again, or "skip" to move on. '
@@ -3104,7 +3117,7 @@ def _open_question_names(journey, questions: dict, state: dict) -> list[str]:
 
 
 def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tuple[str, str]:
-    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, timeout. When the answer
+    """Ask one question at the terminal, twice at most. Returns (outcome, label): recorded, not_read, lost, skipped, later, timeout. When the answer
     was read and didn't save, ``keep["stored"]`` holds it, so the sitting can save it again."""
     for _attempt in range(2):
         reply = ask("  > ")
@@ -3113,6 +3126,8 @@ def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tu
         if not reply.strip():
             return "skipped", ""
         verdict, value = read_question(gate, reply)
+        if gate.later and verdict == "not_yet" and value is None:  # "later": the question stays waiting, and the sitting goes on
+            return "later", ""
         stored = value
         if stored is None and not _asks_id(gate):
             stored = {"pass": "yes", "refuse": "no"}.get(verdict)
@@ -3214,7 +3229,7 @@ def run_sitting(product: str, ask=None, say=None) -> int:
     if not todo:
         say(SITTING_NONE_DRAFT.format(name=terminal._display_name(product)))
         return 0
-    recorded, failed = [], []
+    recorded, failed, left = [], [], []
     for name in todo:
         gate = questions[name]
         check = next((c for c in gate.paths.values() if "tty" in c.sources), None)
@@ -3236,6 +3251,9 @@ def run_sitting(product: str, ask=None, say=None) -> int:
             _set_reading(journey.JOURNEY_PATH, gate.step, None)  # the terminal answered: the chat's last reading no longer stands
             recorded.append((name, label))
             say(SITTING_RECORDED_ONE_DRAFT.format(label=label))
+        elif outcome == "later":  # the owner left it waiting: nothing recorded, and no failure
+            left.append(name)
+            say(SITTING_LEFT_ONE_DRAFT)
         elif outcome not in ("skipped", "kept"):  # kept: a newer answer on record stands, as the owner chose
             failed.append((name, {"not_read": SITTING_NOT_READ_DRAFT, "lost": SITTING_LOST_DRAFT,
                                   "timeout": SITTING_NO_REPLY_DRAFT}[outcome]))
@@ -3250,7 +3268,11 @@ def run_sitting(product: str, ask=None, say=None) -> int:
         say(SITTING_NOT_RECORDED_HEAD_DRAFT)
         for name, why in failed:
             say(f"  {name}: {why}")
-    say(SITTING_DONE_DRAFT if not failed else SITTING_PARTIAL_DRAFT)
+    if left:
+        say(SITTING_LEFT_HEAD_DRAFT)
+        for name in left:
+            say(f"  {name}")
+    say(SITTING_PARTIAL_DRAFT if failed else SITTING_LEFT_DRAFT if left else SITTING_DONE_DRAFT)
     try:
         say(owner_log_line())  # the owner's log, checked: whole, or the first broken entry, and whether logging has stopped
     except Exception:
