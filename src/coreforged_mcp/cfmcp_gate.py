@@ -120,9 +120,12 @@ class Gate:
     idle_failed: bool = False
     # A line the terminal prints before it asks the question: what else is waiting beside it.
     overview: Callable[[], str] | None = None
-    # For a question whose card offers "later": a reply that reads as not yet (later, not now) leaves it waiting. The terminal's one sitting
+    # For a question whose card offers "later": a reply that reads as not yet (later, not yet) leaves it waiting. The terminal's one sitting
     # records nothing, says it is left waiting and moves on, and does not count it as a failure.
     later: bool = False
+    # For a question whose form the app can't show: the plain reply. It says so, then names the owner's other routes in the order they are meant
+    # to be tried (the chat, the menu page, the terminal last). Its {line} is where the terminal's command goes, or a full stop.
+    no_form: str = ""
 
 # The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
 # terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
@@ -622,6 +625,7 @@ TERMINAL_LINE_DRAFT = ("The question couldn't be shown in the app, so the buyer 
                        "this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
                        "Ask them to click the \"play button\" on the command above.")
 NOT_SHOWN_DRAFT = "The question couldn't be shown in the app."
+LAST_RESORT_LINE_DRAFT = ": give them this line, in a code block of its own:\n\n```\n{line}\n```"
 PAGE_WAY_DRAFT = "The buyer can answer it on their menu page."
 NO_LINE_DRAFT = "No terminal line is given, because {why}."
 LINE_GAP_NO_KIT = "no served kit declares this gate"
@@ -755,6 +759,8 @@ def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, 
             words.append(NO_LINE_DRAFT.format(why=line_gap))
         reply["not_shown"] = " ".join(words)
     reply["assumption"] = " ".join(said)
+    if not_shown and gate is not None and gate.no_form:  # the question has a plain reply of its own: it says so, then the routes in the owner's order
+        reply["assumption"] = gate.no_form.format(line=LAST_RESORT_LINE_DRAFT.format(line=line) if line else ".")
     return reply
 
 
@@ -3570,9 +3576,10 @@ _SPEND = _OwnerAsk(SPEND_GATE, "spends", expects=("skip", "yes"))  # yes runs it
 
 
 def owner_ask_cards() -> list:
-    """A card for each open ask the owner answers on their own screen: the spend question and a key's
-    removal. Each has its gate, its card id (ask_id, never the ask's name), the question in its own words as the AI app's form and the
-    terminal show it, asked now, and the answers it offers. The menu page draws them, and posts the id back with the answer."""
+    """A card for each open ask the owner answers on their own screen: the spend question, a key's removal, and the cards a docked kit asks for
+    (its owner_cards: the findings ledger's proposals). Each has its gate, its card id (ask_id, never the ask's name), the question in its own
+    words as the AI app's form and the terminal show it, asked now, and the answers it offers. The menu page draws them, and posts the id back
+    with the answer."""
     cards = []
     spend = _SPEND.card()
     if spend is not None:
@@ -3581,7 +3588,85 @@ def owner_ask_cards() -> list:
     if name is not None:
         cards.append({"gate": REMOVE_KEY_GATE, "id": _removal_open_id(name), "text": removal_gate(name).paths["default"].buyer_does,
                       "choices": ["no", "yes"]})  # No first: removing a key can't be undone
+    cards.extend(_kit_cards())
     return cards
+
+
+KIT_CARD_GATE = "kit_card"  # the gate name a card carries when a docked kit's journey asked for it
+KIT_CARD_FRESH_S = 900  # how long the page remembers a kit card it took an answer for, so that a second click is told so
+CARD_CLOSED_DRAFT = "That card isn't waiting any more: it was answered, or it changed. The page shows what is waiting now."
+_kit_card_lock = threading.Lock()
+_kit_card_answered: dict = {}
+
+
+def _docked_journeys() -> list:
+    """(plugin, journey) for each served kit docked in this process, found as product_journey finds a docked one. The menu page's cards come from
+    these, and never from loading an installed copy at each poll."""
+    import sys
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = [product for product in catalog() if not product.bundled]
+    except Exception:
+        return []
+    found = []
+    for product in products:
+        journey = getattr(sys.modules.get(f"_coreforged_plugin_{product.plugin}"), "journey", None)
+        if journey is not None and isinstance(getattr(journey, "GATES", None), dict) and isinstance(getattr(journey, "JOURNEY_PATH", None), str):
+            found.append((product.plugin, journey))
+    return found
+
+
+def _kit_cards() -> list:
+    """The cards a docked kit's journey asks the menu page to draw (its owner_cards), each {"id", "text", "choices"} under the gate KIT_CARD_GATE.
+    A kit with none, or whose list can't be made, adds none."""
+    cards = []
+    for _plugin, journey in _docked_journeys():
+        hook = getattr(journey, "owner_cards", None)
+        if not callable(hook):
+            continue
+        try:
+            found = hook()
+        except Exception:
+            continue
+        for card in found if isinstance(found, list) else []:
+            if (isinstance(card, dict) and isinstance(card.get("id"), str) and isinstance(card.get("text"), str)
+                    and isinstance(card.get("choices"), list)):
+                cards.append({"gate": KIT_CARD_GATE, "id": card["id"], "text": card["text"],
+                              "choices": [choice for choice in card["choices"] if isinstance(choice, str)]})
+    with _kit_card_lock:
+        for card in cards:
+            _kit_card_answered.pop(card["id"], None)  # a card that is open again is a new ask: a press on it is taken, not told "already"
+    return cards
+
+
+def kit_card_answered(card: object) -> bool:
+    """Whether the page already took an answer for the kit card with this id (a yes or a no a kit kept): a second click, a reload or a replayed request
+    hears so, and nothing is taken again."""
+    with _kit_card_lock:
+        now = time.monotonic()
+        for stale in [key for key, at in _kit_card_answered.items() if now - at > KIT_CARD_FRESH_S]:
+            del _kit_card_answered[stale]
+        return isinstance(card, str) and card in _kit_card_answered
+
+
+def take_kit_card_answer(card: object, answer: object) -> dict | None:
+    """The owner's answer from the menu page to a docked kit's card, or None when no docked kit has an open card with this id. The kit's card_answer
+    does what the answer says and returns {"verdict", "assumption", "source"}. A yes or a no the kit kept is remembered (kit_card_answered) and
+    written in the owner's log, with no words."""
+    if not isinstance(card, str) or not card or not isinstance(answer, str):
+        return None
+    for _plugin, journey in _docked_journeys():
+        hook = getattr(journey, "card_answer", None)
+        if not callable(hook):
+            continue
+        reply = hook(card, answer)
+        if isinstance(reply, dict):
+            if reply.get("verdict") in ("pass", "refuse"):
+                with _kit_card_lock:
+                    _kit_card_answered[card] = time.monotonic()
+                _log_answer(KIT_CARD_GATE, reply)
+            return reply
+    return None
 
 
 def spend_yes_held(site: str, plan: str) -> bool:
@@ -4186,6 +4271,7 @@ def _log_answer(step: object, result: object) -> None:
     """Log an owner's answer to a question the gateway asks for itself, once it is a yes or a no from their own screen."""
     if not isinstance(result, dict) or result.get("verdict") not in ("pass", "refuse") or result.get("already_given"):
         return
-    words = {SPEND_GATE: ("spend yes", "spend skip"), REMOVE_KEY_GATE: ("key removal yes", "key removal no")}
+    words = {SPEND_GATE: ("spend yes", "spend skip"), REMOVE_KEY_GATE: ("key removal yes", "key removal no"),
+             KIT_CARD_GATE: ("menu card yes", "menu card no")}
     yes, no = words.get(step, (f"{step} yes", f"{step} no"))
     log_owner_event(yes if result["verdict"] == "pass" else no, "answered", OWNER_LOG_SOURCES.get(result.get("source"), "own screen"))

@@ -453,8 +453,9 @@ ASK_YES_DRAFT = "Yes"
 ASK_SKIP_DRAFT = "Skip"
 ASK_NO_DRAFT = "No"
 ASK_SENDING_DRAFT = "Sending your answer..."
+ASK_LATER_DRAFT = "Later"
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
-                    "ask_sending": ASK_SENDING_DRAFT})
+                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT})
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
 STEP_IDS = ("identity", "download", "guides", "tools", "next")
@@ -872,6 +873,28 @@ def _log_owner(event: str, outcome: str, detail: object = "") -> None:
         pass
 
 
+def _kit_card_answer(answer: str, owner_screen: bool, name: object) -> tuple[int, dict]:
+    """The page's answer to a card a docked kit asked for (the findings ledger's proposals): Yes, No or Later. It has the protections the removal and
+    spend cards have. Only the owner's own page takes it: on any other the answer is ANSWERED_ELSEWHERE_DRAFT and nothing is recorded, and no other page is
+    shown the card. The page posts the card's id, never the entry's name, and an id no open card has takes nothing and is written in the owner's log. A card
+    already answered here is told "You already answered this." and takes nothing again. A yes or a no the kit kept is written in the owner's log, with no
+    words. The kit seals only if the proposal still reads as the card showed it."""
+    from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, CARD_CLOSED_DRAFT, kit_card_answered, log_owner_event, take_kit_card_answer
+    if not owner_screen:  # first: only the owner's own page hears anything about a card, "already" included
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        reply = take_kit_card_answer(name, answer)
+    except Exception:
+        return 500, {"error": "server_error"}
+    if reply is None:
+        if isinstance(name, str) and kit_card_answered(name):
+            log_owner_event("a replay of an answer already given", "refused", "the menu page")
+            return 200, {"verdict": "already", "assumption": ALREADY_GIVEN_DRAFT, "source": None}
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    return 200, {"verdict": reply.get("verdict"), "assumption": reply.get("assumption", ""), "source": reply.get("source")}
+
+
 def _page_log(owner_screen: bool) -> str | None:
     """The owner's log, checked, in a line for GET /status (cfmcp_gate.owner_log_line): whole, or the first broken entry. Only on a page
     the gateway opened in the owner's own browser."""
@@ -930,7 +953,7 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
     if gate_name == REOPENED:
         try:
             held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
@@ -943,6 +966,8 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         return _removal_answer(answer, owner_screen, payload.get("name"))
     if gate_name == SPEND_GATE:
         return _spend_answer(answer, owner_screen, payload.get("name"))
+    if gate_name == KIT_CARD_GATE:
+        return _kit_card_answer(answer, owner_screen, payload.get("name"))
     if "product" in payload and not isinstance(payload["product"], str):  # one that tried to name a kit never falls back
         return 400, {"error": "bad_request"}
     owner = _gate_owner(gate_name, payload.get("product"))
