@@ -2009,9 +2009,17 @@ def _plan_skills(zf, names, args, skills_dir, plugin=None) -> list:
 
 def _land_skills(skills: list):
     """Write each skill ``_plan_skills`` returned. Returns the folders that landed, how many didn't, why each didn't,
-    and the kit's own skills it replaced without asking, as (name, record)."""
+    and the kit's own skills it replaced without asking, as (name, record). A skill that was the kit's own when it was
+    planned is checked again just before it is written, since the key prompt and the swap came between the two: one
+    that no longer has a text its record lists is the owner's now, and is left as it is."""
     skills_installed, skills_not_installed, skills_why, replaced = [], 0, [], []
-    for skill_name, _folder, skill_text, record in skills:  # each one checked before anything was written
+    for skill_name, folder, skill_text, record in skills:  # each one checked before anything was written
+        if record is not None:
+            from coreforged_mcp import cfmcp_kit_guides as kit_guides
+            if kit_guides.own_skill_record(folder, [record]) is None:  # the record found when it was planned, held here
+                skills_not_installed += 1
+                skills_why.append(_skill_not_installed(skill_name, _SKILL_CHANGED))
+                continue
         landed = _install_skill(skill_name, skill_text, skills_why)
         if landed is None:
             skills_not_installed += 1
@@ -2650,6 +2658,8 @@ _SKILL_REFUSED = "the disk refused it"
 _SKILL_REFUSED_PERMISSION = "the disk refused it (permission denied)"
 _SKILL_REFUSED_FULL = "the disk refused it (the disk is full)"
 _SKILL_NAME_KEPT = "its name is the installer's own word for a name it doesn't show"
+_SKILL_CHANGED = ("it changed after CoreForged checked it, so it was left as it is. To replace it, run the install again "
+                  "with --replace-skills")
 
 
 def _skill_refused_why(e: OSError) -> str:
