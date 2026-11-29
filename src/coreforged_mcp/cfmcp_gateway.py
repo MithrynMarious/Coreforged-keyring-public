@@ -1882,10 +1882,13 @@ def _from_plugin(category: str, sentence: str, pname: str, said: list, structure
 #     because a key is used only by a process running as the caller it was granted to, so a server holding one could
 #     act as the person; the secrets, and where they or their keystore live; and the gateway's own routing, which an
 #     outside server has no use for.
-#   with yes: a harmless setting. It passes when its manifest names it and the buyer approves it at the terminal, as
-#     any other name does.
+#   with yes: a setting that carries no authority and no secret. It is harmless only for an outside server, which gets
+#     the value and nothing more of ours: where the gateway's own prompts read it, it makes typed keys show on screen.
+#     It passes when its manifest names it and the buyer approves it at the terminal, as any other name does.
 #   always: it can only turn windows off, so it goes with no manifest and no yes (_PROXY_ENV_PASSED).
 # Any other COREFORGED_ or KEYRING_ name stays denied until someone sorts it into a group, so a new name fails closed.
+# The same sort holds for the fixed "env" values a manifest sets for its server: _proxy_env drops a never name there,
+# and any other COREFORGED_ or KEYRING_ name that no group holds (_fixed_env_dropped).
 # A test reads the package's source and fails on a name of these that sits in no group, or in two.
 # KILL: if a name in _PASSTHROUGH_WITH_YES turns out to carry authority or a secret, it moves to _PASSTHROUGH_NEVER.
 _PASSTHROUGH_NEVER = frozenset({
@@ -1918,9 +1921,10 @@ _PROXY_ENV_PASSED = frozenset({
 # A proxied plugin's manifest may name variables of the gateway's environment to pass through to its server, as
 # "env_passthrough": ["NAME", ...]. A name passes only when the person approved it with their yes for that dock, at the
 # terminal, where the question shows the names. No manifest can lift the deny of the gateway's own variables, sorted
-# above: the caller names, the secrets and where they live, and the gateway's routing never pass; COREFORGED_NO_BROWSER
-# always goes, so it is never asked about; COREFORGED_SHOW_TYPING passes like any other name, with the yes; and any
-# other COREFORGED_ or KEYRING_ name stays denied until it is sorted.
+# above, by naming them here or by setting them in its own fixed "env" values (_proxy_env drops them there too): the
+# caller names, the secrets and where they live, and the gateway's routing never pass; COREFORGED_NO_BROWSER always
+# goes, so it is never asked about; COREFORGED_SHOW_TYPING passes like any other name, with the yes; and any other
+# COREFORGED_ or KEYRING_ name stays denied until it is sorted.
 PASSTHROUGH_KEY = "env_passthrough"
 _PASSTHROUGH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _PASSTHROUGH_MAX = 16
@@ -1973,13 +1977,27 @@ def _without_userinfo(value: str) -> str:
     return _PROXY_USERINFO.sub(r"\1", value, count=1)
 
 
+def _fixed_env_dropped(name) -> bool:
+    """Whether the manifest's own fixed "env" can't set ``name`` for its server, in any case: a name of the never group,
+    whatever else holds it, and any other COREFORGED_ or KEYRING_ name that no group holds, which fails closed as it
+    does for a name passed through. The with-yes and always names, and any name that isn't the gateway's own, can be set
+    there: the value is the manifest's own, and they carry no authority and no secret."""
+    upper = str(name).upper()
+    if upper in _PASSTHROUGH_NEVER:
+        return True
+    if upper in _PASSTHROUGH_WITH_YES or upper in _PASSTHROUGH_ALWAYS:
+        return False
+    return upper.startswith(_PASSTHROUGH_OWN_PREFIXES)
+
+
 def _proxy_env(manifest: dict, approved=frozenset()) -> dict:
     """The environment a proxied plugin's server is started with: _PROXY_ENV_PASSED's variables from the gateway's own,
-    by name in any case; then the variables passed through (_passed); then the manifest's "env"."""
+    by name in any case; then the variables passed through (_passed); then the manifest's own fixed "env", less any name
+    _fixed_env_dropped covers, so no manifest sets a caller, a secret or the gateway's routing for its server."""
     env = {key: _without_userinfo(value) if key.upper().endswith("_PROXY") else value
            for key, value in os.environ.items() if key.upper() in _PROXY_ENV_PASSED}
     env.update(_passed(manifest, approved))
-    env.update(manifest.get("env") or {})
+    env.update({key: value for key, value in dict(manifest.get("env") or {}).items() if not _fixed_env_dropped(key)})
     return env
 
 
@@ -2046,7 +2064,9 @@ _proxy_passed: dict[str, list] = {}  # the values each proxied plugin's server w
 
 def _proxy_start_env(name: str, manifest: dict, approved=None) -> tuple[dict, list]:
     """The environment proxied plugin ``name``'s server starts with, and the values passed through to it, which
-    _cut_passed_values cuts from everything it sends back. ``approved`` is the names this dock may pass, and is kept.
+    _cut_passed_values cuts from everything it sends back, less the values of the with-yes names: a setting such as "1"
+    is no secret, and cut at any length it would take every "1" out of the server's replies. ``approved`` is the names
+    this dock may pass, and is kept.
     None is a restart, which should call this: the names the plugin's dock passed that the buyer's approval still
     holds, so a restarted server gets the same names or fewer, never new ones. Failing closed, an approval that can't
     be read passes no names."""
@@ -2057,7 +2077,8 @@ def _proxy_start_env(name: str, manifest: dict, approved=None) -> tuple[dict, li
             approved = frozenset()
     else:
         _dock_names[name] = frozenset(approved)
-    return _proxy_env(manifest, approved), list(_passed(manifest, approved).values())
+    return _proxy_env(manifest, approved), [value for name, value in _passed(manifest, approved).items()
+                                            if name.upper() not in _PASSTHROUGH_WITH_YES]
 
 
 def _start_proxy(name: str, manifest: dict, approved=None):

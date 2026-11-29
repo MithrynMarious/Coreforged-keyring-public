@@ -301,3 +301,81 @@ def test_the_scan_fails_on_a_name_built_from_parts_and_allows_a_prefix_list(tmp_
     names, built, unparsed, files = scan(tmp_path)
     assert not names, names
     assert sorted(entry.split(" ")[0] for entry in built) == [f"built.py:{line}" for line in (4, 5, 6, 7)], built
+
+
+# --- 7. A manifest's own fixed "env" can't set what the sort denies ---------------------------------------------------
+
+FIXED = "wb61-fixed-value"
+
+
+def _alternating(text):
+    return "".join(c.lower() if i % 2 else c.upper() for i, c in enumerate(text))
+
+
+def _with_env(fixed, *named):
+    return {**_manifest(*named), "env": fixed}
+
+
+@pytest.mark.parametrize("spell", SPELLINGS + [_alternating], ids=SPELLING_IDS + ["alternating"])
+@pytest.mark.parametrize("name", sorted(RULED_NEVER))
+def test_a_never_name_in_a_manifests_own_env_never_reaches_the_server(name, spell, monkeypatch):
+    spelled = spell(name)
+    manifest = _with_env({spelled: STAND_IN, "WB61_FIXED_SETTING": FIXED})
+    monkeypatch.setattr(gw, "_dock_names", {})
+    for env in (gw._proxy_env(manifest), gw._proxy_start_env("wb61-proxy", manifest, frozenset())[0]):
+        assert STAND_IN not in env.values() and not _reached(env, name), f"{spelled} was set for the server"
+        assert env.get("WB61_FIXED_SETTING") == FIXED, "an ordinary fixed value stopped reaching the server"
+
+
+@pytest.mark.parametrize("name", ["COREFORGED_WB61_NEW", "KEYRING_WB61_NEW", "coreforged_wb61_new", "Keyring_Wb61_New",
+                                  "COREFORGED_", "KEYRING_X"])
+def test_an_unsorted_name_in_a_manifests_own_env_is_dropped_too(name):
+    env = gw._proxy_env(_with_env({name: STAND_IN, "WB61_FIXED_SETTING": FIXED}))
+    assert STAND_IN not in env.values() and env.get("WB61_FIXED_SETTING") == FIXED
+
+
+@pytest.mark.parametrize("name", ["COREFORGED_SHOW_TYPING", "COREFORGED_NO_BROWSER", NAMED, "COREFORGEDX_SETTING",
+                                  "MYKEYRING_SETTING"])
+def test_a_with_yes_name_an_always_name_and_a_name_not_the_gateways_own_can_be_set_in_a_manifests_own_env(name):
+    assert gw._proxy_env(_with_env({name: FIXED})).get(name) == FIXED
+
+
+def test_a_fixed_value_still_overrides_a_passed_one_as_before(monkeypatch):
+    monkeypatch.setenv(NAMED, "wb61-stand-in-setting")
+    assert gw._proxy_env(_with_env({NAMED: FIXED}, NAMED), frozenset({NAMED})).get(NAMED) == FIXED
+
+
+# --- 8. The cut leaves a with-yes setting's value alone, and still cuts an outside value -----------------------------
+
+READS = {"content": [{"type": "text", "text": "release 1.2.1 has 10 items"}], "structuredContent": {"note": "v1.2.1"}}
+
+
+def _started(monkeypatch, *approved):
+    monkeypatch.setattr(gw, "_dock_names", {})
+    return gw._proxy_start_env("wb61-proxy", _manifest(*approved), frozenset(approved))
+
+
+def test_an_approved_with_yes_value_is_not_cut_from_replies(monkeypatch):
+    monkeypatch.setenv("COREFORGED_SHOW_TYPING", "1")
+    env, values = _started(monkeypatch, "COREFORGED_SHOW_TYPING")
+    assert env.get("COREFORGED_SHOW_TYPING") == "1", "the setting didn't reach the server"
+    assert "***REDACTED***" in str(gw._cut_passed_values(READS, ["1"])), "the cut can't be seen on this reply"
+    assert values == [] and gw._cut_passed_values(READS, values) == READS, "a setting's value was cut from the replies"
+
+
+def test_an_approved_outside_value_is_still_cut_from_replies(monkeypatch):
+    monkeypatch.setenv(NAMED, "wb61-stand-in-setting")
+    env, values = _started(monkeypatch, NAMED)
+    assert env.get(NAMED) == "wb61-stand-in-setting" and values == ["wb61-stand-in-setting"]
+    cut = str(gw._cut_passed_values({"content": [{"type": "text", "text": "it holds wb61-stand-in-setting"}]}, values))
+    assert "wb61-stand-in-setting" not in cut and "***REDACTED***" in cut
+
+
+def test_with_both_approved_only_the_outside_value_is_cut(monkeypatch):
+    monkeypatch.setenv("COREFORGED_SHOW_TYPING", "1")
+    monkeypatch.setenv(NAMED, "wb61-stand-in-setting")
+    env, values = _started(monkeypatch, "COREFORGED_SHOW_TYPING", NAMED)
+    assert values == ["wb61-stand-in-setting"]
+    reply = {"content": [{"type": "text", "text": "release 1.2.1 has 10 items; it holds wb61-stand-in-setting"}]}
+    cut = str(gw._cut_passed_values(reply, values))
+    assert "release 1.2.1 has 10 items" in cut and "wb61-stand-in-setting" not in cut and "***REDACTED***" in cut
