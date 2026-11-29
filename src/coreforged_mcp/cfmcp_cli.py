@@ -2288,7 +2288,8 @@ INSTALL_BUNDLE_PATH_HELP_DRAFT = "A release .zip that holds kit .zip files, or a
 INSTALL_BUNDLE_NO_SKILLS_HELP_DRAFT = "Don't install the kits' bundled skills/*.md to ~/.claude/skills/"
 INSTALL_BUNDLE_REPLACE_SKILLS_HELP_DRAFT = ("Also replace a skill in ~/.claude/skills/ that has the same name as one of a "
                                             "kit's, when it is one you wrote or changed. A skill a kit shipped earlier is "
-                                            "replaced without this flag")
+                                            "replaced without this flag when a signed record of the kit on this PC "
+                                            "lists it")
 INSTALL_BUNDLE_KIT_DRAFT = "Kit {number} of {total}: {zip}"
 INSTALL_BUNDLE_OK_DRAFT = "  {zip}: installed"
 INSTALL_BUNDLE_FAILED_DRAFT = "  {zip}: NOT installed. {why}"
@@ -3962,7 +3963,8 @@ def main():
     install.add_argument(
         "--replace-skills", action="store_true",
         help="Also replace a skill in ~/.claude/skills/ that has the same name as one of the plugin's, when it is one you "
-             "wrote or changed. A skill this kit shipped earlier is replaced without this flag",
+             "wrote or changed. A skill this kit shipped earlier is replaced without this flag when a signed record "
+             "of the kit on this PC lists it",
     )
     install_bundle = sub.add_parser("install-bundle", help=INSTALL_BUNDLE_HELP_DRAFT)
     install_bundle.add_argument("path", help=INSTALL_BUNDLE_PATH_HELP_DRAFT)
