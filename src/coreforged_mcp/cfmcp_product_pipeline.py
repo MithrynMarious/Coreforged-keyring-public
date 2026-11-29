@@ -10,7 +10,7 @@ reports through the page's Steps:
    is questioned once, since it is most likely a typo, and sending it again confirms it. A typed email is kept on file
    once the download service has taken it.
 3. The package is fetched into a temporary folder and installed in ~/.coreforged/plugins/<plugin>, and its file and
-   folder are removed whatever happens. A copy already installed there is read first (S-42, DAM walk B #33): a copy whose
+   folder are removed whatever happens. A copy already installed there is read first: a copy whose
    signed record can't be read, or fails, stops the claim before it uses a download, and nothing is replaced. The account's
    release has its version only in its package (the download service's answer carries none), so the package is fetched and
    read, and then a checked, signed copy is kept, and nothing is installed over it, unless the release is shown to be newer:
