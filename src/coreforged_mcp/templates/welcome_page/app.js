@@ -44,7 +44,7 @@
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
   const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
-  const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no };
+  const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no, later: WORDS.ask_later };
   const ASK_HOLD_MS = 1500; // a card's buttons wait this long after it appears or moves, so a click meant for another lands nowhere
   const shownAsks = new Map(); // card id -> its list item, kept across statuses so a card never moves while it stays
   const desktopNote = byId("desktop-note");

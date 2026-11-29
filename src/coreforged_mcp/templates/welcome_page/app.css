@@ -616,3 +616,8 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 .bundle-progress { grid-column: 2 / 6; grid-row: 5; justify-self: start; margin-top: 0.6rem; }
 .bundle-result { grid-column: 2 / 6; grid-row: 6; font-size: 0.8125rem; color: var(--muted); }
 .restart-line { margin: 0.5rem 0 0.75rem; font-weight: 600; }
+
+/* A card's words keep the line breaks they were given with: the findings ledger's cards are several lines. */
+.ask-text {
+  white-space: pre-line;
+}
