@@ -306,7 +306,7 @@ def _install_lines(plan: dict, file: str) -> list[str]:
     for skill, folder, _text, record in plan["skills"]:
         if record is not None:
             where = cli._RECORD_WORDS[record.where].format(fingerprint=record.fingerprint[:12])
-            replaces.append((skill, where))
+            replaces.append((skill, where, record))
         elif os.path.lexists(folder):
             same.append(skill)
         else:
@@ -314,9 +314,9 @@ def _install_lines(plan: dict, file: str) -> list[str]:
     if adds:
         lines.append(SKILLS_ADDED_DRAFT.format(names=_named(adds)))
     if replaces:
-        lines.append(SKILLS_REPLACED_DRAFT.format(names=_named([name for name, _ in replaces])))
-        for where in dict.fromkeys(where for _, where in replaces):  # each record once: where its text is listed
-            lines.append(f"Their text is in {where}.")
+        lines.append(SKILLS_REPLACED_DRAFT.format(names=_named([name for name, _, _ in replaces])))
+        for where, record in dict.fromkeys((where, record) for _, where, record in replaces):  # each record once: where its text is listed, and which record it is
+            lines.append(f"Their text is in {where}." + cli._record_named(record))
     if plan["left"]:
         lines.append(SKILLS_LEFT_DRAFT.format(names=_named(plan["left"])))
     if same:
