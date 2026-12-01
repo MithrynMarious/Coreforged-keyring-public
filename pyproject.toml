@@ -28,6 +28,7 @@ dependencies = [
     "cryptography>=50.0.2",
     "truststore>=0.10.1",
     "duckdb",
+    "tzdata; sys_platform == 'win32'",  # the zone database Windows lacks: ingest and the dashboard read the property's time zone by name
 ]
 
 [project.optional-dependencies]
