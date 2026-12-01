@@ -421,6 +421,9 @@ def send_off_words_draft(product: str, gained: list, next_lines: list, help_line
             "help_title": "How to get help", "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
 
 
+send_off_words_draft.features = ("send_off",)  # and of the send-off's words
+
+
 def product_owned(plugin: str):
     """Whether a product is the buyer's already: installed on this machine, by the product list the CoreForged menu shows
     (cfmcp_gateway.menu_products), or claimed here with a licence (cfmcp_identity.claimed_plugins). False only when both say no; None when it
@@ -592,6 +595,9 @@ def build_phase_page(namespace: dict, state: dict, status: dict, words: dict, pl
         except Exception:
             pass  # the page is made either way
     return str(target)
+
+
+build_phase_page.features = ("labels", "open_first", "extra")  # what a product's page can ask of the builder: a kit asks this, and never reads the signature
 
 
 def with_page(namespace: dict, state: dict, status: dict) -> dict:
