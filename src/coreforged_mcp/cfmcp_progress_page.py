@@ -360,7 +360,14 @@ SEND_OFF_CSS = (
     ".sendoff li,.helpblock li{padding:.7rem 1rem;border:1px solid var(--line);border-left:6px solid var(--frame);border-radius:var(--r);"
     "background:var(--paper)}\n"
     ".say{margin:1rem 0 0;padding:.8rem 1rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--paper-2);"
-    "font:700 var(--t-base)/1.4 var(--serif)}\n")
+    "font:700 var(--t-base)/1.4 var(--serif)}\n"
+    ".offer{margin:1.25rem 0 0;padding:1rem 1.1rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--paper-2)}\n"
+    ".offer h3{margin:0 0 .5rem;font:700 1.1875rem/1.3 var(--serif)}\n"
+    ".offer p{margin:0 0 .6rem;font-size:var(--t-sm)}\n"
+    ".offer .price{font:700 var(--t-base)/1.4 var(--serif)}\n"
+    ".button{display:inline-block;padding:.6rem 1.25rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--frame);"
+    "color:var(--on-frame);font:700 var(--t-base)/1.2 var(--sans);text-decoration:none}\n"
+    ".button:hover{background:var(--ink);border-color:var(--ink);color:var(--paper)}\n")
 
 
 def extra_css(m: dict, words: dict) -> str:
@@ -368,6 +375,18 @@ def extra_css(m: dict, words: dict) -> str:
     steps = [step for section in m.get("sections") or [] for step in section.get("steps") or []]
     marked = any(step.get("date") or step.get("question") or step.get("current") for step in steps)
     return (STEPS_CSS if marked else "") + (SEND_OFF_CSS if words.get("end") else "")
+
+
+def offer_html(offer) -> list[str]:
+    """A product's offer in its send-off: a title, its lines, its price and one button. The link is a constant in the product's own code, so
+    nothing in the buyer's journey can change it, and it must be https. It opens in a new tab with no opener and no referrer. It is the one
+    link the page has."""
+    e = lambda value: html.escape(str(value), quote=True)
+    if not isinstance(offer, dict) or not str(offer.get("url") or "").startswith("https://"):
+        return []
+    return ['<div class="offer">', f'<h3>{e(offer["title"])}</h3>', *[f"<p>{e(line)}</p>" for line in offer.get("lines", [])],
+            f'<p class="price">{e(offer["price"])}</p>',
+            f'<p><a class="button" href="{e(offer["url"])}" target="_blank" rel="noopener noreferrer">{e(offer["button"])}</a></p>', "</div>"]
 
 
 def help_html(end: dict) -> list[str]:
@@ -390,7 +409,7 @@ def send_off_html(m: dict, end: dict) -> list[str]:
     later = m.get("next_lines") or end.get("next") or []
     return (['<div class="sendoff" id="sendoff">', f'<section id="gained"><h2>{e(end["gained_title"])}</h2><ul>',
              *[f"<li>{e(line)}</li>" for line in end.get("gained", [])], "</ul></section>",
-             f'<section id="next-steps"><h2>{e(end["next_title"])}</h2><ul>', *[f"<li>{e(line)}</li>" for line in later], "</ul></section>"]
+             f'<section id="next-steps"><h2>{e(end["next_title"])}</h2><ul>', *[f"<li>{e(line)}</li>" for line in later], "</ul>", *offer_html(m.get("offer")), "</section>"]
             + help_html(end) + ["</div>"])
 
 
@@ -400,6 +419,25 @@ def send_off_words_draft(product: str, gained: list, next_lines: list, help_line
     return {"headline": f"Congratulations, the CoreForged {product} is now installed and running for your AI!",
             "gained_title": "What you just gained", "gained": list(gained), "next_title": "What happens next", "next": list(next_lines),
             "help_title": "How to get help", "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
+
+
+def product_owned(plugin: str):
+    """Whether a product is the buyer's already: installed on this machine, by the product list the CoreForged menu shows
+    (cfmcp_gateway.menu_products), or claimed here with a licence (cfmcp_identity.claimed_plugins). False only when both say no; None when it
+    can't be told, and a product's page then makes no offer of it. It is asked here, in the gateway's own code, because a product's code may
+    not use the gateway's docking and identity code."""
+    try:
+        from coreforged_mcp.cfmcp_gateway import menu_products
+        from coreforged_mcp.cfmcp_identity import claimed_plugins
+        row = next((item for item in menu_products() if item.get("name") == plugin), None)
+        if row is None:
+            return None
+        if row.get("status") != "not_installed":
+            return True
+        claimed = claimed_plugins()
+        return None if claimed is None else plugin in claimed
+    except Exception:
+        return None
 
 
 def write_page(page: str, target) -> str:

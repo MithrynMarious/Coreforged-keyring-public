@@ -1200,15 +1200,17 @@ _PROGRESS_FOLDER = {"digital-analytics": "dam"}
 
 
 def _progress_path(plugin: object) -> str | None:
-    """The file of a product's progress page, ~/.coreforged/<plugin>/progress.html, when the product is one in the product
-    table and the file is there: a real file whose real path is inside the CoreForged folder. Nothing else has a path."""
+    """The file of a product's progress page, ~/.coreforged/<folder>/progress.html (the folder is the plugin's name, or the one its product
+    keeps its journey in), when the product is one in the product table and the file is there: a real file whose real path is that very
+    path, so a link at progress.html, or for the folder, that leads anywhere else is no page. Nothing else has a path."""
     if not (isinstance(plugin, str) and _PLUGIN_NAME.fullmatch(plugin) and product_identity.identity_for(plugin)):
         return None
     try:
         from coreforged_mcp import cfmcp_identity
         base = os.path.realpath(cfmcp_identity.COREFORGED_DIR)
-        path = os.path.realpath(os.path.join(base, _PROGRESS_FOLDER.get(plugin, plugin), "progress.html"))
-        return path if os.path.commonpath([base, path]) == base and os.path.isfile(path) else None
+        wanted = os.path.join(base, _PROGRESS_FOLDER.get(plugin, plugin), "progress.html")
+        path = os.path.realpath(wanted)
+        return path if os.path.normcase(path) == os.path.normcase(wanted) and os.path.isfile(path) else None
     except (OSError, ValueError):
         return None
 
