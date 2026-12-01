@@ -79,7 +79,7 @@ def store_words(store_path: str) -> str:
         came_from = "the KeyRing's own folder in the home directory"
     else:
         came_from = "the KeyRing plugin's own folder"
-    return f"{came_from}, folder {_home_as_tilde(folder)}"
+    return f"{came_from}, folder {_home_as_tilde(folder)} (id {_fingerprint(folder)})"
 
 
 def _home_as_tilde(folder: str) -> str:
@@ -92,3 +92,10 @@ def _home_as_tilde(folder: str) -> str:
     if os.path.normcase(folder).startswith(os.path.normcase(prefix)):
         return "~" + os.sep + folder[len(prefix):]
     return folder
+
+
+def _fingerprint(folder: str) -> str:
+    """A few hex characters of a hash of the whole folder: enough to tell two stores apart when "~" hides which account each
+    sits under, and too few to read the path back."""
+    import hashlib
+    return hashlib.sha256(os.path.normcase(os.path.abspath(folder)).encode("utf-8", "replace")).hexdigest()[:6]

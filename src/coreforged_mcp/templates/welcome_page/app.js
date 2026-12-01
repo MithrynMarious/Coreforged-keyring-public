@@ -83,6 +83,7 @@
   const keyValue = byId("key-value");
   const keyReplaceField = byId("key-replace-field");
   const keyReplace = byId("key-replace-name");
+  const keyLede = byId("key-lede");
   const keySend = byId("key-send");
   const keyMessage = byId("key-message");
   let shownVisit = ""; // the visit's list as shown, so a poll that brings the same one leaves it alone
@@ -1044,8 +1045,14 @@
     setText(result, answer.opened === true ? D.progress_opened : answer.error ? "" : D.progress_not_opened);
   }
 
+  function setKeyHere(here) {
+    for (const field of [keyName, keyService, keyGrant, keyValue, keyReplace]) field.disabled = !here;
+    keySend.disabled = !here || expired;
+    keyLede.textContent = here ? D.key_lede : D.key_elsewhere_lede;
+  }
   function showKeyCard(answer) {
     keyCard.hidden = answer.can_add_key !== true || expired;
+    setKeyHere(answer.key_here === true);
     if (keyGrant.value === "" && isObject(answer.key_defaults) && typeof answer.key_defaults.grant === "string") {
       keyGrant.value = answer.key_defaults.grant;
     }
@@ -1069,7 +1076,7 @@
     keyReplaceField.hidden = !replaceable;
     const said = replaceable ? D.key_exists_replace : { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name,
                    bad_grant: D.key_bad_name, bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
-                   was_removed: D.key_was_removed }[answer.code];
+                   was_removed: D.key_was_removed, add_elsewhere: D.key_add_elsewhere }[answer.code];
     const word = said || D.key_not_added;
     return [lines ? lines + "\n" + word : word, true];
   }

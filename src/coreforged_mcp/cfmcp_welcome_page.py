@@ -92,7 +92,8 @@ only while the cookie in force was given to a visit by an address the gateway la
 ever held (owner_screen, noted where an address is spent, from what the page itself made). On any other the route answers with
 ANSWERED_ELSEWHERE_DRAFT and records nothing, and the question goes to the AI app's own form or the terminal.
 
-A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
+A page given the add_key hook shows an Add a key form, usable only on the page the gateway opened in the owner's own browser
+(owner_screen, which the status says as key_here): on any other the route stores nothing and answers add_elsewhere. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
 else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
 answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}, and "said" (the hook's lines for the owner's screen, with the key taken out of them) and "can_replace" when the hook gave them; the body may also hold "replace_name", the name of a key already on the ring typed back.
@@ -430,6 +431,11 @@ STANDING_ELSEWHERE_DRAFT = ("Turning this on lets your AI use your keys, so it i
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
 KEY_REPLACE_LABEL_DRAFT = "To replace a key that is already here, type its name"
 KEY_EXISTS_REPLACE_DRAFT = ("To replace it, type its name in the box below, paste the new key again and press Add key.")
+KEY_ADD_ELSEWHERE_DRAFT = "Nothing was saved."
+KEY_ELSEWHERE_LEDE_DRAFT = ("This page can't add or replace a key. Run coreforged-mcp welcome to open the page CoreForged makes "
+                            "in your own browser, and add it there, or add it in a terminal window of your own.")
+ADD_ELSEWHERE_DRAFT = ("This page can't add or replace a key. Open the page CoreForged makes in your own browser (run "
+                       "coreforged-mcp welcome) and add it there, or add it in a terminal window of your own: {command}")
 WORDS_DRAFT: dict[str, str] = {
     "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
     "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
@@ -448,6 +454,8 @@ WORDS_DRAFT: dict[str, str] = {
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
     "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
     "key_replace_label": KEY_REPLACE_LABEL_DRAFT, "key_exists_replace": KEY_EXISTS_REPLACE_DRAFT,
+    "key_add_elsewhere": KEY_ADD_ELSEWHERE_DRAFT, "key_elsewhere_lede": KEY_ELSEWHERE_LEDE_DRAFT,
+    "key_add_elsewhere_said": ADD_ELSEWHERE_DRAFT,
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
     "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "standing_elsewhere": STANDING_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
@@ -1135,6 +1143,14 @@ def _said_lines(answer: object, value: object) -> list | None:
     return clean or None
 
 
+def _add_elsewhere_lines(fields: KeyRequest) -> list:
+    """What a page that is not the owner's own says in place of adding a key: where to add it. The name and the caller are
+    shaped like names (_KEY_NAME, _KEY_GRANT) before they get here, and the key is never in it."""
+    command = (f"coreforged-mcp keyring add {fields.name} --prompt --grant {fields.grant}"
+               + (" --replace" if fields.replace_name else ""))
+    return [WORDS["key_add_elsewhere_said"].format(command=command)]
+
+
 def _key_outcome(name: str, answer: object, value: object = None) -> dict:
     if not isinstance(answer, dict):
         return _key_answer("not_added", name)
@@ -1595,6 +1611,8 @@ class _Page:
         if self._add_key is not None:  # only then does the page offer the Add a key form
             answer["can_add_key"] = True
             answer["key_defaults"] = {"grant": _default_grant()}
+            if self._owner_screen:  # only the owner's own page adds or replaces a key; any other says where to
+                answer["key_here"] = True
         claimed = self._claimed_set(standing)
         waiting = self._waiting_for(answer["products"], claimed)
         if waiting:
@@ -1894,7 +1912,8 @@ class _Page:
     def add_key(self, fields: KeyRequest) -> tuple[int, dict]:
         """Add a key through the add_key hook, in the request's thread. 410 once the page has ended, 409 while a claim, an
         email update or another key runs. It never takes a try and never changes the claim's state. Without the hook the
-        code is no_session, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
+        code is no_session, and nothing is stored. Only the owner's own page adds or replaces a key: on any other the code is
+        add_elsewhere, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
         with self._lock:
             refusal = self._refusal(("expired", "too_many_tries"))
             if refusal:
@@ -1906,6 +1925,8 @@ class _Page:
             hook = self._add_key
             if hook is None:
                 return 200, _key_answer("no_session", fields.name)
+            if not self._owns_the_screen():  # a key is added or replaced only on the page opened in the owner's own browser
+                return 200, _key_answer("add_elsewhere", fields.name, said=_add_elsewhere_lines(fields))
             self._key_busy = True
         try:
             answer = hook(fields)

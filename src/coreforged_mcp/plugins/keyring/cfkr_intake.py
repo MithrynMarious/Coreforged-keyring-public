@@ -1003,9 +1003,11 @@ def cmd_add(args) -> int:
             print(f"Delete the source file, which still holds the key: {os.path.abspath(from_file)}")
         print("Then start the program that sends this key to Anthropic: coreforged-mcp keyring proxy anthropic")
         return 0
-    print(f"Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the "
-          f"key only when it runs as the caller {caller}, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, "
-          f"when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller {caller}.")
+    status_check = f" {keypaste.CHECK_DAM_STATUS}" if declared is not None and declared.service in _DAM_SERVICES else ""
+    print(f"CoreForged reads the KeyRing on every call, so a gateway that already runs as the caller {caller} has the new "
+          f"key now. It sees the key only when it runs as that caller, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, "
+          f"when COREFORGED_CALLER isn't set); to set it, run coreforged-mcp init --caller {caller} and restart the program "
+          f"you use to access your AI.{status_check}")
     if not prompt and not from_clipboard:
         print(f"Then delete the source file: {os.path.abspath(from_file)}")
     return 0
@@ -1182,7 +1184,7 @@ def _add_secret(name, value, service, grant, description, replace_name=None) -> 
         raise _Refusal("value_is_a_name")
     if declared is not None:
         try:
-            text = declared.validate(text)
+            text = _stored_form(name, text, declared)
         except ValueError as e:
             raise _Refusal("value_rejected", f"{e} Nothing was stored.") from None
 
@@ -1231,10 +1233,11 @@ class PastedKeyResult:
 _DAM_SERVICES = ("ga4", "search-console", "pagespeed")
 
 
-def _value_as_stored(name: str, value: str) -> str:
-    """The value as add_secret stored it: trimmed, and as its declaration's own check returns it."""
+def _stored_form(name: str, value: str, declared=None) -> str:
+    """The text a key is stored as: trimmed, and as its name's own declaration returns it. add_secret stores this and the
+    read-back after it compares against this, so a good store can never read back as not stored."""
     text = value.strip()
-    declared = _declaration(name)
+    declared = declared if declared is not None else _declaration(name)
     return declared.validate(text) if declared is not None else text
 
 
@@ -1251,7 +1254,7 @@ def add_pasted_key(name, value, *, service, grant, replace_name=None) -> PastedK
             return PastedKeyResult(False, result.reason, lines + [f"{name} is already on the KeyRing, so nothing was changed."], True)
         return PastedKeyResult(False, result.reason, lines + [result.message])
     try:
-        stored = _value_as_stored(name, value)
+        stored = _stored_form(name, value)
         problems = _read_back(name, result.grant, stored)
         store_target = _store_path()[1]
     except Exception:  # nothing it raises is quoted
