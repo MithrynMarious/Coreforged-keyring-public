@@ -182,6 +182,7 @@ PAGESPEED_URL = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
 _PAGE_TO_AUDIT = "https://example.com/"
 _REASON_MAX = 240
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_KEY_SHAPE = re.compile(r"AIza[0-9A-Za-z_-]{20,}")
 # A seam: a test installs the call a check makes. Left as None, a check makes its call through the KeyRing's own hardened
 # opener (cfkr_safe_http), except under a test run, where nothing reaches Google unless the test installed its own.
 urlopen = None
@@ -201,10 +202,11 @@ class CheckResult:
 
 def _scrubbed(text: str, value: str) -> str:
     """``text`` as one short line with the value taken out of it, wherever Google's words might have quoted it."""
-    text = _CONTROL.sub(" ", text or "").strip()
+    text = text or ""
     if value:
-        text = text.replace(value, "[the value]")
-    return text[:_REASON_MAX]
+        text = text.replace(value, "[the value]")  # first, while the value is whole
+    text = _KEY_SHAPE.sub("[a key]", text)  # then any key-shaped word, whether or not it is this one
+    return _CONTROL.sub(" ", text).strip()[:_REASON_MAX]  # last, so no control character hides part of a key
 
 
 def _googles_reason(error: urllib.error.HTTPError, value: str) -> str:

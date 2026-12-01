@@ -62,7 +62,7 @@ if _KEYRING_DIR not in sys.path:
 
 from cfkr_crypto import (  # noqa: E402
     StoreDecryptError, StoreVersionError, StoreWriteRefused, decrypt_store, not_written_message, update_store)
-from cfkr_keyring_paths import principal_for, resolve_path, user_keyring_dir  # noqa: E402
+from cfkr_keyring_paths import principal_for, resolve_path, store_words, user_keyring_dir  # noqa: E402
 import cfkr_intake_gate  # noqa: E402
 import cfkr_remove  # noqa: E402
 import cfkr_held_names as held_names  # noqa: E402
@@ -607,22 +607,23 @@ def _show_typing() -> bool:
     return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _prompt_hidden(name: str, declared, what: str | None = None, plain_paste: bool = False) -> str:
+def _prompt_hidden(name: str, declared, what: str | None = None) -> str:
     """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
     but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
     hide input, getpass warns and would read with echo on; that warning is an error here."""
+    plain = what is None  # the key asked for by its own name; another value's words (a client's secret) keep their own
     what = what or (declared.label if declared is not None else "the value")
     if _show_typing():
         _require_terminal(f"showing {what} as you type")
         print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
-        if plain_paste:
+        if plain:
             print(keypaste.PASTE_PROMPT_SHOWN)
         try:
             return input("  value (shown): ")
         except (EOFError, KeyboardInterrupt):
             raise IntakeError("cancelled; nothing was stored.") from None
     print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
-    if plain_paste:
+    if plain:
         print(keypaste.PASTE_PROMPT)
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -906,6 +907,10 @@ def cmd_add(args) -> int:
     # A prompt comes last, so nobody types a secret only to have it refused for another reason.
     if prompt or from_clipboard:
         _require_terminal("--from-clipboard" if from_clipboard else "--prompt")
+        if from_clipboard and _stdout_hides_the_console():
+            raise IntakeError("--from-clipboard shows how the paste ended on the screen of the terminal you are at, and "
+                              "this command's output is not going to one (it is redirected). Run it yourself in "
+                              "PowerShell, cmd or macOS Terminal. Nothing was read or stored.")
         value = None
     else:
         value = _read_value(from_file)
@@ -925,14 +930,14 @@ def cmd_add(args) -> int:
         elif client_id:
             value = _prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT)
         else:
-            value = _prompt_hidden(name, declared, plain_paste=True)
+            value = _prompt_hidden(name, declared)
         if from_clipboard:  # a newline or spaces around a copy are not part of the key
             value = keypaste.trimmed(value)
             if not value:
                 raise IntakeError(keypaste.EMPTY_CLIPBOARD)
+        _refuse_the_name_as_the_key(name, value)  # a name pasted as the key is refused before a word of it is shown
         if keypaste.trimmed(value) and not client_id:
             print(keypaste.received(keypaste.trimmed(value)), flush=True)  # the owner's own screen: the count and the last four
-        _refuse_the_name_as_the_key(name, value)
         if client_id:
             value = _oauth_client_json(client_id, value)
         if len(value.encode("utf-8", errors="replace")) > _MAX_BYTES:
@@ -980,7 +985,7 @@ def cmd_add(args) -> int:
         print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
-    print(f"Stored {name}, granted to {caller}")
+    print(f"Stored {name}, granted to {caller} (store: {store_words(store_target)})")
     if from_clipboard:
         _clear_the_clipboard()
     outcome = keypaste.run_check(name, value)  # the key stays stored whatever this says
@@ -1851,9 +1856,6 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--description", help="description recorded in the manifest")
     add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
     add.set_defaults(func=cmd_add)
-    listing = sub.add_parser("list", help="list the keys on the ring: names, who may use each, when each was added "
-                                         "(never a value)")
-    listing.set_defaults(func=cmd_list)
     oauth = sub.add_parser("oauth", help="consent in the browser; the refresh token goes to the ring")
     oauth.add_argument("provider", choices=_OAUTH_PROVIDERS)
     oauth.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
@@ -1886,6 +1888,9 @@ def main(argv: list[str] | None = None) -> int:
             caller_cmd.add_argument("--for", dest="duration", metavar="DURATION",
                                     help="keep the yes only this long, such as 8h, 30m or 2d")
         caller_cmd.set_defaults(func=func)
+    listing = sub.add_parser("list", help="list the keys on the ring: names, who may use each, when each was added "
+                                         "(never a value)")
+    listing.set_defaults(func=cmd_list)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
