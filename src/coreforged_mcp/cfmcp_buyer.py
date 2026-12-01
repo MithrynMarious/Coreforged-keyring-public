@@ -162,6 +162,7 @@ def _write_document(path: str, data: dict) -> None:
                 os.remove(tmp)
                 raise
             time.sleep(0.05)
+    _cache.pop(path, None)  # a rewrite of the same size, in the same filesystem tick as the file it replaced, must not be read as that file
     _private(path, 0o600)
 
 

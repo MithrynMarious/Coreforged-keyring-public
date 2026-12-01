@@ -548,6 +548,14 @@ def read_answer(text: str, shapes: tuple[Shape, ...]) -> tuple[Verdict, str]:
 # the whole read, and a read that raises, runs past it or gives no verdict word is a ReadDidNotRun: not yet, never a pass,
 # and the buyer is asked where the buyer can answer.
 READ_DEADLINE_S = 45.0
+READ_GIVEN_UP: contextvars.ContextVar = contextvars.ContextVar("cfmcp_gate_read_given_up", default=None)  # set by a read's waiter, in the read's own context, when it goes on
+
+
+def read_given_up() -> bool:
+    """Whether the read this thread is running has been given up on: its waiter went on at the deadline, and what the read gives now is dropped. A read that
+    writes anything asks this first, so a result that comes late changes nothing the buyer already saw."""
+    mark = READ_GIVEN_UP.get()
+    return mark is not None and mark.is_set()
 
 
 def _is_verdict_word(verdict, check: "Check") -> bool:
@@ -581,23 +589,32 @@ def _read_within(check: "Check", journey_state: dict):
     runs in a copy of the caller's context, as _read_off_loop's asyncio.to_thread does, so a read that calls the KeyRing
     runs as the call does (cfmcp_principal) and not as no principal."""
     box: dict = {}
+    given_up = threading.Event()
     context = contextvars.copy_context()
+    context.run(READ_GIVEN_UP.set, given_up)  # the worker can tell, as a read that writes must, that its waiter went on without it
     worker = threading.Thread(target=lambda: box.setdefault("verdict", context.run(_safe_read, check, journey_state)),
                               name="gate-read", daemon=True)
     worker.start()
     worker.join(READ_DEADLINE_S)
+    if worker.is_alive():
+        given_up.set()
     return box.get("verdict", ReadDidNotRun(READ_TIMED_OUT))
 
 
 async def _read_off_loop(check: "Check", journey_state: dict):
     """The read in a worker thread (asyncio.to_thread), so the gateway's other tools keep running meanwhile, or
     "not_yet" at the deadline. It never raises for the read: the worker catches whatever the read raises."""
+    given_up = threading.Event()
+    mark = READ_GIVEN_UP.set(given_up)  # asyncio.to_thread runs the read in a copy of this context
     try:
         return await asyncio.wait_for(asyncio.to_thread(_safe_read, check, journey_state), READ_DEADLINE_S)
     except asyncio.TimeoutError:
         return ReadDidNotRun(READ_TIMED_OUT)
     except Exception:  # the thread could not be run: still not a raise, and not a pass
         return ReadDidNotRun(READ_RAISED)
+    finally:
+        given_up.set()  # whatever came back, the waiter is done with this read: one still running now is late
+        READ_GIVEN_UP.reset(mark)
 
 
 class ReadDidNotRun(str):
