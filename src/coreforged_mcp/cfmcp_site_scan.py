@@ -649,6 +649,17 @@ def purchases(property_id, creds=None, deadline: float | None = None, minutes: i
     return _realtime_count(property_id, creds, deadline, "eventCount", "dam_purchases", event="purchase", minutes=minutes, case_sensitive=False)
 
 
+# A gate's read with every read cold ends at 43.5 s of the gate's 45 (the page, the read beyond it, the sign and the three event counts). A fourth count takes only what is left of that,
+# so a click read that is not answered in time is no answer, and the refusal leaves its advice unsaid.
+CLICK_DEADLINE_S = 1.0
+
+
+def clicks(property_id, creds=None, deadline: float | None = None, minutes: int | None = None) -> int | None:
+    """GA4 Realtime's click events for the buyer's property (the outbound clicks Google's own measurement sends when a visitor follows a link off the site), by the same allowlisted call,
+    or None as it gives None. Where no begin_checkout came, a click says the visitor left the site by a link, and that the site's own Buy button may not have sent it (step 17B)."""
+    return _realtime_count(property_id, creds, CLICK_DEADLINE_S if deadline is None else deadline, "eventCount", "dam_clicks", event="click", minutes=minutes, case_sensitive=False)
+
+
 def _realtime_count(property_id, creds, deadline, metric: str, purpose: str, event: str | None = None,
                     minutes: int | None = None, case_sensitive: bool = True) -> int | None:
     """One Realtime metric's total through the product's KeyRing door, or None with no door, no property, no answer by
