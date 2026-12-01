@@ -79,4 +79,16 @@ def store_words(store_path: str) -> str:
         came_from = "the KeyRing's own folder in the home directory"
     else:
         came_from = "the KeyRing plugin's own folder"
-    return f"{came_from}, folder {folder}"
+    return f"{came_from}, folder {_home_as_tilde(folder)}"
+
+
+def _home_as_tilde(folder: str) -> str:
+    """``folder`` with the user's home folder written as "~", so the account's name stays out of what an AI reads and the two
+    stores an owner compares still show where they differ."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    if _same_place(folder, home):
+        return "~"
+    prefix = home.rstrip("\\/") + os.sep
+    if os.path.normcase(folder).startswith(os.path.normcase(prefix)):
+        return "~" + os.sep + folder[len(prefix):]
+    return folder

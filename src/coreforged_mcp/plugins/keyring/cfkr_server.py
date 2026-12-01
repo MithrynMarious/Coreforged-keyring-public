@@ -928,6 +928,24 @@ class _NameStates(dict):
     """declared_name_states' answer: the plain dict it is to everyone, that also says, as an attribute and never a field,
     which store this gateway reads, in words an owner can compare with the store a key was added to."""
     store = None
+    held = None
+
+
+def _store_holds(names) -> dict | None:
+    """Whether the store this gateway reads holds a value under each of ``names``: {name: True or False}, or None when the
+    store can't be read just now. A fact per name, so a product can tell a key it is told is listed from one it can use. No
+    value leaves here, and nothing here goes through the readers that serve a value."""
+    path = _secrets_path()
+    try:
+        if not os.path.exists(path):
+            return {name: False for name in names}
+        with open(path, encoding="utf-8") as f:
+            held = decrypt_store(f.read())
+    except Exception:
+        return None
+    if not isinstance(held, dict):
+        return None
+    return {name: held.get(name) is not None for name in names}
 
 
 def declared_name_states(names) -> dict:
@@ -957,6 +975,8 @@ def declared_name_states(names) -> dict:
     stale = sorted(f for f, (started, now) in running.items() if not _same_path(started, now))
     answer = _NameStates(caller=caller, names=states, restart_needed=bool(stale), stale_files=stale)
     answer.store = _store_words(_secrets_path())
+    if states:
+        answer.held = _store_holds(list(states))
     return answer
 
 

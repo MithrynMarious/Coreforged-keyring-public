@@ -794,6 +794,12 @@ def _oauth_client_json(client_id: str, secret: str) -> str:
         "redirect_uris": ["http://localhost"]}}, separators=(",", ":"))
 
 
+def _stored_line(name: str, caller: str, store_target: str) -> str:
+    """The line that says a key is stored: its name, who it is granted to, and which store it went into (where the store's
+    setting came from, and its folder), for the owner to compare with the store the gateway reads. No value."""
+    return f"Stored {name}, granted to {caller} (store: {store_words(store_target)})"
+
+
 def _read_back(name: str, principal: str, value: str) -> list:
     """What the ring does not hold of the key just stored, read again from the files the gateway reads: the store (with
     the value), the manifest (the name) and the grants (the name, for ``principal``). Facts only, never a value. Empty
@@ -985,7 +991,7 @@ def cmd_add(args) -> int:
         print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
-    print(f"Stored {name}, granted to {caller} (store: {store_words(store_target)})")
+    print(_stored_line(name, caller, store_target))
     if from_clipboard:
         _clear_the_clipboard()
     outcome = keypaste.run_check(name, value)  # the key stays stored whatever this says
@@ -1100,7 +1106,7 @@ def _name_is_on_the_ring(name: str, store_source: str) -> bool:
     return name in _load_store(store_source)
 
 
-def add_secret(name, value, *, service, grant, description=None) -> AddSecretResult:
+def add_secret(name, value, *, service, grant, description=None, replace_name=None) -> AddSecretResult:
     """Put a new key on the ring from the menu's form, and say whether it went. It makes the checks `keyring add` makes,
     in its order: a name the ring let go of, the old-DAM gate, the name, the caller and its principal, a declared name
     and its service, a name already on the ring (refused before the value is looked at, as add refuses it before it asks
@@ -1118,7 +1124,7 @@ def add_secret(name, value, *, service, grant, description=None) -> AddSecretRes
     check's own words are scrubbed of it, an error nobody planned for is named by its type alone (``failed``), and
     nothing is printed. The answer is an AddSecretResult; this never raises for a refusal or a failed write."""
     try:
-        return _add_secret(name, value, service, grant, description)
+        return _add_secret(name, value, service, grant, description, replace_name)
     except _Refusal as r:
         return AddSecretResult(False, r.reason, _without_the_value(r.message, value))
     except IntakeError as e:  # a refusal from a step no check above names: the one the command line would give
@@ -1127,7 +1133,7 @@ def add_secret(name, value, *, service, grant, description=None) -> AddSecretRes
         return AddSecretResult(False, "failed", ADD_REFUSAL_DRAFT["failed"], detail=type(e).__name__)
 
 
-def _add_secret(name, value, service, grant, description) -> AddSecretResult:
+def _add_secret(name, value, service, grant, description, replace_name=None) -> AddSecretResult:
     if not (isinstance(name, str) and _NAME.match(name)):
         raise _Refusal("bad_name")
     if not (isinstance(grant, str) and _CALLER.match(grant)):
@@ -1140,6 +1146,11 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
                 or _MENU_CONTROL.search(description) or "\n" in description or "\r" in description):
             raise _Refusal("bad_description", limit=_DESCRIPTION_MAX)
         description = description.strip() or None
+    replace = False  # a key already on the ring is written over only when the person types its name back, as --replace asks
+    if replace_name is not None:
+        if not (isinstance(replace_name, str) and replace_name.strip() == name):
+            raise _Refusal("refused", "To replace a key, type its name exactly in the box. Nothing was changed.")
+        replace = True
     if name in _cmd_add_check("refused", _names_let_go):
         raise _Refusal("was_removed", name=name)
     _cmd_add_check("intake_closed", _intake_open, name)
@@ -1158,7 +1169,7 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
         raise _Refusal("bad_service")
 
     # A name already on the ring is refused before the value is looked at, as add refuses it before it asks for one.
-    if _name_is_on_the_ring(name, _store_path()[0]):
+    if not replace and _name_is_on_the_ring(name, _store_path()[0]):
         raise _Refusal("already_on_ring", name=name)
     if not isinstance(value, str) or not value.strip():
         raise _Refusal("bad_value")
@@ -1189,15 +1200,72 @@ def _add_secret(name, value, service, grant, description) -> AddSecretResult:
         perms_source, perms_target = _state_path("permissions.json")
         if name in _cmd_add_check("refused", _names_let_go):
             raise _Refusal("was_removed", name=name)
-        if _name_is_on_the_ring(name, store_source):  # the same name landed while this waited for the lock
+        replaced = _name_is_on_the_ring(name, store_source)
+        if replaced and not replace:  # the same name landed while this waited for the lock
             raise _Refusal("already_on_ring", name=name)
         manifest = _manifest_with(_read_json(manifest_source), name, service, description, declared, via="menu")
         perms = _permissions_with(_read_json(perms_source), principal, name)
         _commit(store_target, {name: text}, [(manifest_target, manifest), (perms_target, perms)],
-                {"status": "added", "agent": "intake", "secret": name, "service": service, "via": "menu",
+                {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name, "service": service,
+                 "via": "menu",
                  "grant": principal}, seed=store_source)
     return AddSecretResult(True, None, f"Stored '{name}' (encrypted) and granted it to '{principal}'.", name, service,
                            principal)
+
+
+# --- a key pasted into the menu's form -----------------------------------------------------------------------------
+
+class PastedKeyResult:
+    """What a key pasted into the menu's form came to: whether it is stored, the lines the owner reads (what was received,
+    what was stored and where, how the check fared, what to do next) and, when the name was already on the ring, that the form
+    can offer the replace. Facts and words only, never the value. A plain class, as AddSecretResult is."""
+    __slots__ = ("ok", "reason", "lines", "can_replace")
+
+    def __init__(self, ok: bool, reason: str | None = None, lines=(), can_replace: bool = False):
+        self.ok, self.reason, self.lines, self.can_replace = ok, reason, list(lines), can_replace
+
+    def __repr__(self) -> str:
+        return f"PastedKeyResult(ok={self.ok!r}, reason={self.reason!r})"
+
+
+_DAM_SERVICES = ("ga4", "search-console", "pagespeed")
+
+
+def _value_as_stored(name: str, value: str) -> str:
+    """The value as add_secret stored it: trimmed, and as its declaration's own check returns it."""
+    text = value.strip()
+    declared = _declaration(name)
+    return declared.validate(text) if declared is not None else text
+
+
+def add_pasted_key(name, value, *, service, grant, replace_name=None) -> PastedKeyResult:
+    """Put a key on the ring from the menu's form, with the steps and the words `keyring add` has: add_secret's checks and write
+    (a name already on the ring is written over only when ``replace_name`` is that name, typed back), the read-back from the
+    files the gateway reads, the line that says what was stored and in which store, and the one-call check of a key that has one.
+    The answer carries the owner's lines, never the value."""
+    shown = keypaste.trimmed(value)
+    lines = [keypaste.received(shown)] if shown else []
+    result = add_secret(name, value, service=service, grant=grant, replace_name=replace_name)
+    if not result.ok:
+        if result.reason == "already_on_ring":  # said by name, and the form offers the replace
+            return PastedKeyResult(False, result.reason, lines + [f"{name} is already on the KeyRing, so nothing was changed."], True)
+        return PastedKeyResult(False, result.reason, lines + [result.message])
+    try:
+        stored = _value_as_stored(name, value)
+        problems = _read_back(name, result.grant, stored)
+        store_target = _store_path()[1]
+    except Exception:  # nothing it raises is quoted
+        stored, problems, store_target = None, ["it could not be read back"], None
+    if problems:
+        return PastedKeyResult(False, "not_on_ring", lines + [
+            "The key is NOT on the KeyRing as it should be: " + "; ".join(problems) + ". Nothing can use it until that is put right."])
+    lines.append(_stored_line(name, grant, store_target))
+    outcome = keypaste.run_check(name, stored)  # the key stays stored whatever this says
+    if outcome is not None:
+        lines.append(outcome.words)
+    if result.service in _DAM_SERVICES:
+        lines.append(keypaste.CHECK_DAM_STATUS)
+    return PastedKeyResult(True, None, lines)
 
 
 # --- keyring oauth -------------------------------------------------------------------

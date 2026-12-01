@@ -33,6 +33,7 @@ EMPTY_PASTE = ("nothing was pasted (the prompt got an empty line), so nothing wa
                "again and paste it when it asks.")
 EMPTY_CLIPBOARD = ("the clipboard holds no text, so nothing was stored. Copy the key, then run the command again; or run "
                    "it without --from-clipboard and paste the key at the prompt.")
+CHECK_DAM_STATUS = "Then check that dam_status shows it as configured."
 WINDOWS_HISTORY = ("Windows keeps its own copy in the clipboard history (Win+V) if you turned that on; clear it there "
                    "too.")
 
