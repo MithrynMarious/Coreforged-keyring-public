@@ -71,13 +71,15 @@ HTML_ONLY_NOTE = ("With no PageSpeed key, the scan read the page's HTML alone, a
 
 
 class Page(str):
-    """A fetched page's text, with the HTTP status it came with."""
+    """A fetched page's text, with the HTTP status it came with, and the address it ended up at after any redirects (None where the fetch can't say)."""
     status: int | None = None
+    url: str | None = None
 
 
-def page_of(text: str, status: int | None) -> Page:
+def page_of(text: str, status: int | None, url: str | None = None) -> Page:
     page = Page(text)
     page.status = status
+    page.url = url
     return page
 
 
@@ -192,7 +194,10 @@ def fetch_html(url: str, deadline: float | None = None) -> Page | None:
                     break
                 chunks.append(chunk)
                 size += len(chunk)
-            return page_of(b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace"), status)
+            final = getattr(reply, "url", None)  # where the fetch ended up, after any redirects: the attribute first, since geturl is deprecated
+            if not isinstance(final, str) and hasattr(reply, "geturl"):
+                final = reply.geturl()
+            return page_of(b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace"), status, final if isinstance(final, str) else None)
     except urllib.error.HTTPError as error:  # the server answered with an error, such as a container's own 404
         return page_of("", error.code)
     except Exception:  # an unreachable, refused or redirected-away page: the scan reads nothing from it
