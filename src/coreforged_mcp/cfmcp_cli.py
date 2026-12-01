@@ -2616,6 +2616,19 @@ _RECORD_WORDS = {  # keyed by cfmcp_kit_guides.RECORD_INSTALLED and RECORD_FOLDE
 }
 
 
+_RECORD_PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,39}")  # a kit's name and version show only as plain words
+
+
+def _record_named(record) -> str:
+    """For a reply that replaced a skill on a signed record's word: the sentence that names that record by its kit, its version and its fingerprint, each as the record
+    gives it (cfmcp_kit_guides.SkillRecord), or "" for a record that names no kit. A name or version shows only as plain words."""
+    kit, version = getattr(record, "kit", ""), getattr(record, "version", "")
+    if not (isinstance(kit, str) and _RECORD_PLAIN.fullmatch(kit)):
+        return ""
+    shown = f"version {version}" if isinstance(version, str) and _RECORD_PLAIN.fullmatch(version) else "version not shown in the record"
+    return f" That record is the kit '{kit}', {shown}, fingerprint {record.fingerprint[:12]}."
+
+
 def _replaced_lines(replaced: list) -> list[str]:
     """The lines for the kit's own skills a run replaced without asking, as (name, record): each skill's name in quotes
     with the record that made it the kit's own. Only a plain name shows, by the rule the skills line follows
@@ -2627,7 +2640,7 @@ def _replaced_lines(replaced: list) -> list[str]:
             unnamed += 1
             continue
         where = _RECORD_WORDS[record.where].format(fingerprint=record.fingerprint[:12])
-        lines.append(_SKILL_REPLACED.format(name=name, record=where))
+        lines.append(_SKILL_REPLACED.format(name=name, record=where) + _record_named(record))
     if unnamed:
         lines.append(_SKILLS_REPLACED_UNNAMED.format(count=unnamed))
     return lines

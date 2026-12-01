@@ -684,6 +684,27 @@ class SkillRecord(NamedTuple):
     where: str
     fingerprint: str
     skills: frozenset
+    kit: str = ""  # the kit the signed record is for, as the release key verified it
+    version: str = ""  # the version the record gives that kit ("" when it gives none)
+
+
+def _record_version(manifest: dict, manifest_path: str) -> str:
+    """The version a signed record names for its kit: the manifest's own ``version`` where it has one, else the ``version`` in the plugin.json beside the record, only if
+    that file is the one the manifest lists (its sha-256, as it lies or with each CRLF read as LF). "" when the record gives none."""
+    import json as _json
+    version = manifest.get("version")
+    if isinstance(version, str) and version:
+        return version
+    files = manifest["files"]
+    listed = files.get("plugin.json") or files.get("plugin/plugin.json")
+    data = _read_regular(os.path.join(os.path.dirname(os.path.dirname(manifest_path)), "plugin.json"), kit_signature.MAX_RECORD_BYTES)
+    if data is None or listed not in (hashlib.sha256(data).hexdigest(), hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()):
+        return ""
+    try:
+        found = _json.loads(data.decode("utf-8")).get("version")
+    except (ValueError, AttributeError):
+        return ""
+    return found if isinstance(found, str) else ""
 
 
 def _checked_skill_record(manifest_path: str, signature_path: str, plugin: str, where: str) -> SkillRecord | None:
@@ -698,7 +719,8 @@ def _checked_skill_record(manifest_path: str, signature_path: str, plugin: str, 
     except (kit_signature.KitRefused, ValueError):
         return None
     skills = frozenset(digest for entry, digest in manifest["files"].items() if SKILL_ENTRY.fullmatch(entry))
-    return SkillRecord(where, hashlib.sha256(signed).hexdigest(), skills) if skills else None
+    kit_name = manifest["plugin"] if isinstance(manifest.get("plugin"), str) else ""
+    return SkillRecord(where, hashlib.sha256(signed).hexdigest(), skills, kit_name, _record_version(manifest, manifest_path)) if skills else None
 
 
 def skill_records(plugin: str, plugin_dir: str) -> list[SkillRecord]:

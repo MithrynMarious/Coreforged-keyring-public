@@ -620,9 +620,14 @@ READ_NO_VERDICT = "the check gave no verdict"
 READ_ODD_WORD = "the check gave a word that is no verdict here"
 READ_WHY_WITHHELD = "the check's own reason was not passed on"
 WAITING_DRAFT = "Waiting on the buyer."
-# For the AI, and never a sentence the buyer reads as it stands. The last line is his own words for the one-time terminal step.
-TERMINAL_LINE_DRAFT = ("The question couldn't be shown in the app, so the buyer answers it in their own terminal. Give them "
-                       "this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
+# For the AI, and never a sentence the buyer reads as it stands. When the app couldn't show the question, the owner's routes come in his order: the app's
+# form (it couldn't be shown), the chat relay with their own words (where the way takes it), the menu page (where it takes a page answer), and the terminal
+# last. The last line is his own words for the one-time terminal step.
+NO_FORM_DRAFT = "The question couldn't be shown in the app, so there is no form to answer in."
+CHAT_WAY_DRAFT = ("Put it to the owner here in the chat, in the words of 'ask', then call this tool again with their own words as owner_words, your "
+                  "reading of them as owner_reading and the ask_id that came with this reply.")
+MENU_WAY_DRAFT = "The owner can answer it on their menu page."
+TERMINAL_LINE_DRAFT = ("Their own terminal is the last resort: give them this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
                        "Ask them to click the \"play button\" on the command above.")
 NOT_SHOWN_DRAFT = "The question couldn't be shown in the app."
 LAST_RESORT_LINE_DRAFT = ": give them this line, in a code block of its own:\n\n```\n{line}\n```"
@@ -726,6 +731,19 @@ def read_note(step, why: str) -> str:
     return f"Step {step}'s own check couldn't run ({why}), so the buyer's own answer decides it."
 
 
+def _no_form_ways(check: "Check | None", on_page: bool, line: str) -> str:
+    """For the AI, when the app couldn't show the question and a terminal line is given: the owner's routes in his order. There is no form, so the chat relay comes
+    first where this way takes the owner's words (chat_allowed), the menu page where it takes a page answer (or the caller says the page shows it), and the terminal
+    last, with the line."""
+    ways = [NO_FORM_DRAFT]
+    if check is not None and chat_allowed(check):
+        ways.append(CHAT_WAY_DRAFT)
+    if on_page or (check is not None and "page" in check.sources):
+        ways.append(MENU_WAY_DRAFT)
+    ways.append(TERMINAL_LINE_DRAFT.format(line=line))
+    return " ".join(ways)
+
+
 def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, unread=None, line: str | None = None,
                    not_shown: bool = False, line_gap: str | None = None, on_page: bool = False) -> dict:
     """The reply when no source gave a verdict: the one place every "Waiting on the buyer." return is made.
@@ -749,7 +767,7 @@ def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, 
         said.insert(0, read_note(step, why))
         reply["read_error"] = why
     if line:
-        said.append(TERMINAL_LINE_DRAFT.format(line=line))
+        said.append(_no_form_ways(check, on_page, line))
         reply["terminal_line"] = line
     elif not_shown:
         words = [NOT_SHOWN_DRAFT]
