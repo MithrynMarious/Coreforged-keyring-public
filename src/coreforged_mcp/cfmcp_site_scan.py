@@ -194,7 +194,9 @@ def fetch_html(url: str, deadline: float | None = None) -> Page | None:
                     break
                 chunks.append(chunk)
                 size += len(chunk)
-            final = reply.geturl() if hasattr(reply, "geturl") else None  # where the fetch ended up, after any redirects
+            final = getattr(reply, "url", None)  # where the fetch ended up, after any redirects: the attribute first, since geturl is deprecated
+            if not isinstance(final, str) and hasattr(reply, "geturl"):
+                final = reply.geturl()
             return page_of(b"".join(chunks)[:_MAX_HTML_BYTES].decode("utf-8", errors="replace"), status, final if isinstance(final, str) else None)
     except urllib.error.HTTPError as error:  # the server answered with an error, such as a container's own 404
         return page_of("", error.code)
