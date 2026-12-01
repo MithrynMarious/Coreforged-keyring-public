@@ -59,3 +59,24 @@ def principal_for(name: str | None, aliases_path: str) -> str:
             if isinstance(k, str) and k.lower() == name.lower():
                 return v
     return name
+
+
+STORE_ENV = "KEYRING_SECRET_STORE"
+
+
+def _same_place(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def store_words(store_path: str) -> str:
+    """Which store ``store_path`` is, in words an owner can compare between the terminal that added a key and the gateway
+    that reads it: where its setting came from, and its folder. It names a place, never a key or a value."""
+    folder = os.path.dirname(os.path.abspath(store_path))
+    configured = os.environ.get(STORE_ENV, "").strip()
+    if configured and _same_place(configured, store_path):
+        came_from = f"the {STORE_ENV} setting"
+    elif _same_place(folder, user_keyring_dir()):
+        came_from = "the KeyRing's own folder in the home directory"
+    else:
+        came_from = "the KeyRing plugin's own folder"
+    return f"{came_from}, folder {folder}"

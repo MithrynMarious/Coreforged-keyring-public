@@ -34,7 +34,8 @@ from cfkr_crypto import (decrypt_store, migrate_to_encrypted, write_secrets, Sto
 from cfkr_agent_identity import resolve_caller
 from cfkr_notes import read_section, append_to_section, note_refusal, read_all as read_all_notes
 from cfkr_safe_http import safe_urlopen, redirect_location
-from cfkr_keyring_paths import resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal
+from cfkr_keyring_paths import (resolve_path as _resolve_shared, user_keyring_dir, principal_for as _alias_principal,
+                                store_words as _store_words)
 import cfkr_old_names
 import cfkr_held_names as held_names
 import cfkr_remove
@@ -923,6 +924,12 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+class _NameStates(dict):
+    """declared_name_states' answer: the plain dict it is to everyone, that also says, as an attribute and never a field,
+    which store this gateway reads, in words an owner can compare with the store a key was added to."""
+    store = None
+
+
 def declared_name_states(names) -> dict:
     """A product's own setup check. Not a tool: only code docked in this gateway
     calls it. It reads what keyring_list_available reads, the manifest and the grants, and never
@@ -948,7 +955,9 @@ def declared_name_states(names) -> dict:
                "permissions.json": (_permissions_path(), _resolve_path("permissions.json")),
                "store": (_secrets_path(), os.environ.get("KEYRING_SECRET_STORE", _resolve_path(".secrets.json")))}
     stale = sorted(f for f, (started, now) in running.items() if not _same_path(started, now))
-    return {"caller": caller, "names": states, "restart_needed": bool(stale), "stale_files": stale}
+    answer = _NameStates(caller=caller, names=states, restart_needed=bool(stale), stale_files=stale)
+    answer.store = _store_words(_secrets_path())
+    return answer
 
 
 # A product plugin's helper refuses some requests itself, before it asks the KeyRing for anything:
@@ -2282,7 +2291,19 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     result = _scrubbed(result, _ads_needles(value, api_key, *bearers, *assertions))
     if "status" in result and isinstance(result.get("error"), str):
         result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    if scope is None and isinstance(result, dict):
+        # PageSpeed's key goes only when it is granted and its value is in the store this gateway reads; with no
+        # value there the request goes without one. A product that asked can tell which happened: a fact, never a value.
+        result = _PageSpeedReply(result)
+        result.key_sent = api_key is not None
     return result
+
+
+class _PageSpeedReply(dict):
+    """A PageSpeed reply: the plain dict it is to everyone, that also says, as an attribute and never a field, whether
+    the key went with the call. DAM reads the attribute; nothing that compares or serializes the reply sees a
+    difference."""
+    key_sent = None
 
 
 # The generic route scrubs an error body, then cuts it to _ERROR_CHARS characters. It reads at most
