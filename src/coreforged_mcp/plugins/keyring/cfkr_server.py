@@ -2282,7 +2282,19 @@ def _dam_request(caller: str, service: str, secret_name: str, method, endpoint, 
     result = _scrubbed(result, _ads_needles(value, api_key, *bearers, *assertions))
     if "status" in result and isinstance(result.get("error"), str):
         result["error"] = result["error"][:_ADS_ERROR_CHARS]
+    if scope is None and isinstance(result, dict):
+        # PageSpeed's key goes only when it is granted and its value is in the store this gateway reads; with no
+        # value there the request goes without one. A product that asked can tell which happened: a fact, never a value.
+        result = _PageSpeedReply(result)
+        result.key_sent = api_key is not None
     return result
+
+
+class _PageSpeedReply(dict):
+    """A PageSpeed reply: the plain dict it is to everyone, that also says, as an attribute and never a field, whether
+    the key went with the call. DAM reads the attribute; nothing that compares or serializes the reply sees a
+    difference."""
+    key_sent = None
 
 
 # The generic route scrubs an error body, then cuts it to _ERROR_CHARS characters. It reads at most

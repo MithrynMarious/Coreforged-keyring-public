@@ -3148,7 +3148,7 @@ KEYRING_UNBIND_HELP = "Remove the hosts you name from a secret's binding; name n
 
 
 def cmd_keyring(args):
-    """Dispatch `coreforged-mcp keyring <command>`: `add`, `oauth`, `remove`, `revoke-grant`, `bind`, `unbind` and `proxy`."""
+    """Dispatch `coreforged-mcp keyring <command>`: `add`, `list`, `oauth`, `remove`, `revoke-grant`, `bind`, `unbind` and `proxy`."""
     if args.keyring_command == "add":
         _cmd_keyring_add(args)
     elif args.keyring_command == "oauth":
@@ -3168,6 +3168,8 @@ def cmd_keyring(args):
                     argparse.Namespace(name=args.name, duration=getattr(args, "duration", None)))
     elif args.keyring_command == "proxy":
         _cmd_keyring_proxy(args)
+    elif args.keyring_command == "list":
+        _cmd_keyring_list(args)
 
 
 def _run_intake(func_name: str, ns: argparse.Namespace):
@@ -3200,6 +3202,12 @@ def _cmd_keyring_oauth(args):
         paste=getattr(args, "paste", False),
         diagnosis=getattr(args, "diagnosis", None),
     ))
+
+
+def _cmd_keyring_list(args):
+    """List the keys on the KeyRing: names, who may use each and when each was added, never a value. Delegates to
+    plugins/keyring/cfkr_intake.py's cmd_list, as `keyring add` delegates to cmd_add."""
+    _run_intake("cmd_list", argparse.Namespace())
 
 
 def _cmd_keyring_remove(args):
@@ -3355,6 +3363,7 @@ def _cmd_keyring_add(args):
         name=args.name,
         from_file=args.from_file,
         prompt=args.prompt,
+        from_clipboard=getattr(args, "from_clipboard", False),
         client_id=getattr(args, "client_id", None),
         prompt_secret=getattr(args, "prompt_secret", False),
         grant=args.grant,
@@ -4075,6 +4084,11 @@ def main():
              "macOS Terminal, never through an agent's shell",
     )
     keyring_source.add_argument(
+        "--from-clipboard", action="store_true",
+        help="read the key from your clipboard, then clear it; run it yourself in PowerShell, cmd or macOS "
+             "Terminal, never through an agent's shell",
+    )
+    keyring_source.add_argument(
         "--prompt-secret", action="store_true",
         help="with --client-id: type or paste the OAuth client's secret at a hidden prompt",
     )
@@ -4086,6 +4100,9 @@ def main():
     keyring_add.add_argument("--service", help="service recorded in the manifest (default: inferred, else 'unknown')")
     keyring_add.add_argument("--description", help="description recorded in the manifest")
     keyring_add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
+    keyring_sub.add_parser(
+        "list", help="List the keys on the KeyRing: names, who may use each, and when each was added (never a value)"
+    )
     keyring_oauth = keyring_sub.add_parser(
         "oauth", help="Consent in your browser; the refresh token goes straight to the KeyRing"
     )

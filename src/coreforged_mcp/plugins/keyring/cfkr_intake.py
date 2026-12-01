@@ -69,6 +69,7 @@ import cfkr_held_names as held_names  # noqa: E402
 import cli_adapters  # noqa: E402
 import cfkr_declarations as declarations  # noqa: E402
 import cfkr_oauth_loopback as oauth_loopback  # noqa: E402
+import cfkr_paste as keypaste  # noqa: E402
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _CALLER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}$")
@@ -606,7 +607,7 @@ def _show_typing() -> bool:
     return os.environ.get("COREFORGED_SHOW_TYPING", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _prompt_hidden(name: str, declared, what: str | None = None) -> str:
+def _prompt_hidden(name: str, declared, what: str | None = None, plain_paste: bool = False) -> str:
     """One value from a prompt, hidden by default. With COREFORGED_SHOW_TYPING set it is echoed as typed,
     but only at a real terminal; otherwise it refuses rather than echo to a log. If the terminal cannot
     hide input, getpass warns and would read with echo on; that warning is an error here."""
@@ -614,11 +615,15 @@ def _prompt_hidden(name: str, declared, what: str | None = None) -> str:
     if _show_typing():
         _require_terminal(f"showing {what} as you type")
         print(f"Paste or type {what} for '{name}', then press Enter. Note: what you type will be shown.")
+        if plain_paste:
+            print(keypaste.PASTE_PROMPT_SHOWN)
         try:
             return input("  value (shown): ")
         except (EOFError, KeyboardInterrupt):
             raise IntakeError("cancelled; nothing was stored.") from None
     print(f"Paste or type {what} for '{name}', then press Enter. What you type is not shown.")
+    if plain_paste:
+        print(keypaste.PASTE_PROMPT)
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
@@ -788,25 +793,96 @@ def _oauth_client_json(client_id: str, secret: str) -> str:
         "redirect_uris": ["http://localhost"]}}, separators=(",", ":"))
 
 
+def _read_back(name: str, principal: str, value: str) -> list:
+    """What the ring does not hold of the key just stored, read again from the files the gateway reads: the store (with
+    the value), the manifest (the name) and the grants (the name, for ``principal``). Facts only, never a value. Empty
+    when all three are as they should be."""
+    problems = []
+    try:
+        held = _load_store(_store_path()[0]).get(name)
+    except IntakeError as e:
+        return [f"the store could not be read back ({e})"]
+    if held is None:
+        problems.append("the store the gateway reads does not hold it")
+    elif held != value:
+        problems.append("the store holds a different value under that name")
+    try:
+        if name not in _manifest_names(_read_json(_state_path("secret_manifest.json")[0])):
+            problems.append("the manifest does not list it")
+        grants = _read_json(_state_path("permissions.json")[0]).get(principal)
+    except IntakeError as e:
+        return problems + [f"the records could not be read back ({e})"]
+    if not (isinstance(grants, list) and name in grants):
+        problems.append(f"the grants do not give it to '{principal}'")
+    return problems
+
+
+def _clipboard_text(name: str, caller: str) -> str:
+    """The text on the clipboard, or a refusal that stores nothing and points to the paste prompt."""
+    try:
+        return keypaste.clipboard.read()
+    except keypaste.Unreadable as e:
+        raise IntakeError(f"the clipboard can't be read here ({e}), so nothing was stored. Paste the key at the prompt "
+                          f"instead: coreforged-mcp keyring add {_quoted(name)} --grant {_quoted(caller)}") from None
+
+
+def _clear_the_clipboard() -> None:
+    """Empty the clipboard once the key is stored, and say so. A clipboard that can't be emptied is said too: the key
+    is stored either way."""
+    try:
+        keypaste.clipboard.clear()
+    except keypaste.Unreadable as e:
+        print(f"The key is stored, but the clipboard could not be cleared ({e}). Clear it yourself.")
+        return
+    print("Clipboard cleared." + (f" {keypaste.WINDOWS_HISTORY}" if os.name == "nt" else ""))
+
+
+def cmd_list(args) -> int:
+    """Print the keys on the ring: each name, who it is granted to and the date it was added. It reads the manifest and
+    the grants the gateway lists from; the store is not opened and no value is read."""
+    manifest = _read_json(_state_path("secret_manifest.json")[0])
+    grants = _read_json(_state_path("permissions.json")[0])
+    secrets = manifest.get("secrets")
+    if isinstance(secrets, dict):
+        entries = [(n, e if isinstance(e, dict) else {}) for n, e in secrets.items() if isinstance(n, str)]
+    elif isinstance(secrets, list):
+        entries = [(e["name"], e) for e in secrets if isinstance(e, dict) and isinstance(e.get("name"), str)]
+    else:
+        entries = []
+    rows = []
+    for name, entry in sorted(entries, key=lambda item: item[0]):
+        who = sorted("any caller" if principal == "_default" else principal
+                     for principal, names in grants.items()
+                     if isinstance(principal, str) and isinstance(names, list) and name in names)
+        rows.append({"name": name, "granted_to": who, "added": entry.get("added"), "expires": entry.get("expires")})
+    for line in keypaste.listing_lines(rows):
+        print(line)
+    return 0
+
+
 def cmd_add(args) -> int:
     _replace_needs_terminal(args)
     _intake_open(args.name)
     name, caller = args.name, args.grant
     from_file = getattr(args, "from_file", None)
     prompt = bool(getattr(args, "prompt", False))
+    from_clipboard = bool(getattr(args, "from_clipboard", False))
     client_id = getattr(args, "client_id", None)
     prompt_secret = bool(getattr(args, "prompt_secret", False))
     if client_id is not None or prompt_secret:
         # Google no longer offers a download of an existing OAuth client's JSON, so the client can also be added from its
         # ID and its secret: the ID here, the secret at the hidden prompt.
-        if from_file or prompt or not (client_id and prompt_secret):
+        if from_file or prompt or from_clipboard or not (client_id and prompt_secret):
             raise IntakeError("--client-id and --prompt-secret go together, in place of --from-file and --prompt: the "
                               "client's ID on the command line, its secret at a hidden prompt.")
         if args.name != _google_ads().OAUTH_CLIENT:
             raise IntakeError(f"--client-id is for the Google Ads OAuth client, named {_google_ads().OAUTH_CLIENT}; "
                               f"'{args.name}' takes its value from --from-file or --prompt.")
         prompt = True  # the secret is typed at the hidden prompt, as --prompt types a value
-    if bool(from_file) == prompt:
+    if from_clipboard:
+        if from_file or prompt:
+            raise IntakeError("give the value one way: --from-file PATH, --from-clipboard or --prompt.")
+    elif bool(from_file) == prompt:
         raise IntakeError("give the value one way: --from-file PATH or --prompt.")
     if not _NAME.match(name):
         raise IntakeError(f"'{name}' is not a secret name (letters, digits, '.', '_' and '-').")
@@ -828,8 +904,8 @@ def cmd_add(args) -> int:
 
     # Read and check everything before writing anything, so a refusal leaves no half-intake.
     # A prompt comes last, so nobody types a secret only to have it refused for another reason.
-    if prompt:
-        _require_terminal("--prompt")
+    if prompt or from_clipboard:
+        _require_terminal("--from-clipboard" if from_clipboard else "--prompt")
         value = None
     else:
         value = _read_value(from_file)
@@ -843,9 +919,19 @@ def cmd_add(args) -> int:
     manifest = _manifest_with(_read_json(manifest_source), name, service, args.description, declared)
     perms_source, perms_target = _state_path("permissions.json")
     perms = _permissions_with(_read_json(perms_source), principal, name)
-    if prompt:
-        value = (_prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT) if client_id
-                 else _prompt_hidden(name, declared))
+    if prompt or from_clipboard:
+        if from_clipboard:
+            value = _clipboard_text(name, caller)
+        elif client_id:
+            value = _prompt_hidden(name, declared, what=_CLIENT_SECRET_WHAT_DRAFT)
+        else:
+            value = _prompt_hidden(name, declared, plain_paste=True)
+        if from_clipboard:  # a newline or spaces around a copy are not part of the key
+            value = keypaste.trimmed(value)
+            if not value:
+                raise IntakeError(keypaste.EMPTY_CLIPBOARD)
+        if keypaste.trimmed(value) and not client_id:
+            print(keypaste.received(keypaste.trimmed(value)), flush=True)  # the owner's own screen: the count and the last four
         _refuse_the_name_as_the_key(name, value)
         if client_id:
             value = _oauth_client_json(client_id, value)
@@ -875,8 +961,17 @@ def cmd_add(args) -> int:
         perms = _permissions_with(_read_json(perms_source), principal, name)
         _commit(store_target, {name: value}, [(manifest_target, manifest), (perms_target, perms)],
                 {"status": "replaced" if replaced else "added", "agent": "intake", "secret": name,
-                 "service": service, "via": "prompt" if prompt else "file", "grant": principal},
+                 "service": service, "via": "clipboard" if from_clipboard else "prompt" if prompt else "file",
+                 "grant": principal},
                 seed=store_source)
+
+    # Read it back from the files the gateway reads, before anything says it is stored: a write that did not land where
+    # the gateway looks is an error here, not a success line.
+    problems = _read_back(name, principal, value)
+    if problems:
+        raise IntakeError("the key is NOT on the KeyRing as it should be: " + "; ".join(problems) + ". Nothing can use "
+                          "it until that is put right. Run the same command again with --replace; if it says this again, "
+                          "tell your AI assistant what this line says, and never the key.")
 
     print(f"{'replaced' if replaced else 'added'} '{name}' in the KeyRing store (encrypted): {store_target}")
     alias = f" (the launch name '{caller}' maps to it)" if principal != caller else ""
@@ -885,16 +980,22 @@ def cmd_add(args) -> int:
         print(f"bound to {declared.host} (service {service}); it goes only in {declared.destination}")
     if uses:
         print(f"CLI service(s) that use it: {', '.join(uses)}")
+    print(f"Stored {name}, granted to {caller}")
+    if from_clipboard:
+        _clear_the_clipboard()
+    outcome = keypaste.run_check(name, value)  # the key stays stored whatever this says
+    if outcome is not None:
+        print(outcome.words)
     if declarations.is_anthropic_name(name):
         # Only the KeyRing's Anthropic proxy sends this key, so the proxy, not the gateway, is what to start.
-        if not prompt:
+        if not prompt and not from_clipboard:
             print(f"Delete the source file, which still holds the key: {os.path.abspath(from_file)}")
         print("Then start the program that sends this key to Anthropic: coreforged-mcp keyring proxy anthropic")
         return 0
     print(f"Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the "
           f"key only when it runs as the caller {caller}, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, "
           f"when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller {caller}.")
-    if not prompt:
+    if not prompt and not from_clipboard:
         print(f"Then delete the source file: {os.path.abspath(from_file)}")
     return 0
 
@@ -1738,6 +1839,8 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--from-file", help="file holding the value (UTF-8 text)")
     source.add_argument("--prompt", action="store_true",
                         help="type or paste the value at a hidden prompt (a real terminal only)")
+    source.add_argument("--from-clipboard", action="store_true",
+                        help="read the value from the clipboard, then clear it (a real terminal only)")
     source.add_argument("--prompt-secret", action="store_true",
                         help="with --client-id: type or paste the OAuth client's secret at a hidden prompt")
     add.add_argument("--client-id", help="the Google Ads OAuth client's ID, for a client Google no longer lets you "
@@ -1748,6 +1851,9 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--description", help="description recorded in the manifest")
     add.add_argument("--replace", action="store_true", help="overwrite a secret already on the ring")
     add.set_defaults(func=cmd_add)
+    listing = sub.add_parser("list", help="list the keys on the ring: names, who may use each, when each was added "
+                                         "(never a value)")
+    listing.set_defaults(func=cmd_list)
     oauth = sub.add_parser("oauth", help="consent in the browser; the refresh token goes to the ring")
     oauth.add_argument("provider", choices=_OAUTH_PROVIDERS)
     oauth.add_argument("--grant", required=True, help="the caller (COREFORGED_CALLER) that may use it")
