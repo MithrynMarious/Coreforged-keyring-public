@@ -216,11 +216,13 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
     site = m.get("site") or ""
     unread = bool(m.get("unreadable")) or not sections  # no section could be read, so the counts would read "0 of 0"
     upcoming = None if unread else next((s for s in sections if s["id"] == m["next"]), None)
+    end = words.get("end") or {}  # a product's send-off: its words, written into the page once the model says the walk is complete
+    send_off = bool(end) and bool(m.get("complete")) and not unread
     out = ["<!doctype html>", '<html lang="en"><head><meta charset="utf-8">',
            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta name="color-scheme" content="light dark">', f"<title>{e(words['title'])}</title>",
-           f"<style>{STYLE}{identity_css(m)}</style>", f"</head>{body_tag(m)}"]
+           f"<style>{STYLE}{extra_css(m, words)}{identity_css(m)}</style>", f"</head>{body_tag(m)}"]
     if site or not unread or m.get("identity"):  # the running score on the left, the product's identity, the site on the right
         out.append('<header class="score">' + ("" if unread else f"<span>{e(words['score'].format(done=done, total=total))}</span>")
                    + identity_chip(m) + (f'<span class="site">{e(site)}</span>' if site else "") + "</header>")
@@ -237,10 +239,11 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
                   "cheer_half" if done == (total + 1) // 2 else "cheer")
         if not latest and words.get("welcome"):  # nothing finished yet: a welcome at the top of the card, above the count
             out.append(f'<p class="welcome">{e(words["welcome"])}</p>')
-        out += [f'<div class="dateline"><p>{e((site + ". " if site else "") + summary)}</p></div>',
+        refresh = f'<p>{e(words["refresh"])}</p>' if words.get("refresh") else ""  # a product may say how to see the page's latest
+        out += [f'<div class="dateline"><p>{e((site + ". " if site else "") + summary)}</p>{refresh}</div>',
                 '<div class="emblem">' + (MEDAL if latest else MEDAL_SOON) + SPARKS + "</div>"]
         if latest:
-            out += [f'<h2 class="headline">{e(words[moment])}</h2>',
+            out += [f'<h2 class="headline">{e(end["headline"] if send_off else words[moment])}</h2>',
                     f'<p class="latest">{e(words["latest"].format(**latest))}</p>', f'<p class="thanks">{e(words["thanks"])}</p>']
             if words["proof"]:
                 out.append(f'<p class="proofline">{e(words["proof"])} {e(latest.get("proof") or words["no_proof"])}</p>')
@@ -252,6 +255,8 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
             out.append(f"<div><h2>{e(words['next'])}</h2><p>{e(words['next_text'].format(**upcoming))}</p></div>")
         out.append("</div>")
     out.append("</div></div></article>")
+    if send_off:
+        out += send_off_html(m, end)
 
     def stone(section):  # one stone of the trail: its number, its status, and a link to its section below
         status, is_next = section["status"], section["id"] == m["next"]
@@ -262,10 +267,18 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
                 f'<span class="disc" aria-hidden="true">{e(section["id"])}{BADGE if status == "done" else BADGE_HALF if status == "partly done" else ""}</span>'
                 + (f'<span class="cap" aria-hidden="true">{e(caption)}</span>' if caption else "") + "</a></li>")
 
+    def line(s):  # one step: its title and label, and, for a product that gives them, its day, a mark where the walk stands and its question
+        text = (e(s["title"]) + ("" if s["status"] == "not started" else f" — {e(labels.get(s['status'], labels['not started'])[0])}")
+                + (f", {e(s['date'])}" if s.get("date") else "") + (f" ({e(s['proof'])})" if s.get("proof") else "")
+                + (f' <span class="here">{e(words["here"])}</span>' if s.get("current") and words.get("here") else "")
+                + (f'<span class="ask">{e(words["asks"])} {e(s["question"])}</span>' if s.get("question") and words.get("asks") else ""))
+        if s.get("current") or s.get("question") or s.get("date"):  # the item is a grid: what a step adds goes in the one cell with its text
+            text = f"<span>{text}</span>"
+        return (f'<li value="{e(s["id"])}" class="{cls(s["status"])}{" is-current" if s.get("current") else ""}"'
+                + (' aria-current="step"' if s.get("current") else "") + f">{text}</li>")
+
     def listed(steps):  # each step keeps the guide's own number, and a label only once it has its own mark
-        items = [f'<li value="{e(s["id"])}" class="{cls(s["status"])}">{e(s["title"])}'
-                 + ("" if s["status"] == "not started" else f" — {e(labels[s['status']][0])}")
-                 + (f" ({e(s['proof'])})" if s.get("proof") else "") + "</li>" for s in steps]
+        items = [line(s) for s in steps]
         return ["<ol>", *items, "</ol>"] if items else []
 
     if not unread:
@@ -324,9 +337,107 @@ def render(m: dict, words: dict, labels: dict = LABELS) -> str:
         out += table(m["changes"], words["changes"])
     if words["changes"]:
         out.append("</section>")
+    if end and not unread and not send_off:  # the help is on the page all through the set-up, and in the send-off once it ends
+        out += help_html(end)
     out += ['<footer class="about">', f"<h2>{e(words['about'])}</h2>", f"<p>{e(words['about_text'])}</p>", "</footer>",
             "</main>", "</body></html>"]
     return "\n".join(out) + "\n"
+
+
+# The page's added parts, in the page's own colour variables, so they follow its dark scheme and a product's colour too. A page carries
+# these rules only when it uses the parts they style, so a page that never did stays as it was.
+STEPS_CSS = (
+    ".part li.waiting::before{border:3px solid var(--frame);color:var(--ink)}\n"
+    ".part li.is-current{padding:.4rem .6rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--paper-2)}\n"
+    ".here{display:inline-block;margin-left:.4rem;padding:0 .55rem;border-radius:999px;background:var(--frame);color:var(--on-frame);"
+    "font:700 .75rem/1.6 var(--sans);letter-spacing:.04em;white-space:nowrap}\n"
+    ".ask{display:block;margin-top:.35rem;padding:.5rem .75rem;border:2px solid var(--frame);border-left-width:8px;border-radius:var(--r);"
+    "background:var(--paper);font-weight:600}\n")
+SEND_OFF_CSS = (
+    ".sendoff{margin:2rem 0 0}\n"
+    ".sendoff section,.helpblock{margin:0 0 1.5rem}\n"
+    ".sendoff ul,.helpblock ul{display:grid;gap:.5rem;margin:0;padding:0;list-style:none}\n"
+    ".sendoff li,.helpblock li{padding:.7rem 1rem;border:1px solid var(--line);border-left:6px solid var(--frame);border-radius:var(--r);"
+    "background:var(--paper)}\n"
+    ".say{margin:1rem 0 0;padding:.8rem 1rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--paper-2);"
+    "font:700 var(--t-base)/1.4 var(--serif)}\n"
+    ".offer{margin:1.25rem 0 0;padding:1rem 1.1rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--paper-2)}\n"
+    ".offer h3{margin:0 0 .5rem;font:700 1.1875rem/1.3 var(--serif)}\n"
+    ".offer p{margin:0 0 .6rem;font-size:var(--t-sm)}\n"
+    ".offer .price{font:700 var(--t-base)/1.4 var(--serif)}\n"
+    ".button{display:inline-block;padding:.6rem 1.25rem;border:2px solid var(--frame);border-radius:var(--r);background:var(--frame);"
+    "color:var(--on-frame);font:700 var(--t-base)/1.2 var(--sans);text-decoration:none}\n"
+    ".button:hover{background:var(--ink);border-color:var(--ink);color:var(--paper)}\n")
+
+
+def extra_css(m: dict, words: dict) -> str:
+    """The rules for what a page uses beyond EOM's own: marks on its steps, and its send-off. Nothing for a page that uses neither."""
+    steps = [step for section in m.get("sections") or [] for step in section.get("steps") or []]
+    marked = any(step.get("date") or step.get("question") or step.get("current") for step in steps)
+    return (STEPS_CSS if marked else "") + (SEND_OFF_CSS if words.get("end") else "")
+
+
+def offer_html(offer) -> list[str]:
+    """A product's offer in its send-off: a title, its lines, its price and one button. The link is a constant in the product's own code, so
+    nothing in the buyer's journey can change it, and it must be https. It opens in a new tab with no opener and no referrer. It is the one
+    link the page has."""
+    e = lambda value: html.escape(str(value), quote=True)
+    if not isinstance(offer, dict) or not str(offer.get("url") or "").startswith("https://"):
+        return []
+    return ['<div class="offer">', f'<h3>{e(offer["title"])}</h3>', *[f"<p>{e(line)}</p>" for line in offer.get("lines", [])],
+            f'<p class="price">{e(offer["price"])}</p>',
+            f'<p><a class="button" href="{e(offer["url"])}" target="_blank" rel="noopener noreferrer">{e(offer["button"])}</a></p>', "</div>"]
+
+
+def help_html(end: dict) -> list[str]:
+    """The help block of a product's send-off: where to get help, and the one sentence to say to any AI. It is on the page all through the
+    set-up, so the sentence works at any step."""
+    e = lambda value: html.escape(str(value), quote=True)
+    if not end.get("help_title"):
+        return []
+    out = ['<section class="helpblock" id="help">', f'<h2>{e(end["help_title"])}</h2>', "<ul>",
+           *[f"<li>{e(line)}</li>" for line in end.get("help", [])], "</ul>"]
+    if end.get("say"):
+        out.append(f'<p class="say">{e(end.get("say_lead", ""))} <q>{e(end["say"])}</q></p>')
+    return out + ["</section>"]
+
+
+def send_off_html(m: dict, end: dict) -> list[str]:
+    """The send-off: what the buyer just gained, what happens next and how to get help. It is written into the page once the walk is
+    complete, and not before."""
+    e = lambda value: html.escape(str(value), quote=True)
+    later = m.get("next_lines") or end.get("next") or []
+    return (['<div class="sendoff" id="sendoff">', f'<section id="gained"><h2>{e(end["gained_title"])}</h2><ul>',
+             *[f"<li>{e(line)}</li>" for line in end.get("gained", [])], "</ul></section>",
+             f'<section id="next-steps"><h2>{e(end["next_title"])}</h2><ul>', *[f"<li>{e(line)}</li>" for line in later], "</ul>", *offer_html(m.get("offer")), "</section>"]
+            + help_html(end) + ["</div>"])
+
+
+def send_off_words_draft(product: str, gained: list, next_lines: list, help_lines: list, say: str) -> dict:
+    """DRAFT: the words of a product's send-off (the writer's sheet has not seen them), the same for every product: its headline, the titles
+    of its three parts, and the lines the product gives for each. The headline is the owner's own wording."""
+    return {"headline": f"Congratulations, the CoreForged {product} is now installed and running for your AI!",
+            "gained_title": "What you just gained", "gained": list(gained), "next_title": "What happens next", "next": list(next_lines),
+            "help_title": "How to get help", "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
+
+
+def product_owned(plugin: str):
+    """Whether a product is the buyer's already: installed on this machine, by the product list the CoreForged menu shows
+    (cfmcp_gateway.menu_products), or claimed here with a licence (cfmcp_identity.claimed_plugins). False only when both say no; None when it
+    can't be told, and a product's page then makes no offer of it. It is asked here, in the gateway's own code, because a product's code may
+    not use the gateway's docking and identity code."""
+    try:
+        from coreforged_mcp.cfmcp_gateway import menu_products
+        from coreforged_mcp.cfmcp_identity import claimed_plugins
+        row = next((item for item in menu_products() if item.get("name") == plugin), None)
+        if row is None:
+            return None
+        if row.get("status") != "not_installed":
+            return True
+        claimed = claimed_plugins()
+        return None if claimed is None else plugin in claimed
+    except Exception:
+        return None
 
 
 def write_page(page: str, target) -> str:
@@ -404,6 +515,17 @@ def _excluded(namespace: dict, step_id: str, state: dict) -> bool:
         return False
 
 
+def _step_note(namespace: dict, step_id: str, state: dict, mark: str, status: dict) -> dict:
+    """What a product adds to one step on its page: the day it was done (date), the question it waits on the owner for (question, with
+    waiting) and whether the walk stands there (current). A product that gives no notes adds nothing, and so does one whose notes fail."""
+    notes = namespace.get("_step_notes")
+    try:
+        found = notes(step_id, state, mark, status) if callable(notes) else {}
+    except Exception:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def phase_sections(namespace: dict, state: dict, status: dict) -> list[dict]:
     """The sections of a phased product: one for each of its phases, numbered in order, each with its steps. What is done,
     in progress and next comes from the status the journey is about to give, so the page and the status can't disagree."""
@@ -411,13 +533,17 @@ def phase_sections(namespace: dict, state: dict, status: dict) -> list[dict]:
     labels = namespace.get("STEP_LABELS") or {}
     sections = []
     for number, phase in enumerate(namespace["PHASES"], 1):
-        steps = []
+        steps, marks = [], []
         for place, step_id in enumerate(phase["steps"], 1):  # numbered by place in the phase; the title carries the step's own id
             mark = ("skipped" if _excluded(namespace, step_id, state) else "done" if step_id in done else
                     "partly done" if step_id in partly else "not started")
+            note = _step_note(namespace, step_id, state, mark, status)
+            marks.append(mark)  # the section's own mark is made from these: a step that waits on the owner still counts as the step it is
+            if note.get("waiting") and mark not in ("done", "skipped"):  # the walk waits on the owner at this step
+                mark = "waiting"
             steps.append({"id": str(place), "step": step_id, "title": f"{labels.get(step_id, step_id)} (step {step_id})",
-                          "status": mark, "proof": None})
-        live = [s["status"] for s in steps if s["status"] != "skipped"]
+                          "status": mark, "proof": None, **{key: note[key] for key in ("date", "question", "current") if note.get(key)}})
+        live = [kind for kind in marks if kind != "skipped"]
         mark = ("skipped" if not live else "done" if all(s == "done" for s in live) else
                 "partly done" if any(s in ("done", "partly done") for s in live) else "not started")
         sections.append({"id": str(number), "title": str(phase["title"]), "status": mark, "proof": None, "at": None,
@@ -430,6 +556,7 @@ def phase_model(namespace: dict, state: dict, status: dict, plugin: str | None =
     one neither done nor skipped."""
     sections = phase_sections(namespace, state, status)
     current = status.get("current_step")
+    complete = bool(status.get("started")) and current is None  # no step is left to do: every one is done or off the path
     upcoming = next((s for s in sections if any(t["step"] == current for t in s["steps"])), None) if current else None
     if upcoming is None and current is None and status.get("started"):
         pass  # every step is done: nothing is next
@@ -445,16 +572,18 @@ def phase_model(namespace: dict, state: dict, status: dict, plugin: str | None =
             waiting.append(str(status["waiting_line"]))
     return {"sections": sections, "next": upcoming["id"] if upcoming else None, "tracker": [], "changes": [], "site": "",
             "updated": date.today().isoformat(), "waiting": waiting, "site_logs": [], "unreadable": False,
-            "identity": identity_of(plugin) if plugin else None}
+            "identity": identity_of(plugin) if plugin else None, "complete": complete}
 
 
-def build_phase_page(namespace: dict, state: dict, status: dict, words: dict, plugin: str | None = None) -> str:
-    """Write a phased product's page beside its journey file, and give back its path. The first time it makes the page it
-    opens it in the owner's browser (open_page says when it won't)."""
+def build_phase_page(namespace: dict, state: dict, status: dict, words: dict, plugin: str | None = None, *,
+                     labels: dict = PHASE_LABELS_DRAFT, open_first: bool = True, extra: dict | None = None) -> str:
+    """Write a phased product's page beside its journey file, and give back its path. By default the first time it makes the page it
+    opens it in the owner's browser (open_page says when it won't); a product that leaves the opening to the owner and their AI passes
+    open_first=False. `extra` is what the product adds to the page's model: its send-off's lines, a fuller time."""
     target = Path(namespace["JOURNEY_PATH"]).parent / PAGE_NAME
     first = not target.exists()
-    write_page(render(phase_model(namespace, state, status, plugin), words, PHASE_LABELS_DRAFT), target)
-    if first:
+    write_page(render({**phase_model(namespace, state, status, plugin), **(extra or {})}, words, labels), target)
+    if first and open_first:
         try:
             open_page(target)
         except Exception:
@@ -467,14 +596,22 @@ def with_page(namespace: dict, state: dict, status: dict) -> dict:
     `namespace` holds the names the journey hands over (__file__, JOURNEY_PATH, PHASES, STEP_LABELS and _step_excluded); the
     page's content is the progress_page.py beside it. A page that
     can't be built gives no path, and never changes the status."""
+    problem = None
     try:
         spec = importlib.util.spec_from_file_location("_cf_kit_progress_page", Path(namespace["__file__"]).with_name("progress_page.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         path = module.build(namespace, state, status)
-    except Exception:
-        path = None
-    return {**status, "progress_page": path}
+    except Exception as error:
+        path, problem = None, type(error).__name__
+    reply = {**status, "progress_page": path}
+    lines = namespace.get("_page_lines")  # a product that says how to open its page, and what happened when it couldn't be written
+    if callable(lines):
+        try:
+            reply.update(lines(path, problem, status))
+        except Exception:
+            pass
+    return reply
 
 
 # --- the product's identity: its colour and mark, through the page and in its header ---
