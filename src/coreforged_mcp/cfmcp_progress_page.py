@@ -421,20 +421,26 @@ def send_off_words_draft(product: str, gained: list, next_lines: list, help_line
             "help_title": "How to get help", "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
 
 
+send_off_words_draft.features = ("send_off",)  # and of the send-off's words
+
+
 def product_owned(plugin: str):
     """Whether a product is the buyer's already: installed on this machine, by the product list the CoreForged menu shows
     (cfmcp_gateway.menu_products), or claimed here with a licence (cfmcp_identity.claimed_plugins). False only when both say no; None when it
     can't be told, and a product's page then makes no offer of it. It is asked here, in the gateway's own code, because a product's code may
-    not use the gateway's docking and identity code."""
+    not use the gateway's docking and identity code. It reads those two modules only where a gateway has loaded them: outside one, importing
+    cfmcp_gateway docks the KeyRing and signs control files on a first run, so there it can't tell."""
+    gateway = sys.modules.get("coreforged_mcp.cfmcp_gateway")
+    identity = sys.modules.get("coreforged_mcp.cfmcp_identity")
+    if gateway is None or identity is None:
+        return None
     try:
-        from coreforged_mcp.cfmcp_gateway import menu_products
-        from coreforged_mcp.cfmcp_identity import claimed_plugins
-        row = next((item for item in menu_products() if item.get("name") == plugin), None)
+        row = next((item for item in gateway.menu_products() if item.get("name") == plugin), None)
         if row is None:
             return None
         if row.get("status") != "not_installed":
             return True
-        claimed = claimed_plugins()
+        claimed = identity.claimed_plugins()
         return None if claimed is None else plugin in claimed
     except Exception:
         return None
@@ -589,6 +595,9 @@ def build_phase_page(namespace: dict, state: dict, status: dict, words: dict, pl
         except Exception:
             pass  # the page is made either way
     return str(target)
+
+
+build_phase_page.features = ("labels", "open_first", "extra")  # what a product's page can ask of the builder: a kit asks this, and never reads the signature
 
 
 def with_page(namespace: dict, state: dict, status: dict) -> dict:
