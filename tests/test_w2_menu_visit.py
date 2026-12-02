@@ -349,8 +349,13 @@ def key_body(**changes):
 
 
 def open_with_a_key_hook(hook):
-    opened = page.open_page(add_key=hook, list_products=rows, open_browser=False)
-    return Browser(opened["url"])
+    """The owner's own page: only the page the gateway opened in the owner's own browser adds a key."""
+    seen = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(page, "_open_browser", lambda url, wanted: seen.append(url) or True)
+        page.stop_page("a page for another hook")
+        page.open_page(add_key=hook, list_products=rows, open_browser=True)
+    return Browser(seen[0])
 
 
 def test_a_key_goes_to_the_hook_and_the_answer_holds_neither_the_key_nor_anything_of_the_hook(caplog):

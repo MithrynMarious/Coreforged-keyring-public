@@ -1104,9 +1104,9 @@ def test_keyring_add_of_any_other_name_ends_as_it_always_has(terminal, lab, ring
     terminal.typed.append("s116-a-plain-value")
     assert cli("keyring", "add", "s116-plain-name", "--prompt", "--grant", "claude") == 0
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the key only when it runs as the caller claude, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller claude.")
+        "CoreForged reads the KeyRing on every call, so a gateway that already runs as the caller claude has the new key now. It sees the key only when it runs as that caller, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set); to set it, run coreforged-mcp init --caller claude and restart the program you use to access your AI.")
     source = env(lab.parent, "s116-another-plain-value", name="value.txt")
     assert cli("keyring", "add", "s116-other-name", "--from-file", str(source), "--grant", "claude") == 0
     assert capsys.readouterr().out.splitlines()[-2:] == [
-        "Restart the program you use to access your AI, so CoreForged reads the new key. CoreForged sees the key only when it runs as the caller claude, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set). To set it, run coreforged-mcp init --caller claude.",
+        "CoreForged reads the KeyRing on every call, so a gateway that already runs as the caller claude has the new key now. It sees the key only when it runs as that caller, which COREFORGED_CALLER names (or KEYRING_DEFAULT_CALLER, when COREFORGED_CALLER isn't set); to set it, run coreforged-mcp init --caller claude and restart the program you use to access your AI.",
         f"Then delete the source file: {source}"]
