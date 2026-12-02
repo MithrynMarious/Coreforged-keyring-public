@@ -2781,6 +2781,11 @@ def cmd_claim(args):
     in_the_kit_folder = cfmcp_kit_guides.open_after_claim(identity["product"])
     for line in cfmcp_kit_guides.lines_for(in_the_kit_folder):
         print(line)
+    # Where this kit's own guide is open in that folder, claim says so, by its name and with no path.
+    if in_the_kit_folder.get("opened"):
+        opened = cfmcp_kit_guides.opened_message(identity["product"])
+        if opened:
+            print(opened)
 
     from coreforged_mcp.cfmcp_guidebook_decode import (
         GUIDES_DIR, deploy_guides, auto_decode_guides, decode_path, no_guidebooks_message, records_of, ScanRefused)
