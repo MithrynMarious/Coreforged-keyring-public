@@ -453,7 +453,9 @@ def box_folders(plugin: str, plugin_dir: str, own: tuple) -> dict:
     return {"roots": (plugin_dir, *kept), "labels": (BOX_OWN, *([BOX_UNZIPPED] * len(kept))), "ignored": tuple(ignored), "installed": True, "signed": signed}
 
 
-def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, str]]) -> dict:
+# ``seen``, when a list is given, takes the signed name of each guide that is open in the folder when this returns, which is how claim
+# tells which guide it opened (opened_message). The answer gains nothing: its keys stay opened, sealed and problem.
+def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, str]], *, seen: list | None = None) -> dict:
     """Open the sealed guides in ``folder``, the kit's unzipped folder, with ``records``, the claim this computer has saved
     for the product: each guide the installed copy's signed manifest lists (sealable_guide), once it is the signed
     text. Returns {"opened": guides now open there, "sealed": guides left as they were, "problem": a code or None}.
@@ -509,6 +511,8 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
             continue
         if hashlib.sha256(data).hexdigest() == digest:
             result["opened"] += 1
+            if seen is not None:
+                seen.append(entry)
             continue
         cause = "unknown"  # until the decoder says why, a guide that stays sealed is locked: nothing says it is anything else
         try:
@@ -529,6 +533,8 @@ def open_in(folder: str, plugin_dir: str, plugin: str, records: list[tuple[str, 
                 pass
         if cause is None:
             result["opened"] += 1
+            if seen is not None:
+                seen.append(entry)
         else:
             result["sealed"] += 1
             counts[cause] = counts.get(cause, 0) + 1
@@ -544,7 +550,7 @@ def saved_claim(plugin: str) -> list[tuple[str, str]]:
     return kit_signature.claimed_records_for(plugin)
 
 
-def open_for(plugin: str, plugin_dir: str) -> dict:
+def open_for(plugin: str, plugin_dir: str, *, seen: list | None = None) -> dict:
     """Open the guides in the newest folder remembered for ``plugin`` that is still this kit's (open_in), with the claim this
     computer has saved for it, and forget a folder that has gone, isn't this kit any more, is a link or a junction, or is on
     the network. Only that one folder is opened. Returns open_in's counts, and the first problem, "not_claimed" when no
@@ -567,7 +573,8 @@ def open_for(plugin: str, plugin_dir: str) -> dict:
             if not os.path.isdir(folder):
                 gone.append(folder)
                 continue
-            got = open_in(folder, plugin_dir, plugin, records)
+            got = (open_in(folder, plugin_dir, plugin, records) if seen is None
+                   else open_in(folder, plugin_dir, plugin, records, seen=seen))
             if got["problem"] == "not_this_kit":
                 gone.append(folder)
                 total["problem"] = total["problem"] or got["problem"]
@@ -632,6 +639,32 @@ def in_the_zip_message(slug: str) -> str | None:
     (IN_THE_ZIP_LINES with the guide's file name), or None when it isn't (guide_in_zip)."""
     guide = guide_in_zip(slug)
     return IN_THE_ZIP_LINES.format(guide=guide) if guide else None
+
+
+# What claim says when the guide the claimed product ships in its zip is open in the folder its kit was unzipped into, whether this claim
+# opened it or it was open already. The guide is named by its file name from KIT_GUIDES, never from the folder, and no path is told.
+# The second line is the one IN_THE_ZIP_LINES has.
+OPENED_LINES = (
+    "\n  Your guide, {guide}, is open and ready to read."
+    "\n  It is in the folder you unzipped the kit into.\n"
+)
+
+
+def opened_message(slug: str) -> str | None:
+    """What claim prints, after the lines for guides that stayed sealed, when the guide the product ``slug`` names ships in its zip and is
+    open in the folder remembered for its kit (OPENED_LINES with the guide's file name). None when it isn't, when only another file of the
+    kit is open (a journey/ guide), when the product has no guide in a zip, and when looking fails. It asks open_for again, for the names
+    of the guides that are open: a second look at the same folder. Never raises."""
+    try:
+        guide, product = guide_in_zip(slug), products.product_for(slug)
+        if guide is None or product is None:
+            return None
+        seen: list[str] = []
+        open_for(product.plugin, os.path.join(os.path.expanduser("~"), ".coreforged", "plugins", product.plugin), seen=seen)
+        return OPENED_LINES.format(guide=guide) if guide in seen else None
+    except Exception as error:  # the log names the kind of fault and nothing it held
+        log.warning("The open guide wasn't looked for after the claim (%s)", type(error).__name__)
+        return None
 
 
 def lines_for(result: dict) -> list[str]:
