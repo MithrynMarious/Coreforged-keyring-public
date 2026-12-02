@@ -1,4 +1,4 @@
-# INTENT: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
+# Earlier change: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
 """claim tells a buyer to download a .gbk only when it found nothing to decrypt anywhere (LAUNCHTRAIN-266 S-08, bullet S08d item 2).
 
 Every kit buyer's claim printed "No guidebook files found in ~/.coreforged/guides/ ... place the .gbk file in: ..." right
@@ -18,6 +18,13 @@ GUIDE = b"# Made-up KeyRing guide\n\nStep one.\nStep two.\n"
 @pytest.fixture
 def gateway(monkeypatch):
     return load_gateway(monkeypatch)
+
+
+@pytest.fixture
+def gbk_gateway(monkeypatch):
+    """A product whose download is a .gbk: one the gateway has no kit for. The KeyRing's guide comes inside its zip, so claim
+    names that guide in place of the advice (test_k1_claim_names_the_guide_in_the_zip.py)."""
+    return load_gateway(monkeypatch, product="some-old-seidrbook")
 
 
 def _advice(gateway) -> str:
@@ -54,7 +61,8 @@ def test_a_buyer_whose_guide_claim_decrypts_in_place_is_not_sent_for_a_gbk(gatew
 
 @pytest.mark.parametrize("folder", ["empty", "plain docs only"])
 def test_claim_that_found_nothing_to_decrypt_still_gives_the_advice_word_for_word(
-        gateway, monkeypatch, capsys, tmp_path, folder):
+        gbk_gateway, monkeypatch, capsys, tmp_path, folder):
+    gateway = gbk_gateway
     where = tmp_path / "somewhere"
     where.mkdir()
     if folder == "plain docs only":
@@ -76,7 +84,8 @@ def test_a_guidebook_waiting_in_the_guides_folder_gets_no_advice_as_before(gatew
     assert "No guidebook files found" not in out
 
 
-def test_the_advice_still_comes_before_a_refused_scan_when_claim_runs_from_the_home_folder(gateway, monkeypatch, capsys):
+def test_the_advice_still_comes_before_a_refused_scan_when_claim_runs_from_the_home_folder(gbk_gateway, monkeypatch, capsys):
+    gateway = gbk_gateway
     code, out, _ = run(gateway, monkeypatch, capsys, "claim", SHARD, cwd=gateway.home)
     assert code == 0
     refusal = "is your home folder or a drive root, which is too broad to scan, so nothing was changed."

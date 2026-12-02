@@ -19,6 +19,13 @@ def gateway(monkeypatch):
     return load_gateway(monkeypatch)
 
 
+@pytest.fixture
+def gbk_gateway(monkeypatch):
+    """A product whose download is a .gbk: one the gateway has no kit for. The KeyRing's guide comes inside its zip, so claim
+    names that guide in place of the advice (test_k1_claim_names_the_guide_in_the_zip.py)."""
+    return load_gateway(monkeypatch, product="some-old-seidrbook")
+
+
 def test_claim_with_a_shard_mismatch_skip_does_not_print_the_gbk_advice(
         gateway, monkeypatch, capsys, tmp_path):
     """A folder with GUIDE.md locked for another shard: the skip proves the buyer has
@@ -35,8 +42,9 @@ def test_claim_with_a_shard_mismatch_skip_does_not_print_the_gbk_advice(
 
 
 def test_claim_with_no_files_at_all_still_shows_the_gbk_advice(
-        gateway, monkeypatch, capsys, tmp_path):
+        gbk_gateway, monkeypatch, capsys, tmp_path):
     """An empty folder: no skip, no decoded file — the advice is still shown."""
+    gateway = gbk_gateway
     where = tmp_path / "somewhere"
     where.mkdir()
     code, out, err = run(gateway, monkeypatch, capsys, "claim", SHARD, "--path", str(where))

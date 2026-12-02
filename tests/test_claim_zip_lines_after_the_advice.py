@@ -1,5 +1,5 @@
-# INTENT: code does follow claim's advice with 'Run claim from the folder you unzipped it into, with nothing after it:' and 'coreforged-mcp claim' (CL1); check expects the two routes, the second naming --path and YOUR_ACTIVATION_CODE; spec says his fourth batch (2026-11-14), answer 1, CL1.
-# INTENT: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
+# Earlier change: code does follow claim's advice with 'Run claim from the folder you unzipped it into, with nothing after it:' and 'coreforged-mcp claim' (CL1); check expects the two routes, the second naming --path and YOUR_ACTIVATION_CODE; spec says his fourth batch (2026-11-14), answer 1, CL1.
+# Earlier change: code does '  Then run: coreforged-mcp claim' as the advice's last line; check expects '  Then run: coreforged-mcp claim YOUR_ACTIVATION_CODE'; spec says his fourth batch (2026-11-14), answer 1, CL4
 """claim names the .zip routes right after its .gbk advice, and only where that advice shows (the 1.5.1 claim line).
 
 CipherWard's Windows round trip found that `claim <shard>`, run from a project folder, told an EOM buyer to download a .gbk
@@ -24,9 +24,17 @@ def gateway(monkeypatch):
     return load_gateway(monkeypatch)
 
 
+@pytest.fixture
+def gbk_gateway(monkeypatch):
+    """A product whose download is a .gbk: one the gateway has no kit for. The KeyRing's guide comes inside its zip, so claim
+    names that guide in place of the advice (test_k1_claim_names_the_guide_in_the_zip.py)."""
+    return load_gateway(monkeypatch, product="some-old-seidrbook")
+
+
 @pytest.mark.parametrize("folder", ["empty", "plain docs only"])
 def test_claim_that_found_nothing_to_decrypt_names_the_zip_routes_right_after_the_advice(
-        gateway, monkeypatch, capsys, tmp_path, folder):
+        gbk_gateway, monkeypatch, capsys, tmp_path, folder):
+    gateway = gbk_gateway
     where = tmp_path / "somewhere"
     where.mkdir()
     if folder == "plain docs only":
@@ -37,7 +45,8 @@ def test_claim_that_found_nothing_to_decrypt_names_the_zip_routes_right_after_th
     assert LAST_ADVICE_LINE + ZIP_LINES in out, "the two lines come straight after the advice's last line"
 
 
-def test_the_zip_lines_come_before_a_refused_scans_message(gateway, monkeypatch, capsys):
+def test_the_zip_lines_come_before_a_refused_scans_message(gbk_gateway, monkeypatch, capsys):
+    gateway = gbk_gateway
     code, out, _ = run(gateway, monkeypatch, capsys, "claim", SHARD, cwd=gateway.home)
     assert code == 0
     refusal = "is your home folder or a drive root, which is too broad to scan, so nothing was changed."
