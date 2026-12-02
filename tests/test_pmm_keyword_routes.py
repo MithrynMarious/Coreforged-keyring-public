@@ -70,7 +70,7 @@ def test_the_location_is_set_and_the_language_where_the_view_offers_one(text):
     step = collect_step(text)
     assert re.search(r"set the location", step, re.I)
     assert "language where the view offers one" in step
-    assert "Discover new keywords does" in step
+    assert "Discover new keywords does, and Historical metrics doesn't" in step
     assert re.search(r"Historical metrics (doesn't|does not)", step)
 
 
