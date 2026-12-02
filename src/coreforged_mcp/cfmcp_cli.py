@@ -2778,7 +2778,8 @@ def cmd_claim(args):
     # S-35: the claim at the command line takes the guide step the menu's claim takes: the guide in the folder the buyer
     # unzipped the kit into opens with this claim, and a guide that stays sealed is said so.
     from coreforged_mcp import cfmcp_kit_guides
-    for line in cfmcp_kit_guides.lines_for(cfmcp_kit_guides.open_after_claim(identity["product"])):
+    in_the_kit_folder = cfmcp_kit_guides.open_after_claim(identity["product"])
+    for line in cfmcp_kit_guides.lines_for(in_the_kit_folder):
         print(line)
 
     from coreforged_mcp.cfmcp_guidebook_decode import (
@@ -2839,12 +2840,18 @@ def cmd_claim(args):
     # printed it.
     tree_skipped = [r for r in tree_results or () if r["status"] not in ("decoded", "not_encrypted", "damaged")]
     if not deployed and not skipped_files and not tree_skipped and not any(
-            r["status"] == "decoded" for r in tree_results or ()):
-        print(no_guidebooks_message())
-        # A product that downloads as a .zip (EOM's does) has no .gbk to place: these two lines name the route that
-        # decrypts it, claim run from the unzipped folder with nothing after it (which opens the menu's claim page).
-        print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, with nothing after it:\n"
-              "    coreforged-mcp claim")
+            r["status"] == "decoded" for r in tree_results or ()) and not in_the_kit_folder.get("opened"):
+        # A kit's guide comes inside its zip, so its buyer has no .gbk to download (cfmcp_kit_guides.KIT_GUIDES): claim says
+        # where the guide is and how to open it, and gives the advice below only for a product with no guide in a zip.
+        in_the_zip = cfmcp_kit_guides.in_the_zip_message(identity["product"])
+        if in_the_zip:
+            print(in_the_zip)
+        else:
+            print(no_guidebooks_message())
+            # A product that downloads as a .zip has no .gbk to place: these two lines name the route that decrypts it,
+            # claim run from the unzipped folder with nothing after it (which opens the menu's claim page).
+            print("  Downloaded a .zip instead? Run claim from the folder you unzipped it into, with nothing after it:\n"
+                  "    coreforged-mcp claim")
     if refused is not None:
         print(f"\n{refused}")
     if tree_results:

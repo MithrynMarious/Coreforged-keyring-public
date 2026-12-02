@@ -599,6 +599,41 @@ def open_after_claim(slug: str) -> dict:
     return total
 
 
+# The guide each product ships inside its own zip, by plugin: a file in the root of the folder the buyer unzipped the kit into.
+# A product with a name here has no guidebook (.gbk) to download. The names are the ones FoundryLine's assemblers zip the guides
+# under (foundryline/output/<kit>/); a test holds this table to the catalog and, where claudecode is beside this checkout, to
+# the kits. Financial Foundation's has no number in it, as FoundryLine's has none.
+KIT_GUIDES = {
+    "keyring": "CFKR_RefinedWisdom1.md",
+    "digital-analytics": "DAM_RefinedWisdom1.md",
+    "paid-media": "PMM_RefinedWisdom1.md",
+    "eom": "EOM_RefinedWisdom1.md",
+    "business-plan": "BPB_RefinedWisdom1.md",
+    "financial-foundation": "FF_RefinedWisdom.md",
+}
+# What claim says when it decrypted nothing and the claimed product's guide is in its zip: where the guide is, and how to open it
+# with the code this computer now holds. The advice to download a .gbk is for a product with no name in KIT_GUIDES.
+IN_THE_ZIP_LINES = (
+    "\n  Your guide, {guide}, came inside the kit's zip, so there is no guidebook to download."
+    "\n  It is in the folder you unzipped the kit into. To open it, go into that folder and run:"
+    "\n    coreforged-mcp decode .\n"
+)
+
+
+def guide_in_zip(slug: str) -> str | None:
+    """The file name of the guide the product ``slug`` names ships inside its own zip, or None for a slug this gateway doesn't
+    know, whose download may be a guidebook (.gbk) the buyer places by hand."""
+    product = products.product_for(slug)
+    return KIT_GUIDES.get(product.plugin) if product is not None else None
+
+
+def in_the_zip_message(slug: str) -> str | None:
+    """What claim prints, in place of the .gbk advice, for the product ``slug`` names when its guide is in its zip
+    (IN_THE_ZIP_LINES with the guide's file name), or None when it isn't (guide_in_zip)."""
+    guide = guide_in_zip(slug)
+    return IN_THE_ZIP_LINES.format(guide=guide) if guide else None
+
+
 def lines_for(result: dict) -> list[str]:
     """What the buyer is told of the kit folder after an install or a claim: for guides that stayed sealed, a line for each
     cause with the number of guides it kept sealed (open_in's problem holds them, _Cause): sealed for another Activation
