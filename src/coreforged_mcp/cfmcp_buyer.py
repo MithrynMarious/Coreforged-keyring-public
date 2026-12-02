@@ -47,6 +47,10 @@ through the gateway; it doesn't fence a plugin that sets out to read around it. 
 either, because the key would sit in the same process. A product in a process of its own, which the gateway reaches
 as a proxied plugin with its own principal, is what would close it. The kill condition: if a third-party
 plugin is ever allowed to dock, each product runs in its own program before it ships.
+
+What a product may ask besides an answer: ``marks_for`` says who recorded each key, through which channel and when, and never the
+answer, for the same callers as ``facts_for``. cfmcp_on_record builds from it the one reply that tells a product what the buyer
+has already said, so that it asks only what is new.
 """
 from __future__ import annotations
 
@@ -225,6 +229,45 @@ def buyer_answer(product: str, document: str, key: str) -> str | None:
     if document == PLAN and value not in PLAN_CHOICES.get(key, ()):
         return None
     return value
+
+
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")  # what ``record`` writes as a fact's time (``_now``)
+
+
+def _answered(document: str, key, fact) -> bool:
+    """Whether a stored fact is an answer: a record with a value that is not None and not blank. None is how a product
+    clears an answer so that it is asked again (DAM's scan does), and a blank is no answer. In the business plan's
+    document it is also one of the key's own choices, as ``facts_for`` serves it."""
+    if document == PLAN:
+        return _a_plan_choice(key, fact)
+    if not isinstance(fact, dict):
+        return False
+    value = fact.get("value")
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+
+def marks_for(product: str, document: str) -> dict | None:
+    """Who recorded each answer in ``document``, through which channel and when, and never the answer itself:
+    {key: {"product", "source", "at"}}. It answers a product the buyer owns and refuses any other caller (None), as
+    ``facts_for`` does; a document not written yet, or one that won't parse, is {}. A key holding no answer (cleared,
+    blank, or in the business plan's document not one of its choices) is left out. Each mark is one of the store's closed
+    names, never the file's own text: the product is on PRODUCTS, the source is None or one of RECORD_SOURCES, and the
+    time is the form ``record`` writes; anything else, a hand edit included, is None. So a reply built from these marks
+    carries no part of an answer, whatever the file holds."""
+    if type(document) is not str or not owned(product):
+        return None
+    facts = _load(document).get("facts")
+    if not isinstance(facts, dict):
+        return {}
+    marks = {}
+    for key, fact in facts.items():
+        if not _answered(document, key, fact):
+            continue
+        who, source, at = fact.get("product"), fact.get("source"), fact.get("at")
+        marks[key] = {"product": who if type(who) is str and who in PRODUCTS else None,
+                      "source": source if type(source) is str and source in RECORD_SOURCES else None,
+                      "at": at if type(at) is str and _STAMP.fullmatch(at) else None}
+    return marks
 
 
 def record(document: str, key: str, value, *, source: str | None, product: str) -> None:
