@@ -40,10 +40,10 @@ CHANGED_NOTHING_HELD = ("error: another program changed or removed the standing 
                         "this again.")
 # What `dock` says when the buyer turned the product off, and what `dock-revoke` says of the held
 # yeses it went over.
-TURNED_OFF_FIRST = ("error: {name} is turned off, and this command can't turn it on. Turn it on in your CoreForged menu "
-                    "({plugin}), then run this again if you still want it. Nothing was changed.")
+TURNED_OFF_FIRST = ("error: {name} ({plugin}) is turned off, and this command can't turn it on. Ask Claude to open your CoreForged menu "
+                    "and turn it on there, then run this again if you still want it. Nothing was changed.")
 REVOKED_HELD = ("CoreForged couldn't check the file that keeps your switches, so it cleared the held switches for "
-                "{products}. Every product stays off until you turn it on in your CoreForged menu.")
+                "{products}. Every product stays off until you ask Claude to open your CoreForged menu and turn it on there.")
 HELD_FIRST = ("error: some standing yeses are held, and a new yes would replace them. Keep them with `coreforged-mcp "
               "dock-keep`, or clear them with `coreforged-mcp dock-clear`, then run this again. Nothing was changed.")
 

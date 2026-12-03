@@ -102,7 +102,7 @@ NOT_AN_OBJECT = "The arguments must be one JSON object."
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
 # The line a person at `tools` or `call` reads when a product they turned off isn't docked.
-TURNED_OFF_LINE = "{product} is turned off. Turn it on in your CoreForged menu to use it."
+TURNED_OFF_LINE = "{product} is turned off. To use it, ask Claude to open your CoreForged menu and turn it on there."
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
 # The question when a proxied plugin's manifest names variables to pass through
 # that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
@@ -876,7 +876,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                                                unclear_line)
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
-        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries the remembered line
+        prompt = f"\n  {first}\n\n  Your answer: "  # the question's own words, no remembered line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()
@@ -904,7 +904,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         if answer and gate.question:  # a discovery question: its choice or its yes or no
             from coreforged_mcp.cfmcp_gate import question_reply, read_question
             verdict, value = read_question(gate, answer)
-            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
+            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value, answer), "source": "tty",
                       "waiting": False, "value": value}
         elif answer:
             verdict, assumption = read_answer(answer, check.expects)

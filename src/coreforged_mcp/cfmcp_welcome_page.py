@@ -92,10 +92,11 @@ only while the cookie in force was given to a visit by an address the gateway la
 ever held (owner_screen, noted where an address is spent, from what the page itself made). On any other the route answers with
 ANSWERED_ELSEWHERE_DRAFT and records nothing, and the question goes to the AI app's own form or the terminal.
 
-A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
+A page given the add_key hook shows an Add a key form, usable only on the page the gateway opened in the owner's own browser
+(owner_screen, which the status says as key_here): on any other the route stores nothing and answers add_elsewhere. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
 else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
-answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}.
+answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}, and "said" (the hook's lines for the owner's screen, with the key taken out of them) and "can_replace" when the hook gave them; the body may also hold "replace_name", the name of a key already on the ring typed back.
 
 A page the gateway opened in the owner's own browser (owner_screen) also offers to install a kit and to import seeds (cfmcp_menu_extras): POST /menu/extras/count
 takes a chosen file as {"kind", "name", "data" (base64), "product", "property"} and answers what it would do, /extras/confirm acts on exactly that file by its id and
@@ -180,7 +181,7 @@ WORDS: dict[str, str] = {
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
     # words stand in only for a refusal that came without one.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
-                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
+                    "your CoreForged menu: run coreforged-mcp menu and add the product there with the Activation code from "
                     "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
@@ -428,6 +429,13 @@ ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or
 STANDING_ELSEWHERE_DRAFT = ("Turning this on lets your AI use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
                             "own browser. This page is independent of this session for security reasons.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
+KEY_REPLACE_LABEL_DRAFT = "To replace a key that is already here, type its name"
+KEY_EXISTS_REPLACE_DRAFT = ("To replace it, type its name in the box below, paste the new key again and press Add key.")
+KEY_ADD_ELSEWHERE_DRAFT = "Nothing was saved."
+KEY_ELSEWHERE_LEDE_DRAFT = ("This page can't add or replace a key. Run coreforged-mcp menu to open the page CoreForged makes "
+                            "in your own browser, and add it there, or add it in a terminal window of your own.")
+ADD_ELSEWHERE_DRAFT = ("This page can't add or replace a key. Open the page CoreForged makes in your own browser (run "
+                       "coreforged-mcp menu) and add it there, or add it in a terminal window of your own: {command}")
 WORDS_DRAFT: dict[str, str] = {
     "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
     "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
@@ -445,6 +453,9 @@ WORDS_DRAFT: dict[str, str] = {
     "key_grant_label": KEY_GRANT_LABEL_DRAFT, "key_value_label": KEY_VALUE_LABEL_DRAFT, "key_send": KEY_SEND_DRAFT,
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
     "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
+    "key_replace_label": KEY_REPLACE_LABEL_DRAFT, "key_exists_replace": KEY_EXISTS_REPLACE_DRAFT,
+    "key_add_elsewhere": KEY_ADD_ELSEWHERE_DRAFT, "key_elsewhere_lede": KEY_ELSEWHERE_LEDE_DRAFT,
+    "key_add_elsewhere_said": ADD_ELSEWHERE_DRAFT,
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
     "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "standing_elsewhere": STANDING_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
@@ -460,8 +471,18 @@ ASK_SKIP_DRAFT = "Skip"
 ASK_NO_DRAFT = "No"
 ASK_SENDING_DRAFT = "Sending your answer..."
 ASK_LATER_DRAFT = "Later"
+# A card for an answer typed in words (an address, an ID, a count): the box's label, for a screen reader, and the button that sends it. New, awaiting his yes.
+ASK_TYPE_DRAFT = "Your answer"
+ASK_SEND_DRAFT = "Send"
+# A typed answer longer than the box takes (only a crafted post is): refused, and its card stays for a shorter one. New, awaiting his yes.
+# The menu page's Your answers: the questions already answered, each with the choices to change it to (cfmcp_gate.answered_question_cards). New, awaiting his yes.
+ANSWERS_HEAD_DRAFT = "Your answers"
+ANSWERS_NOTE_DRAFT = "To change an answer, pick or type a new one."
+ASK_TOO_LONG_DRAFT = "That answer is too long. Please shorten it and send it again."
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
-                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT})
+                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
+                    "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT,
+                    "ask_too_long": ASK_TOO_LONG_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
@@ -803,6 +824,43 @@ def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
     return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
+def _reopen_card_answer(plugin: object, answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to the card for one confirm for all (cfmcp_gate.reopen_card_for): {"gate": "reopened", "product", "name": the card's id, "answer"}. It has the
+    protections the other cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and an id that is not the
+    card the kit shows now, answered, changed or never given, takes nothing and is written in the owner's log. The answer is then the route's own (_confirm_answer),
+    recorded as the page's."""
+    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, log_owner_event, reopen_card_for
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        card = reopen_card_for(plugin) if isinstance(plugin, str) else None
+        if card is not None and card["id"] == name:
+            held = _kit_waiting(kit_waits, plugin, REOPEN_GATE)
+            if held is not None:  # the copy the gateway runs isn't the installed one: the answer waits for the restart
+                return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
+    except Exception:
+        return 500, {"error": "server_error"}
+    if card is None or card["id"] != name:
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    return _confirm_answer(plugin, answer)
+
+
+REOPEN_GATE = "reopened"  # cfmcp_gate.REOPENED, the gate name a confirm for all carries
+
+
+def _confirm_covers_consequential(plugin: object) -> bool:
+    """Whether the one confirm for all would count a step whose way is consequential (it publishes, spends, sends, deletes or uses a key, or declares nothing)
+    in this kit's journey: only the owner's own screen answers it."""
+    from coreforged_mcp.cfmcp_gate import consequential_way, gate_kit, read_journey, reopened_waiting
+    kit = gate_kit(plugin)
+    if kit is None:
+        return False
+    by_step = {one.step: one for one in kit[1].GATES.values()}
+    return any(consequential_way(check) for step in reopened_waiting(read_journey(kit[1].JOURNEY_PATH)) if step in by_step
+               for check in by_step[step].paths.values())
+
+
 def _early_sign_off(plugin: object, gate_name: str) -> str | None:
     """The words for an owner's answer to a kit's sign-off that can't count yet, or None. The page asks the kit's journey what
     the sign-off still waits on (the sign_off_waits_on it stamps), as the journey decides whether a yes counts: only one given
@@ -865,9 +923,9 @@ def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tup
 def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
     """The route's answer to the question whether the AI may run a tracker plan (``name``: the ask's own name, pending_spend(), which a
     page posts back as it was given; it is a key for matching the yes, made of the site, the kit's estimate and the plan's digest, not
-    words for the owner, and the question the owner is asked names no cost). No card on the page asks it yet either; the owner answers in
-    the AI app's own form, and this route is where a card's answer will arrive, taken only from the owner's own page and only for the plan
-    it names."""
+    words for the owner, and the question the owner is asked names no cost). The page draws a card for it (cfmcp_gate.owner_ask_cards), and this
+    route is where the card's answer arrives, taken only from the owner's own page and only for the plan it names. The owner can also answer in
+    the AI app's own form."""
     from coreforged_mcp.cfmcp_gate import answered_spend, pending_spend, take_spend_answer
     return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name, answered_spend)
 
@@ -903,6 +961,55 @@ def _kit_card_answer(answer: str, owner_screen: bool, name: object) -> tuple[int
     return 200, {"verdict": reply.get("verdict"), "assumption": reply.get("assumption", ""), "source": reply.get("source")}
 
 
+def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to a card for a question waiting on the owner, for any product (cfmcp_gate.listed_ask_cards), whichever app or terminal opened the page.
+    It has the protections the kit cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and an id no
+    listed ask has, answered or changed, takes nothing and is written in the owner's log. The answer is then taken by the gate route (_gate_answer) for the kit
+    and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
+    question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
+    CARD_CLOSED_DRAFT."""
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        ask = listed_ask_for_card(name)
+        if ask is not None and not listed_ask_still_asks(ask, _gate_owner(ask["gate"], ask["product"]), answer):
+            drop_listed_ask(ask)  # its kit or question is gone, or the list's words aren't the question's: the card goes, and nothing is recorded
+            ask = None
+    except Exception:
+        return 500, {"error": "server_error"}
+    if ask is None:
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    if ask.get("kind", "choice") == "words" and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays for a shorter answer
+        return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
+    return _gate_answer({"gate": ask["gate"], "product": ask["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+
+
+def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to a card for a question the owner already answered (cfmcp_gate.answered_question_cards), which changes it as `coreforged-mcp gate <product> <question>` does at
+    a terminal. Only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and only for the card shown now: an id of an answer since changed, of a
+    question the terminal would not change (no answer on record, one that acts on its answer, a step), or never given takes nothing and is written in the owner's log. The answer must be one
+    of the card's choices, or typed words that fit the box; it is then taken by the gate route (_gate_answer) for that product's question, as the page's, through the terminal's own checks."""
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, answered_question_for_card, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        found = answered_question_for_card(name)
+    except Exception:
+        return 500, {"error": "server_error"}
+    if found is None or (answer not in found[0]["choices"] if not found[0].get("words") else not answer.strip()):
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    if found[0].get("words") and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays
+        return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
+    from coreforged_mcp.cfmcp_gate import bump_change_generation
+    status, reply = _gate_answer({"gate": found[1], "product": found[0]["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+    if status == 200 and reply.get("verdict") == "pass":
+        bump_change_generation(found[0]["product"], found[1])  # the cards made before this change name no card, whichever answer comes back
+    return status, reply
+
+
 def _extras_elsewhere() -> dict:
     """The answer to an install or a seed import asked on a page that isn't the owner's own: the words a card's answer gets there. Nothing was read or written."""
     return {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "message": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
@@ -930,6 +1037,18 @@ def _page_asks(owner_screen: bool) -> list:
     try:
         from coreforged_mcp.cfmcp_gate import owner_ask_cards
         return owner_ask_cards()
+    except Exception:
+        return []
+
+
+def _page_answers(owner_screen: bool) -> list:
+    """The cards for GET /status's Your answers: one for each question the owner already answered that they can change (cfmcp_gate.answered_question_cards), only on a page the
+    gateway opened in the owner's own browser, the one place a change counts."""
+    if not owner_screen:
+        return []
+    try:
+        from coreforged_mcp.cfmcp_gate import answered_question_cards
+        return answered_question_cards()
     except Exception:
         return []
 
@@ -966,7 +1085,13 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    from coreforged_mcp.cfmcp_gate import CHANGE_ANSWER_GATE, KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    if gate_name == CHANGE_ANSWER_GATE:
+        return _change_answer(answer, owner_screen, payload.get("name"), kit_waits)
+    if gate_name == LISTED_ASK_GATE:
+        return _listed_ask_answer(answer, owner_screen, payload.get("name"), kit_waits)
+    if gate_name == REOPENED and payload.get("name") is not None:  # the card's answer: the owner's own screen only, and only for the card shown now
+        return _reopen_card_answer(payload.get("product"), answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == REOPENED:
         try:
             held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
@@ -974,6 +1099,12 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
             return 500, {"error": "server_error"}
         if held is not None:
             return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
+        try:
+            elsewhere = not owner_screen and _confirm_covers_consequential(payload.get("product"))
+        except Exception:
+            return 500, {"error": "server_error"}
+        if elsewhere:  # a confirm that would count a consequential step is the owner's own screen's alone, card or no card
+            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         return _confirm_answer(payload.get("product"), answer)
     if gate_name == REMOVE_KEY_GATE:
         return _removal_answer(answer, owner_screen, payload.get("name"))
@@ -997,7 +1128,7 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
-            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then the remembered line once
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question's own words, no remembered line
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
         early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere
@@ -1006,6 +1137,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         path = resolve_page_path(gate, state)
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
+            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+        from coreforged_mcp.cfmcp_gate import _on_record
+        if not owner_screen and getattr(gate, "question", False) and _on_record(gate) is not None:  # a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
@@ -1072,12 +1206,13 @@ class KeyRequest:
     service: str | None = field(repr=False)
     grant: str = field(repr=False)
     value: str = field(repr=False)
+    replace_name: str | None = field(default=None, repr=False)
 
 
 def _key_fields(payload: dict | None) -> KeyRequest | None:
     """A form's body as a KeyRequest, or None unless it is the four fields and nothing else, each of a shape the KeyRing's
     own add takes after it. The key has its ends trimmed, holds no NUL and is at most MAX_KEY_BYTES."""
-    if payload is None or set(payload) - {"name", "service", "grant", "value"}:
+    if payload is None or set(payload) - {"name", "service", "grant", "value", "replace_name"}:
         return None
     name, service, grant, value = (payload.get(k) for k in ("name", "service", "grant", "value"))
     if not (isinstance(name, str) and _KEY_NAME.fullmatch(name) and isinstance(grant, str) and _KEY_GRANT.fullmatch(grant)):
@@ -1089,23 +1224,65 @@ def _key_fields(payload: dict | None) -> KeyRequest | None:
     value = value.strip()
     if not value or "\x00" in value or len(value.encode("utf-8")) > MAX_KEY_BYTES:
         return None
-    return KeyRequest(name, service or None, grant, value)
+    replace_name = payload.get("replace_name")
+    if not (replace_name is None or (isinstance(replace_name, str) and (replace_name == "" or _KEY_NAME.fullmatch(replace_name)))):
+        return None
+    return KeyRequest(name, service or None, grant, value, replace_name or None)
 
 
-def _key_answer(code: str | None, name: str | None, restart_needed: bool = False) -> dict:
+_KEY_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _key_answer(code: str | None, name: str | None, restart_needed: bool = False, said: list | None = None,
+                can_replace: bool = False) -> dict:
     """What POST /menu/key answers: the key's name when it is shaped like one, whether it was added, a code, and whether a
-    restart picks it up. Never the key, and never text from the hook."""
-    return {"name": name if isinstance(name, str) and _KEY_NAME.fullmatch(name) else None, "added": code is None,
-            "code": code, "restart_needed": restart_needed and code is None}
+    restart picks it up; and, when the hook gave them, its lines for the owner's screen and whether the form may offer the
+    replace. Never the key."""
+    answer = {"name": name if isinstance(name, str) and _KEY_NAME.fullmatch(name) else None, "added": code is None,
+              "code": code, "restart_needed": restart_needed and code is None}
+    if said:
+        answer["said"] = said
+    if can_replace and code is not None:
+        answer["can_replace"] = True
+    return answer
 
 
-def _key_outcome(name: str, answer: object) -> dict:
+def _said_lines(answer: object, value: object) -> list | None:
+    """The lines a hook said for the owner's screen, when it said any: a short list of one-line words, each cut to a length,
+    with the key taken out of them wherever one was quoted. None for a hook that said none."""
+    lines = getattr(answer, "said", None)
+    if not isinstance(lines, (list, tuple)):
+        return None
+    clean = []
+    for line in lines[:8]:
+        if not isinstance(line, str):
+            continue
+        text = _KEY_CONTROL.sub(" ", line)
+        if isinstance(value, str) and value:
+            text = text.replace(value, "[the value]")
+        text = text.strip()[:400]
+        if text:
+            clean.append(text)
+    return clean or None
+
+
+def _add_elsewhere_lines(fields: KeyRequest) -> list:
+    """What a page that is not the owner's own says in place of adding a key: where to add it. The name and the caller are
+    shaped like names (_KEY_NAME, _KEY_GRANT) before they get here, and the key is never in it."""
+    command = (f"coreforged-mcp keyring add {fields.name} --prompt --grant {fields.grant}"
+               + (" --replace" if fields.replace_name else ""))
+    return [WORDS["key_add_elsewhere_said"].format(command=command)]
+
+
+def _key_outcome(name: str, answer: object, value: object = None) -> dict:
     if not isinstance(answer, dict):
         return _key_answer("not_added", name)
+    said = _said_lines(answer, value)
     if answer.get("added") is True:
-        return _key_answer(None, name, answer.get("restart_needed") is True)
+        return _key_answer(None, name, answer.get("restart_needed") is True, said)
     code = answer.get("code")
-    return _key_answer(code if isinstance(code, str) and _CODE.fullmatch(code) else "not_added", name)
+    return _key_answer(code if isinstance(code, str) and _CODE.fullmatch(code) else "not_added", name, False, said,
+                       getattr(answer, "can_replace", False) is True)
 
 
 def _default_grant() -> str:
@@ -1217,7 +1394,15 @@ def _progress_path(plugin: object) -> str | None:
 
 # What the KeyRing's add refuses with, as the codes the form words. Any other reason is not_added.
 _KEY_CODES = {"already_on_ring": "exists", "was_removed": "was_removed", "bad_name": "bad_name", "bad_grant": "bad_grant",
-              "bad_service": "bad_service", "bad_value": "bad_value", "bad_description": "bad_name"}
+              "bad_service": "bad_service", "bad_value": "bad_value", "bad_description": "bad_name",
+              "value_rejected": "bad_value", "value_is_a_name": "bad_value", "value_too_long": "bad_value"}
+
+
+class _KeyHookAnswer(dict):
+    """The add_key hook's answer: the plain dict it is to everyone, that also carries, as attributes and never as fields, the
+    lines the KeyRing said for the owner's screen and whether the form may offer the replace."""
+    said = None
+    can_replace = False
 
 
 def _keyring_intake():
@@ -1238,19 +1423,31 @@ def _keyring_intake():
 
 
 def keyring_add_key(request: object) -> dict:
-    """The add_key hook for a page that runs where the KeyRing does: the KeyRing's add_secret, with its answer cut to a code.
-    It returns {"added", "code", "restart_needed"} and never the KeyRing's words, which could be built from what the form
-    sent, nor an exception's text. A page where the KeyRing can't be had answers no_session, and nothing is stored."""
+    """The add_key hook for a page that runs where the KeyRing does: the KeyRing's own paste of a key (add_pasted_key, which has
+    the steps and the words `keyring add` has), with its answer cut to a code. It returns {"added", "code", "restart_needed"},
+    and, as attributes of that dict, the lines the KeyRing said for the owner's screen and whether the replace may be offered;
+    never an exception's text. A KeyRing that has only add_secret is asked that. A page where the KeyRing can't be had answers
+    no_session, and nothing is stored."""
     intake = _keyring_intake()
     if intake is None:
         return {"added": False, "code": "no_session", "restart_needed": False}
+    paste = getattr(intake, "add_pasted_key", None)
     try:
-        result = intake.add_secret(request.name, request.value, service=request.service, grant=request.grant)
+        if callable(paste):
+            result = paste(request.name, request.value, service=request.service, grant=request.grant,
+                           replace_name=getattr(request, "replace_name", None))
+        else:
+            result = intake.add_secret(request.name, request.value, service=request.service, grant=request.grant)
     except Exception:  # its text can quote the key
         return {"added": False, "code": "not_added", "restart_needed": False}
-    if getattr(result, "ok", False) is True:
-        return {"added": True, "code": None, "restart_needed": False}
-    return {"added": False, "code": _KEY_CODES.get(getattr(result, "reason", None), "not_added"), "restart_needed": False}
+    stored = getattr(result, "ok", False) is True
+    answer = _KeyHookAnswer(added=stored, code=None if stored else _KEY_CODES.get(getattr(result, "reason", None), "not_added"),
+                            restart_needed=False)
+    lines = getattr(result, "lines", None)
+    if isinstance(lines, list):
+        answer.said = lines
+    answer.can_replace = getattr(result, "can_replace", False) is True
+    return answer
 
 
 SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "
@@ -1508,6 +1705,9 @@ class _Page:
             asks = _page_asks(self._owner_screen)  # the cards for the owner's own answers, on their own page only
             if asks:
                 answer["asks"] = asks
+            answers = _page_answers(self._owner_screen)  # the answered questions the owner can change, on their own page only
+            if answers:
+                answer["answers"] = answers
             checked = _page_log(self._owner_screen)  # the owner's log, checked, on their own page only
             if checked:
                 answer["log"] = checked
@@ -1537,6 +1737,8 @@ class _Page:
         if self._add_key is not None:  # only then does the page offer the Add a key form
             answer["can_add_key"] = True
             answer["key_defaults"] = {"grant": _default_grant()}
+            if self._owner_screen:  # only the owner's own page adds or replaces a key; any other says where to
+                answer["key_here"] = True
         claimed = self._claimed_set(standing)
         waiting = self._waiting_for(answer["products"], claimed)
         if waiting:
@@ -1836,7 +2038,8 @@ class _Page:
     def add_key(self, fields: KeyRequest) -> tuple[int, dict]:
         """Add a key through the add_key hook, in the request's thread. 410 once the page has ended, 409 while a claim, an
         email update or another key runs. It never takes a try and never changes the claim's state. Without the hook the
-        code is no_session, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
+        code is no_session, and nothing is stored. Only the owner's own page adds or replaces a key: on any other the code is
+        add_elsewhere, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
         with self._lock:
             refusal = self._refusal(("expired", "too_many_tries"))
             if refusal:
@@ -1848,6 +2051,8 @@ class _Page:
             hook = self._add_key
             if hook is None:
                 return 200, _key_answer("no_session", fields.name)
+            if not self._owns_the_screen():  # a key is added or replaced only on the page opened in the owner's own browser
+                return 200, _key_answer("add_elsewhere", fields.name, said=_add_elsewhere_lines(fields))
             self._key_busy = True
         try:
             answer = hook(fields)
@@ -1856,7 +2061,7 @@ class _Page:
         finally:
             with self._lock:
                 self._key_busy = False
-        return 200, _key_outcome(fields.name, answer)
+        return 200, _key_outcome(fields.name, answer, fields.value)
 
     def extras_answer(self, route: str, raw: bytes) -> tuple[int, dict]:
         """POST /extras/count, /extras/confirm and /extras/cancel: the owner's install of a kit and import of seeds (cfmcp_menu_extras). First, as for a card:

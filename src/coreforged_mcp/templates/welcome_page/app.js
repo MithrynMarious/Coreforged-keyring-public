@@ -43,6 +43,8 @@
   const standingNote = byId("standing-note");
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
+  const answers = byId("answers"); // the questions already answered, each with the choices to change it to: the owner's own page only
+  const answerList = byId("answer-list");
   const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
   const extrasCard = byId("extras"); // install a kit and import seeds: the owner's own page only (the status carries "extras" for no other)
   const extrasCounts = byId("extras-counts");
@@ -57,6 +59,7 @@
   let extrasBusy = false; // a file is being read or sent
   const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no, later: WORDS.ask_later };
   const ASK_HOLD_MS = 1500; // a card's buttons wait this long after it appears or moves, so a click meant for another lands nowhere
+  const shownAnswers = new Map(); // card id -> its list item, as shownAsks keeps the asks
   const shownAsks = new Map(); // card id -> its list item, kept across statuses so a card never moves while it stays
   const desktopNote = byId("desktop-note");
   const emailOnFile = byId("email-on-file");
@@ -81,6 +84,9 @@
   const keyService = byId("key-service");
   const keyGrant = byId("key-grant");
   const keyValue = byId("key-value");
+  const keyReplaceField = byId("key-replace-field");
+  const keyReplace = byId("key-replace-name");
+  const keyLede = byId("key-lede");
   const keySend = byId("key-send");
   const keyMessage = byId("key-message");
   let shownVisit = ""; // the visit's list as shown, so a poll that brings the same one leaves it alone
@@ -257,6 +263,7 @@
     if (status.reload === true && !expired) reloadOrRefresh();
     showVisit(status);
     renderAsks(status.asks);
+    renderAsks(status.answers, answers, answerList, shownAnswers);
     renderLog(status.log);
     renderExtras(status.extras);
   }
@@ -396,30 +403,30 @@
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
   // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
   // status drops a card once it is answered. The words go in as text, never as markup.
-  function renderAsks(found) {
-    if (!asks || !askList) return;
+  function renderAsks(found, section = asks, list = askList, shown = shownAsks) {
+    if (!section || !list) return;
     const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
       typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
     const wanted = new Set(cards.map((card) => card.id));
     const before = new Map();
-    for (const [id, item] of shownAsks) before.set(id, cardPlace(item)); // where each card sat before this status
-    for (const [id, item] of shownAsks) {
-      if (!wanted.has(id)) { item.remove(); shownAsks.delete(id); } // an answered or closed card goes; the others stay put
+    for (const [id, item] of shown) before.set(id, cardPlace(item, list)); // where each card sat before this status
+    for (const [id, item] of shown) {
+      if (!wanted.has(id)) { item.remove(); shown.delete(id); } // an answered or closed card goes; the others stay put
     }
     cards.forEach((card, place) => {
-      let item = shownAsks.get(card.id);
+      let item = shown.get(card.id);
       if (!item) {
         item = askCard(card);
-        shownAsks.set(card.id, item);
+        shown.set(card.id, item);
       } else if (item.querySelector(".ask-text").textContent !== card.text) {
         item.querySelector(".ask-text").textContent = card.text; // the same ask, its words brought up to date in place
       }
-      if (askList.children[place] !== item) askList.insertBefore(item, askList.children[place] || null);
+      if (list.children[place] !== item) list.insertBefore(item, list.children[place] || null);
     });
-    asks.hidden = cards.length === 0;
-    for (const [id, item] of shownAsks) {
+    section.hidden = cards.length === 0;
+    for (const [id, item] of shown) {
       const was = before.get(id);
-      const now = cardPlace(item);
+      const now = cardPlace(item, list);
       // A card that appeared or moved by any means waits before its buttons take a click: put in, slid up into the place of a card
       // that went, or pushed down by words above it. So a fast second click can't land on it.
       if (!was || was.index !== now.index || was.top !== now.top) hold(item);
@@ -427,8 +434,8 @@
   }
 
   // Where a card sits: its place in the list, and its top on the page.
-  function cardPlace(item) {
-    return { index: Array.prototype.indexOf.call(askList.children, item), top: item.offsetTop };
+  function cardPlace(item, list = askList) {
+    return { index: Array.prototype.indexOf.call(list.children, item), top: item.offsetTop };
   }
 
   function hold(item) {
@@ -441,6 +448,7 @@
   }
 
   function askCard(card) {
+    const own = card.gate === "listed_ask" || card.gate === "answered"; // these cards show a question's own choices, as its kit wrote them
     const item = document.createElement("li");
     item.className = "ask";
     const text = document.createElement("p");
@@ -452,16 +460,47 @@
     const row = document.createElement("div");
     row.className = "actions";
     const buttons = [];
+    if (own && card.words === true) { // a question answered in typed words: a box and a send button; the words go in as text and value, never as markup
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "ask-input";
+      input.maxLength = 500;
+      input.setAttribute("aria-label", WORDS.ask_type);
+      const send = document.createElement("button");
+      send.type = "button";
+      send.className = "button button-primary";
+      send.textContent = WORDS.ask_send;
+      const give = async () => {
+        const typed = String(input.value || "").trim();
+        if (!typed || send.disabled) return;
+        send.disabled = true;
+        input.disabled = true; // one answer: the box waits while it is sent
+        said.textContent = WORDS.ask_sending;
+        const reply = await post("/gate", { gate: card.gate, answer: typed, name: card.id }, [200, 400]);
+        said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
+        const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
+        if (taken) item.dataset.answered = "1";
+        else { send.disabled = false; input.disabled = false; }
+      };
+      send.addEventListener("click", give);
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) give(); }); // Enter sends, but not while an input method is composing
+      buttons.push(send);
+      row.append(input, send);
+      item.append(text, row, said);
+      return item;
+    }
     for (const choice of card.choices) {
-      if (typeof choice !== "string" || !ASK_WORDS[choice]) continue;
+      if (typeof choice !== "string" || !(Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) || (own && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";
-      button.textContent = ASK_WORDS[choice];
+      button.textContent = Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
       button.addEventListener("click", async () => {
         for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
         said.textContent = WORDS.ask_sending;
-        const reply = await post("/gate", { gate: card.gate, answer: choice, name: card.id }, [200, 400]);
+        const body = { gate: card.gate, answer: choice, name: card.id };
+        if (typeof card.product === "string") body.product = card.product; // a confirm for all names the product it is for
+        const reply = await post("/gate", body, [200, 400]);
         said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
         const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
         if (taken) item.dataset.answered = "1";
@@ -1042,8 +1081,14 @@
     setText(result, answer.opened === true ? D.progress_opened : answer.error ? "" : D.progress_not_opened);
   }
 
+  function setKeyHere(here) {
+    for (const field of [keyName, keyService, keyGrant, keyValue, keyReplace]) field.disabled = !here;
+    keySend.disabled = !here || expired;
+    keyLede.textContent = here ? D.key_lede : D.key_elsewhere_lede;
+  }
   function showKeyCard(answer) {
     keyCard.hidden = answer.can_add_key !== true || expired;
+    setKeyHere(answer.key_here === true);
     if (keyGrant.value === "" && isObject(answer.key_defaults) && typeof answer.key_defaults.grant === "string") {
       keyGrant.value = answer.key_defaults.grant;
     }
@@ -1058,14 +1103,18 @@
   // What the server's answer says, as [the line, whether it is a failure]. The answer holds the key's name and a code, never
   // the key.
   function keyOutcome(answer) {
-    if (answer.added === true) return [answer.restart_needed === true ? D.key_added_restart : D.key_added, false];
+    const lines = Array.isArray(answer.said) ? answer.said.filter((line) => typeof line === "string").join("\n") : "";
+    if (answer.added === true) return [lines || (answer.restart_needed === true ? D.key_added_restart : D.key_added), false];
     if (answer.error === "ended") return ["", false];
     if (answer.error === "busy") return [D.key_busy, true];
     if (answer.error === "bad_request") return [D.key_bad_name, true];
-    const said = { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name, bad_grant: D.key_bad_name,
-                   bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
-                   was_removed: D.key_was_removed }[answer.code];
-    return [said || D.key_not_added, true];
+    const replaceable = answer.code === "exists" && answer.can_replace === true;
+    keyReplaceField.hidden = !replaceable;
+    const said = replaceable ? D.key_exists_replace : { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name,
+                   bad_grant: D.key_bad_name, bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
+                   was_removed: D.key_was_removed, add_elsewhere: D.key_add_elsewhere }[answer.code];
+    const word = said || D.key_not_added;
+    return [lines ? lines + "\n" + word : word, true];
   }
 
   // The key goes from this form to the page's own server in a POST body, and nowhere else: not into the address, the
@@ -1079,6 +1128,8 @@
     const name = keyName.value.trim();
     const service = keyService.value.trim();
     const grant = keyGrant.value.trim();
+    const replaceName = keyReplaceField.hidden ? "" : keyReplace.value.trim();
+    keyReplace.value = "";
     if (!name || !grant || !value) {
       tellKey(D.key_missing, true);
       return;
@@ -1091,6 +1142,7 @@
     tellKey(D.key_saving, false);
     const body = { name, grant, value };
     if (service) body.service = service;
+    if (replaceName) body.replace_name = replaceName;
     const answer = await post("/key", body, [200, 400, 409, 410]);
     keySend.disabled = expired;
     if (answer === null) return;
@@ -1098,12 +1150,13 @@
     if (answer.added === true) {
       keyName.value = "";
       keyService.value = "";
+      keyReplaceField.hidden = true;
     }
   });
 
   for (const [id, key] of [["key-heading", "key_heading"], ["key-lede", "key_lede"], ["key-name-label", "key_name_label"],
     ["key-service-label", "key_service_label"], ["key-grant-label", "key_grant_label"],
-    ["key-value-label", "key_value_label"], ["key-send", "key_send"], ["again", "add_another"],
+    ["key-value-label", "key_value_label"], ["key-replace-label", "key_replace_label"], ["key-send", "key_send"], ["again", "add_another"],
     ["visit-heading", "visit_heading"], ["bundle-heading", "bundle_heading"]]) {
     byId(id).textContent = D[key];
   }

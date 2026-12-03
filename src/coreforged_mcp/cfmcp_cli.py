@@ -1602,7 +1602,7 @@ INSTALL_PLUGIN_NEXT = ("Next: claim it in your CoreForged menu. Ask your AI assi
                        "If your AI assistant can't open the menu, run coreforged-mcp init once, then restart the "
                        "program you use to access your AI.\n"
                        "To claim from this terminal instead, run coreforged-mcp claim.")
-INSTALL_PLUGIN_NEXT_CLAIMED = "It's already claimed on this computer. Open your CoreForged menu to see it."
+INSTALL_PLUGIN_NEXT_CLAIMED = "It's already claimed on this computer. Open your CoreForged menu (coreforged-mcp menu) to see it."
 INSTALL_PLUGIN_NEXT_OTHER = ("Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you "
                              "restart the program you use to access your AI.")
 
@@ -1831,12 +1831,12 @@ HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signat
              "these products with no question, or anything else to leave them held: ")
 HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
 # S-34. Said before dock-keep asks, so the buyer sees what will be on once they agree.
-HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
-                "CoreForged menu, because CoreForged can't check what else the file held.")
+HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you ask Claude to open your "
+                "CoreForged menu and turn it on there, because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
 # S-34. Said after dock-clear, which writes every product off, since it can't check what else the file held.
-HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you turn it on in your "
-                    "CoreForged menu.")
+HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you ask Claude to open your "
+                    "CoreForged menu and turn it on there.")
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
     "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",
@@ -2919,7 +2919,7 @@ def cmd_unclaim(args):
 # the products the page lists are read from the plugin folders.
 # A second name for `welcome`, such as `menu`, is a name added to its tuple, as ("welcome", "menu"): it is added to
 # the parser and to the command table in main().
-_WELCOME_NAMES = ("welcome",)
+_WELCOME_NAMES = ("welcome", "menu")
 _EMAIL_NAMES = ("email",)
 _PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
 PAGE_OPENED = ("Your CoreForged menu is open in your browser. If you don't see it, open the address above. "
@@ -3387,7 +3387,7 @@ def _cmd_keyring_add(args):
 
 # What `setup --plugin` says for a product that isn't installed.
 SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
-                       "CoreForged menu (coreforged-mcp welcome), then run this again.")
+                       "CoreForged menu (coreforged-mcp menu), then run this again.")
 
 
 def cmd_setup(args):

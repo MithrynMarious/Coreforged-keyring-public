@@ -47,7 +47,7 @@ has claimed for the kit's product (claimed_records_for), read only once a guide 
 guide is refused, and the refusal names the menu as the way in.
 
 Every refusal names the kit and what failed, and gives GET_SIGNED, the one way to fetch the signed copy: the CoreForged
-menu (`coreforged-mcp welcome`), whose claim downloads the package through cfmcp_product_download. Nothing here prints
+menu (`coreforged-mcp menu`), whose claim downloads the package through cfmcp_product_download. Nothing here prints
 or logs a key.
 """
 import base64
@@ -89,7 +89,7 @@ RECORD_MANIFEST = products.KIT_RECORD_FILES[MANIFEST_ENTRY]
 RECORD_SIGNATURE = products.KIT_RECORD_FILES[SIGNATURE_ENTRY]
 RECORD_PLUGIN_JSON = products.KIT_RECORD_FILES[PLUGIN_JSON_ENTRY]
 
-GET_SIGNED = ("Get the signed copy from your CoreForged menu: run coreforged-mcp welcome and add the product there "
+GET_SIGNED = ("Get the signed copy from your CoreForged menu: run coreforged-mcp menu and add the product there "
               "with the Activation code from your purchase email.")
 
 # What failed, by code, as the refusal says it after the kit's name.

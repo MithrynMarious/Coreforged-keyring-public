@@ -52,7 +52,7 @@ class Check:
     expects: tuple[Shape, ...] = ("yes",)
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
-    remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry the remembered line once (3f, 3h)
+    remembered: bool = False  # no longer read: no ask carries the remembered line now. Kept so a kit that still passes it loads.
     pause: str | None = None  # a first prompt the way asks before its own, such as the count's
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
@@ -127,17 +127,16 @@ class Gate:
     # to be tried (the chat, the menu page, the terminal last). Its {line} is where the terminal's command goes, or a full stop.
     no_form: str = ""
 
-# The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
-# terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
-# carries it too).
+# The remembered line, retired: no form, page prompt or terminal prompt asks with it now, in any kit. Its words stay here only
+# so a test that names them reads them from one place. Nothing in the gateway reads it.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will weaken your setup and may result in a substandard experience.")
 
 
 def asked_as(check: Check) -> str:
-    """The words a form, the page or the terminal asks with: the question's own, then the remembered line once if it's marked
-    remembered (a discovery question, or stop-Cloud)."""
-    return f"{check.buyer_does} {REMEMBERED_LINE}" if check.remembered else check.buyer_does
+    """The words a form, the page or the terminal asks with: the question's own, and nothing after them. A Check's
+    ``remembered`` mark is not read."""
+    return check.buyer_does
 
 
 class GateError(Exception):
@@ -643,12 +642,12 @@ WAITING_DRAFT = "Waiting on the buyer."
 NO_FORM_DRAFT = "The question couldn't be shown in the app, so there is no form to answer in."
 CHAT_WAY_DRAFT = ("Put it to the owner here in the chat, in the words of 'ask', then call this tool again with their own words as owner_words, your "
                   "reading of them as owner_reading and the ask_id that came with this reply.")
-MENU_WAY_DRAFT = "The owner can answer it on their menu page."
+MENU_WAY_DRAFT = "The owner can answer it on their menu page, which coreforged-mcp menu opens."
 TERMINAL_LINE_DRAFT = ("Their own terminal is the last resort: give them this line, in a code block of its own:\n\n```\n{line}\n```\n\n"
                        "Ask them to click the \"play button\" on the command above.")
 NOT_SHOWN_DRAFT = "The question couldn't be shown in the app."
 LAST_RESORT_LINE_DRAFT = ": give them this line, in a code block of its own:\n\n```\n{line}\n```"
-PAGE_WAY_DRAFT = "The buyer can answer it on their menu page."
+PAGE_WAY_DRAFT = "The buyer can answer it on their menu page, which coreforged-mcp menu opens."
 NO_LINE_DRAFT = "No terminal line is given, because {why}."
 LINE_GAP_NO_KIT = "no served kit declares this gate"
 LINE_GAP_NO_TERMINAL = "this gate doesn't take an answer at the terminal"
@@ -748,21 +747,21 @@ def read_note(step, why: str) -> str:
     return f"Step {step}'s own check couldn't run ({why}), so the buyer's own answer decides it."
 
 
-def _no_form_ways(check: "Check | None", on_page: bool, line: str) -> str:
+def _no_form_ways(check: "Check | None", on_page: bool, line: str, listed: bool = False) -> str:
     """For the AI, when the app couldn't show the question and a terminal line is given: the owner's routes in his order. There is no form, so the chat relay comes
-    first where this way takes the owner's words (chat_allowed), the menu page where it takes a page answer (or the caller says the page shows it), and the terminal
-    last, with the line."""
+    first where this way takes the owner's words (chat_allowed), the menu page only where the page shows the question as a card (``listed``: the ask is on the list,
+    list_the_ask) or the caller says the page shows it, and the terminal last, with the line."""
     ways = [NO_FORM_DRAFT]
     if check is not None and chat_allowed(check):
         ways.append(CHAT_WAY_DRAFT)
-    if on_page or (check is not None and "page" in check.sources):
+    if on_page or listed:
         ways.append(MENU_WAY_DRAFT)
     ways.append(TERMINAL_LINE_DRAFT.format(line=line))
     return " ".join(ways)
 
 
 def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, unread=None, line: str | None = None,
-                   not_shown: bool = False, line_gap: str | None = None, on_page: bool = False) -> dict:
+                   not_shown: bool = False, line_gap: str | None = None, on_page: bool = False, listed: bool = False) -> dict:
     """The reply when no source gave a verdict: the one place every "Waiting on the buyer." return is made.
 
     A read that never ran (``unread``) is named with its step. Where the buyer has some way to answer, the reply says the
@@ -784,11 +783,11 @@ def _waiting_reply(gate: "Gate | None" = None, check: "Check | None" = None, *, 
         said.insert(0, read_note(step, why))
         reply["read_error"] = why
     if line:
-        said.append(_no_form_ways(check, on_page, line))
+        said.append(_no_form_ways(check, on_page, line, listed))
         reply["terminal_line"] = line
     elif not_shown:
         words = [NOT_SHOWN_DRAFT]
-        if on_page:
+        if on_page or listed:
             words.append(PAGE_WAY_DRAFT)
         if line_gap:
             words.append(NO_LINE_DRAFT.format(why=line_gap))
@@ -823,6 +822,16 @@ def _terminal_line(gate: "Gate", journey_path: str | None = None) -> tuple[str |
     (None, why) where no served kit declares it or two do, or a part of the command isn't plain. The kit whose journey file
     this is comes first, and a gate is matched by what it is (its step, ways and words), so a second copy of the same journey
     module still finds its kit."""
+    chosen = _declaring_kit(gate, journey_path)
+    if chosen is None:
+        return None, LINE_GAP_NO_KIT
+    return _command("gate", chosen[0].principal or chosen[0].plugin, chosen[1])
+
+
+def _declaring_kit(gate: "Gate", journey_path: str | None = None) -> tuple | None:
+    """(Product, the name the kit's journey declares ``gate`` under) for the served kit that declares it, or None where no kit does or two do.
+    The kit whose journey file this is comes first, and a gate is matched by what it is (its step, ways and words), so a second copy of the same
+    journey module still finds its kit. The terminal's line (_terminal_line) and the list of asks for the menu page (list_the_ask) both find it here."""
     def what(g):
         return (g.step, tuple(g.paths), tuple(c.buyer_does for c in g.paths.values()))
 
@@ -833,13 +842,11 @@ def _terminal_line(gate: "Gate", journey_path: str | None = None) -> tuple[str |
         for name, candidate in declared.items():
             if candidate is gate or what(candidate) == what(gate):
                 own = here is not None and os.path.normcase(os.path.abspath(str(getattr(journey, "JOURNEY_PATH", "")))) == here
-                found.append((own, product.principal or product.plugin, name))
+                found.append((own, product, name))
                 break
     mine = [part for part in found if part[0]]
     chosen = mine[0] if mine else (found[0] if len(found) == 1 else None)
-    if chosen is None:
-        return None, LINE_GAP_NO_KIT
-    return _command("gate", chosen[1], chosen[2])
+    return None if chosen is None else (chosen[1], chosen[2])
 
 
 def _reopen_line(gates: dict) -> tuple[str | None, str | None]:
@@ -1444,12 +1451,15 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return ("pass", value) if value else ("unclear", None)
     if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly
         return read_measurement_id(text)
-    if _asks_number(gate):  # a count the buyer types, read loosely; a zero records nothing
+    if _asks_number(gate):  # a count the buyer types; a zero records nothing
         verdict, said = read_number(text)
+        # the number alone, or with this question's own words, and with none of the characters code is made of: a number inside other words or markup is no count
+        whole = (count_shaped(_DURATION_OR_STEP.sub(" ", _THOUSANDS.sub("", text or "")), words=_asked_count_words(gate))
+                 and not any(ch in _COUNT_NEVER for ch in (text or "")))
         if verdict == "pass":
-            return "pass", said.split()[-1].rstrip(".")
+            return ("pass", said.split()[-1].rstrip(".")) if whole else ("unclear", None)
         if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here
-            return "pass", "0"
+            return ("pass", "0") if whole else ("unclear", None)
         return verdict, None
     if _asks_clear_yes(gate):  # only a clear yes or no
         plain = (text or "").strip().strip(".!").strip().lower()
@@ -1463,8 +1473,9 @@ _CHOICE_READ_DRAFT = "I'm taking your answer as: {label}."
 _CHOICE_UNCLEAR_DRAFT = "I couldn't match your answer to one of the choices. Which number fits best?"
 
 
-def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
-    """The reply to a question's answer: how it was read, without the buyer's words."""
+def question_reply(gate: "Gate", verdict: str, value: str | None, text: str | None = None) -> str:
+    """The reply to a question's answer: how it was read, without the buyer's words. ``text`` is what they typed, read only to tell an answer with no number from one
+    with a number among other words (a count asked again in the marked words that say so)."""
     if gate.choices:
         if value:
             return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
@@ -1478,6 +1489,8 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
         check = next(iter(gate.paths.values()))
         if value:
             return _COUNT_READ_DRAFT
+        if verdict == "unclear" and not check.again and re.search(r"\d", text or ""):
+            return NOT_A_COUNT_DRAFT  # a number is in it, but not as a count: it isn't one (the way's own ask-again line, when it has one, still wins)
         return (check.pause_help or _ELICIT_REPLIES["not_yet"]) if verdict == "not_yet" else (
             check.again or _ELICIT_NUMBER_UNCLEAR)
     if verdict == "pass" and gate.yes_reply:
@@ -1494,9 +1507,10 @@ def _record_answer(gate: "Gate", value: str | None, source: str | None) -> None:
         return
     if gate.on_answer is not None:  # a question that acts on its answer, such as stopping Cloud
         gate.on_answer(value, source)
-        return
-    from coreforged_mcp.cfmcp_buyer import record
-    record(gate.document, gate.step, value, source=source, product=gate.owner)
+    else:
+        from coreforged_mcp.cfmcp_buyer import record
+        record(gate.document, gate.step, value, source=source, product=gate.owner)
+    close_listed_ask(gate)  # answered by any route (chat, page, terminal or the app's form): its card leaves the menu page
 
 
 def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, words: str | None = None,
@@ -1514,6 +1528,8 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
             _set_reading(journey_path, gate.step, None)  # another channel answered: the chat's last reading no longer stands
         return {}
     _record_verdict(journey_path, gate.step, verdict, source, words=words)
+    if verdict in ("pass", "refuse", "error"):
+        close_listed_ask(gate)  # a step answered by any route: its card leaves the menu page
     if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
         gate.on_refused_way(path, source)
         if source == "chat" and gate.undo_note:  # the refusal acted on the journey: the AI hears the way back
@@ -1694,6 +1710,23 @@ def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
 _COUNT_WORDS = frozenset(
     "users user people person visitors visitor active i i'm see can there are is about around roughly "
     "approximately yes yeah yep ok okay now right currently just in on the realtime ga4 dashboard report".split())
+# What a count question's own answer may carry beside its number: the first prompt's words, and the nouns the questions ask for ("2 key events",
+# "3 cart adds", "2 conversions", "added to cart") and "last" ("Last 5 minutes: 3"). Anything else beside the number is no count.
+_ASKED_COUNT_WORDS = _COUNT_WORDS | frozenset("key keys event events cart carts add adds added to conversion conversions last".split())
+
+
+def _asked_count_words(gate: "Gate") -> frozenset:
+    """The words a count question's answer may carry beside its number: the first prompt's, "last", and the count nouns this question itself asks for (the words of its own
+    text that _ASKED_COUNT_WORDS lists, with their singular, plural and past forms: "add" gives "adds" and "added"). "3 cart adds" and "3 added to cart" are counts for the cart
+    question and no count for the key events or the users."""
+    own = set()
+    for check in gate.paths.values():
+        for word in _count_words(check.buyer_does):
+            own.update({word, word + "s", word + "ed", word[:-1] if word.endswith("s") else word})
+    return _COUNT_WORDS | {"last"} | (_ASKED_COUNT_WORDS & own)
+
+
+_COUNT_NEVER = frozenset("<>{}$\\`")  # characters no count is typed with: markup, braces, a dollar sign (a template), a backslash, a backtick
 _NEGATIONS = frozenset(
     "no not nope nah never nothing nobody dont didnt doesnt isnt wasnt cant wont havent hasnt arent aint couldnt "
     "wouldnt".split())
@@ -1717,11 +1750,11 @@ def holds_a_no(text: str) -> bool:
     return any(word in _NOT_A_COUNT or word.endswith("n't") for word in _count_words(text))
 
 
-def count_shaped(text: str) -> bool:
-    """Whether the whole answer is shaped like a count: one number, alone or with known count words."""
-    words = _count_words(text)
-    numbers = [word for word in words if word.isdigit() and word.isascii() or word in ("none", "zero")]
-    return len(numbers) == 1 and all(word in _COUNT_WORDS for word in words if word not in numbers)
+def count_shaped(text: str, words: frozenset = _COUNT_WORDS) -> bool:
+    """Whether the whole answer is shaped like a count: one number, alone or with known count words (``words``: the first prompt's, or a count question's own)."""
+    found = _count_words(text)
+    numbers = [word for word in found if word.isdigit() and word.isascii() or word in ("none", "zero")]
+    return len(numbers) == 1 and all(word in words for word in found if word not in numbers)
 
 
 def read_pause(text: str) -> str:
@@ -1808,11 +1841,15 @@ _URL_READ_DRAFT = "Thanks. I'll check your site from that address."
 _URL_UNCLEAR_DRAFT = "That doesn't look like a web address. Type it starting with https://."
 
 
+_URL_NEVER = frozenset('<>"{}|\\^`')  # characters a web address never carries: markup, quotes, braces, a pipe, a backslash, a caret, a backtick
+
+
 def read_url(text: str | None) -> str | None:
-    """A web address: http or https, with a host, no spaces, and no user name or password in it, else None."""
+    """A web address: http or https, with a host, no spaces or control characters, none of _URL_NEVER, and no user name or password in it, else None."""
+    import unicodedata
     import urllib.parse
     url = (text or "").strip()
-    if not url or any(ch.isspace() for ch in url):
+    if not url or any(ch.isspace() or ch in _URL_NEVER or unicodedata.category(ch).startswith("C") for ch in url):
         return None
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
@@ -1928,6 +1965,8 @@ async def _answer_from_buyer(
     sources = check.sources if via == "page" or "page" in check.sources else (*check.sources, via)
     journey_state = read_journey(journey_path)
     paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
+    # A question the page can take is listed for the menu page's cards as it is asked, whichever app or terminal opens that page. An answer being taken asks nothing.
+    listed = list_the_ask(gate, check, journey_path, paused) if page_answer is None and chat_answer is None else False
 
     unread = None  # a read that never ran to a verdict: why, so the reply names the step and says so
     couldnt_ask = False  # the in-app question could not be shown, so the reply gives the terminal line
@@ -2004,7 +2043,7 @@ async def _answer_from_buyer(
                 _record_answer(gate, value, "elicit")
                 if value is not None:
                     _set_reading(journey_path, gate.step, None)
-                return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+                return {"verdict": verdict, "assumption": question_reply(gate, verdict, value, answer),
                         "source": "elicit", "waiting": False}
             if answer is not None:
                 failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
@@ -2028,7 +2067,7 @@ async def _answer_from_buyer(
                 _record_answer(gate, value, via)
                 if value is not None:
                     _set_reading(journey_path, gate.step, None)
-            return _with_extras({"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+            return _with_extras({"verdict": verdict, "assumption": question_reply(gate, verdict, value, page_answer),
                                  "source": via, "waiting": False}, extra)
 
         if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
@@ -2068,7 +2107,7 @@ async def _answer_from_buyer(
                 line, gap = None, line_withheld
         else:
             line, gap = _terminal_line(gate, journey_path)
-    return _waiting_reply(gate, check, unread=unread, line=line, not_shown=couldnt_ask, line_gap=gap, on_page=on_page)
+    return _waiting_reply(gate, check, unread=unread, line=line, not_shown=couldnt_ask, line_gap=gap, on_page=on_page, listed=listed)
 
 
 _ELICIT_TIMEOUT_S = 180.0
@@ -2981,6 +3020,7 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
         start_path = resolve_gate_path(gate, state)
     settled = already_answered(gate, state)
     if settled is not None:
+        close_listed_ask(gate)  # the gate no longer waits on it
         return settled
 
     paths = list(gate.paths)
@@ -3016,6 +3056,8 @@ async def _walk_gate(ctx, gate: Gate, journey_path: str, start_path: str = "", *
                     _close_ask(journey_path, gate)
                 result["read_back"] = _read_back(gate, result, owner_reading, consent_quote, heard)
         said = ""  # the words went to this way; a later way is asked afresh
+        if not result.get("waiting") and result["verdict"] in ("pass", "refuse", "error"):
+            close_listed_ask(gate)  # the gate no longer waits on it
         if result["verdict"] != "refuse" or gate.question:  # a question's no is an answer, not a refused way
             if result["verdict"] == "pass" and gate.stage_after is not None:
                 result["stage_after"] = gate.stage_after
@@ -3173,7 +3215,7 @@ def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tu
         if stored is None and not _asks_id(gate):
             stored = {"pass": "yes", "refuse": "no"}.get(verdict)
         if stored is None:
-            say("  " + question_reply(gate, verdict, value))
+            say("  " + question_reply(gate, verdict, value, reply))
             continue
         was = _on_record(gate)  # the record as it stood when the answer was read
         outcome, label = _save_one(gate, stored)
@@ -3624,7 +3666,312 @@ def owner_ask_cards() -> list:
         cards.append({"gate": REMOVE_KEY_GATE, "id": _removal_open_id(name), "text": removal_gate(name).paths["default"].buyer_does,
                       "choices": ["no", "yes"]})  # No first: removing a key can't be undone
     cards.extend(_kit_cards())
+    cards.extend(listed_ask_cards())
+    cards.extend(_reopen_cards())
     return cards
+
+
+def reopen_card_id(plugin: str, steps: list) -> str:
+    """The id of the card for one kit's confirm for all: a digest of the product and the steps one confirm would count, so a card made for steps since
+    confirmed, or changed, names no card."""
+    import hashlib
+    return hashlib.sha256(("cfmcp-reopen-card:" + plugin + ":" + ",".join(steps)).encode("utf-8")).hexdigest()[:32]
+
+
+def reopen_card_for(plugin: object) -> dict | None:
+    """The card for one kit's confirm for all (REOPENED): {"gate", "id", "product", "text", "choices"}, or None when the kit isn't served here or its journey's
+    reopen record lists no step still to confirm. It only reads the journey, as the page's poll does; the page posts the product back with the answer."""
+    kit = gate_kit(plugin)
+    if kit is None:
+        return None
+    journey = kit[1]
+    covered = reopened_waiting(read_journey(journey.JOURNEY_PATH))
+    if not covered:
+        return None
+    check = confirm_check(covered, getattr(journey, "STEP_LABELS", None))
+    return {"gate": REOPENED, "id": reopen_card_id(kit[0].plugin, covered), "product": kit[0].plugin, "text": asked_as(check), "choices": ["yes", "no"]}
+
+
+_change_generation: dict = {}  # (plugin, question name) -> how many times this process's page has changed the answer
+
+
+def bump_change_generation(plugin: str, name: str) -> None:
+    """The page changed this question's answer: every card made before names no card, even for a change in the same second and one that goes back to an earlier answer."""
+    _change_generation[(plugin, name)] = _change_generation.get((plugin, name), 0) + 1
+
+
+def change_answer_id(plugin: str, name: str, value: object, at: object = "", generation: int | None = None) -> str:
+    """The id of the card for one answered question: a digest of the product, the question, the answer on record, when it was recorded, and how many times the page has changed it,
+    so a card made for an answer since changed names no card, and the card for an answer that comes back is not the one it had before."""
+    import hashlib
+    generation = _change_generation.get((plugin, name), 0) if generation is None else generation
+    return hashlib.sha256(("cfmcp-change-answer:" + plugin + ":" + name + ":" + str(value) + ":" + str(at) + ":" + str(generation)).encode("utf-8")).hexdigest()[:32]
+
+
+def _answered_questions() -> list:
+    """[(card, the question's name)] for each question a served kit asks that the owner already answered, so they can change the answer on their own screen as
+    `coreforged-mcp gate <product> <question>` lets them at a terminal (keeps_answer): the questions answered_label has an answer on record for, and no other (a question with
+    no answer, one that acts on its answer instead of storing it, a step, a placeholder, a way the page doesn't take, and a store that can't be read have none). The card
+    shows the question's words and "Already answered: <label>", and offers the question's own choices, or a text box for typed words. It only reads, as the terminal does."""
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = list(catalog())
+    except Exception:
+        return []
+    found = []
+    recorded: dict = {}  # (owner, document) -> its facts with their times, read once for the whole list
+
+    def when(one: Gate) -> str:
+        key = (one.owner, one.document)
+        if key not in recorded:
+            try:
+                from coreforged_mcp.cfmcp_buyer import facts_for
+                recorded[key] = facts_for(one.owner, one.document, with_time=True) or {}
+            except Exception:
+                recorded[key] = {}
+        return str((recorded[key].get(one.step) or {}).get("at") or "")
+
+    for product in products:
+        try:
+            kit = gate_kit(product.plugin)
+            questions = getattr(kit[1], "QUESTIONS", None) if kit else None
+            if not isinstance(questions, dict) or kit[0].plugin != product.plugin:
+                continue
+            for name, one in questions.items():
+                label = answered_label(one)
+                check = next((c for c in one.paths.values() if "page" in c.sources), None) if label is not None else None
+                shape = _ask_shape(one, check) if check is not None else None
+                if shape is None:
+                    continue
+                kind, choices = shape
+                card = {"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, _on_record(one), when(one)), "product": product.plugin,
+                        "text": asked_as(check) + "\n" + ALREADY_ANSWERED_LINE_DRAFT.format(label=label), "choices": list(choices)}
+                if kind == "words":
+                    card["words"] = True
+                found.append((card, name))
+        except Exception:
+            continue
+    return found
+
+
+def answered_question_cards() -> list:
+    """The cards for the questions already answered (_answered_questions), for the menu page's Your answers."""
+    return [card for card, _name in _answered_questions()]
+
+
+def answered_question_for_card(card_id: object) -> tuple | None:
+    """(the card, the question's name) for the card id of a question answered now, else None: an id of an answer since changed, of a question with no answer the terminal
+    would change, or never given."""
+    if not isinstance(card_id, str) or not card_id:
+        return None
+    return next(((card, name) for card, name in _answered_questions() if card["id"] == card_id), None)
+
+
+def _reopen_cards() -> list:
+    """A card for each served kit whose journey still waits on one confirm for all (the owner's yes to the steps they did before the reopen rule shipped)."""
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = list(catalog())
+    except Exception:
+        return []
+    cards = []
+    for product in products:
+        try:
+            card = reopen_card_for(product.plugin)
+        except Exception:
+            card = None
+        if card is not None:
+            cards.append(card)
+    return cards
+
+
+# --- The questions waiting on the owner, listed for the menu page's cards ---
+# When a gate asks a question the page can take, for any product, the ask goes in a list on disk in the owner's CoreForged folder: the product, the gate's name in that
+# kit's journey, an ask id, the question's own words as asked_as gives them, and its choices. Never an answer, a key or a file's contents. The menu page draws a card for
+# each, whether the AI app or `coreforged-mcp menu` at a terminal opened it, because the list is read from disk and no kit has to be docked. A card's id is a digest salted
+# with a random value kept in the list. An ask leaves the list when its answer is recorded by any route (_record_answer), and when the gate no longer waits on it.
+LISTED_ASK_GATE = "listed_ask"  # the gate name a card for a listed ask carries
+OPEN_ASKS_NAME = "open-asks.json"
+CHANGE_ANSWER_GATE = "answered"  # the gate name a card for a question the owner already answered carries (the answer is changed on their own screen)
+_RESERVED_GATE_NAMES = ("reopened", "remove_key", "spend", "kit_card", LISTED_ASK_GATE, CHANGE_ANSWER_GATE)
+ASK_KINDS = ("choice", "step", "words")  # a listed ask's kind: a question's choices, a step's yes or no, or words typed into a box
+ASK_TYPED_LIMIT = 500  # the most an answer typed on a card may hold, in characters
+
+
+def open_asks_path() -> str:
+    return os.path.join(os.path.expanduser("~"), ".coreforged", OPEN_ASKS_NAME)
+
+
+def _read_open_asks(path: str) -> dict:
+    """The list as {"salt", "asks"}; an entry that isn't whole is dropped, and a file that can't be read is an empty list."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    salt = data.get("salt") if isinstance(data.get("salt"), str) and data.get("salt") else None
+    asks = [ask for ask in (data.get("asks") if isinstance(data.get("asks"), list) else [])
+            if isinstance(ask, dict) and all(isinstance(ask.get(key), str) and ask.get(key) for key in ("product", "gate", "ask_id", "text", "fact"))
+            and ask.get("kind", "choice") in ASK_KINDS and isinstance(ask.get("choices"), list) and all(isinstance(choice, str) for choice in ask["choices"])
+            and bool(ask["choices"]) == (ask.get("kind", "choice") != "words")]  # words typed into a box have no choices; every other kind has some
+    return {"salt": salt, "asks": asks}
+
+
+def _change_open_asks(change) -> dict | None:
+    """Read, change and write the list in one hold of its lock; nothing is written when nothing changed. None when it couldn't be done."""
+    path = open_asks_path()
+    try:
+        with _lock_beside(path):
+            data = _read_open_asks(path)
+            before = json.dumps(data, sort_keys=True)
+            change(data)
+            if json.dumps(data, sort_keys=True) != before:
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                _replace(tmp, path)
+            return data
+    except (OSError, JourneyLockBusy):
+        return None
+
+
+def _fact_of(gate: "Gate") -> str:
+    """Where the gate's answer lands in the buyer's store: the same place whichever route records it, so every route finds the ask to close."""
+    return f"{gate.owner}|{gate.document}|{gate.step}"
+
+
+def _card_choices(gate: "Gate") -> list | None:
+    """What a card's buttons say for a question: a choice question's labels in order, yes and no for a yes-or-no question; None for a question that takes
+    typed words (an address, an ID, a count), which no button answers."""
+    if gate.choices:
+        return [str(label) for _key, label in gate.choices]
+    if _asks_url(gate) or _asks_id(gate) or _asks_number(gate):
+        return None
+    return ["yes", "no"]
+
+
+def _ask_shape(gate: "Gate", check: Check) -> tuple[str, list] | None:
+    """How a card takes the answer to the way ``check`` of ``gate``, as (kind, choices); None where the page takes none here: a gate its kit marks a
+    placeholder, a way that doesn't declare ``page``, a step that expects nothing. A question is "choice" with its labels in order (yes and no for a
+    yes-or-no question), or "words" with no choices for an address, an ID or a count, which no button answers. A step the owner says they did is "step"
+    with yes and no when every shape its way expects is a yes or a refusal, and "words" when it also takes a number or a count."""
+    if gate.placeholder or "page" not in check.sources:
+        return None
+    if gate.question:
+        choices = _card_choices(gate)
+        if not choices:
+            return ("words", [])
+        if gate.choices and any(read_choice(str(label), gate.choices) != key for key, label in gate.choices):
+            return None  # a label the gate would read as another choice (a digit, an earlier key, a case-fold twin): no buttons, the terminal and the chat ask it
+        return ("choice", choices)
+    shapes = tuple(check.expects)
+    if not shapes:
+        return None
+    return ("step", ["yes", "no"]) if all(shape in ("yes", "refusal") for shape in shapes) else ("words", [])
+
+
+def list_the_ask(gate: "Gate", check: Check, journey_path: str | None = None, paused: bool = False) -> bool:
+    """List the ask being made, when the page can take its answer: a question or a step whose way declares ``page`` (_ask_shape), that a served kit declares
+    (the card is answered through that kit's own gate). True when it is on the list now; False for any other, and a list that couldn't be written leaves it
+    off. A way whose first prompt still stands (``paused``) is not listed: its card would show a question the answer doesn't take. An ask already listed in
+    the same words stays as it is, with its ask id, so a card on the page doesn't move."""
+    try:
+        shape = None if paused else _ask_shape(gate, check)
+        if shape is None:
+            close_listed_ask(gate)  # the walk is at a way no card takes (paused, read-only, no page): a card for the gate's other way is stale
+            return False
+        kind, choices = shape
+        text, fact = asked_as(check), _fact_of(gate)
+
+        def same(ask: dict) -> bool:
+            return ask["fact"] == fact and ask["text"] == text and ask["choices"] == choices and ask.get("kind", "choice") == kind
+
+        kept = next((ask for ask in _read_open_asks(open_asks_path())["asks"] if ask["fact"] == fact), None)
+        if kept is not None and same(kept):
+            return True
+        kit = _declaring_kit(gate, journey_path)
+        if kit is None or kit[1] in _RESERVED_GATE_NAMES:
+            return False
+        import secrets
+        entry = {"product": kit[0].plugin, "gate": kit[1], "ask_id": secrets.token_hex(3), "text": text, "choices": choices, "fact": fact}
+        if kind != "choice":
+            entry["kind"] = kind
+
+        def change(data: dict) -> None:
+            if any(same(ask) for ask in data["asks"]):
+                return  # listed meanwhile, in the same words, by another process: its ask id stays
+            data["salt"] = data["salt"] or secrets.token_hex(16)
+            data["asks"] = [ask for ask in data["asks"] if ask["fact"] != fact] + [entry]
+        return _change_open_asks(change) is not None
+    except Exception:  # a reply never fails for want of a card
+        return False
+
+
+def close_listed_ask(gate: "Gate") -> None:
+    """Take the gate's question off the list: it was answered, or the gate no longer waits on it. Nothing happens where nothing is listed."""
+    try:
+        if os.path.isfile(open_asks_path()):
+            fact = _fact_of(gate)
+            _change_open_asks(lambda data: data.update(asks=[ask for ask in data["asks"] if ask["fact"] != fact]))
+    except Exception:
+        pass
+
+
+def _listed_card_id(salt: str, ask: dict) -> str:
+    import hashlib
+    return hashlib.sha256(f"cfmcp-listed-ask:{salt}:{ask['product']}:{ask['gate']}:{ask['ask_id']}".encode("utf-8")).hexdigest()[:32]
+
+
+def listed_ask_cards() -> list:
+    """A card for each listed ask: its gate (LISTED_ASK_GATE), its opaque id, its words and its choices; ``words`` true on a card that takes typed words (a text
+    box and a send button) and has no choices. Read from disk, so the page needs no kit docked."""
+    data = _read_open_asks(open_asks_path())
+    if not data["salt"]:
+        return []
+    cards = []
+    for ask in data["asks"]:
+        card = {"gate": LISTED_ASK_GATE, "id": _listed_card_id(data["salt"], ask), "text": ask["text"], "choices": list(ask["choices"])}
+        if ask.get("kind", "choice") == "words":
+            card["words"] = True
+        cards.append(card)
+    return cards
+
+
+def listed_ask_for_card(card: object) -> dict | None:
+    """The listed ask a card id stands for, or None for an id no listed ask has (answered, changed or never given)."""
+    if not isinstance(card, str) or not card:
+        return None
+    data = _read_open_asks(open_asks_path())
+    if not data["salt"]:
+        return None
+    return next((ask for ask in data["asks"] if _listed_card_id(data["salt"], ask) == card), None)
+
+
+def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
+    """Whether a listed ask is still the question or step its kit declares under that name: a way that takes the page's answer, with the list's words, kind,
+    choices and fact, and the answer one of those choices, or, for a card of typed words, something typed that fits the box. ``owner`` is (gate, journey path)
+    from the page's kit lookup, or None."""
+    found = owner[0] if owner else None
+    if found is None or _fact_of(found) != ask["fact"]:
+        return False
+    kind = ask.get("kind", "choice")
+    state = read_journey(owner[1])
+    path = resolve_page_path(found, state)  # the way the page's answer is for, as _gate_answer picks it
+    check = found.paths.get(path)
+    if check is None or (not found.question and pause_pending(found, path, state)):
+        return False  # no way takes it now, or the way's first prompt stands: the card shows another question
+    if asked_as(check) != ask["text"] or _ask_shape(found, check) != (kind, ask["choices"]):
+        return False
+    return bool(answer.strip()) if kind == "words" else answer in ask["choices"]
+
+
+def drop_listed_ask(ask: dict) -> None:
+    """Take one listed ask off the list: its kit or question is gone, or its words aren't the question's."""
+    try:
+        _change_open_asks(lambda data: data.update(asks=[a for a in data["asks"] if (a["fact"], a["ask_id"]) != (ask["fact"], ask["ask_id"])]))
+    except Exception:
+        pass
 
 
 KIT_CARD_GATE = "kit_card"  # the gate name a card carries when a docked kit's journey asked for it

@@ -587,7 +587,7 @@ def _out_of_date(registry: dict) -> dict[str, dict]:
 
 # What coreforged_status says of a product a launch names that isn't installed.
 _NOT_INSTALLED = "{name} isn't installed on this computer, so it wasn't docked."
-_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp welcome."
+_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp menu."
 
 
 def _note_not_installed(names: list[str]) -> list[str]:
@@ -2489,7 +2489,7 @@ _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task nee
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
 # What they say instead after a start that docked a product on its claim.
 _ON_CLAIM = ("At start, CoreForged loads the KeyRing and each product you've claimed and installed, unless it's "
-             "turned off. To use a product that's turned off, turn it on in your CoreForged menu. Any other product "
+             "turned off. To use a product that's turned off, ask Claude to open your CoreForged menu and turn it on there. Any other product "
              "you've claimed and installed loads when a task needs it.")
 
 

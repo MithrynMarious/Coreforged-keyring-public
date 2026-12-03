@@ -1,0 +1,94 @@
+{
+  "name": "financial-foundation",
+  "version": "1.5.4",
+  "description": "Four financial documents for a small business, built with your agent from your own records: a balance sheet, a profit and loss statement, an invoice ledger and a 12-month cash flow forecast, then tested for a lender and kept current each month",
+  "type": "native",
+  "module": "server",
+  "mcp_attr": "mcp",
+  "default": false,
+  "author": "CoreForged LLC",
+  "homepage": "https://coreforged.com/products/financial-foundation",
+  "license": "commercial",
+  "menu": {
+    "slug": "financial-foundation",
+    "name": "Financial Foundation",
+    "line": "Financial planning for a small business"
+  },
+  "structure": {
+    "tools": [
+      "ff_amortize",
+      "ff_balance_sheet",
+      "ff_bank_match",
+      "ff_break_even",
+      "ff_cash_forecast",
+      "ff_entity",
+      "ff_figures_card",
+      "ff_gate_check",
+      "ff_invoice_ledger",
+      "ff_journey_advance",
+      "ff_journey_discover",
+      "ff_journey_status",
+      "ff_loan_package",
+      "ff_log_note",
+      "ff_monthly",
+      "ff_monthly_schedule",
+      "ff_monthly_unschedule",
+      "ff_pnl",
+      "ff_recap",
+      "ff_section_mark",
+      "ff_source_inventory",
+      "ff_stress_test"
+    ],
+    "tool_count": 22,
+    "phase_count": 5,
+    "step_count": 11,
+    "stubs": [],
+    "steps": [
+      {
+        "number": 1,
+        "type": "human",
+        "discovery": true
+      },
+      {
+        "number": 2,
+        "type": "human"
+      },
+      {
+        "number": 3,
+        "type": "human"
+      },
+      {
+        "number": 4,
+        "type": "human"
+      },
+      {
+        "number": 5,
+        "type": "human"
+      },
+      {
+        "number": 6,
+        "type": "human"
+      },
+      {
+        "number": 7,
+        "type": "human"
+      },
+      {
+        "number": 8,
+        "type": "human"
+      },
+      {
+        "number": 9,
+        "type": "human"
+      },
+      {
+        "number": 10,
+        "type": "agent"
+      },
+      {
+        "number": 11,
+        "type": "human"
+      }
+    ]
+  }
+}
