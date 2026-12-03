@@ -918,12 +918,17 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     """The page's answer to a card for a question waiting on the owner, for any product (cfmcp_gate.listed_ask_cards), whichever app or terminal opened the page.
     It has the protections the kit cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and an id no
     listed ask has, answered or changed, takes nothing and is written in the owner's log. The answer is then taken by the gate route (_gate_answer) for the kit
-    and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by."""
-    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, listed_ask_for_card, log_owner_event
+    and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
+    question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
+    CARD_CLOSED_DRAFT."""
+    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
         ask = listed_ask_for_card(name)
+        if ask is not None and not listed_ask_still_asks(ask, _gate_owner(ask["gate"], ask["product"]), answer):
+            drop_listed_ask(ask)  # its kit or question is gone, or the list's words aren't the question's: the card goes, and nothing is recorded
+            ask = None
     except Exception:
         return 500, {"error": "server_error"}
     if ask is None:

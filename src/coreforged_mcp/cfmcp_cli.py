@@ -1831,12 +1831,12 @@ HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signat
              "these products with no question, or anything else to leave them held: ")
 HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
 # S-34. Said before dock-keep asks, so the buyer sees what will be on once they agree.
-HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
-                "CoreForged menu (coreforged-mcp menu), because CoreForged can't check what else the file held.")
+HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you ask Claude to open your "
+                "CoreForged menu and turn it on there, because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
 # S-34. Said after dock-clear, which writes every product off, since it can't check what else the file held.
-HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you turn it on in your "
-                    "CoreForged menu (coreforged-mcp menu).")
+HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you ask Claude to open your "
+                    "CoreForged menu and turn it on there.")
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
     "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",

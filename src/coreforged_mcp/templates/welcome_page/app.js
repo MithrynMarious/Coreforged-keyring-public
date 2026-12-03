@@ -81,6 +81,9 @@
   const keyService = byId("key-service");
   const keyGrant = byId("key-grant");
   const keyValue = byId("key-value");
+  const keyReplaceField = byId("key-replace-field");
+  const keyReplace = byId("key-replace-name");
+  const keyLede = byId("key-lede");
   const keySend = byId("key-send");
   const keyMessage = byId("key-message");
   let shownVisit = ""; // the visit's list as shown, so a poll that brings the same one leaves it alone
@@ -453,11 +456,11 @@
     row.className = "actions";
     const buttons = [];
     for (const choice of card.choices) {
-      if (typeof choice !== "string" || !ASK_WORDS[choice]) continue;
+      if (typeof choice !== "string" || !(ASK_WORDS[choice] || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";
-      button.textContent = ASK_WORDS[choice];
+      button.textContent = ASK_WORDS[choice] || choice;
       button.addEventListener("click", async () => {
         for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
         said.textContent = WORDS.ask_sending;
@@ -1042,8 +1045,14 @@
     setText(result, answer.opened === true ? D.progress_opened : answer.error ? "" : D.progress_not_opened);
   }
 
+  function setKeyHere(here) {
+    for (const field of [keyName, keyService, keyGrant, keyValue, keyReplace]) field.disabled = !here;
+    keySend.disabled = !here || expired;
+    keyLede.textContent = here ? D.key_lede : D.key_elsewhere_lede;
+  }
   function showKeyCard(answer) {
     keyCard.hidden = answer.can_add_key !== true || expired;
+    setKeyHere(answer.key_here === true);
     if (keyGrant.value === "" && isObject(answer.key_defaults) && typeof answer.key_defaults.grant === "string") {
       keyGrant.value = answer.key_defaults.grant;
     }
@@ -1058,14 +1067,18 @@
   // What the server's answer says, as [the line, whether it is a failure]. The answer holds the key's name and a code, never
   // the key.
   function keyOutcome(answer) {
-    if (answer.added === true) return [answer.restart_needed === true ? D.key_added_restart : D.key_added, false];
+    const lines = Array.isArray(answer.said) ? answer.said.filter((line) => typeof line === "string").join("\n") : "";
+    if (answer.added === true) return [lines || (answer.restart_needed === true ? D.key_added_restart : D.key_added), false];
     if (answer.error === "ended") return ["", false];
     if (answer.error === "busy") return [D.key_busy, true];
     if (answer.error === "bad_request") return [D.key_bad_name, true];
-    const said = { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name, bad_grant: D.key_bad_name,
-                   bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
-                   was_removed: D.key_was_removed }[answer.code];
-    return [said || D.key_not_added, true];
+    const replaceable = answer.code === "exists" && answer.can_replace === true;
+    keyReplaceField.hidden = !replaceable;
+    const said = replaceable ? D.key_exists_replace : { exists: D.key_exists, bad_name: D.key_bad_name, bad_service: D.key_bad_name,
+                   bad_grant: D.key_bad_name, bad_value: D.key_bad_value, busy: D.key_busy, no_session: D.key_no_session,
+                   was_removed: D.key_was_removed, add_elsewhere: D.key_add_elsewhere }[answer.code];
+    const word = said || D.key_not_added;
+    return [lines ? lines + "\n" + word : word, true];
   }
 
   // The key goes from this form to the page's own server in a POST body, and nowhere else: not into the address, the
@@ -1079,6 +1092,8 @@
     const name = keyName.value.trim();
     const service = keyService.value.trim();
     const grant = keyGrant.value.trim();
+    const replaceName = keyReplaceField.hidden ? "" : keyReplace.value.trim();
+    keyReplace.value = "";
     if (!name || !grant || !value) {
       tellKey(D.key_missing, true);
       return;
@@ -1091,6 +1106,7 @@
     tellKey(D.key_saving, false);
     const body = { name, grant, value };
     if (service) body.service = service;
+    if (replaceName) body.replace_name = replaceName;
     const answer = await post("/key", body, [200, 400, 409, 410]);
     keySend.disabled = expired;
     if (answer === null) return;
@@ -1098,12 +1114,13 @@
     if (answer.added === true) {
       keyName.value = "";
       keyService.value = "";
+      keyReplaceField.hidden = true;
     }
   });
 
   for (const [id, key] of [["key-heading", "key_heading"], ["key-lede", "key_lede"], ["key-name-label", "key_name_label"],
     ["key-service-label", "key_service_label"], ["key-grant-label", "key_grant_label"],
-    ["key-value-label", "key_value_label"], ["key-send", "key_send"], ["again", "add_another"],
+    ["key-value-label", "key_value_label"], ["key-replace-label", "key_replace_label"], ["key-send", "key_send"], ["again", "add_another"],
     ["visit-heading", "visit_heading"], ["bundle-heading", "bundle_heading"]]) {
     byId(id).textContent = D[key];
   }

@@ -98,11 +98,11 @@ QUOTES_STRIPPED = ("The arguments arrived without their double quotes. Windows P
                    "command in PowerShell 7 (pwsh).")
 NOT_AN_OBJECT = "The arguments must be one JSON object."
 # What the route asks and says when a product docks only on the user's yes. The wording of the two lines for a missing
-# yes, and of the sentence they end with, is fixed, except that AC-1 of his DEC-013 gives `coreforged-mcp menu` in the two lines, awaiting his yes. An
+# yes, and of the sentence they end with, is fixed. An
 # agent's shell reads the two lines as well as the person, so each ends as needs_your_yes's note does:
 # the agent mustn't give the yes itself, nor answer the prompt for the person.
 # The line a person at `tools` or `call` reads when a product they turned off isn't docked.
-TURNED_OFF_LINE = "{product} is turned off. Turn it on in your CoreForged menu (coreforged-mcp menu) to use it."
+TURNED_OFF_LINE = "{product} is turned off. To use it, ask Claude to open your CoreForged menu and turn it on there."
 DOCK_PROMPT = "Dock {product} for this run? [y/N] "
 # The question when a proxied plugin's manifest names variables to pass through
 # that are set. Its yes covers this one dock, and only the names it shows. The last sentence names the ones that look
@@ -122,11 +122,11 @@ NOT_THE_AGENTS_YES = ("The yes is yours to give: an agent reading this mustn't a
                       "through a pseudo-terminal or any other way, or give that yes itself, whether through the menu's "
                       "address, the page's endpoints or agent_dock.json.")
 NEEDS_YOUR_YES_CALL = ("{product} docks only with your yes, so '{name}' didn't run. Run this command yourself in a "
-                       "terminal and answer y, or open your CoreForged menu (ask Claude, or run coreforged-mcp menu) and give your yes there. "
+                       "terminal and answer y, or ask Claude to open your CoreForged menu and give your yes there. "
                        + NOT_THE_AGENTS_YES)
 NEEDS_YOUR_YES_TOOLS = ("{product} is ready, but it docks only with your yes, so its tools aren't listed. Run a call "
-                        "to one of them yourself in a terminal and answer y, or open your CoreForged menu (ask Claude, "
-                        "or run coreforged-mcp menu) and give your yes there. " + NOT_THE_AGENTS_YES)
+                        "to one of them yourself in a terminal and answer y, or ask Claude to open your CoreForged "
+                        "menu and give your yes there. " + NOT_THE_AGENTS_YES)
 
 
 class Refused(Exception):

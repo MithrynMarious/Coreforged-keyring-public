@@ -3641,11 +3641,11 @@ def owner_ask_cards() -> list:
     return cards
 
 
-# --- The questions waiting on the owner, listed for the menu page's cards (his answer of about 20:15 on 2026-12-02: "Cards for every product") ---
+# --- The questions waiting on the owner, listed for the menu page's cards ---
 # When a gate asks a question the page can take, for any product, the ask goes in a list on disk in the owner's CoreForged folder: the product, the gate's name in that
 # kit's journey, an ask id, the question's own words as asked_as gives them, and its choices. Never an answer, a key or a file's contents. The menu page draws a card for
 # each, whether the AI app or `coreforged-mcp menu` at a terminal opened it, because the list is read from disk and no kit has to be docked. A card's id is a digest salted
-# with a secret of this computer's own. An ask leaves the list when its answer is recorded by any route (_record_answer), and when the gate no longer waits on it.
+# with a random value kept in the list. An ask leaves the list when its answer is recorded by any route (_record_answer), and when the gate no longer waits on it.
 LISTED_ASK_GATE = "listed_ask"  # the gate name a card for a listed ask carries
 OPEN_ASKS_NAME = "open-asks.json"
 _RESERVED_GATE_NAMES = ("reopened", "remove_key", "spend", "kit_card", LISTED_ASK_GATE)
@@ -3723,6 +3723,8 @@ def list_the_ask(gate: "Gate", check: Check, journey_path: str | None = None) ->
         entry = {"product": kit[0].plugin, "gate": kit[1], "ask_id": secrets.token_hex(3), "text": text, "choices": choices, "fact": fact}
 
         def change(data: dict) -> None:
+            if any(ask["fact"] == fact and ask["text"] == text and ask["choices"] == choices for ask in data["asks"]):
+                return  # listed meanwhile, in the same words, by another process: its ask id stays
             data["salt"] = data["salt"] or secrets.token_hex(16)
             data["asks"] = [ask for ask in data["asks"] if ask["fact"] != fact] + [entry]
         return _change_open_asks(change) is not None
@@ -3762,6 +3764,22 @@ def listed_ask_for_card(card: object) -> dict | None:
     if not data["salt"]:
         return None
     return next((ask for ask in data["asks"] if _listed_card_id(data["salt"], ask) == card), None)
+
+
+def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
+    """Whether a listed ask is still the question its kit declares under that name: a question whose way takes the page's answer, with the list's
+    words, choices and fact, and the answer one of those choices. ``owner`` is (gate, journey path) from the page's kit lookup, or None."""
+    found = owner[0] if owner else None
+    return bool(found is not None and found.question and _fact_of(found) == ask["fact"] and _card_choices(found) == ask["choices"]
+                and answer in ask["choices"] and any(asked_as(c) == ask["text"] and "page" in c.sources for c in found.paths.values()))
+
+
+def drop_listed_ask(ask: dict) -> None:
+    """Take one listed ask off the list: its kit or question is gone, or its words aren't the question's."""
+    try:
+        _change_open_asks(lambda data: data.update(asks=[a for a in data["asks"] if (a["fact"], a["ask_id"]) != (ask["fact"], ask["ask_id"])]))
+    except Exception:
+        pass
 
 
 KIT_CARD_GATE = "kit_card"  # the gate name a card carries when a docked kit's journey asked for it

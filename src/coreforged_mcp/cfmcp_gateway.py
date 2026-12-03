@@ -2489,7 +2489,7 @@ _ON_DEMAND = "Only the KeyRing docks at start, and products dock when a task nee
 _LOADOUT_NOT_FOUND = "The loadout this gateway was started with isn't installed, so it started with none. " + _ON_DEMAND
 # What they say instead after a start that docked a product on its claim.
 _ON_CLAIM = ("At start, CoreForged loads the KeyRing and each product you've claimed and installed, unless it's "
-             "turned off. To use a product that's turned off, turn it on in your CoreForged menu (coreforged-mcp menu). Any other product "
+             "turned off. To use a product that's turned off, ask Claude to open your CoreForged menu and turn it on there. Any other product "
              "you've claimed and installed loads when a task needs it.")
 
 
