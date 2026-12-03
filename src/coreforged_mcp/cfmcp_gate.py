@@ -1471,8 +1471,9 @@ _CHOICE_READ_DRAFT = "I'm taking your answer as: {label}."
 _CHOICE_UNCLEAR_DRAFT = "I couldn't match your answer to one of the choices. Which number fits best?"
 
 
-def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
-    """The reply to a question's answer: how it was read, without the buyer's words."""
+def question_reply(gate: "Gate", verdict: str, value: str | None, text: str | None = None) -> str:
+    """The reply to a question's answer: how it was read, without the buyer's words. ``text`` is what they typed, read only to tell an answer with no number from one
+    with a number among other words (a count asked again in the marked words that say so)."""
     if gate.choices:
         if value:
             return _CHOICE_READ_DRAFT.format(label=dict(gate.choices)[value])
@@ -1486,6 +1487,8 @@ def question_reply(gate: "Gate", verdict: str, value: str | None) -> str:
         check = next(iter(gate.paths.values()))
         if value:
             return _COUNT_READ_DRAFT
+        if verdict == "unclear" and not check.again and re.search(r"\d", text or ""):
+            return NOT_A_COUNT_DRAFT  # a number is in it, but not as a count: it isn't one (the way's own ask-again line, when it has one, still wins)
         return (check.pause_help or _ELICIT_REPLIES["not_yet"]) if verdict == "not_yet" else (
             check.again or _ELICIT_NUMBER_UNCLEAR)
     if verdict == "pass" and gate.yes_reply:
@@ -2021,7 +2024,7 @@ async def _answer_from_buyer(
                 _record_answer(gate, value, "elicit")
                 if value is not None:
                     _set_reading(journey_path, gate.step, None)
-                return {"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+                return {"verdict": verdict, "assumption": question_reply(gate, verdict, value, answer),
                         "source": "elicit", "waiting": False}
             if answer is not None:
                 failed = _typed_failure(path_name, journey_path, gate, check, answer, "elicit")
@@ -2045,7 +2048,7 @@ async def _answer_from_buyer(
                 _record_answer(gate, value, via)
                 if value is not None:
                     _set_reading(journey_path, gate.step, None)
-            return _with_extras({"verdict": verdict, "assumption": question_reply(gate, verdict, value),
+            return _with_extras({"verdict": verdict, "assumption": question_reply(gate, verdict, value, page_answer),
                                  "source": via, "waiting": False}, extra)
 
         if source == "page" and page_answer is not None and paused:  # the first prompt, answered on the page (5c)
@@ -3193,7 +3196,7 @@ def _ask_one(gate: Gate, check: Check, ask, say, keep: dict | None = None) -> tu
         if stored is None and not _asks_id(gate):
             stored = {"pass": "yes", "refuse": "no"}.get(verdict)
         if stored is None:
-            say("  " + question_reply(gate, verdict, value))
+            say("  " + question_reply(gate, verdict, value, reply))
             continue
         was = _on_record(gate)  # the record as it stood when the answer was read
         outcome, label = _save_one(gate, stored)

@@ -904,7 +904,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
         if answer and gate.question:  # a discovery question: its choice or its yes or no
             from coreforged_mcp.cfmcp_gate import question_reply, read_question
             verdict, value = read_question(gate, answer)
-            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value), "source": "tty",
+            result = {"verdict": verdict, "assumption": question_reply(gate, verdict, value, answer), "source": "tty",
                       "waiting": False, "value": value}
         elif answer:
             verdict, assumption = read_answer(answer, check.expects)
