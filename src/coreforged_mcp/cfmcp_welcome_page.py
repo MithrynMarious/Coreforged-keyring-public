@@ -477,7 +477,7 @@ ASK_SEND_DRAFT = "Send"
 # A typed answer longer than the box takes (only a crafted post is): refused, and its card stays for a shorter one. New, awaiting his yes.
 # The menu page's Your answers: the questions already answered, each with the choices to change it to (cfmcp_gate.answered_question_cards). New, awaiting his yes.
 ANSWERS_HEAD_DRAFT = "Your answers"
-ANSWERS_NOTE_DRAFT = "To change an answer, pick another one."
+ANSWERS_NOTE_DRAFT = "To change an answer, pick or type a new one."
 ASK_TOO_LONG_DRAFT = "That answer is too long. Please shorten it and send it again."
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
@@ -1003,7 +1003,11 @@ def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None
         return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
     if found[0].get("words") and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays
         return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
-    return _gate_answer({"gate": found[1], "product": found[0]["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+    from coreforged_mcp.cfmcp_gate import bump_change_generation
+    status, reply = _gate_answer({"gate": found[1], "product": found[0]["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+    if status == 200 and reply.get("verdict") == "pass":
+        bump_change_generation(found[0]["product"], found[1])  # the cards made before this change name no card, whichever answer comes back
+    return status, reply
 
 
 def _extras_elsewhere() -> dict:
@@ -1133,6 +1137,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         path = resolve_page_path(gate, state)
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
+            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+        from coreforged_mcp.cfmcp_gate import _on_record
+        if not owner_screen and getattr(gate, "question", False) and _on_record(gate) is not None:  # a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:

@@ -1,0 +1,1 @@
+"""Financial Foundation — CoreforgedMCP plugin."""

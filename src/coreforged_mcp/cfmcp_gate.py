@@ -1453,7 +1453,9 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return read_measurement_id(text)
     if _asks_number(gate):  # a count the buyer types; a zero records nothing
         verdict, said = read_number(text)
-        whole = count_shaped(_DURATION_OR_STEP.sub(" ", _THOUSANDS.sub("", text or "")), words=_ASKED_COUNT_WORDS)  # the number alone, or with the question's own words: a number inside other words is no count
+        # the number alone, or with this question's own words, and with none of the characters code is made of: a number inside other words or markup is no count
+        whole = (count_shaped(_DURATION_OR_STEP.sub(" ", _THOUSANDS.sub("", text or "")), words=_asked_count_words(gate))
+                 and not any(ch in _COUNT_NEVER for ch in (text or "")))
         if verdict == "pass":
             return ("pass", said.split()[-1].rstrip(".")) if whole else ("unclear", None)
         if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here
@@ -1711,6 +1713,17 @@ _COUNT_WORDS = frozenset(
 # What a count question's own answer may carry beside its number: the first prompt's words, and the nouns the questions ask for ("2 key events",
 # "3 cart adds", "2 conversions", "added to cart") and "last" ("Last 5 minutes: 3"). Anything else beside the number is no count.
 _ASKED_COUNT_WORDS = _COUNT_WORDS | frozenset("key keys event events cart carts add adds added to conversion conversions last".split())
+def _asked_count_words(gate: "Gate") -> frozenset:
+    """The words a count question's answer may carry beside its number: the first prompt's, "last", and the count nouns this question itself asks for (the words of its own
+    text that _ASKED_COUNT_WORDS lists, with their singular and plural). "3 cart adds" is a count for the cart question and no count for the key events or the users."""
+    own = set()
+    for check in gate.paths.values():
+        for word in _count_words(check.buyer_does):
+            own.update({word, word + "s", word[:-1] if word.endswith("s") else word})
+    return _COUNT_WORDS | {"last"} | (_ASKED_COUNT_WORDS & own)
+
+
+_COUNT_NEVER = frozenset("<>{}$\\`")  # characters no count is typed with: markup, braces, a dollar sign (a template), a backslash, a backtick
 _NEGATIONS = frozenset(
     "no not nope nah never nothing nobody dont didnt doesnt isnt wasnt cant wont havent hasnt arent aint couldnt "
     "wouldnt".split())
@@ -3676,10 +3689,20 @@ def reopen_card_for(plugin: object) -> dict | None:
     return {"gate": REOPENED, "id": reopen_card_id(kit[0].plugin, covered), "product": kit[0].plugin, "text": asked_as(check), "choices": ["yes", "no"]}
 
 
-def change_answer_id(plugin: str, name: str, value: object) -> str:
-    """The id of the card for one answered question: a digest of the product, the question and the answer on record, so a card made for an answer since changed names no card."""
+_change_generation: dict = {}  # (plugin, question name) -> how many times this process's page has changed the answer
+
+
+def bump_change_generation(plugin: str, name: str) -> None:
+    """The page changed this question's answer: every card made before names no card, even for a change in the same second and one that goes back to an earlier answer."""
+    _change_generation[(plugin, name)] = _change_generation.get((plugin, name), 0) + 1
+
+
+def change_answer_id(plugin: str, name: str, value: object, at: object = "", generation: int | None = None) -> str:
+    """The id of the card for one answered question: a digest of the product, the question, the answer on record, when it was recorded, and how many times the page has changed it,
+    so a card made for an answer since changed names no card, and the card for an answer that comes back is not the one it had before."""
     import hashlib
-    return hashlib.sha256(("cfmcp-change-answer:" + plugin + ":" + name + ":" + str(value)).encode("utf-8")).hexdigest()[:32]
+    generation = _change_generation.get((plugin, name), 0) if generation is None else generation
+    return hashlib.sha256(("cfmcp-change-answer:" + plugin + ":" + name + ":" + str(value) + ":" + str(at) + ":" + str(generation)).encode("utf-8")).hexdigest()[:32]
 
 
 def _answered_questions() -> list:
@@ -3693,6 +3716,18 @@ def _answered_questions() -> list:
     except Exception:
         return []
     found = []
+    recorded: dict = {}  # (owner, document) -> its facts with their times, read once for the whole list
+
+    def when(one: Gate) -> str:
+        key = (one.owner, one.document)
+        if key not in recorded:
+            try:
+                from coreforged_mcp.cfmcp_buyer import facts_for
+                recorded[key] = facts_for(one.owner, one.document, with_time=True) or {}
+            except Exception:
+                recorded[key] = {}
+        return str((recorded[key].get(one.step) or {}).get("at") or "")
+
     for product in products:
         try:
             kit = gate_kit(product.plugin)
@@ -3706,7 +3741,7 @@ def _answered_questions() -> list:
                 if shape is None:
                     continue
                 kind, choices = shape
-                card = {"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, _on_record(one)), "product": product.plugin,
+                card = {"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, _on_record(one), when(one)), "product": product.plugin,
                         "text": asked_as(check) + "\n" + ALREADY_ANSWERED_LINE_DRAFT.format(label=label), "choices": list(choices)}
                 if kind == "words":
                     card["words"] = True
