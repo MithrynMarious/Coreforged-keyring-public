@@ -914,6 +914,24 @@ def _kit_card_answer(answer: str, owner_screen: bool, name: object) -> tuple[int
     return 200, {"verdict": reply.get("verdict"), "assumption": reply.get("assumption", ""), "source": reply.get("source")}
 
 
+def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to a card for a question waiting on the owner, for any product (cfmcp_gate.listed_ask_cards), whichever app or terminal opened the page.
+    It has the protections the kit cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and an id no
+    listed ask has, answered or changed, takes nothing and is written in the owner's log. The answer is then taken by the gate route (_gate_answer) for the kit
+    and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by."""
+    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, listed_ask_for_card, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        ask = listed_ask_for_card(name)
+    except Exception:
+        return 500, {"error": "server_error"}
+    if ask is None:
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    return _gate_answer({"gate": ask["gate"], "product": ask["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+
+
 def _extras_elsewhere() -> dict:
     """The answer to an install or a seed import asked on a page that isn't the owner's own: the words a card's answer gets there. Nothing was read or written."""
     return {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "message": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
@@ -977,7 +995,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    if gate_name == LISTED_ASK_GATE:
+        return _listed_ask_answer(answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == REOPENED:
         try:
             held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
