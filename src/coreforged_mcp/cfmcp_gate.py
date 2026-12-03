@@ -3641,7 +3641,7 @@ def owner_ask_cards() -> list:
     return cards
 
 
-# --- The questions waiting on the owner, listed for the menu page's cards (his answer of about 20:50 on 2026-12-02: "Cards for every product") ---
+# --- The questions waiting on the owner, listed for the menu page's cards (his answer of about 20:15 on 2026-12-02: "Cards for every product") ---
 # When a gate asks a question the page can take, for any product, the ask goes in a list on disk in the owner's CoreForged folder: the product, the gate's name in that
 # kit's journey, an ask id, the question's own words as asked_as gives them, and its choices. Never an answer, a key or a file's contents. The menu page draws a card for
 # each, whether the AI app or `coreforged-mcp menu` at a terminal opened it, because the list is read from disk and no kit has to be docked. A card's id is a digest salted
