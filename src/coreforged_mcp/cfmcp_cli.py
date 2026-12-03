@@ -1602,7 +1602,7 @@ INSTALL_PLUGIN_NEXT = ("Next: claim it in your CoreForged menu. Ask your AI assi
                        "If your AI assistant can't open the menu, run coreforged-mcp init once, then restart the "
                        "program you use to access your AI.\n"
                        "To claim from this terminal instead, run coreforged-mcp claim.")
-INSTALL_PLUGIN_NEXT_CLAIMED = "It's already claimed on this computer. Open your CoreForged menu to see it."
+INSTALL_PLUGIN_NEXT_CLAIMED = "It's already claimed on this computer. Open your CoreForged menu (coreforged-mcp menu) to see it."
 INSTALL_PLUGIN_NEXT_OTHER = ("Any other plugin docks when COREFORGED_PLUGINS or a loadout names it, after you "
                              "restart the program you use to access your AI.")
 
@@ -1832,11 +1832,11 @@ HELD_KEEP = ("These standing yeses can't be checked against the KeyRing's signat
 HELD_CLEAR = "These standing yeses are held:\n{lines}\nType y to clear them, or anything else to leave them held: "
 # S-34. Said before dock-keep asks, so the buyer sees what will be on once they agree.
 HELD_KEEP_ON = ("If you keep them, these will be on: {on}. Every other product will be off until you turn it on in your "
-                "CoreForged menu, because CoreForged can't check what else the file held.")
+                "CoreForged menu (coreforged-mcp menu), because CoreForged can't check what else the file held.")
 HELD_KEPT = "Kept: {products}. An agent may dock them with no question from now on."
 # S-34. Said after dock-clear, which writes every product off, since it can't check what else the file held.
 HELD_CLEARED_OFF = ("CoreForged can't check what else that file held, so every product is off until you turn it on in your "
-                    "CoreForged menu.")
+                    "CoreForged menu (coreforged-mcp menu).")
 HELD_CLEARED = "Cleared: {products}. An agent needs a new yes to dock them."
 HELD_REFUSED = {
     "not_signed": "the KeyRing's signing isn't set up yet: start the gateway once, then run this again",

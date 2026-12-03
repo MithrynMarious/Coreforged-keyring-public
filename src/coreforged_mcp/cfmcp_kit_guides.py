@@ -62,7 +62,7 @@ TEMP_PREFIX = ".cfmcp-guide-"  # the name a guide's temporary file starts with, 
 SEALED_LINE = ("{n} guide(s) in the folder you unzipped the kit into are still locked. Install the kit again. If they "
                "stay locked, write to corporate@coreforged.com.")
 OTHER_CODE_LINE = ("{n} guide(s) in the folder you unzipped the kit into were locked with a different Activation code than "
-                   "the one on this computer, so CoreForged left them alone. In your CoreForged menu, add the "
+                   "the one on this computer, so CoreForged left them alone. In your CoreForged menu (coreforged-mcp menu), add the "
                    "Activation code that came with this kit. It replaces the one on this computer. If they stay "
                    "locked, install the kit again.")
 CHANGED_LINE = ("{n} guide(s) in the folder you unzipped the kit into aren't the original guides for this kit, so "
