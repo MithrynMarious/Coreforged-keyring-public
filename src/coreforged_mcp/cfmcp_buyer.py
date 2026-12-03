@@ -213,6 +213,17 @@ def facts_for(product: str, document: str, *, with_source: bool = False, with_ti
     return {key: fact.get("value") for key, fact in facts.items() if isinstance(fact, dict)}
 
 
+def fact_stamps(product: str, document: str) -> dict | None:
+    """{key: (when it was recorded, how many times it has been recorded)} for each fact in ``document``, for a product the buyer owns, else None. A reader that must tell one
+    recording of an answer from another, even when the answer is the same and the second is too (a change and the change back), reads this and not the value."""
+    if type(document) is not str or not owned(product):
+        return None
+    facts = _load(document).get("facts")
+    if not isinstance(facts, dict):
+        return {}
+    return {key: (fact.get("at"), fact.get("rev") if type(fact.get("rev")) is int else 0) for key, fact in facts.items() if isinstance(fact, dict)}
+
+
 def buyer_answer(product: str, document: str, key: str) -> str | None:
     """The buyer's own answer to one question, or None, and then a reader asks. It reads through ``facts_for``, so only
     a product the buyer owns is served. A fact counts only when its source is one of the buyer's own channels
@@ -302,7 +313,9 @@ def record(document: str, key: str, value, *, source: str | None, product: str) 
                 pass
         state = _read_strict(path)
         facts = state.get("facts") if isinstance(state.get("facts"), dict) else {}
-        facts[key] = {"value": value, "source": source, "product": product, "at": at}
+        earlier = facts.get(key)
+        rev = (earlier["rev"] if isinstance(earlier, dict) and type(earlier.get("rev")) is int else 0) + 1  # how many times this fact has been recorded
+        facts[key] = {"value": value, "source": source, "product": product, "at": at, "rev": rev}
         _write_document(path, {**state, "version": state.get("version", 1), "facts": facts})
 
     def _listed(manifest: dict) -> dict:

@@ -968,7 +968,7 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
     question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
     CARD_CLOSED_DRAFT."""
-    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
@@ -981,7 +981,7 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     if ask is None:
         log_owner_event("an answer for no open ask", "refused", "the menu page")
         return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
-    if ask.get("kind", "choice") == "words" and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays for a shorter answer
+    if ask.get("kind", "choice") in ("words", "text") and len(answer) > (TEXT_ANSWER_LIMIT if ask.get("kind") == "text" else ASK_TYPED_LIMIT):  # more than the box takes: refused, and the card stays for a shorter answer
         return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
     return _gate_answer({"gate": ask["gate"], "product": ask["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
 
@@ -991,7 +991,7 @@ def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None
     a terminal. Only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and only for the card shown now: an id of an answer since changed, of a
     question the terminal would not change (no answer on record, one that acts on its answer, a step), or never given takes nothing and is written in the owner's log. The answer must be one
     of the card's choices, or typed words that fit the box; it is then taken by the gate route (_gate_answer) for that product's question, as the page's, through the terminal's own checks."""
-    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, answered_question_for_card, log_owner_event
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, answered_question_for_card, log_owner_event
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
@@ -1001,7 +1001,7 @@ def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None
     if found is None or (answer not in found[0]["choices"] if not found[0].get("words") else not answer.strip()):
         log_owner_event("an answer for no open ask", "refused", "the menu page")
         return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
-    if found[0].get("words") and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays
+    if found[0].get("words") and len(answer) > (TEXT_ANSWER_LIMIT if found[0].get("multiline") else ASK_TYPED_LIMIT):  # more than the box takes: refused, and the card stays
         return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
     from coreforged_mcp.cfmcp_gate import bump_change_generation
     status, reply = _gate_answer({"gate": found[1], "product": found[0]["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
@@ -1138,8 +1138,8 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-        from coreforged_mcp.cfmcp_gate import _on_record
-        if not owner_screen and getattr(gate, "question", False) and _on_record(gate) is not None:  # a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
+        from coreforged_mcp.cfmcp_gate import _answered_for_guard
+        if not owner_screen and getattr(gate, "question", False) and _answered_for_guard(gate):  # a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:

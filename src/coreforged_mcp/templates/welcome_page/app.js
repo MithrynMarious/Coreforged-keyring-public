@@ -461,10 +461,11 @@
     row.className = "actions";
     const buttons = [];
     if (own && card.words === true) { // a question answered in typed words: a box and a send button; the words go in as text and value, never as markup
-      const input = document.createElement("input");
-      input.type = "text";
+      const multi = card.multiline === true; // free text: a box of several lines
+      const input = document.createElement(multi ? "textarea" : "input");
+      if (multi) input.rows = 5; else input.type = "text";
       input.className = "ask-input";
-      input.maxLength = 500;
+      input.maxLength = multi ? 600 : 500;
       input.setAttribute("aria-label", WORDS.ask_type);
       const send = document.createElement("button");
       send.type = "button";
@@ -483,7 +484,7 @@
         else { send.disabled = false; input.disabled = false; }
       };
       send.addEventListener("click", give);
-      input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) give(); }); // Enter sends, but not while an input method is composing
+      if (!multi) input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) give(); }); // Enter sends a one-line box, but not while an input method is composing; a several-line box keeps its Enter
       buttons.push(send);
       row.append(input, send);
       item.append(text, row, said);
