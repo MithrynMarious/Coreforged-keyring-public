@@ -92,10 +92,11 @@ only while the cookie in force was given to a visit by an address the gateway la
 ever held (owner_screen, noted where an address is spent, from what the page itself made). On any other the route answers with
 ANSWERED_ELSEWHERE_DRAFT and records nothing, and the question goes to the AI app's own form or the terminal.
 
-A page given the add_key hook shows an Add a key form. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
+A page given the add_key hook shows an Add a key form, usable only on the page the gateway opened in the owner's own browser
+(owner_screen, which the status says as key_here): on any other the route stores nothing and answers add_elsewhere. POST /menu/key takes {"name", "service", "grant", "value"} and nothing
 else, behind the gates a claim takes, and runs the hook with a KeyRequest, whose repr shows none of its fields. The key goes
 from the browser to this server in that body and from here to the hook, and nowhere else: it is never logged, and never in an
-answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}.
+answer, an address or a header. The answer is {"name", "added", "code", "restart_needed"}, and "said" (the hook's lines for the owner's screen, with the key taken out of them) and "can_replace" when the hook gave them; the body may also hold "replace_name", the name of a key already on the ring typed back.
 
 A page the gateway opened in the owner's own browser (owner_screen) also offers to install a kit and to import seeds (cfmcp_menu_extras): POST /menu/extras/count
 takes a chosen file as {"kind", "name", "data" (base64), "product", "property"} and answers what it would do, /extras/confirm acts on exactly that file by its id and
@@ -180,7 +181,7 @@ WORDS: dict[str, str] = {
     # (cfmcp_kit_signature.menu_refusal: the product, what failed and the one command that gets the signed copy); these
     # words stand in only for a refusal that came without one.
     "kit_refused": ("CoreForged refused the package it downloaded, so nothing was installed. Get the signed copy from "
-                    "your CoreForged menu: run coreforged-mcp welcome and add the product there with the Activation code from "
+                    "your CoreForged menu: run coreforged-mcp menu and add the product there with the Activation code from "
                     "your purchase email."),
     "email_needed": "Please add the email you bought with, then send again.",
     "wrong_email": "That doesn't look like an email address. Please check it and try again.",
@@ -428,6 +429,13 @@ ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or
 STANDING_ELSEWHERE_DRAFT = ("Turning this on lets your AI use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
                             "own browser. This page is independent of this session for security reasons.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
+KEY_REPLACE_LABEL_DRAFT = "To replace a key that is already here, type its name"
+KEY_EXISTS_REPLACE_DRAFT = ("To replace it, type its name in the box below, paste the new key again and press Add key.")
+KEY_ADD_ELSEWHERE_DRAFT = "Nothing was saved."
+KEY_ELSEWHERE_LEDE_DRAFT = ("This page can't add or replace a key. Run coreforged-mcp menu to open the page CoreForged makes "
+                            "in your own browser, and add it there, or add it in a terminal window of your own.")
+ADD_ELSEWHERE_DRAFT = ("This page can't add or replace a key. Open the page CoreForged makes in your own browser (run "
+                       "coreforged-mcp menu) and add it there, or add it in a terminal window of your own: {command}")
 WORDS_DRAFT: dict[str, str] = {
     "done": DONE_DRAFT, "done_no_product": DONE_NO_PRODUCT_DRAFT, "restart": DOCKS_WHEN_NEEDED_DRAFT,
     "waiting_for": WAITING_FOR_DRAFT, "activated": ACTIVATED_DRAFT, "already_activated": ALREADY_ACTIVATED_DRAFT,
@@ -445,6 +453,9 @@ WORDS_DRAFT: dict[str, str] = {
     "key_grant_label": KEY_GRANT_LABEL_DRAFT, "key_value_label": KEY_VALUE_LABEL_DRAFT, "key_send": KEY_SEND_DRAFT,
     "key_saving": KEY_SAVING_DRAFT, "key_added": KEY_ADDED_DRAFT, "key_added_restart": KEY_ADDED_RESTART_DRAFT,
     "key_missing": KEY_MISSING_DRAFT, "key_too_long": KEY_TOO_LONG_DRAFT, "key_exists": KEY_EXISTS_DRAFT,
+    "key_replace_label": KEY_REPLACE_LABEL_DRAFT, "key_exists_replace": KEY_EXISTS_REPLACE_DRAFT,
+    "key_add_elsewhere": KEY_ADD_ELSEWHERE_DRAFT, "key_elsewhere_lede": KEY_ELSEWHERE_LEDE_DRAFT,
+    "key_add_elsewhere_said": ADD_ELSEWHERE_DRAFT,
     "key_bad_name": KEY_BAD_NAME_DRAFT, "key_bad_value": KEY_BAD_VALUE_DRAFT, "key_not_added": KEY_NOT_ADDED_DRAFT,
     "answered_elsewhere": ANSWERED_ELSEWHERE_DRAFT, "standing_elsewhere": STANDING_ELSEWHERE_DRAFT, "key_no_session": KEY_NO_SESSION_DRAFT, "key_busy": KEY_BUSY_DRAFT,
 }
@@ -997,7 +1008,7 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         state = read_journey(journey_path)
         waiting = waiting_on_question(gate, state)
         if waiting is not None:  # the gate's way follows a question not answered yet: the page asks that
-            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question, then the remembered line once
+            prompt = asked_as(next(iter(gate.asks.paths.values())))  # the question's own words, no remembered line
             return 200, {"verdict": waiting["verdict"], "assumption": prompt, "source": None,
                          "asking": waiting["asking"]}
         early = _early_sign_off(payload.get("product"), gate_name)  # a sign-off that can't count yet: said so, kept nowhere
@@ -1072,12 +1083,13 @@ class KeyRequest:
     service: str | None = field(repr=False)
     grant: str = field(repr=False)
     value: str = field(repr=False)
+    replace_name: str | None = field(default=None, repr=False)
 
 
 def _key_fields(payload: dict | None) -> KeyRequest | None:
     """A form's body as a KeyRequest, or None unless it is the four fields and nothing else, each of a shape the KeyRing's
     own add takes after it. The key has its ends trimmed, holds no NUL and is at most MAX_KEY_BYTES."""
-    if payload is None or set(payload) - {"name", "service", "grant", "value"}:
+    if payload is None or set(payload) - {"name", "service", "grant", "value", "replace_name"}:
         return None
     name, service, grant, value = (payload.get(k) for k in ("name", "service", "grant", "value"))
     if not (isinstance(name, str) and _KEY_NAME.fullmatch(name) and isinstance(grant, str) and _KEY_GRANT.fullmatch(grant)):
@@ -1089,23 +1101,65 @@ def _key_fields(payload: dict | None) -> KeyRequest | None:
     value = value.strip()
     if not value or "\x00" in value or len(value.encode("utf-8")) > MAX_KEY_BYTES:
         return None
-    return KeyRequest(name, service or None, grant, value)
+    replace_name = payload.get("replace_name")
+    if not (replace_name is None or (isinstance(replace_name, str) and (replace_name == "" or _KEY_NAME.fullmatch(replace_name)))):
+        return None
+    return KeyRequest(name, service or None, grant, value, replace_name or None)
 
 
-def _key_answer(code: str | None, name: str | None, restart_needed: bool = False) -> dict:
+_KEY_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _key_answer(code: str | None, name: str | None, restart_needed: bool = False, said: list | None = None,
+                can_replace: bool = False) -> dict:
     """What POST /menu/key answers: the key's name when it is shaped like one, whether it was added, a code, and whether a
-    restart picks it up. Never the key, and never text from the hook."""
-    return {"name": name if isinstance(name, str) and _KEY_NAME.fullmatch(name) else None, "added": code is None,
-            "code": code, "restart_needed": restart_needed and code is None}
+    restart picks it up; and, when the hook gave them, its lines for the owner's screen and whether the form may offer the
+    replace. Never the key."""
+    answer = {"name": name if isinstance(name, str) and _KEY_NAME.fullmatch(name) else None, "added": code is None,
+              "code": code, "restart_needed": restart_needed and code is None}
+    if said:
+        answer["said"] = said
+    if can_replace and code is not None:
+        answer["can_replace"] = True
+    return answer
 
 
-def _key_outcome(name: str, answer: object) -> dict:
+def _said_lines(answer: object, value: object) -> list | None:
+    """The lines a hook said for the owner's screen, when it said any: a short list of one-line words, each cut to a length,
+    with the key taken out of them wherever one was quoted. None for a hook that said none."""
+    lines = getattr(answer, "said", None)
+    if not isinstance(lines, (list, tuple)):
+        return None
+    clean = []
+    for line in lines[:8]:
+        if not isinstance(line, str):
+            continue
+        text = _KEY_CONTROL.sub(" ", line)
+        if isinstance(value, str) and value:
+            text = text.replace(value, "[the value]")
+        text = text.strip()[:400]
+        if text:
+            clean.append(text)
+    return clean or None
+
+
+def _add_elsewhere_lines(fields: KeyRequest) -> list:
+    """What a page that is not the owner's own says in place of adding a key: where to add it. The name and the caller are
+    shaped like names (_KEY_NAME, _KEY_GRANT) before they get here, and the key is never in it."""
+    command = (f"coreforged-mcp keyring add {fields.name} --prompt --grant {fields.grant}"
+               + (" --replace" if fields.replace_name else ""))
+    return [WORDS["key_add_elsewhere_said"].format(command=command)]
+
+
+def _key_outcome(name: str, answer: object, value: object = None) -> dict:
     if not isinstance(answer, dict):
         return _key_answer("not_added", name)
+    said = _said_lines(answer, value)
     if answer.get("added") is True:
-        return _key_answer(None, name, answer.get("restart_needed") is True)
+        return _key_answer(None, name, answer.get("restart_needed") is True, said)
     code = answer.get("code")
-    return _key_answer(code if isinstance(code, str) and _CODE.fullmatch(code) else "not_added", name)
+    return _key_answer(code if isinstance(code, str) and _CODE.fullmatch(code) else "not_added", name, False, said,
+                       getattr(answer, "can_replace", False) is True)
 
 
 def _default_grant() -> str:
@@ -1217,7 +1271,15 @@ def _progress_path(plugin: object) -> str | None:
 
 # What the KeyRing's add refuses with, as the codes the form words. Any other reason is not_added.
 _KEY_CODES = {"already_on_ring": "exists", "was_removed": "was_removed", "bad_name": "bad_name", "bad_grant": "bad_grant",
-              "bad_service": "bad_service", "bad_value": "bad_value", "bad_description": "bad_name"}
+              "bad_service": "bad_service", "bad_value": "bad_value", "bad_description": "bad_name",
+              "value_rejected": "bad_value", "value_is_a_name": "bad_value", "value_too_long": "bad_value"}
+
+
+class _KeyHookAnswer(dict):
+    """The add_key hook's answer: the plain dict it is to everyone, that also carries, as attributes and never as fields, the
+    lines the KeyRing said for the owner's screen and whether the form may offer the replace."""
+    said = None
+    can_replace = False
 
 
 def _keyring_intake():
@@ -1238,19 +1300,31 @@ def _keyring_intake():
 
 
 def keyring_add_key(request: object) -> dict:
-    """The add_key hook for a page that runs where the KeyRing does: the KeyRing's add_secret, with its answer cut to a code.
-    It returns {"added", "code", "restart_needed"} and never the KeyRing's words, which could be built from what the form
-    sent, nor an exception's text. A page where the KeyRing can't be had answers no_session, and nothing is stored."""
+    """The add_key hook for a page that runs where the KeyRing does: the KeyRing's own paste of a key (add_pasted_key, which has
+    the steps and the words `keyring add` has), with its answer cut to a code. It returns {"added", "code", "restart_needed"},
+    and, as attributes of that dict, the lines the KeyRing said for the owner's screen and whether the replace may be offered;
+    never an exception's text. A KeyRing that has only add_secret is asked that. A page where the KeyRing can't be had answers
+    no_session, and nothing is stored."""
     intake = _keyring_intake()
     if intake is None:
         return {"added": False, "code": "no_session", "restart_needed": False}
+    paste = getattr(intake, "add_pasted_key", None)
     try:
-        result = intake.add_secret(request.name, request.value, service=request.service, grant=request.grant)
+        if callable(paste):
+            result = paste(request.name, request.value, service=request.service, grant=request.grant,
+                           replace_name=getattr(request, "replace_name", None))
+        else:
+            result = intake.add_secret(request.name, request.value, service=request.service, grant=request.grant)
     except Exception:  # its text can quote the key
         return {"added": False, "code": "not_added", "restart_needed": False}
-    if getattr(result, "ok", False) is True:
-        return {"added": True, "code": None, "restart_needed": False}
-    return {"added": False, "code": _KEY_CODES.get(getattr(result, "reason", None), "not_added"), "restart_needed": False}
+    stored = getattr(result, "ok", False) is True
+    answer = _KeyHookAnswer(added=stored, code=None if stored else _KEY_CODES.get(getattr(result, "reason", None), "not_added"),
+                            restart_needed=False)
+    lines = getattr(result, "lines", None)
+    if isinstance(lines, list):
+        answer.said = lines
+    answer.can_replace = getattr(result, "can_replace", False) is True
+    return answer
 
 
 SPENT_ADDRESS = ("This menu address works only once, and it has already been used. That way only the browser that "
@@ -1537,6 +1611,8 @@ class _Page:
         if self._add_key is not None:  # only then does the page offer the Add a key form
             answer["can_add_key"] = True
             answer["key_defaults"] = {"grant": _default_grant()}
+            if self._owner_screen:  # only the owner's own page adds or replaces a key; any other says where to
+                answer["key_here"] = True
         claimed = self._claimed_set(standing)
         waiting = self._waiting_for(answer["products"], claimed)
         if waiting:
@@ -1836,7 +1912,8 @@ class _Page:
     def add_key(self, fields: KeyRequest) -> tuple[int, dict]:
         """Add a key through the add_key hook, in the request's thread. 410 once the page has ended, 409 while a claim, an
         email update or another key runs. It never takes a try and never changes the claim's state. Without the hook the
-        code is no_session, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
+        code is no_session, and nothing is stored. Only the owner's own page adds or replaces a key: on any other the code is
+        add_elsewhere, and nothing is stored. Nothing of the key reaches a log, an answer or an exception's text."""
         with self._lock:
             refusal = self._refusal(("expired", "too_many_tries"))
             if refusal:
@@ -1848,6 +1925,8 @@ class _Page:
             hook = self._add_key
             if hook is None:
                 return 200, _key_answer("no_session", fields.name)
+            if not self._owns_the_screen():  # a key is added or replaced only on the page opened in the owner's own browser
+                return 200, _key_answer("add_elsewhere", fields.name, said=_add_elsewhere_lines(fields))
             self._key_busy = True
         try:
             answer = hook(fields)
@@ -1856,7 +1935,7 @@ class _Page:
         finally:
             with self._lock:
                 self._key_busy = False
-        return 200, _key_outcome(fields.name, answer)
+        return 200, _key_outcome(fields.name, answer, fields.value)
 
     def extras_answer(self, route: str, raw: bytes) -> tuple[int, dict]:
         """POST /extras/count, /extras/confirm and /extras/cancel: the owner's install of a kit and import of seeds (cfmcp_menu_extras). First, as for a card:

@@ -2919,7 +2919,7 @@ def cmd_unclaim(args):
 # the products the page lists are read from the plugin folders.
 # A second name for `welcome`, such as `menu`, is a name added to its tuple, as ("welcome", "menu"): it is added to
 # the parser and to the command table in main().
-_WELCOME_NAMES = ("welcome",)
+_WELCOME_NAMES = ("welcome", "menu")
 _EMAIL_NAMES = ("email",)
 _PAGE_POLL_S = 0.25  # how often the command asks whether the page is still up
 PAGE_OPENED = ("Your CoreForged menu is open in your browser. If you don't see it, open the address above. "
@@ -3387,7 +3387,7 @@ def _cmd_keyring_add(args):
 
 # What `setup --plugin` says for a product that isn't installed.
 SETUP_NOT_INSTALLED = ("{name} isn't installed on this computer, so there is no setup to run. Add it from your "
-                       "CoreForged menu (coreforged-mcp welcome), then run this again.")
+                       "CoreForged menu (coreforged-mcp menu), then run this again.")
 
 
 def cmd_setup(args):

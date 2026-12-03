@@ -876,7 +876,7 @@ def run_gate(product: str, gate_name: str, path_name: str) -> int:
                                                unclear_line)
         paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
         first = check.pause if paused else asked_as(check)
-        prompt = f"\n  {first}\n\n  Your answer: "  # a discovery question carries the remembered line
+        prompt = f"\n  {first}\n\n  Your answer: "  # the question's own words, no remembered line
         answer = asyncio.run(_ask_the_terminal(prompt, _GATE_TERMINAL_WAIT_S))
         if answer is not None:
             answer = answer.strip()

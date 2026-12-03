@@ -587,7 +587,7 @@ def _out_of_date(registry: dict) -> dict[str, dict]:
 
 # What coreforged_status says of a product a launch names that isn't installed.
 _NOT_INSTALLED = "{name} isn't installed on this computer, so it wasn't docked."
-_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp welcome."
+_NOT_INSTALLED_FIX = "Add it from your CoreForged menu: ask Claude to open it, or run coreforged-mcp menu."
 
 
 def _note_not_installed(names: list[str]) -> list[str]:
