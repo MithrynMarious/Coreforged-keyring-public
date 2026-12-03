@@ -455,16 +455,47 @@
     const row = document.createElement("div");
     row.className = "actions";
     const buttons = [];
+    if (card.gate === "listed_ask" && card.words === true) { // a question answered in typed words: a box and a send button; the words go in as text and value, never as markup
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "ask-input";
+      input.maxLength = 500;
+      input.setAttribute("aria-label", WORDS.ask_type);
+      const send = document.createElement("button");
+      send.type = "button";
+      send.className = "button button-primary";
+      send.textContent = WORDS.ask_send;
+      const give = async () => {
+        const typed = String(input.value || "").trim();
+        if (!typed || send.disabled) return;
+        send.disabled = true;
+        input.disabled = true; // one answer: the box waits while it is sent
+        said.textContent = WORDS.ask_sending;
+        const reply = await post("/gate", { gate: card.gate, answer: typed, name: card.id }, [200, 400]);
+        said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
+        const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
+        if (taken) item.dataset.answered = "1";
+        else { send.disabled = false; input.disabled = false; }
+      };
+      send.addEventListener("click", give);
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter") give(); });
+      buttons.push(send);
+      row.append(input, send);
+      item.append(text, row, said);
+      return item;
+    }
     for (const choice of card.choices) {
-      if (typeof choice !== "string" || !(ASK_WORDS[choice] || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
+      if (typeof choice !== "string" || !(Object.hasOwn(ASK_WORDS, choice) || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";
-      button.textContent = ASK_WORDS[choice] || choice;
+      button.textContent = Object.hasOwn(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
       button.addEventListener("click", async () => {
         for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
         said.textContent = WORDS.ask_sending;
-        const reply = await post("/gate", { gate: card.gate, answer: choice, name: card.id }, [200, 400]);
+        const body = { gate: card.gate, answer: choice, name: card.id };
+        if (typeof card.product === "string") body.product = card.product; // a confirm for all names the product it is for
+        const reply = await post("/gate", body, [200, 400]);
         said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
         const taken = reply && ["pass", "refuse", "already"].includes(reply.verdict);
         if (taken) item.dataset.answered = "1";

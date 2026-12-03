@@ -1522,6 +1522,8 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
             _set_reading(journey_path, gate.step, None)  # another channel answered: the chat's last reading no longer stands
         return {}
     _record_verdict(journey_path, gate.step, verdict, source, words=words)
+    if verdict in ("pass", "refuse", "error"):
+        close_listed_ask(gate)  # a step answered by any route: its card leaves the menu page
     if verdict == "refuse" and source in _BUYER_SOURCES and path and gate.on_refused_way is not None:
         gate.on_refused_way(path, source)
         if source == "chat" and gate.undo_note:  # the refusal acted on the journey: the AI hears the way back
@@ -1937,7 +1939,7 @@ async def _answer_from_buyer(
     journey_state = read_journey(journey_path)
     paused = not gate.question and pause_pending(gate, path_name, journey_state)  # its first prompt first (5c)
     # A question the page can take is listed for the menu page's cards as it is asked, whichever app or terminal opens that page. An answer being taken asks nothing.
-    listed = list_the_ask(gate, check, journey_path) if page_answer is None and chat_answer is None else False
+    listed = list_the_ask(gate, check, journey_path, paused) if page_answer is None and chat_answer is None else False
 
     unread = None  # a read that never ran to a verdict: why, so the reply names the step and says so
     couldnt_ask = False  # the in-app question could not be shown, so the reply gives the terminal line
@@ -3638,6 +3640,46 @@ def owner_ask_cards() -> list:
                       "choices": ["no", "yes"]})  # No first: removing a key can't be undone
     cards.extend(_kit_cards())
     cards.extend(listed_ask_cards())
+    cards.extend(_reopen_cards())
+    return cards
+
+
+def reopen_card_id(plugin: str, steps: list) -> str:
+    """The id of the card for one kit's confirm for all: a digest of the product and the steps one confirm would count, so a card made for steps since
+    confirmed, or changed, names no card."""
+    import hashlib
+    return hashlib.sha256(("cfmcp-reopen-card:" + plugin + ":" + ",".join(steps)).encode("utf-8")).hexdigest()[:32]
+
+
+def reopen_card_for(plugin: object) -> dict | None:
+    """The card for one kit's confirm for all (REOPENED): {"gate", "id", "product", "text", "choices"}, or None when the kit isn't served here or its journey's
+    reopen record lists no step still to confirm. It only reads the journey, as the page's poll does; the page posts the product back with the answer."""
+    kit = gate_kit(plugin)
+    if kit is None:
+        return None
+    journey = kit[1]
+    covered = reopened_waiting(read_journey(journey.JOURNEY_PATH))
+    if not covered:
+        return None
+    check = confirm_check(covered, getattr(journey, "STEP_LABELS", None))
+    return {"gate": REOPENED, "id": reopen_card_id(kit[0].plugin, covered), "product": kit[0].plugin, "text": asked_as(check), "choices": ["yes", "no"]}
+
+
+def _reopen_cards() -> list:
+    """A card for each served kit whose journey still waits on one confirm for all (the owner's yes to the steps they did before the reopen rule shipped)."""
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = list(catalog())
+    except Exception:
+        return []
+    cards = []
+    for product in products:
+        try:
+            card = reopen_card_for(product.plugin)
+        except Exception:
+            card = None
+        if card is not None:
+            cards.append(card)
     return cards
 
 
@@ -3649,6 +3691,8 @@ def owner_ask_cards() -> list:
 LISTED_ASK_GATE = "listed_ask"  # the gate name a card for a listed ask carries
 OPEN_ASKS_NAME = "open-asks.json"
 _RESERVED_GATE_NAMES = ("reopened", "remove_key", "spend", "kit_card", LISTED_ASK_GATE)
+ASK_KINDS = ("choice", "step", "words")  # a listed ask's kind: a question's choices, a step's yes or no, or words typed into a box
+ASK_TYPED_LIMIT = 500  # the most an answer typed on a card may hold, in characters
 
 
 def open_asks_path() -> str:
@@ -3666,7 +3710,8 @@ def _read_open_asks(path: str) -> dict:
     salt = data.get("salt") if isinstance(data.get("salt"), str) and data.get("salt") else None
     asks = [ask for ask in (data.get("asks") if isinstance(data.get("asks"), list) else [])
             if isinstance(ask, dict) and all(isinstance(ask.get(key), str) and ask.get(key) for key in ("product", "gate", "ask_id", "text", "fact"))
-            and isinstance(ask.get("choices"), list) and ask["choices"] and all(isinstance(choice, str) for choice in ask["choices"])]
+            and ask.get("kind", "choice") in ASK_KINDS and isinstance(ask.get("choices"), list) and all(isinstance(choice, str) for choice in ask["choices"])
+            and bool(ask["choices"]) == (ask.get("kind", "choice") != "words")]  # words typed into a box have no choices; every other kind has some
     return {"salt": salt, "asks": asks}
 
 
@@ -3703,27 +3748,50 @@ def _card_choices(gate: "Gate") -> list | None:
     return ["yes", "no"]
 
 
-def list_the_ask(gate: "Gate", check: Check, journey_path: str | None = None) -> bool:
-    """List the question being asked, when the page can take it: a question whose way declares ``page`` and whose answer a button gives, that a served kit
-    declares (the card is answered through that kit's own gate). True when it is on the list now; False for any other, and a list that couldn't be written
-    leaves it off. An ask already listed in the same words stays as it is, with its ask id, so a card on the page doesn't move."""
+def _ask_shape(gate: "Gate", check: Check) -> tuple[str, list] | None:
+    """How a card takes the answer to the way ``check`` of ``gate``, as (kind, choices); None where the page takes none here: a gate its kit marks a
+    placeholder, a way that doesn't declare ``page``, a step that expects nothing. A question is "choice" with its labels in order (yes and no for a
+    yes-or-no question), or "words" with no choices for an address, an ID or a count, which no button answers. A step the owner says they did is "step"
+    with yes and no when every shape its way expects is a yes or a refusal, and "words" when it also takes a number or a count."""
+    if gate.placeholder or "page" not in check.sources:
+        return None
+    if gate.question:
+        choices = _card_choices(gate)
+        return ("choice", choices) if choices else ("words", [])
+    shapes = tuple(check.expects)
+    if not shapes:
+        return None
+    return ("step", ["yes", "no"]) if all(shape in ("yes", "refusal") for shape in shapes) else ("words", [])
+
+
+def list_the_ask(gate: "Gate", check: Check, journey_path: str | None = None, paused: bool = False) -> bool:
+    """List the ask being made, when the page can take its answer: a question or a step whose way declares ``page`` (_ask_shape), that a served kit declares
+    (the card is answered through that kit's own gate). True when it is on the list now; False for any other, and a list that couldn't be written leaves it
+    off. A way whose first prompt still stands (``paused``) is not listed: its card would show a question the answer doesn't take. An ask already listed in
+    the same words stays as it is, with its ask id, so a card on the page doesn't move."""
     try:
-        if not gate.question or "page" not in check.sources:
+        shape = None if paused else _ask_shape(gate, check)
+        if shape is None:
             return False
-        choices, text, fact = _card_choices(gate), asked_as(check), _fact_of(gate)
-        if not choices:
-            return False
+        kind, choices = shape
+        text, fact = asked_as(check), _fact_of(gate)
+
+        def same(ask: dict) -> bool:
+            return ask["fact"] == fact and ask["text"] == text and ask["choices"] == choices and ask.get("kind", "choice") == kind
+
         kept = next((ask for ask in _read_open_asks(open_asks_path())["asks"] if ask["fact"] == fact), None)
-        if kept is not None and kept["text"] == text and kept["choices"] == choices:
+        if kept is not None and same(kept):
             return True
         kit = _declaring_kit(gate, journey_path)
         if kit is None or kit[1] in _RESERVED_GATE_NAMES:
             return False
         import secrets
         entry = {"product": kit[0].plugin, "gate": kit[1], "ask_id": secrets.token_hex(3), "text": text, "choices": choices, "fact": fact}
+        if kind != "choice":
+            entry["kind"] = kind
 
         def change(data: dict) -> None:
-            if any(ask["fact"] == fact and ask["text"] == text and ask["choices"] == choices for ask in data["asks"]):
+            if any(same(ask) for ask in data["asks"]):
                 return  # listed meanwhile, in the same words, by another process: its ask id stays
             data["salt"] = data["salt"] or secrets.token_hex(16)
             data["asks"] = [ask for ask in data["asks"] if ask["fact"] != fact] + [entry]
@@ -3748,12 +3816,18 @@ def _listed_card_id(salt: str, ask: dict) -> str:
 
 
 def listed_ask_cards() -> list:
-    """A card for each listed ask: its gate (LISTED_ASK_GATE), its opaque id, its words and its choices. Read from disk, so the page needs no kit docked."""
+    """A card for each listed ask: its gate (LISTED_ASK_GATE), its opaque id, its words and its choices; ``words`` true on a card that takes typed words (a text
+    box and a send button) and has no choices. Read from disk, so the page needs no kit docked."""
     data = _read_open_asks(open_asks_path())
     if not data["salt"]:
         return []
-    return [{"gate": LISTED_ASK_GATE, "id": _listed_card_id(data["salt"], ask), "text": ask["text"], "choices": list(ask["choices"])}
-            for ask in data["asks"]]
+    cards = []
+    for ask in data["asks"]:
+        card = {"gate": LISTED_ASK_GATE, "id": _listed_card_id(data["salt"], ask), "text": ask["text"], "choices": list(ask["choices"])}
+        if ask.get("kind", "choice") == "words":
+            card["words"] = True
+        cards.append(card)
+    return cards
 
 
 def listed_ask_for_card(card: object) -> dict | None:
@@ -3767,11 +3841,17 @@ def listed_ask_for_card(card: object) -> dict | None:
 
 
 def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
-    """Whether a listed ask is still the question its kit declares under that name: a question whose way takes the page's answer, with the list's
-    words, choices and fact, and the answer one of those choices. ``owner`` is (gate, journey path) from the page's kit lookup, or None."""
+    """Whether a listed ask is still the question or step its kit declares under that name: a way that takes the page's answer, with the list's words, kind,
+    choices and fact, and the answer one of those choices, or, for a card of typed words, something typed that fits the box. ``owner`` is (gate, journey path)
+    from the page's kit lookup, or None."""
     found = owner[0] if owner else None
-    return bool(found is not None and found.question and _fact_of(found) == ask["fact"] and _card_choices(found) == ask["choices"]
-                and answer in ask["choices"] and any(asked_as(c) == ask["text"] and "page" in c.sources for c in found.paths.values()))
+    if found is None or _fact_of(found) != ask["fact"]:
+        return False
+    kind = ask.get("kind", "choice")
+    for check in found.paths.values():
+        if asked_as(check) == ask["text"] and _ask_shape(found, check) == (kind, ask["choices"]):
+            return bool(answer.strip()) and len(answer) <= ASK_TYPED_LIMIT if kind == "words" else answer in ask["choices"]
+    return False
 
 
 def drop_listed_ask(ask: dict) -> None:

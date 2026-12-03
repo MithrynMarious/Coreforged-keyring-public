@@ -471,8 +471,11 @@ ASK_SKIP_DRAFT = "Skip"
 ASK_NO_DRAFT = "No"
 ASK_SENDING_DRAFT = "Sending your answer..."
 ASK_LATER_DRAFT = "Later"
+# A card for an answer typed in words (an address, an ID, a count): the box's label, for a screen reader, and the button that sends it. New, awaiting his yes.
+ASK_TYPE_DRAFT = "Your answer"
+ASK_SEND_DRAFT = "Send"
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
-                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT})
+                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
@@ -814,6 +817,31 @@ def _confirm_answer(plugin: object, answer: str) -> tuple[int, dict]:
     return 200, {"verdict": result["verdict"], "assumption": result["assumption"], "source": result["source"]}
 
 
+def _reopen_card_answer(plugin: object, answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to the card for one confirm for all (cfmcp_gate.reopen_card_for): {"gate": "reopened", "product", "name": the card's id, "answer"}. It has the
+    protections the other cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and an id that is not the
+    card the kit shows now, answered, changed or never given, takes nothing and is written in the owner's log. The answer is then the route's own (_confirm_answer),
+    recorded as the page's."""
+    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, log_owner_event, reopen_card_for
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        card = reopen_card_for(plugin) if isinstance(plugin, str) else None
+        if card is not None and card["id"] == name:
+            held = _kit_waiting(kit_waits, plugin, REOPEN_GATE)
+            if held is not None:  # the copy the gateway runs isn't the installed one: the answer waits for the restart
+                return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
+    except Exception:
+        return 500, {"error": "server_error"}
+    if card is None or card["id"] != name:
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    return _confirm_answer(plugin, answer)
+
+
+REOPEN_GATE = "reopened"  # cfmcp_gate.REOPENED, the gate name a confirm for all carries
+
+
 def _early_sign_off(plugin: object, gate_name: str) -> str | None:
     """The words for an owner's answer to a kit's sign-off that can't count yet, or None. The page asks the kit's journey what
     the sign-off still waits on (the sign_off_waits_on it stamps), as the journey decides whether a yes counts: only one given
@@ -876,9 +904,9 @@ def _removal_answer(answer: str, owner_screen: bool, name: object = None) -> tup
 def _spend_answer(answer: str, owner_screen: bool, name: object = None) -> tuple[int, dict]:
     """The route's answer to the question whether the AI may run a tracker plan (``name``: the ask's own name, pending_spend(), which a
     page posts back as it was given; it is a key for matching the yes, made of the site, the kit's estimate and the plan's digest, not
-    words for the owner, and the question the owner is asked names no cost). No card on the page asks it yet either; the owner answers in
-    the AI app's own form, and this route is where a card's answer will arrive, taken only from the owner's own page and only for the plan
-    it names."""
+    words for the owner, and the question the owner is asked names no cost). The page draws a card for it (cfmcp_gate.owner_ask_cards), and this
+    route is where the card's answer arrives, taken only from the owner's own page and only for the plan it names. The owner can also answer in
+    the AI app's own form."""
     from coreforged_mcp.cfmcp_gate import answered_spend, pending_spend, take_spend_answer
     return _owner_ask_answer(pending_spend, take_spend_answer, answer, owner_screen, name, answered_spend)
 
@@ -1003,6 +1031,8 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
     from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
     if gate_name == LISTED_ASK_GATE:
         return _listed_ask_answer(answer, owner_screen, payload.get("name"), kit_waits)
+    if gate_name == REOPENED and payload.get("name") is not None:  # the card's answer: the owner's own screen only, and only for the card shown now
+        return _reopen_card_answer(payload.get("product"), answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == REOPENED:
         try:
             held = _kit_waiting(kit_waits, payload.get("product"), gate_name)
