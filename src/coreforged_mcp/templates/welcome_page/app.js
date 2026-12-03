@@ -43,6 +43,8 @@
   const standingNote = byId("standing-note");
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
+  const answers = byId("answers"); // the questions already answered, each with the choices to change it to: the owner's own page only
+  const answerList = byId("answer-list");
   const ownerLog = byId("owner-log"); // the owner's log, checked: whole, or the first broken entry
   const extrasCard = byId("extras"); // install a kit and import seeds: the owner's own page only (the status carries "extras" for no other)
   const extrasCounts = byId("extras-counts");
@@ -57,6 +59,7 @@
   let extrasBusy = false; // a file is being read or sent
   const ASK_WORDS = { yes: WORDS.ask_yes, skip: WORDS.ask_skip, no: WORDS.ask_no, later: WORDS.ask_later };
   const ASK_HOLD_MS = 1500; // a card's buttons wait this long after it appears or moves, so a click meant for another lands nowhere
+  const shownAnswers = new Map(); // card id -> its list item, as shownAsks keeps the asks
   const shownAsks = new Map(); // card id -> its list item, kept across statuses so a card never moves while it stays
   const desktopNote = byId("desktop-note");
   const emailOnFile = byId("email-on-file");
@@ -260,6 +263,7 @@
     if (status.reload === true && !expired) reloadOrRefresh();
     showVisit(status);
     renderAsks(status.asks);
+    renderAsks(status.answers, answers, answerList, shownAnswers);
     renderLog(status.log);
     renderExtras(status.extras);
   }
@@ -399,30 +403,30 @@
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
   // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
   // status drops a card once it is answered. The words go in as text, never as markup.
-  function renderAsks(found) {
-    if (!asks || !askList) return;
+  function renderAsks(found, section = asks, list = list, shown = shown) {
+    if (!section || !list) return;
     const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
       typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
     const wanted = new Set(cards.map((card) => card.id));
     const before = new Map();
-    for (const [id, item] of shownAsks) before.set(id, cardPlace(item)); // where each card sat before this status
-    for (const [id, item] of shownAsks) {
-      if (!wanted.has(id)) { item.remove(); shownAsks.delete(id); } // an answered or closed card goes; the others stay put
+    for (const [id, item] of shown) before.set(id, cardPlace(item, list)); // where each card sat before this status
+    for (const [id, item] of shown) {
+      if (!wanted.has(id)) { item.remove(); shown.delete(id); } // an answered or closed card goes; the others stay put
     }
     cards.forEach((card, place) => {
-      let item = shownAsks.get(card.id);
+      let item = shown.get(card.id);
       if (!item) {
         item = askCard(card);
-        shownAsks.set(card.id, item);
+        shown.set(card.id, item);
       } else if (item.querySelector(".ask-text").textContent !== card.text) {
         item.querySelector(".ask-text").textContent = card.text; // the same ask, its words brought up to date in place
       }
-      if (askList.children[place] !== item) askList.insertBefore(item, askList.children[place] || null);
+      if (list.children[place] !== item) list.insertBefore(item, list.children[place] || null);
     });
-    asks.hidden = cards.length === 0;
-    for (const [id, item] of shownAsks) {
+    section.hidden = cards.length === 0;
+    for (const [id, item] of shown) {
       const was = before.get(id);
-      const now = cardPlace(item);
+      const now = cardPlace(item, list);
       // A card that appeared or moved by any means waits before its buttons take a click: put in, slid up into the place of a card
       // that went, or pushed down by words above it. So a fast second click can't land on it.
       if (!was || was.index !== now.index || was.top !== now.top) hold(item);
@@ -430,8 +434,8 @@
   }
 
   // Where a card sits: its place in the list, and its top on the page.
-  function cardPlace(item) {
-    return { index: Array.prototype.indexOf.call(askList.children, item), top: item.offsetTop };
+  function cardPlace(item, list = askList) {
+    return { index: Array.prototype.indexOf.call(list.children, item), top: item.offsetTop };
   }
 
   function hold(item) {
@@ -444,6 +448,7 @@
   }
 
   function askCard(card) {
+    const own = card.gate === "listed_ask" || card.gate === "answered"; // these cards show a question's own choices, as its kit wrote them
     const item = document.createElement("li");
     item.className = "ask";
     const text = document.createElement("p");
@@ -455,7 +460,7 @@
     const row = document.createElement("div");
     row.className = "actions";
     const buttons = [];
-    if (card.gate === "listed_ask" && card.words === true) { // a question answered in typed words: a box and a send button; the words go in as text and value, never as markup
+    if (own && card.words === true) { // a question answered in typed words: a box and a send button; the words go in as text and value, never as markup
       const input = document.createElement("input");
       input.type = "text";
       input.className = "ask-input";
@@ -485,7 +490,7 @@
       return item;
     }
     for (const choice of card.choices) {
-      if (typeof choice !== "string" || !(Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
+      if (typeof choice !== "string" || !(Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) || (own && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";

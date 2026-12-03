@@ -475,9 +475,13 @@ ASK_LATER_DRAFT = "Later"
 ASK_TYPE_DRAFT = "Your answer"
 ASK_SEND_DRAFT = "Send"
 # A typed answer longer than the box takes (only a crafted post is): refused, and its card stays for a shorter one. New, awaiting his yes.
+# The menu page's Your answers: the questions already answered, each with the choices to change it to (cfmcp_gate.answered_question_cards). New, awaiting his yes.
+ANSWERS_HEAD_DRAFT = "Your answers"
+ANSWERS_NOTE_DRAFT = "To change an answer, pick another one."
 ASK_TOO_LONG_DRAFT = "That answer is too long. Please shorten it and send it again."
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
-                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT})
+                    "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
+                    "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
@@ -981,6 +985,26 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     return _gate_answer({"gate": ask["gate"], "product": ask["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
 
 
+def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None) -> tuple[int, dict]:
+    """The page's answer to a card for a question the owner already answered (cfmcp_gate.answered_question_cards), which changes it as `coreforged-mcp gate <product> <question>` does at
+    a terminal. Only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is recorded), and only for the card shown now: an id of an answer since changed, of a
+    question the terminal would not change (no answer on record, one that acts on its answer, a step), or never given takes nothing and is written in the owner's log. The answer must be one
+    of the card's choices, or typed words that fit the box; it is then taken by the gate route (_gate_answer) for that product's question, as the page's, through the terminal's own checks."""
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, answered_question_for_card, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about a card
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    try:
+        found = answered_question_for_card(name)
+    except Exception:
+        return 500, {"error": "server_error"}
+    if found is None or (answer not in found[0]["choices"] if not found[0].get("words") else not answer.strip()):
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    if found[0].get("words") and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays
+        return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
+    return _gate_answer({"gate": found[1], "product": found[0]["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
+
+
 def _extras_elsewhere() -> dict:
     """The answer to an install or a seed import asked on a page that isn't the owner's own: the words a card's answer gets there. Nothing was read or written."""
     return {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "message": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
@@ -1008,6 +1032,18 @@ def _page_asks(owner_screen: bool) -> list:
     try:
         from coreforged_mcp.cfmcp_gate import owner_ask_cards
         return owner_ask_cards()
+    except Exception:
+        return []
+
+
+def _page_answers(owner_screen: bool) -> list:
+    """The cards for GET /status's Your answers: one for each question the owner already answered that they can change (cfmcp_gate.answered_question_cards), only on a page the
+    gateway opened in the owner's own browser, the one place a change counts."""
+    if not owner_screen:
+        return []
+    try:
+        from coreforged_mcp.cfmcp_gate import answered_question_cards
+        return answered_question_cards()
     except Exception:
         return []
 
@@ -1044,7 +1080,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         return 400, {"error": "bad_request"}
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
-    from coreforged_mcp.cfmcp_gate import KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    from coreforged_mcp.cfmcp_gate import CHANGE_ANSWER_GATE, KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    if gate_name == CHANGE_ANSWER_GATE:
+        return _change_answer(answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == LISTED_ASK_GATE:
         return _listed_ask_answer(answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == REOPENED and payload.get("name") is not None:  # the card's answer: the owner's own screen only, and only for the card shown now
@@ -1659,6 +1697,9 @@ class _Page:
             asks = _page_asks(self._owner_screen)  # the cards for the owner's own answers, on their own page only
             if asks:
                 answer["asks"] = asks
+            answers = _page_answers(self._owner_screen)  # the answered questions the owner can change, on their own page only
+            if answers:
+                answer["answers"] = answers
             checked = _page_log(self._owner_screen)  # the owner's log, checked, on their own page only
             if checked:
                 answer["log"] = checked

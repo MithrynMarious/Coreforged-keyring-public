@@ -3676,6 +3676,59 @@ def reopen_card_for(plugin: object) -> dict | None:
     return {"gate": REOPENED, "id": reopen_card_id(kit[0].plugin, covered), "product": kit[0].plugin, "text": asked_as(check), "choices": ["yes", "no"]}
 
 
+def change_answer_id(plugin: str, name: str, value: object) -> str:
+    """The id of the card for one answered question: a digest of the product, the question and the answer on record, so a card made for an answer since changed names no card."""
+    import hashlib
+    return hashlib.sha256(("cfmcp-change-answer:" + plugin + ":" + name + ":" + str(value)).encode("utf-8")).hexdigest()[:32]
+
+
+def _answered_questions() -> list:
+    """[(card, the question's name)] for each question a served kit asks that the owner already answered, so they can change the answer on their own screen as
+    `coreforged-mcp gate <product> <question>` lets them at a terminal (keeps_answer): the questions answered_label has an answer on record for, and no other (a question with
+    no answer, one that acts on its answer instead of storing it, a step, a placeholder, a way the page doesn't take, and a store that can't be read have none). The card
+    shows the question's words and "Already answered: <label>", and offers the question's own choices, or a text box for typed words. It only reads, as the terminal does."""
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = list(catalog())
+    except Exception:
+        return []
+    found = []
+    for product in products:
+        try:
+            kit = gate_kit(product.plugin)
+            questions = getattr(kit[1], "QUESTIONS", None) if kit else None
+            if not isinstance(questions, dict) or kit[0].plugin != product.plugin:
+                continue
+            for name, one in questions.items():
+                label = answered_label(one)
+                check = next((c for c in one.paths.values() if "page" in c.sources), None) if label is not None else None
+                shape = _ask_shape(one, check) if check is not None else None
+                if shape is None:
+                    continue
+                kind, choices = shape
+                card = {"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, _on_record(one)), "product": product.plugin,
+                        "text": asked_as(check) + "\n" + ALREADY_ANSWERED_LINE_DRAFT.format(label=label), "choices": list(choices)}
+                if kind == "words":
+                    card["words"] = True
+                found.append((card, name))
+        except Exception:
+            continue
+    return found
+
+
+def answered_question_cards() -> list:
+    """The cards for the questions already answered (_answered_questions), for the menu page's Your answers."""
+    return [card for card, _name in _answered_questions()]
+
+
+def answered_question_for_card(card_id: object) -> tuple | None:
+    """(the card, the question's name) for the card id of a question answered now, else None: an id of an answer since changed, of a question with no answer the terminal
+    would change, or never given."""
+    if not isinstance(card_id, str) or not card_id:
+        return None
+    return next(((card, name) for card, name in _answered_questions() if card["id"] == card_id), None)
+
+
 def _reopen_cards() -> list:
     """A card for each served kit whose journey still waits on one confirm for all (the owner's yes to the steps they did before the reopen rule shipped)."""
     try:
@@ -3701,7 +3754,8 @@ def _reopen_cards() -> list:
 # with a random value kept in the list. An ask leaves the list when its answer is recorded by any route (_record_answer), and when the gate no longer waits on it.
 LISTED_ASK_GATE = "listed_ask"  # the gate name a card for a listed ask carries
 OPEN_ASKS_NAME = "open-asks.json"
-_RESERVED_GATE_NAMES = ("reopened", "remove_key", "spend", "kit_card", LISTED_ASK_GATE)
+CHANGE_ANSWER_GATE = "answered"  # the gate name a card for a question the owner already answered carries (the answer is changed on their own screen)
+_RESERVED_GATE_NAMES = ("reopened", "remove_key", "spend", "kit_card", LISTED_ASK_GATE, CHANGE_ANSWER_GATE)
 ASK_KINDS = ("choice", "step", "words")  # a listed ask's kind: a question's choices, a step's yes or no, or words typed into a box
 ASK_TYPED_LIMIT = 500  # the most an answer typed on a card may hold, in characters
 
