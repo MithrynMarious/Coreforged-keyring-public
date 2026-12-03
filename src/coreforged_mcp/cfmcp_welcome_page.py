@@ -481,7 +481,8 @@ ANSWERS_NOTE_DRAFT = "To change an answer, pick another one."
 ASK_TOO_LONG_DRAFT = "That answer is too long. Please shorten it and send it again."
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
-                    "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT})
+                    "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT,
+                    "ask_too_long": ASK_TOO_LONG_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
