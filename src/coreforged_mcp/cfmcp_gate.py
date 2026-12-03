@@ -1451,12 +1451,13 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return ("pass", value) if value else ("unclear", None)
     if _asks_id(gate):  # the buyer's GA4 measurement ID, read strictly
         return read_measurement_id(text)
-    if _asks_number(gate):  # a count the buyer types, read loosely; a zero records nothing
+    if _asks_number(gate):  # a count the buyer types; a zero records nothing
         verdict, said = read_number(text)
+        whole = count_shaped(_THOUSANDS.sub("", text or ""))  # the number alone, or with known count words: a number inside other words is no count
         if verdict == "pass":
-            return "pass", said.split()[-1].rstrip(".")
+            return ("pass", said.split()[-1].rstrip(".")) if whole else ("unclear", None)
         if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here
-            return "pass", "0"
+            return ("pass", "0") if whole else ("unclear", None)
         return verdict, None
     if _asks_clear_yes(gate):  # only a clear yes or no
         plain = (text or "").strip().strip(".!").strip().lower()
@@ -1818,11 +1819,15 @@ _URL_READ_DRAFT = "Thanks. I'll check your site from that address."
 _URL_UNCLEAR_DRAFT = "That doesn't look like a web address. Type it starting with https://."
 
 
+_URL_NEVER = frozenset('<>"{}|\\^`')  # characters a web address never carries: markup, quotes, braces, a pipe, a backslash, a caret, a backtick
+
+
 def read_url(text: str | None) -> str | None:
-    """A web address: http or https, with a host, no spaces, and no user name or password in it, else None."""
+    """A web address: http or https, with a host, no spaces or control characters, none of _URL_NEVER, and no user name or password in it, else None."""
+    import unicodedata
     import urllib.parse
     url = (text or "").strip()
-    if not url or any(ch.isspace() for ch in url):
+    if not url or any(ch.isspace() or ch in _URL_NEVER or unicodedata.category(ch).startswith("C") for ch in url):
         return None
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
@@ -3757,7 +3762,11 @@ def _ask_shape(gate: "Gate", check: Check) -> tuple[str, list] | None:
         return None
     if gate.question:
         choices = _card_choices(gate)
-        return ("choice", choices) if choices else ("words", [])
+        if not choices:
+            return ("words", [])
+        if gate.choices and any(read_choice(str(label), gate.choices) != key for key, label in gate.choices):
+            return None  # a label the gate would read as another choice (a digit, an earlier key, a case-fold twin): no buttons, the terminal and the chat ask it
+        return ("choice", choices)
     shapes = tuple(check.expects)
     if not shapes:
         return None
@@ -3772,6 +3781,7 @@ def list_the_ask(gate: "Gate", check: Check, journey_path: str | None = None, pa
     try:
         shape = None if paused else _ask_shape(gate, check)
         if shape is None:
+            close_listed_ask(gate)  # the walk is at a way no card takes (paused, read-only, no page): a card for the gate's other way is stale
             return False
         kind, choices = shape
         text, fact = asked_as(check), _fact_of(gate)
@@ -3848,10 +3858,14 @@ def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
     if found is None or _fact_of(found) != ask["fact"]:
         return False
     kind = ask.get("kind", "choice")
-    for check in found.paths.values():
-        if asked_as(check) == ask["text"] and _ask_shape(found, check) == (kind, ask["choices"]):
-            return bool(answer.strip()) and len(answer) <= ASK_TYPED_LIMIT if kind == "words" else answer in ask["choices"]
-    return False
+    state = read_journey(owner[1])
+    path = resolve_page_path(found, state)  # the way the page's answer is for, as _gate_answer picks it
+    check = found.paths.get(path)
+    if check is None or (not found.question and pause_pending(found, path, state)):
+        return False  # no way takes it now, or the way's first prompt stands: the card shows another question
+    if asked_as(check) != ask["text"] or _ask_shape(found, check) != (kind, ask["choices"]):
+        return False
+    return bool(answer.strip()) if kind == "words" else answer in ask["choices"]
 
 
 def drop_listed_ask(ask: dict) -> None:

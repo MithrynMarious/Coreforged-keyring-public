@@ -478,18 +478,18 @@
         else { send.disabled = false; input.disabled = false; }
       };
       send.addEventListener("click", give);
-      input.addEventListener("keydown", (event) => { if (event.key === "Enter") give(); });
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) give(); }); // Enter sends, but not while an input method is composing
       buttons.push(send);
       row.append(input, send);
       item.append(text, row, said);
       return item;
     }
     for (const choice of card.choices) {
-      if (typeof choice !== "string" || !(Object.hasOwn(ASK_WORDS, choice) || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
+      if (typeof choice !== "string" || !(Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) || (card.gate === "listed_ask" && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";
-      button.textContent = Object.hasOwn(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
+      button.textContent = Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
       button.addEventListener("click", async () => {
         for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
         said.textContent = WORDS.ask_sending;

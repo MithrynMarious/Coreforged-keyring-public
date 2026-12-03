@@ -474,6 +474,8 @@ ASK_LATER_DRAFT = "Later"
 # A card for an answer typed in words (an address, an ID, a count): the box's label, for a screen reader, and the button that sends it. New, awaiting his yes.
 ASK_TYPE_DRAFT = "Your answer"
 ASK_SEND_DRAFT = "Send"
+# A typed answer longer than the box takes (only a crafted post is): refused, and its card stays for a shorter one. New, awaiting his yes.
+ASK_TOO_LONG_DRAFT = "That answer is too long. Please shorten it and send it again."
 WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask_skip": ASK_SKIP_DRAFT, "ask_no": ASK_NO_DRAFT,
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
@@ -842,6 +844,18 @@ def _reopen_card_answer(plugin: object, answer: str, owner_screen: bool, name: o
 REOPEN_GATE = "reopened"  # cfmcp_gate.REOPENED, the gate name a confirm for all carries
 
 
+def _confirm_covers_consequential(plugin: object) -> bool:
+    """Whether the one confirm for all would count a step whose way is consequential (it publishes, spends, sends, deletes or uses a key, or declares nothing)
+    in this kit's journey: only the owner's own screen answers it."""
+    from coreforged_mcp.cfmcp_gate import consequential_way, gate_kit, read_journey, reopened_waiting
+    kit = gate_kit(plugin)
+    if kit is None:
+        return False
+    by_step = {one.step: one for one in kit[1].GATES.values()}
+    return any(consequential_way(check) for step in reopened_waiting(read_journey(kit[1].JOURNEY_PATH)) if step in by_step
+               for check in by_step[step].paths.values())
+
+
 def _early_sign_off(plugin: object, gate_name: str) -> str | None:
     """The words for an owner's answer to a kit's sign-off that can't count yet, or None. The page asks the kit's journey what
     the sign-off still waits on (the sign_off_waits_on it stamps), as the journey decides whether a yes counts: only one given
@@ -949,7 +963,7 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
     question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
     CARD_CLOSED_DRAFT."""
-    from coreforged_mcp.cfmcp_gate import CARD_CLOSED_DRAFT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
+    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
@@ -962,6 +976,8 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     if ask is None:
         log_owner_event("an answer for no open ask", "refused", "the menu page")
         return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    if ask.get("kind", "choice") == "words" and len(answer) > ASK_TYPED_LIMIT:  # more than the box takes: refused, and the card stays for a shorter answer
+        return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
     return _gate_answer({"gate": ask["gate"], "product": ask["product"], "answer": answer}, owner_screen=True, kit_waits=kit_waits)
 
 
@@ -1040,6 +1056,12 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
             return 500, {"error": "server_error"}
         if held is not None:
             return 200, {"verdict": "not_yet", "assumption": held, "source": None, "restart": True}
+        try:
+            elsewhere = not owner_screen and _confirm_covers_consequential(payload.get("product"))
+        except Exception:
+            return 500, {"error": "server_error"}
+        if elsewhere:  # a confirm that would count a consequential step is the owner's own screen's alone, card or no card
+            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         return _confirm_answer(payload.get("product"), answer)
     if gate_name == REMOVE_KEY_GATE:
         return _removal_answer(answer, owner_screen, payload.get("name"))
