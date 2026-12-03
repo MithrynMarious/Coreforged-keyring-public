@@ -1713,13 +1713,16 @@ _COUNT_WORDS = frozenset(
 # What a count question's own answer may carry beside its number: the first prompt's words, and the nouns the questions ask for ("2 key events",
 # "3 cart adds", "2 conversions", "added to cart") and "last" ("Last 5 minutes: 3"). Anything else beside the number is no count.
 _ASKED_COUNT_WORDS = _COUNT_WORDS | frozenset("key keys event events cart carts add adds added to conversion conversions last".split())
+
+
 def _asked_count_words(gate: "Gate") -> frozenset:
     """The words a count question's answer may carry beside its number: the first prompt's, "last", and the count nouns this question itself asks for (the words of its own
-    text that _ASKED_COUNT_WORDS lists, with their singular and plural). "3 cart adds" is a count for the cart question and no count for the key events or the users."""
+    text that _ASKED_COUNT_WORDS lists, with their singular, plural and past forms: "add" gives "adds" and "added"). "3 cart adds" and "3 added to cart" are counts for the cart
+    question and no count for the key events or the users."""
     own = set()
     for check in gate.paths.values():
         for word in _count_words(check.buyer_does):
-            own.update({word, word + "s", word[:-1] if word.endswith("s") else word})
+            own.update({word, word + "s", word + "ed", word[:-1] if word.endswith("s") else word})
     return _COUNT_WORDS | {"last"} | (_ASKED_COUNT_WORDS & own)
 
 
