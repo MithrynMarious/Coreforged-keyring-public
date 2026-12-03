@@ -52,7 +52,7 @@ class Check:
     expects: tuple[Shape, ...] = ("yes",)
     passes: Callable[..., Verdict] | None = None
     fails_on: tuple[str, ...] = ()
-    remembered: bool = False  # a discovery question or stop-Cloud: its form and prompts carry the remembered line once (3f, 3h)
+    remembered: bool = False  # no longer read: no ask carries the remembered line now. Kept so a kit that still passes it loads.
     pause: str | None = None  # a first prompt the way asks before its own, such as the count's
     pause_help: str | None = None  # the reply to a no at that first prompt: not yet, with help
     pause_again: str | None = None  # the first prompt's own ask-again line, for an unclear answer (5d)
@@ -127,17 +127,16 @@ class Gate:
     # to be tried (the chat, the menu page, the terminal last). Its {line} is where the terminal's command goes, or a full stop.
     no_form: str = ""
 
-# The remembered line: a fixed sentence, with only a closing period added. It goes once on every form, page prompt and
-# terminal prompt that asks a discovery question or the stop-Cloud question (a Check marked remembered; stop-Cloud
-# carries it too).
+# The remembered line, retired: no form, page prompt or terminal prompt asks with it now, in any kit. Its words stay here only
+# so a test that names them reads them from one place. Nothing in the gateway reads it.
 REMEMBERED_LINE = ("This decision will be remembered and impact the quality of the product. Nonsense answers or "
                    "invalid replies will weaken your setup and may result in a substandard experience.")
 
 
 def asked_as(check: Check) -> str:
-    """The words a form, the page or the terminal asks with: the question's own, then the remembered line once if it's marked
-    remembered (a discovery question, or stop-Cloud)."""
-    return f"{check.buyer_does} {REMEMBERED_LINE}" if check.remembered else check.buyer_does
+    """The words a form, the page or the terminal asks with: the question's own, and nothing after them. A Check's
+    ``remembered`` mark is not read."""
+    return check.buyer_does
 
 
 class GateError(Exception):
