@@ -403,7 +403,7 @@
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
   // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
   // status drops a card once it is answered. The words go in as text, never as markup.
-  function renderAsks(found, section = asks, list = list, shown = shown) {
+  function renderAsks(found, section = asks, list = askList, shown = shownAsks) {
     if (!section || !list) return;
     const cards = Array.isArray(found) ? found.filter((card) => isObject(card) && typeof card.id === "string" &&
       typeof card.gate === "string" && typeof card.text === "string" && Array.isArray(card.choices)) : [];
