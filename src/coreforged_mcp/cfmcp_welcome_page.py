@@ -1138,8 +1138,8 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-        from coreforged_mcp.cfmcp_gate import _answered_for_guard
-        if not owner_screen and getattr(gate, "question", False) and _answered_for_guard(gate):  # a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
+        from coreforged_mcp.cfmcp_gate import _answered_for_guard, _asks_text
+        if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or _answered_for_guard(gate)):  # the owner's own words are theirs to write, and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
