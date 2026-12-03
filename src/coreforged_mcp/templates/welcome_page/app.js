@@ -478,7 +478,7 @@
         else { send.disabled = false; input.disabled = false; }
       };
       send.addEventListener("click", give);
-      input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) give(); }); // Enter sends, but not while an input method is composing
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) give(); }); // Enter sends, but not while an input method is composing
       buttons.push(send);
       row.append(input, send);
       item.append(text, row, said);

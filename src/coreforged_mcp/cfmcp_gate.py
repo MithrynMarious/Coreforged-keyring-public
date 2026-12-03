@@ -1453,7 +1453,7 @@ def read_question(gate: "Gate", text: str) -> tuple[Verdict, str | None]:
         return read_measurement_id(text)
     if _asks_number(gate):  # a count the buyer types; a zero records nothing
         verdict, said = read_number(text)
-        whole = count_shaped(_THOUSANDS.sub("", text or ""))  # the number alone, or with known count words: a number inside other words is no count
+        whole = count_shaped(_DURATION_OR_STEP.sub(" ", _THOUSANDS.sub("", text or "")), words=_ASKED_COUNT_WORDS)  # the number alone, or with the question's own words: a number inside other words is no count
         if verdict == "pass":
             return ("pass", said.split()[-1].rstrip(".")) if whole else ("unclear", None)
         if verdict == "not_yet" and said == _ZERO_READ and _asks_any_number(gate):  # 0 is a number here
@@ -1708,6 +1708,9 @@ def pause_pending(gate: "Gate", path_name: str, journey_state: dict) -> bool:
 _COUNT_WORDS = frozenset(
     "users user people person visitors visitor active i i'm see can there are is about around roughly "
     "approximately yes yeah yep ok okay now right currently just in on the realtime ga4 dashboard report".split())
+# What a count question's own answer may carry beside its number: the first prompt's words, and the nouns the questions ask for ("2 key events",
+# "3 cart adds", "2 conversions", "added to cart") and "last" ("Last 5 minutes: 3"). Anything else beside the number is no count.
+_ASKED_COUNT_WORDS = _COUNT_WORDS | frozenset("key keys event events cart carts add adds added to conversion conversions last".split())
 _NEGATIONS = frozenset(
     "no not nope nah never nothing nobody dont didnt doesnt isnt wasnt cant wont havent hasnt arent aint couldnt "
     "wouldnt".split())
@@ -1731,11 +1734,11 @@ def holds_a_no(text: str) -> bool:
     return any(word in _NOT_A_COUNT or word.endswith("n't") for word in _count_words(text))
 
 
-def count_shaped(text: str) -> bool:
-    """Whether the whole answer is shaped like a count: one number, alone or with known count words."""
-    words = _count_words(text)
-    numbers = [word for word in words if word.isdigit() and word.isascii() or word in ("none", "zero")]
-    return len(numbers) == 1 and all(word in _COUNT_WORDS for word in words if word not in numbers)
+def count_shaped(text: str, words: frozenset = _COUNT_WORDS) -> bool:
+    """Whether the whole answer is shaped like a count: one number, alone or with known count words (``words``: the first prompt's, or a count question's own)."""
+    found = _count_words(text)
+    numbers = [word for word in found if word.isdigit() and word.isascii() or word in ("none", "zero")]
+    return len(numbers) == 1 and all(word in words for word in found if word not in numbers)
 
 
 def read_pause(text: str) -> str:
