@@ -1028,7 +1028,7 @@ def _page_log(owner_screen: bool) -> str | None:
 
 
 def _list_waiting(owner_screen: bool) -> None:
-    """List every question the owner can answer now in a served kit (cfmcp_gate.list_waiting_questions), so GET /status draws a card for each, asked through the gate tool or not. Only on a page the
+    """List every question and step the owner can answer now in a served kit (cfmcp_gate.list_waiting_questions), so GET /status draws a card for each, asked through the gate tool or not. Only on a page the
     gateway opened in the owner's own browser, the one place a card is drawn, and it never holds the page up."""
     if not owner_screen:
         return
