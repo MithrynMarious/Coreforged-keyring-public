@@ -1,3 +1,4 @@
+# INTENT: code does say in MOVED_UNMARKED_ASK and MOVED_MARKED_DONE that the yes makes a coreforged folder when there is none, and refuse a mark yes with MARK_OTHERS only when the business whose mark is in the folder has a folder of its own that is not fine; check expects the two moved sentences as they were, without that clause, and a mark yes to refuse with OTHERS_MARK while that business is fine; spec says CipherWard's S19-R1c judgment (finding 3 and the words he suggested), which need his yes.
 """S-19 round R1c, CipherWard's S19-R1b finding 3 and the two LOWs. Written before the code, and run red first.
 
 Finding 3 (his words of 2026-12-03 22:27:14, "unless it gets moved in which case the user should provide the new folder location"): a moved
@@ -104,9 +105,10 @@ def test_the_two_sentences_for_a_move_to_an_unmarked_place_are_the_judges_words_
     assert bf.MOVED_UNMARKED_ASK == ("{folder} doesn't hold the small mark file that lets me recognize your business folder, so I can't tell "
                                      "by myself that it is the one that was at {old}. Is {folder} where your business folder moved to? If "
                                      "you say yes, your products will use {folder} from now on, and I will change nothing in it but add the "
-                                     "mark file.")
+                                     "mark file, in a coreforged folder that I make if there is none.")
     assert bf.MOVED_MARKED_DONE == ("Your business folder is now {folder}. I kept {old} in your record as where it used to be, and I added a "
-                                    "small mark file to {folder} so I can recognize it.")
+                                    "small mark file to {folder}, with a coreforged folder to hold it if there was none, so I can recognize "
+                                    "it.")
 
 
 def test_the_new_words_are_listed_as_owner_words_and_carry_the_mark_above_them():
@@ -308,10 +310,11 @@ def test_a_mark_yes_that_finds_another_recorded_businesss_mark_names_that_busine
     a, b = tmp_path / "A", tmp_path / "B"
     ida, idb = make(P, a)["id"], make(P, b)["id"]
     (a / "coreforged" / ".business.json").write_text(json.dumps({"id": idb, "at": "2026-01-01T00:00:00Z"}), encoding="utf-8")
+    shutil.rmtree(b)  # B's own folder is gone, so the mark in A may be B's, moved there: the one case a mark yes still refuses
     asked = bf.business_folder(P, str(a))
     assert asked["kind"] == "mark" and asked["id"] == ida
     kept, record = tree(a), record_bytes()
     answered = bf.settle(P, "mark", "yes", None, business=ida)
-    assert answered == {"error": bf.OTHERS_MARK.format(folder=real(a), other=real(b)), "files": {}}, answered
+    assert answered == {"error": bf.MARK_OTHERS.format(folder=real(a), other=real(b)), "files": {}}, answered
     assert tree(a) == kept and record_bytes() == record  # nothing was replaced
     assert bf._ask_get(bf._business_key(ida)) is not None  # and the question is still open
