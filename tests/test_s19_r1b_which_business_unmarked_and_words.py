@@ -1,3 +1,4 @@
+# INTENT: code does word the another question and its yes for a folder that is not there yet as the yes making the folder itself (ANOTHER_ASK_NEW, ANOTHER_ASK_MANY_NEW, ANOTHER_DONE_NEW) and take a moved answer to a place with no mark as one question for the same business, never an adopt; check expects the another yes for a folder that is not there to say ANOTHER_DONE, and a moved answer to a place with no mark to be the adopt question; spec says CipherWard's S19-R1b judgment, LOW 4 (a variant in FIRST_ASK_NEW's form) and finding 3 (item 7), with his words of 2026-12-03 22:27:14.
 """S-19 round R1b: CipherWard's S19-R1 hold, answered. Written before the code, and run red first.
 
 HIGH 1: a renew with two businesses waiting renews the one the caller names, never waiting[0] by accident.
@@ -279,7 +280,7 @@ def test_an_another_yes_says_what_it_made_and_never_answers_with_the_words_for_t
     make(P, a)
     bf.business_folder(P, str(b))
     done = bf.settle(P, "another", "yes", str(b))
-    assert done["next"] == bf.ANOTHER_DONE.format(folder=real(b), card=done["card"])
+    assert done["next"] == bf.ANOTHER_DONE_NEW.format(folder=real(b), card=done["card"])  # b was not there yet: the yes made the folder itself
     for part in ("coreforged folder", "mark file", "blank Brand Card"):
         assert part in done["next"]
     (c / "coreforged").mkdir(parents=True)
@@ -295,11 +296,9 @@ def test_an_another_yes_says_what_it_made_and_never_answers_with_the_words_for_t
 
 def test_an_adopt_yes_that_leaves_another_business_on_record_does_not_say_it_is_now_the_business_folder(home, tmp_path):
     old, other = tmp_path / "Old", tmp_path / "Other"
-    make(P, old)
-    shutil.rmtree(old)
     (other / "coreforged").mkdir(parents=True)
-    assert bf.business_folder(P)["kind"] == "moved"
-    assert bf.settle(P, "moved", "yes", str(other))["kind"] == "adopt"  # no mark there: the adopt question
+    assert bf.business_folder(P, str(other))["kind"] == "adopt"  # no business is on record yet: the adopt question
+    make(P, old)  # a business comes on record before the yes
     done = bf.settle(P, "adopt", "yes", str(other))
     assert done["next"] == bf.ANOTHER_ADOPT_DONE.format(folder=real(other)) and "is now" not in done["next"] and len(bf.businesses()) == 2
 

@@ -1,3 +1,4 @@
+# INTENT: code does (1) tell a recorded folder that is gone from one that is there without its mark, asking the second a question of its own (kind mark, UNMARKED_ASK) where the first is asked MOVED_ASK (kind moved), and (2) answer a moved answer that names a place holding no mark with one question that names both places (kind moved, MOVED_UNMARKED_ASK), never the adopt question; check expects (1) a mark that is gone and a mark that holds another id both to ask kind moved, and (2) a moved answer to a place with no mark to be the adopt question (kind adopt); spec says his words of 2026-12-03 22:27:14, "unless it gets moved in which case the user should provide the new folder location", read by CipherWard's S19-R1b judgment (item 7): a move to an unmarked place moves the same business and is never an adopt, and a folder there without its mark is its own question, not the one for a folder that is gone.
 """S-19 round R1: the business folder record (cfmcp_business_folder), written before the code.
 
 One record of where the business's files live, ~/.coreforged/business/folders.json, read by every kit through business_folder() and
@@ -385,23 +386,24 @@ def test_ac7_a_yes_with_no_question_open_does_not_re_point_the_record(home, tmp_
     assert "ask" in answered and record_bytes() == before and bf.read_record()["businesses"][0]["folder"] == old
 
 
-def test_ac7_a_new_place_with_no_mark_is_the_adopt_question_and_changes_nothing(home, tmp_path):
+def test_ac7_a_new_place_with_no_mark_is_the_moved_question_naming_both_places_and_changes_nothing(home, tmp_path):
     done, old, new = moved_business(tmp_path)
     other = tmp_path / "Other"
     (other / "coreforged").mkdir(parents=True)
     bf.business_folder("business-plan")
     before = record_bytes()
     answered = bf.settle("business-plan", "moved", "yes", str(other))
-    assert answered["kind"] == "adopt" and record_bytes() == before and not (other / "coreforged" / ".business.json").exists()
+    assert answered["kind"] == "moved" and answered["ask"] == bf.MOVED_UNMARKED_ASK.format(folder=real(other), old=old)
+    assert record_bytes() == before and not (other / "coreforged" / ".business.json").exists()
 
 
 def test_ac7_a_mark_that_holds_another_id_counts_as_missing(home, tmp_path):
     biz = tmp_path / "Biz"
     make("business-plan", biz)
     Path(biz / "coreforged" / ".business.json").write_text('{"id": "b-other", "at": "2026-01-01T00:00:00Z"}', encoding="utf-8")
-    assert bf.business_folder("business-plan")["kind"] == "moved"
+    assert bf.business_folder("business-plan")["kind"] == "mark"
     (biz / "coreforged" / ".business.json").unlink()
-    assert bf.business_folder("business-plan")["kind"] == "moved"
+    assert bf.business_folder("business-plan")["kind"] == "mark"
 
 
 def test_ac7_the_folder_given_that_holds_the_records_mark_is_asked_about_as_moved_too(home, tmp_path):
