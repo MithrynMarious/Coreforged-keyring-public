@@ -1,3 +1,4 @@
+# INTENT: code does list every question the owner can answer now beside the spend card (FF6n); check expects the menu's asks to hold the spend card alone, and none once it is answered; spec says his answer of 2026-12-03, by 20:40:26, "Yes, in 1.5.5", to a card for every waiting question
 """WP04 round C2e: the menu card through the page's own server, as the owner's browser meets it.
 
 The page the gateway opened in the owner's own browser gets the open ask's card in GET /status, draws it from app.js, and takes its answer at
@@ -49,12 +50,12 @@ def test_the_owners_page_shows_the_card_takes_its_yes_once_and_drops_it():
     url, live, _ = ai_session()
     cookie = owner_session(live)
     asyncio.run(g.ask_to_spend(None, SITE, 0.36, PLAN, what="3 questions to ChatGPT for 2026-11", requests=3))
-    cards = status(url, cookie)["asks"]
-    assert len(cards) == 1 and cards[0]["gate"] == g.SPEND_GATE and "sends 3 requests" in cards[0]["text"]
+    cards = [card for card in status(url, cookie)["asks"] if card["gate"] == g.SPEND_GATE]  # the menu lists every waiting question too now (FF6n)
+    assert len(cards) == 1 and "sends 3 requests" in cards[0]["text"]
     assert g.pending_spend() not in json.dumps(cards)
     code, said = press(url, cookie, cards[0], "yes")
     assert code == 200 and said["verdict"] == "pass" and g.pending_spend() is None
-    assert "asks" not in status(url, cookie)
+    assert [card for card in status(url, cookie).get("asks", []) if card["gate"] == g.SPEND_GATE] == []
     code, said = press(url, cookie, cards[0], "yes")
     assert (code, said["verdict"], said["assumption"]) == (200, "already", "You already answered this.")
 

@@ -424,8 +424,8 @@ KEY_BAD_NAME_DRAFT = ("Check the name, the service and who may use it: letters, 
 KEY_BAD_VALUE_DRAFT = "CoreForged can't store that as a key. Check it and try again. Nothing was saved."
 KEY_NOT_ADDED_DRAFT = "CoreForged couldn't add that key just now, and nothing was saved. Please try again in a moment."
 KEY_NO_SESSION_DRAFT = "Adding a key here isn't set up on this computer yet. Use a terminal to add it."
-ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt or at your terminal, not on this page. The page can't "
-                            "tell that it was opened by you, so it takes no answer here for a step like this.")
+ANSWERED_ELSEWHERE_DRAFT = ("This one is answered in your AI app's own prompt, at your terminal, or in the CoreForged menu you open with coreforged-mcp menu, not on this page. "
+                            "The page can't tell that it was opened by you, so it takes no answer here for a step like this.")
 STANDING_ELSEWHERE_DRAFT = ("Turning this on lets your AI use your keys, so it is done at your terminal or on a menu CoreForged opened in your "
                             "own browser. This page is independent of this session for security reasons.")
 KEY_BUSY_DRAFT = "CoreForged is busy with another change. Please try again in a moment."
@@ -1027,6 +1027,18 @@ def _page_log(owner_screen: bool) -> str | None:
         return None
 
 
+def _list_waiting(owner_screen: bool) -> None:
+    """List every question the owner can answer now in a served kit (cfmcp_gate.list_waiting_questions), so GET /status draws a card for each, asked through the gate tool or not. Only on a page the
+    gateway opened in the owner's own browser, the one place a card is drawn, and it never holds the page up."""
+    if not owner_screen:
+        return
+    try:
+        from coreforged_mcp.cfmcp_gate import list_waiting_questions
+        list_waiting_questions()
+    except Exception:
+        pass
+
+
 def _page_asks(owner_screen: bool) -> list:
     """The cards for GET /status: one for each ask open now that the owner answers on their own screen (cfmcp_gate.owner_ask_cards),
     only on a page the gateway opened in the owner's own browser, the one place a card's answer counts. Each has the ask's card id, the
@@ -1139,9 +1151,11 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-        from coreforged_mcp.cfmcp_gate import _answered_for_guard, _asks_text
+        from coreforged_mcp.cfmcp_gate import ACTED_ON_DRAFT, ANSWERS_UNREADABLE_DRAFT, _answered_for_guard, _answered_guard_reason, _asks_text
         if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or getattr(gate, "chat_needs_ask_id", False) or _answered_for_guard(gate)):  # the owner's own words are theirs to write; so is a question the chat takes only against the card the owner was shown (the findings ledger: a seal is never taken back); and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
-            return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+            reason = _answered_guard_reason(gate)  # the two cases the menu has no button for (an answer that was acted on, a store that can't be read) say so in words of their own
+            words = ANSWERS_UNREADABLE_DRAFT if reason == "unreadable" else ACTED_ON_DRAFT if reason == "acted" else ANSWERED_ELSEWHERE_DRAFT
+            return 200, {"verdict": "not_yet", "assumption": words, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
         return 500, {"error": "server_error"}
@@ -1703,6 +1717,7 @@ class _Page:
             }
             if self._visit:
                 answer["claimed"] = [dict(entry) for entry in self._visit]
+            _list_waiting(self._owner_screen)  # every question the owner can answer now has its card, asked through the gate tool or not
             asks = _page_asks(self._owner_screen)  # the cards for the owner's own answers, on their own page only
             if asks:
                 answer["asks"] = asks
