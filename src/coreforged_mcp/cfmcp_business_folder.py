@@ -189,7 +189,8 @@ OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHE
                "FIRST_ASK", "FIRST_ASK_NEW", "ADOPT_ASK", "MOVED_ASK", "ANOTHER_ASK", "ANOTHER_HOLDS", "WHICH_ASK", "WHERE_ASK",
                "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
                "NOT_FULL_PATH", "NOT_A_FOLDER", "IS_A_LINK", "NO_PARENT", "LINK_INSIDE", "NOT_A_PRODUCT", "OTHERS_MARK", "NO_MARK",
-               "COULD_NOT")
+               "COULD_NOT", "LABELS_FIRST", "LABELS_ADOPT", "LABELS_ANOTHER", "LABELS_MOVED", "LABELS_MARK", "LABELS_MOVED_UNMARKED", "ROW_GONE", "ROW_UNMARKED",
+               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD")
 
 _ASK_LIFE = 24 * 60 * 60 * 10 ** 9  # how long a question holds, in nanoseconds
 _ASK_SKEW = 60 * 10 ** 9  # how far ahead of this computer's clock a note may be dated
@@ -600,6 +601,14 @@ def _ask_new(real: str) -> dict:
 def _ask_another(real: str, listed: list) -> dict:
     if not listed:  # no business is on record, so there is nothing for this to be another to: that is the first question
         return _ask_new(real)
+    text, ours = _another_text(real, listed)
+    _ask_put(_folder_key(real), ("another", "moved") if ours else ("another",), folder=real)
+    return {"ask": text, "kind": "another", "folder": real, "recorded": [one["folder"] for one in listed], "holds_mark": ours,
+            "files": {}}
+
+
+def _another_text(real: str, listed: list):
+    """The words of the another question for a folder not on record, and whether the folder holds a recorded business's mark. It writes nothing."""
     holds = _read_mark(real)
     ours = next((one for one in listed if holds and one["id"] == holds["id"]), None)
     recorded = _listing([one["folder"] for one in listed])
@@ -607,10 +616,7 @@ def _ask_another(real: str, listed: list) -> dict:
         template = ANOTHER_ASK_NEW if len(listed) == 1 else ANOTHER_ASK_MANY_NEW
     else:
         template = ANOTHER_ASK if len(listed) == 1 else ANOTHER_ASK_MANY
-    text = template.format(recorded=recorded, folder=real) + (ANOTHER_HOLDS if ours else "")
-    _ask_put(_folder_key(real), ("another", "moved") if ours else ("another",), folder=real)
-    return {"ask": text, "kind": "another", "folder": real, "recorded": [one["folder"] for one in listed], "holds_mark": bool(ours),
-            "files": {}}
+    return template.format(recorded=recorded, folder=real) + (ANOTHER_HOLDS if ours else ""), bool(ours)
 
 
 def _answer(one: dict) -> dict:
@@ -629,7 +635,7 @@ def business_folder(product: str, project_dir: str | None = None) -> dict:
     written to or recorded before the owner's yes, and the question names both folders. With more than one business, it asks which and
     never picks by recency. With no record, it asks where, or, for a folder given, whether to make it (first) or to take the coreforged
     folder that is there (adopt). It writes nothing but a note of the question, and it searches nothing."""
-    if product not in PRODUCTS:
+    if product not in PRODUCTS and product != MENU:
         return {"error": NOT_A_PRODUCT.format(product=product)}
     listed = businesses()
     real = None
@@ -824,7 +830,7 @@ def settle(product: str, kind: str, owner_yes: str, folder: str | None = None, b
     than one business waiting for a renew, a mark or a move to an unmarked place, business is the id of the one the yes is for (the ask gave it); without it the answer
     is which, and nothing is changed. Each call checks, makes and records under the gateway's lock, so two at once record one business,
     and a record that can't be written undoes what the yes made and says so."""
-    if product not in PRODUCTS:
+    if product not in PRODUCTS and product != MENU:
         return {"error": NOT_A_PRODUCT.format(product=product)}
     if kind not in KINDS:
         return {"error": f"{kind!r} is not a kind of answer. The kinds are {', '.join(KINDS)}."}
@@ -1103,3 +1109,176 @@ def _settle_renew(product: str, owner_yes: str, folder, business) -> dict:
         return {"error": "The record changed while this was being answered, so nothing was changed. Ask again.", "files": {}}
     return {"folder": place, "id": one["id"], "made": True, "made_project": ("dir", place) in made, "renewed": True, "source": "record",
             "card": card_places(place)[0], "next": RENEW_DONE.format(folder=place), "files": {}}
+
+
+# --- On the menu page: the owner's own screen (S19-R2b) ---------------------------------------------------------------------------
+#
+# The menu page shows "Your business folder" (each recorded folder) and a card for each open question, so what chat does can be done there. A card
+# is made from a live note and the record as they are now, and making it writes nothing. The owner's click is their own yes, from their own screen,
+# so the page's answer runs the same settle call as chat with "yes" as the owner's words, and a typed path goes through the same place rules as a
+# path an AI passes (settle's and business_folder's _given). The id of a card is a digest of its note's key and time: no path is in it.
+
+MENU = "menu"  # the caller the menu page gives business_folder and settle
+FOLDER_GATE = "business_folder"  # the gate name a folder card carries on the menu page's card path
+WHERE_ID = hashlib.sha256(b"cfmcp-folder-where").hexdigest()[:32]  # the where control's one id
+
+# [needs his yes] the buttons on a card for a new business folder (first).
+LABELS_FIRST = {"first": "Yes, make it there", "mistake": "No, that was a mistake"}
+# [needs his yes] the buttons on a card for a folder that already has a coreforged folder (adopt).
+LABELS_ADOPT = {"adopt": "Yes, that is my business folder", "mistake": "No, that was a mistake"}
+# [needs his yes] the buttons on a card for a folder given beside the business already on record (another).
+LABELS_ANOTHER = {"moved": "It is my business folder, moved here", "another": "It is another business", "mistake": "No, that was a mistake"}
+# [needs his yes] the buttons on a card for a recorded folder that is gone (moved): its typed place, a new one, or leave it.
+LABELS_MOVED = {"moved": "It moved: use the folder I typed", "renew": "Make a new one", "mistake": "Leave it for now"}
+# [needs his yes] the buttons on a card for a recorded folder that has lost its mark (mark): the mark back, its typed place, or leave it.
+LABELS_MARK = {"mark": "Yes, put the mark back", "moved": "It moved: use the folder I typed", "mistake": "Leave it for now"}
+# [needs his yes] the buttons on the card that names both places when the folder the owner gave holds no mark (moved_unmarked).
+LABELS_MOVED_UNMARKED = {"moved": "Yes, my business folder moved there", "mistake": "No, that was a mistake"}
+CARD_LABELS = {"first": LABELS_FIRST, "adopt": LABELS_ADOPT, "another": LABELS_ANOTHER, "moved": LABELS_MOVED, "mark": LABELS_MARK,
+               "moved_unmarked": LABELS_MOVED_UNMARKED}
+# [needs his yes] under a recorded folder on the menu page's row when the folder is not there.
+ROW_GONE = "This folder is not there any more."
+# [needs his yes] under a recorded folder on the menu page's row when the folder is there but its small mark file is gone or is another business's.
+ROW_UNMARKED = "This folder is there, but the small mark file that lets me recognize it is gone."
+# [needs his yes] the menu page's reply to an answer the question did not offer.
+NOT_OFFERED = "That is not one of the answers to this question, so nothing was changed."
+# [needs his yes] the menu page's reply to "mistake": nothing changes and the question stays open.
+MISTAKE_KEPT = "Nothing was changed. The question stays open for a day, and you can answer it here any time before then."
+# [needs his yes] the menu page's reply when the answer finds the folder already on the record.
+ON_RECORD = "{folder} is already your business folder, so nothing was changed."
+
+
+def _card_id(key: str, asked_at) -> str:
+    return hashlib.sha256(f"cfmcp-folder-card:{key}:{asked_at}".encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def _live_notes() -> list:
+    """Every note of a question still open (24 hours), read and checked as _ask_get checks one. It changes nothing but the notes that have lapsed."""
+    folder = asks_folder()
+    try:
+        names = [name for name in os.listdir(folder) if name.endswith(".json")]
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                key = json.load(handle).get("key")
+        except (OSError, ValueError, AttributeError):
+            continue
+        note = _ask_get(key) if isinstance(key, str) else None
+        if note is not None:
+            found.append(note)
+    return found
+
+
+def _card(note: dict, kind: str, text: str, choices: list, typed: bool = False, business=None) -> dict:
+    return {"id": _card_id(note["key"], note["asked_at"]), "kind": kind, "text": text, "choices": choices, "labels": dict(CARD_LABELS[kind]),
+            "typed": typed, "business": business, "folder": note.get("folder")}
+
+
+def _card_for(note: dict, listed: list):
+    """The card for one live note, or None when its question no longer stands: the folder came onto the record, a recorded folder is fine again."""
+    key, kinds, real = note["key"], tuple(note["kinds"]), note.get("folder")
+    if key.startswith("business:"):
+        one = next((item for item in listed if item["id"] == note.get("id")), None)
+        if one is None:
+            return None
+        state = _state(one)
+        if kinds == ("moved", "renew") and state == "gone":
+            return _card(note, "moved", MOVED_ASK.format(folder=one["folder"]), ["moved", "renew", "mistake"], typed=True, business=one["id"])
+        if kinds == ("mark", "moved") and state == "unmarked":
+            return _card(note, "mark", UNMARKED_ASK.format(folder=one["folder"]), ["mark", "moved", "mistake"], typed=True, business=one["id"])
+        return None
+    if not key.startswith("folder:") or not isinstance(real, str) or any(_same_file(item["folder"], real) for item in listed):
+        return None
+    if kinds == ("first",) and not listed:
+        return _card(note, "first", (FIRST_ASK_NEW if not os.path.isdir(real) else FIRST_ASK).format(folder=real), ["first", "mistake"])
+    if kinds == ("adopt",) and not listed:
+        return _card(note, "adopt", ADOPT_ASK.format(folder=real), ["adopt", "mistake"])
+    if kinds in (("another",), ("another", "moved")) and listed:
+        text, _ours = _another_text(real, listed)
+        return _card(note, "another", text, (["moved"] if "moved" in kinds else []) + ["another", "mistake"])
+    if kinds == ("moved",) and isinstance(note.get("id"), str):
+        one = next((item for item in listed if item["id"] == note["id"]), None)
+        if one is not None:
+            return _card(note, "moved_unmarked", MOVED_UNMARKED_ASK.format(folder=real, old=one["folder"]), ["moved", "mistake"], business=one["id"])
+    return None
+
+
+def open_questions() -> list:
+    """The questions the owner can answer now, one card for each live note whose question still stands: {"id", "kind", "text", "choices", "labels",
+    "typed", "business", "folder"}. The words are the question's own, as business_folder put it. It writes nothing. A question put to the owner
+    that has no note (which, where) is no card here: the row lists every business, and the where control is the row's own."""
+    listed = businesses()
+    found = []
+    for note in sorted(_live_notes(), key=lambda item: (item["asked_at"], item["key"])):
+        try:
+            card = _card_for(note, listed)
+        except (OSError, ValueError, KeyError, TypeError):
+            card = None
+        if card is not None:
+            found.append(card)
+    return found
+
+
+def page_cards() -> list:
+    """The cards as the menu page gets them: no folder and no business id beyond the question's own words and its card id."""
+    return [{key: value for key, value in card.items() if key not in ("business", "folder")} for card in open_questions()]
+
+
+def folder_row() -> dict:
+    """The row "Your business folder", for the owner's own page only: each recorded folder with what is wrong with it, if anything, and, when no
+    business is on record, the where control. Only what is on the record: a folder asked about and not yet recorded is not on it."""
+    ones = businesses()
+    row = {"businesses": []}
+    for one in ones:
+        state = _state(one)
+        row["businesses"].append({"id": one["id"], "folder": one["folder"], "state": state, "note": ROW_GONE if state == "gone" else ROW_UNMARKED if state == "unmarked" else ""})
+    if not ones:
+        row["where"] = {"id": WHERE_ID, "text": WHERE_ASK, "choices": ["where"], "typed": True}
+    return row
+
+
+def _page_reply(reply: dict) -> dict:
+    """settle's or business_folder's reply as the page says it: a refusal (unclear, the card stays), a question (not_yet, a card of its own comes), or done (pass)."""
+    if "error" in reply:
+        return {"verdict": "unclear", "words": reply["error"]}
+    if "ask" in reply:
+        return {"verdict": "not_yet", "words": reply["ask"]}
+    return {"verdict": "pass", "words": reply.get("next") or ON_RECORD.format(folder=reply.get("folder", ""))}
+
+
+def page_answer(card_id, choice, typed=None):
+    """The owner's answer to a card, from their own screen (the caller has checked that): None when no open question has this card id (answered, lapsed,
+    changed or never asked), else {"verdict", "words"}. The answer has to be one the card offers. mistake changes nothing. Every other answer is the owner's
+    yes to the question, and runs the same settle call chat runs, with "yes" as the owner's words: the folder is the note's own, or the place the owner
+    typed (a moved or a renew), which settle checks with the place rules."""
+    card = next((item for item in open_questions() if item["id"] == card_id), None) if isinstance(card_id, str) else None
+    if card is None:
+        return None
+    if choice not in card["choices"]:
+        return {"verdict": "unclear", "words": NOT_OFFERED}
+    if choice == "mistake":
+        return {"verdict": "not_yet", "words": MISTAKE_KEPT}
+    place = typed.strip() if isinstance(typed, str) else ""
+    if choice == "moved" and card["typed"]:
+        reply = settle(MENU, "moved", "yes", folder=place, business=card["business"])
+    elif choice == "moved":
+        reply = settle(MENU, "moved", "yes", folder=card["folder"], business=card["business"])
+    elif choice == "renew":
+        reply = settle(MENU, "renew", "yes", folder=place or None, business=card["business"])
+    elif choice == "mark":
+        reply = settle(MENU, "mark", "yes", business=card["business"])
+    else:
+        reply = settle(MENU, choice, "yes", folder=card["folder"])
+    return _page_reply(reply)
+
+
+def page_where(typed):
+    """The owner's typed place for a first business folder, from their own screen: None when a business is on record (nothing asks where), else the
+    reply of business_folder for that place, so the place rules apply: a refusal in its own words, or the next question (first or adopt), noted and
+    nothing made before the owner's yes."""
+    if businesses():
+        return None
+    return _page_reply(business_folder(MENU, typed.strip() if isinstance(typed, str) else ""))

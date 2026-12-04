@@ -41,6 +41,15 @@
   const expires = byId("expires");
   const products = byId("products");
   const standingNote = byId("standing-note");
+  const folderSection = byId("folder"); // "Your business folder": each recorded folder, and where to type one while none is recorded (the status carries "folder" for the owner's own page alone)
+  const folderList = byId("folder-list");
+  const folderWhere = byId("folder-where");
+  const folderWhereText = byId("folder-where-text");
+  const folderWhereInput = byId("folder-where-input");
+  const folderWhereSend = byId("folder-where-send");
+  const folderSaid = byId("folder-said");
+  let folderWhereId = null; // the where control's id, from the status
+  let folderWired = false; // the where control's button is wired once
   const asks = byId("asks"); // the cards for the asks the owner answers here: the AI's spend run, a key's removal
   const askList = byId("ask-list");
   const answers = byId("answers"); // the questions already answered, each with the choices to change it to: the owner's own page only
@@ -263,6 +272,7 @@
     if (status.reload === true && !expired) reloadOrRefresh();
     showVisit(status);
     renderAsks(status.asks);
+    renderFolder(status.folder);
     renderAsks(status.answers, answers, answerList, shownAnswers);
     renderLog(status.log);
     renderExtras(status.extras);
@@ -400,6 +410,45 @@
   if (kitFile) kitFile.addEventListener("change", () => chooseFile("plugin", kitFile));
   if (seedsFile) seedsFile.addEventListener("change", () => chooseFile("seeds", seedsFile));
 
+  // The row "Your business folder": each recorded folder with what is wrong with it, if anything, and, while none is recorded, a box to type where it should
+  // live. The status carries "folder" for the owner's own page alone. The words come from the server and go in as text; a typed place goes to the same card
+  // route as every other answer, and the question that comes back is a card of its own on the next status.
+  function renderFolder(found) {
+    if (!folderSection || !folderList) return;
+    if (!isObject(found) || !Array.isArray(found.businesses)) {
+      folderSection.hidden = true;
+      return;
+    }
+    folderSection.hidden = false;
+    folderList.replaceChildren(...found.businesses.filter((one) => isObject(one) && typeof one.folder === "string").map((one) => {
+      const item = document.createElement("li");
+      item.textContent = one.folder + (typeof one.note === "string" && one.note ? " " + one.note : "");
+      return item;
+    }));
+    const where = isObject(found.where) && typeof found.where.id === "string" && typeof found.where.text === "string" ? found.where : null;
+    if (!folderWhere) return;
+    folderWhere.hidden = where === null;
+    folderWhereId = where === null ? null : where.id;
+    if (where !== null && folderWhereText) folderWhereText.textContent = where.text;
+    if (!folderWired && folderWhereSend && folderWhereInput) {
+      folderWired = true;
+      folderWhereSend.textContent = WORDS.ask_send;
+      folderWhereInput.setAttribute("aria-label", WORDS.ask_type);
+      const sendWhere = async () => {
+        const typed = String(folderWhereInput.value || "").trim();
+        if (!typed || !folderWhereId || folderWhereSend.disabled) return;
+        folderWhereSend.disabled = true;
+        if (folderSaid) folderSaid.textContent = WORDS.ask_sending;
+        const reply = await post("/gate", { gate: "business_folder", answer: "where", name: folderWhereId, folder: typed }, [200, 400]);
+        if (folderSaid) folderSaid.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";
+        folderWhereSend.disabled = false;
+        if (reply && reply.verdict === "not_yet") { folderWhereInput.value = ""; refresh(); } // the question is a card now
+      };
+      folderWhereSend.addEventListener("click", sendWhere);
+      folderWhereInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) sendWhere(); });
+    }
+  }
+
   // One card for each ask the owner answers on their own screen, in the question's own words as the gateway asked it (folder names
   // already written out, the AI's recommendation under its label). Its buttons post the card's id, never the ask's name, and the next
   // status drops a card once it is answered. The words go in as text, never as markup.
@@ -448,7 +497,7 @@
   }
 
   function askCard(card) {
-    const own = card.gate === "listed_ask" || card.gate === "answered"; // these cards show a question's own choices, as its kit wrote them
+    const own = card.gate === "listed_ask" || card.gate === "answered" || card.gate === "business_folder"; // these cards show a question's own choices, as its kit wrote them
     const item = document.createElement("li");
     item.className = "ask";
     const text = document.createElement("p");
@@ -490,16 +539,26 @@
       item.append(text, row, said);
       return item;
     }
+    let place = null; // a folder card that takes a typed place (a business folder that moved): the box sits before the buttons, and its words go with the answer
+    if (card.gate === "business_folder" && card.typed === true) {
+      place = document.createElement("input");
+      place.type = "text";
+      place.className = "ask-input";
+      place.maxLength = 500;
+      place.setAttribute("aria-label", WORDS.ask_type);
+      row.append(place);
+    }
     for (const choice of card.choices) {
       if (typeof choice !== "string" || !(Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) || (own && choice.trim()))) continue; // a listed question's own choices show as its kit wrote them
       const button = document.createElement("button");
       button.type = "button";
       button.className = buttons.length === 0 ? "button button-primary" : "button";
-      button.textContent = Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
+      button.textContent = card.labels && typeof card.labels[choice] === "string" ? card.labels[choice] : Object.prototype.hasOwnProperty.call(ASK_WORDS, choice) ? ASK_WORDS[choice] : choice;
       button.addEventListener("click", async () => {
         for (const one of buttons) one.disabled = true; // one answer: the buttons wait while it is sent
         said.textContent = WORDS.ask_sending;
         const body = { gate: card.gate, answer: choice, name: card.id };
+        if (place && place.value.trim()) body.folder = place.value.trim(); // the typed place, for a moved or a renew; the server checks it with the place rules
         if (typeof card.product === "string") body.product = card.product; // a confirm for all names the product it is for
         const reply = await post("/gate", body, [200, 400]);
         said.textContent = reply && typeof reply.assumption === "string" ? reply.assumption : "";

@@ -483,6 +483,9 @@ WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
                     "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT,
                     "ask_too_long": ASK_TOO_LONG_DRAFT})
+# The menu page's Your business folder: the row's heading (S19-R2b). New, awaiting his yes. [needs his yes]
+FOLDER_HEAD_DRAFT = "Your business folder"
+WORDS_DRAFT.update({"folder_head": FOLDER_HEAD_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
 WORDS.update(WORDS_DRAFT)  # the page's script reads them from WORDS, with every other sentence
 
@@ -1014,6 +1017,58 @@ def _change_answer(answer: str, owner_screen: bool, name: object, kit_waits=None
     return status, reply
 
 
+_FOLDER_DONE: set = set()  # the card ids the owner answered here with a pass: a second press is told "You already answered this."
+
+
+def _folder_cards() -> list:
+    """The business folder's open questions as cards for GET /status (cfmcp_business_folder.page_cards), on the owner's own page only; the question's own
+    words, the choices it offers and a card id, never a business's id or a path of their own."""
+    try:
+        from coreforged_mcp import cfmcp_business_folder as folder
+        return [dict(card, gate=folder.FOLDER_GATE) for card in folder.page_cards()]
+    except Exception:
+        return []
+
+
+def _page_folder() -> dict | None:
+    """The row "Your business folder" for GET /status (cfmcp_business_folder.folder_row), on the owner's own page only."""
+    try:
+        from coreforged_mcp import cfmcp_business_folder as folder
+        return folder.folder_row()
+    except Exception:
+        return None
+
+
+def _folder_answer(answer: str, owner_screen: bool, name: object, typed: object = None) -> tuple[int, dict]:
+    """The page's answer to a card for a business folder question, or to the where control (cfmcp_business_folder.page_answer, page_where). It has the
+    protections the other cards have: only the owner's own page takes it (any other gets ANSWERED_ELSEWHERE_DRAFT and nothing is read or changed), the page
+    posts the card's id and never a path of its own, an id no open question has takes nothing and is written in the owner's log, and a card already
+    answered here is told "You already answered this." The answer is the owner's own yes, from their own screen, through the same settle call chat makes;
+    a typed place goes through the module's place rules. The owner's log says what happened and where, never the folder."""
+    from coreforged_mcp.cfmcp_gate import ALREADY_GIVEN_DRAFT, CARD_CLOSED_DRAFT, log_owner_event
+    if not owner_screen:  # first: only the owner's own page hears anything about a card, "already" included
+        return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
+    if typed is not None and (not isinstance(typed, str) or len(typed) > 500):  # more than the box takes: refused, and the card stays
+        return 200, {"verdict": "unclear", "assumption": ASK_TOO_LONG_DRAFT, "source": None}
+    try:
+        from coreforged_mcp import cfmcp_business_folder as folder
+        reply = folder.page_where(typed) if name == folder.WHERE_ID and answer == "where" else folder.page_answer(name, answer, typed)
+    except Exception:
+        return 500, {"error": "server_error"}
+    if reply is None:
+        if isinstance(name, str) and name in _FOLDER_DONE:
+            log_owner_event("a replay of an answer already given", "refused", "the menu page")
+            return 200, {"verdict": "already", "assumption": ALREADY_GIVEN_DRAFT, "source": None}
+        log_owner_event("an answer for no open ask", "refused", "the menu page")
+        return 200, {"verdict": "not_yet", "assumption": CARD_CLOSED_DRAFT, "source": None}
+    if reply["verdict"] == "pass" and isinstance(name, str):
+        if len(_FOLDER_DONE) > 200:
+            _FOLDER_DONE.clear()
+        _FOLDER_DONE.add(name)
+    log_owner_event("menu business folder answer", "refused" if reply["verdict"] == "unclear" else "answered", "the menu page")
+    return 200, {"verdict": reply["verdict"], "assumption": reply["words"], "source": "page"}
+
+
 def _extras_elsewhere() -> dict:
     """The answer to an install or a seed import asked on a page that isn't the owner's own: the words a card's answer gets there. Nothing was read or written."""
     return {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "message": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
@@ -1052,9 +1107,9 @@ def _page_asks(owner_screen: bool) -> list:
         return []
     try:
         from coreforged_mcp.cfmcp_gate import owner_ask_cards
-        return owner_ask_cards()
+        return owner_ask_cards() + _folder_cards()
     except Exception:
-        return []
+        return _folder_cards()
 
 
 def _page_answers(owner_screen: bool) -> list:
@@ -1103,6 +1158,9 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
     if not isinstance(answer, str) or not answer.strip():
         return 400, {"error": "bad_request"}
     from coreforged_mcp.cfmcp_gate import CHANGE_ANSWER_GATE, KIT_CARD_GATE, LISTED_ASK_GATE, REMOVE_KEY_GATE, REOPENED, SPEND_GATE
+    from coreforged_mcp.cfmcp_business_folder import FOLDER_GATE
+    if gate_name == FOLDER_GATE:  # a card for a business folder question, or the where control: the owner's own screen only
+        return _folder_answer(answer, owner_screen, payload.get("name"), payload.get("folder"))
     if gate_name == CHANGE_ANSWER_GATE:
         return _change_answer(answer, owner_screen, payload.get("name"), kit_waits)
     if gate_name == LISTED_ASK_GATE:
@@ -1733,6 +1791,9 @@ class _Page:
                 answer["log"] = checked
             if self._owner_screen:  # install and import-seeds, and the counts waiting: the owner's own page only
                 answer["extras"] = self.extras.offer()
+                row = _page_folder()  # "Your business folder": each recorded folder, on the owner's own page only
+                if row is not None:
+                    answer["folder"] = row
             if self.state == "done" and self._result is not None:
                 answer["result"] = dict(self._result)
             return answer
