@@ -1,0 +1,1067 @@
+"""The business folder: one record of where the business's files live, read by every kit (bundle story S-19, round R1).
+
+Every kit that touches the business's files used to take the project folder from the AI on each call, and kept its own notes about it.
+This module is the one place that knows it. A kit asks ``business_folder(product, project_dir=None)`` and is answered with the folder,
+a question for the owner, or an error. The owner's answer goes back through ``settle(product, kind, owner_yes, folder=None)``, which
+changes the record and the folders only on the owner's yes, and never before it. Nothing here searches the disk: it looks at the
+recorded folder and at the place it was given, and at nothing else.
+
+Where it lives, on the owner's computer only, in ~/.coreforged/business/ (the folder 0o700, its files 0o600 where the platform allows):
+- ``folders.json``: {"version": 1, "businesses": [{"id", "folder", "made_by", "source", "at", "moved": [{"from", "at"}], "renewed_at"}]}.
+  ``folder`` is the real full path of the project folder that holds coreforged/. A folder's last part is its only label: no business or
+  person's name is kept.
+- ``asks/``: one small note for each question put to the owner, kept 24 hours, as the kits' folder notes are.
+It is read from itself alone: a file that won't parse is no record, and the owner is asked again. It is never rebuilt from a backup.
+Each write is atomic, under the gateway's lock. Nothing in it is logged, put in a URL or sent anywhere: this module logs nothing, and
+the KeyRing neither reads nor writes it (a product this module does not know is refused).
+
+A mark inside the business folder, ``coreforged/.business.json`` ({"id", "at"}), is made with coreforged/. It tells the recorded
+folder from another folder at the same path, and it tells a moved folder where it turns up. A recorded folder is gone when it is not a
+folder any more, and unmarked when it is a folder whose mark is gone or holds another id: two questions, not one.
+
+When the owner's first yes makes the folder, the same step puts in it coreforged/, the mark and a blank Brand Card at
+coreforged/brand_card.md (the top of the folder: his choice of 2026-12-03, 23:22:16). The two old places, coreforged/business-plan/ and
+coreforged/eom/, are still read, and no card already made is moved. ``is_blank_card`` is the one test every reader uses, so that a card
+that still equals the template counts as no card yet.
+
+The place rules are the kits' (BR2): a drive root, the top of a share or of a mounted volume, the user's profile folder, a folder named
+coreforged (or the kit's folder inside one) and a link are never a business folder, yes or no.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import secrets
+import stat
+import time
+
+from coreforged_mcp.cfmcp_gate import _replace, journey_lock, read_yes_strict
+
+VERSION = 1
+# The products that work on the business's files. The KeyRing holds none, and is not one of them.
+PRODUCTS = ("business-plan", "financial-foundation", "eom", "digital-analytics", "paid-media")
+KIT_FOLDERS = ("business-plan", "financial-foundation", "eom", "digital-analytics", "paid-media")
+KINDS = ("first", "adopt", "moved", "renew", "another", "mark")
+MARK = ".business.json"
+CARD = "brand_card.md"
+
+# The blank Brand Card, EOM's template word for word. A string and not a data file, so the wheel carries nothing new.
+BRAND_CARD_TEMPLATE = """# Brand Card
+
+Your business's approved answers, in your own words. EOM's guide reads this card. Fill in what you know and leave the rest blank. Your AI assistant asks about a blank answer when a step needs it.
+
+## One-breath statement
+What you do, for whom, and why it matters, said in one breath.
+
+## Who it's for
+The customers you serve best.
+
+## Not for
+Who you don't serve, and what you don't sell.
+
+## Offers and prices
+Each offer, with its price or price range.
+
+## Proof
+The receipts behind your claims: reviews, results, years in business, licenses, awards. Say where each can be checked.
+
+## Customer words
+How your customers describe the problem you solve, in their words, not yours.
+
+## Service area
+Where you serve: towns, regions, or online.
+
+## Voice
+How you sound: three words, one sentence you would say, and one you never would.
+
+## Absent pitch
+What you want people to say about your business when you're not in the room.
+
+## Competitor map
+The businesses customers compare you with, each with one line on how you differ.
+"""
+
+# --- What the owner is told. Each is a draft for his sheet until he signs it. ------------------------------------------------------
+# [needs his yes] the first yes: there is no business folder yet
+FIRST_ASK = ("You have no business folder yet. It is where your products keep your business's files, and every product will use it from "
+             "then on. May I make it at {folder}, with a blank Brand Card in it?")
+# [needs his yes] the same, when the project folder itself is not there yet: one yes makes both
+FIRST_ASK_NEW = ("You have no business folder yet. It is where your products keep your business's files, and every product will use it "
+                 "from then on. May I make {folder}, and the coreforged folder in it with a blank Brand Card?")
+# [needs his yes] a coreforged folder that is already there and is not on record
+ADOPT_ASK = ("{folder} already has a coreforged folder in it. Is that your business folder? If you say yes, your products will use it "
+             "from now on, and I will change nothing in it but add a small mark file that lets me recognize it.")
+# [needs his yes] the recorded folder is not there: Gauge's words, verbatim
+MOVED_ASK = ("Your business folder isn't at {folder} any more. If you moved it, tell me where it is now. If it's gone, I can make a new "
+             "one.")
+# [needs his yes] a folder that is not the recorded one was given, and one business is on record
+ANOTHER_ASK = ("Your business folder is {recorded}, and you gave me {folder}. Is {folder} where your business moved to, another "
+               "business, or a mistake? If it is another business, I will add it to your record: I will make a coreforged folder in it "
+               "with a small mark file and a blank Brand Card, or, if it already has a coreforged folder, change nothing in it but add "
+               "the mark file. If it is a mistake, I will keep {recorded} and change nothing.")
+# [needs his yes] the same, when more than one business is on record
+ANOTHER_ASK_MANY = ("Your business folders are {recorded}, and you gave me {folder}. Is {folder} where one of your businesses moved to, "
+                    "another business, or a mistake? If it is another business, I will add it to your record: I will make a coreforged "
+                    "folder in it with a small mark file and a blank Brand Card, or, if it already has a coreforged folder, change "
+                    "nothing in it but add the mark file. If it is a mistake, I will keep your business folders as they are and change "
+                    "nothing.")
+# [needs his yes] a recorded folder that is there, but does not hold its business's mark
+UNMARKED_ASK = ("{folder} is there, but it does not hold the small mark file that tells me it is your business folder (the mark is "
+                "missing, or it is another business's). May I put your business's mark in it? I will change nothing else in it. If "
+                "your business folder moved, tell me where it is now.")
+# [needs his yes] the same, when the folder given holds the mark of the recorded business
+ANOTHER_HOLDS = " It holds the mark of your business folder, so it looks like the same folder, moved."
+# [needs his yes] more than one business is on record
+WHICH_ASK = "You have more than one business folder: {folders}. Which one is this for?"
+# [needs his yes] no folder was given and none is on record
+WHERE_ASK = ("Where should your business's files live? Choose a folder of the business's own, not your home folder or a drive root, "
+             "and tell me its full path.")
+# [needs his yes] the folder above the old one is gone too
+RENEW_WHERE_ASK = "The folder above {folder} is gone too. Where should I make your new business folder? Tell me its full path."
+# [needs his yes] what the owner is told once each yes has done its work
+FIRST_DONE = "I made your business folder at {folder}, with a blank Brand Card at {card}."
+ADOPT_DONE = "Your business folder is now {folder}. I changed nothing in it except to add a small mark file that lets me recognize it."
+MOVED_DONE = "Your business folder is now {folder}. I kept {old} in your record as where it used to be."
+# [needs his yes] Gauge's words, verbatim
+RENEW_DONE = ("I made a new business folder at {folder}. What your products had saved in the old one is gone, so some of their sections "
+              "may need doing again.")
+ANOTHER_DONE = ("I added {folder} as another business folder: I made its coreforged folder, a small mark file and a blank Brand Card "
+                "at {card}. The business folders you had are still on your record.")
+# [needs his yes] the same, when the folder already had a coreforged folder: nothing in it was changed but the mark file
+ANOTHER_ADOPT_DONE = ("I added {folder} as another business folder. It already had a coreforged folder, and I changed nothing in it "
+                      "except to add a small mark file that lets me recognize it. The business folders you had are still on your record.")
+# [needs his yes] a recorded folder that was there without its mark has its mark again
+MARK_DONE = "I put your business's mark in {folder}, in its coreforged folder, and changed nothing else there."
+# [needs his yes] a reply that is not a yes, and a yes with no question open
+NOT_A_YES = ("That reply was not taken as a yes, so nothing was changed. The question about {folder} is still open: ask the owner "
+             "again, and call again with owner_yes set to what they say.")
+NO_QUESTION = ("That yes came when no question about {folder} was open (it may have been more than 24 hours ago), so nothing was "
+               "changed. The question is open now: ask the owner, and call again with owner_yes set to what they say.")
+# [needs his yes] the folder given is not a place for a business folder
+NOT_FULL_PATH = "The business folder has to be given as a full path, such as C:/Users/you/My Business."
+NOT_A_FOLDER = "{folder} is not a folder, so nothing was changed. Ask the owner for the business folder they meant."
+IS_A_LINK = "{folder} is a link to somewhere else, so nothing was changed there. Ask the owner for the business folder itself."
+NO_PARENT = ("{folder} is not there, and neither is the folder it would be made in, so nothing was made. Ask the owner for the business "
+             "folder they meant.")
+LINK_INSIDE = "{path} leads outside the business folder or is not a folder, so nothing was changed there."
+NOT_A_PRODUCT = "{product} is not one of the products that keep their files in the business folder."
+OTHERS_MARK = "The mark in {folder} belongs to the business folder at {other}. Tell me that it moved there, or give another folder."
+NO_MARK = "{folder} holds no mark of your business folder, so I can't tell that it is the one you moved."
+COULD_NOT = "{what} could not be made: {error}. Nothing was left behind, and the owner's yes for it is used up, so the owner has to be asked again."
+
+# [needs his yes] a place for a renew that is another business's folder, or that holds a coreforged folder that is not this business's
+TAKEN = ("{folder} is already the business folder of another business on your record, so nothing was made there. Ask the owner where "
+         "this business's new folder should go.")
+HAS_COREFORGED = ("{folder} already has a coreforged folder in it that is not this business's, so nothing was made there. If it is your "
+                  "business folder, tell me that it moved there. If not, ask the owner for a folder with no coreforged folder in it.")
+# [needs his yes] a business id that is not on record
+NO_SUCH_BUSINESS = "{business} is not one of the businesses on your record, so nothing was changed."
+
+# [needs his yes] a moved answer to a place that holds no mark of the business: one question that names both places (CipherWard's words)
+MOVED_UNMARKED_ASK = ("{folder} doesn't hold the small mark file that lets me recognize your business folder, so I can't tell by myself "
+                      "that it is the one that was at {old}. Is {folder} where your business folder moved to? If you say yes, your "
+                      "products will use {folder} from now on, and I will change nothing in it but add the mark file.")
+# [needs his yes] the yes to it: the same business, moved, with its mark put in (CipherWard's words)
+MOVED_MARKED_DONE = ("Your business folder is now {folder}. I kept {old} in your record as where it used to be, and I added a small mark "
+                     "file to {folder} so I can recognize it.")
+# [needs his yes] a folder that is not there yet was given, and one business is on record: the yes makes the folder itself
+ANOTHER_ASK_NEW = ("Your business folder is {recorded}, and you gave me {folder}. It is not there yet. Is {folder} another business, or a "
+                   "mistake? If it is another business, I will add it to your record: I will make {folder}, and the coreforged folder in "
+                   "it with a small mark file and a blank Brand Card. If it is a mistake, I will keep {recorded} and change nothing.")
+# [needs his yes] the same, when more than one business is on record
+ANOTHER_ASK_MANY_NEW = ("Your business folders are {recorded}, and you gave me {folder}. It is not there yet. Is {folder} another "
+                        "business, or a mistake? If it is another business, I will add it to your record: I will make {folder}, and the "
+                        "coreforged folder in it with a small mark file and a blank Brand Card. If it is a mistake, I will keep your "
+                        "business folders as they are and change nothing.")
+# [needs his yes] the yes to either, which made the folder itself
+ANOTHER_DONE_NEW = ("I added {folder} as another business folder: I made {folder}, and its coreforged folder, a small mark file and a blank "
+                    "Brand Card at {card}. The business folders you had are still on your record.")
+
+OWNER_WORDS = ("MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHER_ASK_NEW", "ANOTHER_ASK_MANY_NEW", "ANOTHER_DONE_NEW", "UNMARKED_ASK",
+               "ANOTHER_ASK_MANY", "ANOTHER_ADOPT_DONE", "MARK_DONE", "TAKEN", "HAS_COREFORGED", "NO_SUCH_BUSINESS",
+               "FIRST_ASK", "FIRST_ASK_NEW", "ADOPT_ASK", "MOVED_ASK", "ANOTHER_ASK", "ANOTHER_HOLDS", "WHICH_ASK", "WHERE_ASK",
+               "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
+               "NOT_FULL_PATH", "NOT_A_FOLDER", "IS_A_LINK", "NO_PARENT", "LINK_INSIDE", "NOT_A_PRODUCT", "OTHERS_MARK", "NO_MARK",
+               "COULD_NOT")
+
+_ASK_LIFE = 24 * 60 * 60 * 10 ** 9  # how long a question holds, in nanoseconds
+_ASK_SKEW = 60 * 10 ** 9  # how far ahead of this computer's clock a note may be dated
+_ASKS_KEPT = 20
+
+
+# --- Where things are ---------------------------------------------------------------------------------------------------------------
+
+
+def record_folder() -> str:
+    return os.path.join(os.path.expanduser("~"), ".coreforged", "business")
+
+
+def record_path() -> str:
+    return os.path.join(record_folder(), "folders.json")
+
+
+def asks_folder() -> str:
+    return os.path.join(record_folder(), "asks")
+
+
+def card_places(folder: str) -> tuple[str, str, str]:
+    """The three places a Brand Card may be in a business folder, in the order readers look: the top of the folder first, then where
+    the Business Plan wrote it before, then EOM's own."""
+    root = os.path.join(folder, "coreforged")
+    return (os.path.join(root, CARD), os.path.join(root, "business-plan", CARD), os.path.join(root, "eom", CARD))
+
+
+def _normal(text: str) -> str:
+    text = str(text)
+    if text.startswith("\ufeff"):  # a card saved by an editor that adds a byte order mark is the same card
+        text = text[1:]
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+
+
+def is_blank_card(text) -> bool:
+    """Whether a card still equals the blank template: every reader counts such a card as no card yet."""
+    return isinstance(text, str) and _normal(text) == _normal(BRAND_CARD_TEMPLATE)
+
+
+# --- Small file helpers ---------------------------------------------------------------------------------------------------------------
+
+
+def _private(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _now() -> int:
+    """Whole nanoseconds since the epoch by this computer's clock. A test fixes the time by replacing this function."""
+    return time.time_ns()
+
+
+def _stamp() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_json(path: str, data: dict) -> None:
+    """Write data atomically: a file of its own in the same folder, then a replace. The folder is 0o700 and the file 0o600 where the
+    platform allows."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    _private(folder, 0o700)
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        _replace(tmp, path)  # the gate's replace: it tries again on Windows while a reader holds the file
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    _private(path, 0o600)
+
+
+def _write_new(path: str, text: str) -> None:
+    """Make a file that is not there, and never write over one that is."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def _folded(name: str) -> str:
+    return os.path.normcase(name).casefold()
+
+
+def _same_file(first: str, second: str) -> bool:
+    """Whether two paths are one file or folder: by identity when both exist, and by real path with the case folded when one is not there
+    yet."""
+    try:
+        if os.path.exists(first) and os.path.exists(second) and os.path.samefile(first, second):
+            return True
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(first)).casefold() == os.path.normcase(os.path.realpath(second)).casefold()
+
+
+def _is_link(path: str) -> bool:
+    """Whether path is a link of any kind, a dangling one and a Windows junction included."""
+    if os.path.islink(path):
+        return True
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return False
+    tags = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003))
+    return stat.S_ISLNK(status.st_mode) or getattr(status, "st_reparse_tag", 0) in tags
+
+
+# --- The record ------------------------------------------------------------------------------------------------------------------------
+
+
+def _shaped(data) -> bool:
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("businesses"), list):
+        return False
+    for one in data["businesses"]:
+        if not isinstance(one, dict) or not isinstance(one.get("id"), str) or not one["id"]:
+            return False
+        if not isinstance(one.get("folder"), str) or not os.path.isabs(one["folder"]) or not isinstance(one.get("moved", []), list):
+            return False
+    return True
+
+
+_READS = 20  # how many times a record that a reader holds for a moment is tried
+_READ_WAIT = 0.05  # seconds between those tries
+
+
+def _load_record():
+    """The record as parsed, or None when there is no file. On Windows a reader that holds the file for a moment makes an open fail with
+    PermissionError: that is tried 20 times, 0.05 s apart, and raised when the hold is not let go. A file that won't parse raises
+    ValueError. Any other OSError is raised at once."""
+    for attempt in range(_READS):
+        try:
+            with open(record_path(), encoding="utf-8") as handle:
+                return json.load(handle)
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == _READS - 1:
+                raise
+            time.sleep(_READ_WAIT)
+
+
+def read_record() -> dict | None:
+    """The record, or None when there is none, the file won't parse or it can't be read. It is never rebuilt from a backup."""
+    try:
+        data = _load_record()
+    except (OSError, ValueError):
+        return None
+    return data if _shaped(data) else None
+
+
+def businesses() -> list[dict]:
+    record = read_record()
+    return list(record["businesses"]) if record else []
+
+
+def _read_mark(folder: str):
+    """The mark inside a business folder as {"id", "at"}, or None when it is not there or is not one."""
+    path = os.path.join(folder, "coreforged", MARK)
+    try:
+        if _is_link(path) or not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8") as handle:
+            mark = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return mark if isinstance(mark, dict) and isinstance(mark.get("id"), str) and mark["id"] else None
+
+
+def _state(one: dict) -> str:
+    """What a recorded folder is now: "ok"; "gone" (not a folder any more, or a link); or "unmarked" (a folder, but the mark in it is
+    gone, damaged or another business's). A gone folder and an unmarked one are two different questions to the owner."""
+    folder = one["folder"]
+    if _is_link(folder) or not os.path.isdir(folder):
+        return "gone"
+    mark = _read_mark(folder)
+    return "ok" if mark is not None and mark["id"] == one["id"] else "unmarked"
+
+
+def _missing(one: dict) -> bool:
+    """Whether a recorded folder is found missing: gone, or unmarked."""
+    return _state(one) != "ok"
+
+
+# --- The place rules, from BR2 ---------------------------------------------------------------------------------------------------------
+
+
+def _no_project_top(path: str) -> bool:
+    """Whether a folder is never one to suggest as a business folder: a drive root, the top of a share or of a mounted volume, or the
+    user's profile folder."""
+    if os.path.dirname(path) == path or os.path.ismount(path):
+        return True
+    home = os.path.expanduser("~")
+    return home != "~" and _same_file(home, path)
+
+
+def _kit_folder(path: str) -> bool:
+    """Whether a folder named coreforged is one a product has used: it holds a product's folder, the mark or a Brand Card."""
+    return (any(os.path.isdir(os.path.join(path, name)) for name in KIT_FOLDERS)
+            or os.path.lexists(os.path.join(path, MARK)) or os.path.lexists(os.path.join(path, CARD)))
+
+
+def _pass_instead(clause: str, real: str, top: str) -> str:
+    hand = f"If {real} is a business folder of its own, make a coreforged folder in it by hand, and the products will use it."
+    if _no_project_top(top):  # the folder above is a drive root, the top of a share or volume, or the home folder: no business folder
+        return f"{clause}, so nothing was made there. {WHERE_ASK} {hand}"
+    return f"{clause}, so nothing was made there. Pass {top} instead, the business folder that folder belongs to. {hand}"
+
+
+def wrong_place(real: str):
+    """The sentence that refuses a folder as a business folder, or None. It is a drive root, the top of a network share or of a mounted
+    volume, or the user's profile folder; or a folder named coreforged, or a product's folder inside one; or it is inside a coreforged
+    folder a product has used. The root and the profile folder are found by asking the file system, not by comparing spellings."""
+    generic = f"so nothing was made there. {WHERE_ASK}"
+    if os.path.dirname(real) == real:
+        drive = os.path.splitdrive(real)[0]
+        share = (drive.startswith(("\\\\", "//")) and not drive.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./"))
+                 or drive.upper().startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\")))
+        what = "the top of a network share, like a drive root" if share else "a drive root"
+        return f"{real} is {what}, not a business folder, {generic}"
+    if os.path.ismount(real):
+        return f"{real} is the top of a mounted volume, like a drive root, not a business folder, {generic}"
+    home = os.path.expanduser("~")
+    if home != "~" and _same_file(home, real):
+        return f"{real} is the user's profile folder itself, not a business folder, {generic}"
+    parent, name = os.path.split(real)
+    if _folded(name) == "coreforged":
+        return _pass_instead(f"{real} is a folder named coreforged, where a business folder keeps its coreforged files, not a business "
+                             "folder", real, parent)
+    if _folded(name) in KIT_FOLDERS and _folded(os.path.basename(parent)) == "coreforged":
+        return _pass_instead(f"{real} is a product's folder inside a folder named coreforged, not a business folder", real,
+                             os.path.dirname(parent))
+    above = parent
+    while True:
+        up, called = os.path.split(above)
+        if not called:
+            return None
+        if _folded(called) == "coreforged" and _kit_folder(above):
+            return _pass_instead(f"{real} is inside a folder named coreforged ({above}), not a business folder", real, up)
+        above = up
+
+
+def _given(project_dir):
+    """A folder the caller gave, checked: (its real path, None), or (None, the sentence that refuses it). A folder that is not there
+    yet is fine when the folder above it is: the owner's yes makes it. The place rules apply either way."""
+    if not isinstance(project_dir, str) or not os.path.isabs(project_dir):
+        return None, NOT_FULL_PATH
+    if _is_link(project_dir):
+        return None, IS_A_LINK.format(folder=project_dir)
+    if os.path.lexists(project_dir) and not os.path.isdir(project_dir):
+        return None, NOT_A_FOLDER.format(folder=project_dir)
+    try:
+        real = os.path.realpath(project_dir)
+    except (OSError, ValueError) as error:
+        return None, NOT_A_FOLDER.format(folder=f"{project_dir} ({error})")
+    if not os.path.isdir(real) and not os.path.isdir(os.path.dirname(real)):
+        return None, NO_PARENT.format(folder=project_dir)
+    wrong = wrong_place(real)
+    if wrong:
+        return None, wrong
+    root = os.path.join(real, "coreforged")
+    if _is_link(root) or (os.path.lexists(root) and not os.path.isdir(root)):
+        return None, LINK_INSIDE.format(path=root)
+    return real, None
+
+
+# --- The questions, kept 24 hours -------------------------------------------------------------------------------------------------------
+
+
+def _note_file(key: str) -> str:
+    return os.path.join(asks_folder(), hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest() + ".json")
+
+
+def _drop(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _prune() -> None:
+    """Drop the notes that have lapsed or are damaged, and all but the newest twenty of the rest. Best effort."""
+    folder = asks_folder()
+    try:
+        names = [name for name in os.listdir(folder) if name.endswith(".json")]
+    except OSError:
+        return
+    live = []
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                asked = json.load(handle)["asked_at"]
+        except (OSError, ValueError, KeyError, TypeError):
+            _drop(path)
+            continue
+        if isinstance(asked, int) and not isinstance(asked, bool) and -_ASK_SKEW <= _now() - asked < _ASK_LIFE:
+            live.append((asked, path))
+        else:
+            _drop(path)
+    for _, path in sorted(live)[:-_ASKS_KEPT]:
+        _drop(path)
+
+
+def _ask_put(key: str, kinds: tuple, **fields) -> None:
+    """Note a question put to the owner. A note is only a memory that a question was asked: it changes nothing."""
+    _write_json(_note_file(key), dict(fields, key=key, kinds=list(kinds), asked_at=_now()))
+    _prune()
+
+
+def _ask_get(key: str):
+    """The note for a question that is still open, or None when there is none, it has lapsed (24 hours) or it is damaged."""
+    path = _note_file(key)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            note = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        _drop(path)
+        return None
+    asked = note.get("asked_at") if isinstance(note, dict) else None
+    if not isinstance(asked, int) or isinstance(asked, bool) or note.get("key") != key or not isinstance(note.get("kinds"), list):
+        _drop(path)
+        return None
+    if not -_ASK_SKEW <= _now() - asked < _ASK_LIFE:
+        _drop(path)
+        return None
+    return note
+
+
+def _ask_use(key: str) -> bool:
+    """Use a question up: True when this call removed its note, False when another call did first."""
+    path = _note_file(key)
+    for attempt in range(100):
+        try:
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except PermissionError:  # on Windows another call reading the note for a moment stops the remove: try again
+            if attempt == 99:
+                raise
+            time.sleep(0.01)  # a reader lets go in a moment
+    return False
+
+
+def _folder_key(real: str) -> str:
+    return "folder:" + os.path.normcase(real)
+
+
+def _business_key(business_id: str) -> str:
+    return "business:" + business_id
+
+
+def _is_yes(words) -> bool:
+    return bool(str(words or "").strip()) and read_yes_strict(str(words))[0] == "pass"
+
+
+# --- Asking -------------------------------------------------------------------------------------------------------------------------
+
+
+def _ask_first(real: str) -> dict:
+    new = not os.path.isdir(real)
+    _ask_put(_folder_key(real), ("first",), folder=real)
+    return {"ask": (FIRST_ASK_NEW if new else FIRST_ASK).format(folder=real), "kind": "first", "folder": real, "files": {}}
+
+
+def _ask_adopt(real: str, **more) -> dict:
+    _ask_put(_folder_key(real), ("adopt",), folder=real)
+    return dict({"ask": ADOPT_ASK.format(folder=real), "kind": "adopt", "folder": real, "files": {}}, **more)
+
+
+def _ask_moved(one: dict) -> dict:
+    _ask_put(_business_key(one["id"]), ("moved", "renew"), id=one["id"], folder=one["folder"])
+    return {"ask": MOVED_ASK.format(folder=one["folder"]), "kind": "moved", "folder": one["folder"], "id": one["id"], "files": {}}
+
+
+def _ask_unmarked(one: dict) -> dict:
+    _ask_put(_business_key(one["id"]), ("mark", "moved"), id=one["id"], folder=one["folder"])
+    return {"ask": UNMARKED_ASK.format(folder=one["folder"]), "kind": "mark", "folder": one["folder"], "id": one["id"], "files": {}}
+
+
+def _ask_for(one: dict) -> dict:
+    """The question a recorded folder that is not fine is asking: unmarked when it is there, moved (or deleted) when it is gone."""
+    return _ask_unmarked(one) if _state(one) == "unmarked" else _ask_moved(one)
+
+
+def _listing(folders: list) -> str:
+    return folders[0] if len(folders) == 1 else ", ".join(folders[:-1]) + " and " + folders[-1]
+
+
+def _which(ones: list) -> dict:
+    return {"ask": WHICH_ASK.format(folders=", ".join(one["folder"] for one in ones)), "kind": "which",
+            "businesses": [{"id": one["id"], "folder": one["folder"]} for one in ones], "files": {}}
+
+
+def _ask_new(real: str) -> dict:
+    """The first question for a folder when no business is on record: take the coreforged folder that is there, or make one."""
+    return _ask_adopt(real) if os.path.isdir(os.path.join(real, "coreforged")) else _ask_first(real)
+
+
+def _ask_another(real: str, listed: list) -> dict:
+    if not listed:  # no business is on record, so there is nothing for this to be another to: that is the first question
+        return _ask_new(real)
+    holds = _read_mark(real)
+    ours = next((one for one in listed if holds and one["id"] == holds["id"]), None)
+    recorded = _listing([one["folder"] for one in listed])
+    if not os.path.isdir(real):  # the folder given is not there yet: the yes makes the folder itself, and the words say so
+        template = ANOTHER_ASK_NEW if len(listed) == 1 else ANOTHER_ASK_MANY_NEW
+    else:
+        template = ANOTHER_ASK if len(listed) == 1 else ANOTHER_ASK_MANY
+    text = template.format(recorded=recorded, folder=real) + (ANOTHER_HOLDS if ours else "")
+    _ask_put(_folder_key(real), ("another", "moved") if ours else ("another",), folder=real)
+    return {"ask": text, "kind": "another", "folder": real, "recorded": [one["folder"] for one in listed], "holds_mark": bool(ours),
+            "files": {}}
+
+
+def _answer(one: dict) -> dict:
+    state = _state(one)
+    if state == "gone":
+        return _ask_moved(one)
+    if state == "unmarked":
+        return _ask_unmarked(one)
+    return {"folder": one["folder"], "id": one["id"], "source": "record"}
+
+
+def business_folder(product: str, project_dir: str | None = None) -> dict:
+    """The one read every kit makes. The answer is the business folder ({"folder", "id", "source": "record"}), a question for the owner
+    ({"ask", "kind", ...}, for which the owner's answer goes to settle), or {"error"}. With one business on record and no folder given,
+    it is that business. A folder given that is on record picks it, by real path. A folder given that is not on record is never
+    written to or recorded before the owner's yes, and the question names both folders. With more than one business, it asks which and
+    never picks by recency. With no record, it asks where, or, for a folder given, whether to make it (first) or to take the coreforged
+    folder that is there (adopt). It writes nothing but a note of the question, and it searches nothing."""
+    if product not in PRODUCTS:
+        return {"error": NOT_A_PRODUCT.format(product=product)}
+    listed = businesses()
+    real = None
+    if project_dir is not None:
+        real, refused = _given(project_dir)
+        if refused:
+            return {"error": refused}
+    if not listed:
+        if real is None:
+            return {"ask": WHERE_ASK, "kind": "where", "files": {}}
+        return _ask_adopt(real) if os.path.isdir(os.path.join(real, "coreforged")) else _ask_first(real)
+    if real is not None:
+        for one in listed:
+            if _same_file(one["folder"], real):
+                return _answer(one)
+        return _ask_another(real, listed)
+    if len(listed) == 1:
+        return _answer(listed[0])
+    return _which(listed)
+
+
+# --- Settling: the owner's yes ---------------------------------------------------------------------------------------------------------
+
+
+def _undo(made: list) -> None:
+    """Take away what a failed call made, the newest first: its files, then its folders (a folder only when it is empty again)."""
+    for kind, path in reversed(made):
+        try:
+            os.remove(path) if kind == "file" else os.rmdir(path)
+        except OSError:
+            pass
+
+
+def _make_folder(real: str, business_id: str, card: bool = True):
+    """Make what the business folder needs: the project folder when it is not there, coreforged/, the mark, and a blank Brand Card where
+    no card is yet. What this call made is taken away again if the rest can't be made. Returns (what it made, None), or (None, the
+    error). What it made is a list of ("dir" or "file", path), so that the caller can take it away again if the record can't be written."""
+    made = []
+    try:
+        if not os.path.isdir(real):
+            os.mkdir(real)
+            made.append(("dir", real))
+        root = os.path.join(real, "coreforged")
+        if not os.path.isdir(root):
+            os.mkdir(root)
+            made.append(("dir", root))
+        mark = os.path.join(root, MARK)
+        if not os.path.lexists(mark):
+            _write_new(mark, json.dumps({"id": business_id, "at": _stamp()}, sort_keys=True) + "\n")
+            made.append(("file", mark))
+        if card and not any(os.path.lexists(place) for place in card_places(real)):
+            top = card_places(real)[0]
+            _write_new(top, BRAND_CARD_TEMPLATE)
+            made.append(("file", top))
+    except OSError as error:
+        _undo(made)
+        return None, error
+    return made, None
+
+
+def _mark_made(real: str, business_id: str):
+    """Put a business's mark in its folder, over one that is gone, damaged or another business's: the one thing a mark yes writes. It
+    makes coreforged/ when that is not there, for the mark to sit in, and changes nothing else. Returns (what it made, None), or (None, the
+    error): what it made is a list of ("dir" or "file", path) that _undo takes away again if the record can't be written."""
+    root = os.path.join(real, "coreforged")
+    path = os.path.join(root, MARK)
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    made = []
+    try:
+        if not os.path.isdir(root):
+            os.mkdir(root)
+            made.append(("dir", root))
+        fresh = not os.path.lexists(path)
+        _write_new(tmp, json.dumps({"id": business_id, "at": _stamp()}, sort_keys=True) + "\n")
+        try:
+            _replace(tmp, path)
+        except BaseException:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            raise
+        if fresh:  # a mark that was not there is the yes's own, and goes with the rest if the record can't be written
+            made.append(("file", path))
+    except OSError as error:
+        _undo(made)
+        return None, error
+    return made, None
+
+
+def _put_mark(real: str, business_id: str):
+    """The mark yes: put the mark in. Returns None, or the error."""
+    return _mark_made(real, business_id)[1]
+
+
+def _locked():
+    """The gateway's lock on the record, held for a whole check, making and recording, so that two calls at once can't both pass the
+    check. A caller that holds it calls _add_business and _change_business, which do not take it again."""
+    path = record_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    return journey_lock(path)
+
+
+def _add_business(product: str, real: str, business_id: str, source: str) -> dict:
+    """Add a business to the record. The caller holds the lock (_locked). A record that can't be read for the moment, or one of a version this
+    gateway does not change, is never written over: that raises OSError, and the caller undoes what the yes made and says so."""
+    one = {"id": business_id, "folder": real, "made_by": product, "source": source, "at": _stamp(), "moved": [], "renewed_at": None}
+    try:
+        data = _load_record()
+    except ValueError:  # a file that won't parse is no record
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("version"), int) and data["version"] > VERSION:
+        raise OSError(f"the record is version {data['version']}, which this gateway does not change")
+    data = data if _shaped(data) else {"version": VERSION, "businesses": []}
+    data["businesses"] = [item for item in data["businesses"] if item["id"] != business_id and not _same_file(item["folder"], real)]
+    data["businesses"].append(one)
+    _write_json(record_path(), data)
+    return one
+
+
+def _change_business(business_id: str, change) -> dict | None:
+    """Change one business in the record. The caller holds the lock (_locked)."""
+    data = read_record()
+    if not data:
+        return None
+    found = next((item for item in data["businesses"] if item["id"] == business_id), None)
+    if found is None:
+        return None
+    change(found)
+    _write_json(record_path(), data)
+    return dict(found)
+
+
+def _held(key: str, kind: str, folder: str, owner_yes):
+    """What a yes needs before it counts: (None, the question's note) when a question about this is open and the words are a yes, else
+    (the reply that says nothing was changed, None)."""
+    note = _ask_get(key)
+    if not _is_yes(owner_yes):
+        return ({"ask": NOT_A_YES.format(folder=folder), "kind": kind, "folder": folder, "files": {}, "open": note is not None}, None)
+    if note is None or kind not in note["kinds"]:
+        return ({"ask": NO_QUESTION.format(folder=folder), "kind": kind, "folder": folder, "files": {}, "open": False, "noted": True}, None)
+    return None, note
+
+
+def _used_by_another(place: str) -> dict:
+    return {"error": f"Another call used the owner's yes for {place} a moment ago, so this one changed nothing.", "files": {}}
+
+
+def _could_not(what: str, error, made=()) -> dict:
+    """The record could not be written: take away what the yes made, and say that the yes did not do its work."""
+    _undo(list(made))
+    return {"error": COULD_NOT.format(what=what, error=error), "files": {}}
+
+
+def settle(product: str, kind: str, owner_yes: str, folder: str | None = None, business: str | None = None) -> dict:
+    """Take the owner's answer to a question business_folder put. Nothing changes without the owner's yes, in words that read as one
+    (every part a yes), to a question that is open (24 hours). A reply that is not a yes changes nothing and leaves the question open. A
+    yes with no question open changes nothing and opens the question. The kinds: first (make the folder, with coreforged/, the mark and a
+    blank Brand Card, and record it), adopt (record a coreforged folder that is there, and add only its mark), moved (the recorded folder
+    is where the owner says: folder is the new place; if it holds the record's mark the record changes, and if it holds no mark one question
+    names both places, and its yes moves the same business and puts the mark in, never an adopt), renew (the recorded folder is gone: make it
+    again at the same place, or at folder when the folder above is gone, with the same id), another (a second business), and mark (a
+    recorded folder that is there but whose mark is gone or is another business's: put the mark in, and change nothing else). With more
+    than one business waiting for a renew, a mark or a move to an unmarked place, business is the id of the one the yes is for (the ask gave it); without it the answer
+    is which, and nothing is changed. Each call checks, makes and records under the gateway's lock, so two at once record one business,
+    and a record that can't be written undoes what the yes made and says so."""
+    if product not in PRODUCTS:
+        return {"error": NOT_A_PRODUCT.format(product=product)}
+    if kind not in KINDS:
+        return {"error": f"{kind!r} is not a kind of answer. The kinds are {', '.join(KINDS)}."}
+    if kind in ("renew", "mark"):
+        with _locked():
+            return (_settle_renew if kind == "renew" else _settle_mark)(product, owner_yes, folder, business)
+    real, refused = _given(folder)
+    if refused:
+        return {"error": refused}
+    with _locked():
+        if kind == "moved":
+            return _settle_moved(product, owner_yes, real, business)
+        return _settle_new(product, kind, owner_yes, real)
+
+
+def _settle_new(product: str, kind: str, owner_yes: str, real: str) -> dict:
+    """The yes for first, adopt or another, with the lock held: the check, the making and the recording are one step."""
+    listed = businesses()
+    already = next((one for one in listed if _same_file(one["folder"], real)), None)
+    if already is not None:  # it is on record: nothing to make, and if it is not fine, what is wrong with it is its own question
+        return dict(_answer(already), files={})
+    if kind == "first" and listed:  # a record has come since the question: the folder is another business, and that is its own question
+        return _ask_another(real, listed)
+    if kind == "another" and not listed:  # the record is gone since the question: this would be the first business, its own question
+        return _ask_new(real)
+    held, _ = _held(_folder_key(real), kind, real, owner_yes)
+    if held:
+        if held.get("noted") and not _ask_get(_folder_key(real)):
+            (_ask_adopt if kind == "adopt" else _ask_first if kind == "first" else lambda r: _ask_another(r, listed))(real)
+        return held
+    if not _ask_use(_folder_key(real)):
+        return _used_by_another(real)
+    has_root = os.path.isdir(os.path.join(real, "coreforged"))
+    if kind == "adopt" and not has_root:
+        return {"error": f"{real} has no coreforged folder to take as a business folder, so nothing was changed.", "files": {}}
+    mark = _read_mark(real)
+    if mark is not None and any(one["id"] == mark["id"] for one in listed):
+        other = next(one["folder"] for one in listed if one["id"] == mark["id"])
+        return {"error": OTHERS_MARK.format(folder=real, other=other), "files": {}}
+    business_id = mark["id"] if mark else "b-" + secrets.token_hex(6)
+    adopting = kind == "adopt" or has_root  # first and another take a coreforged folder that came since as it is: no card is added
+    made, error = _make_folder(real, business_id, card=not adopting)
+    if error is not None:
+        return {"error": COULD_NOT.format(what=f"The folder {real}", error=error), "files": {}}
+    try:
+        one = _add_business(product, real, business_id, "adopted" if adopting else ("another" if kind == "another" else "made"))
+    except OSError as error:
+        return _could_not(f"The record of {real}", error, made)
+    card = card_places(real)[0]
+    more = kind == "another" or bool(listed)  # another business is on record: this one was added to it, and the words say so
+    if adopting:
+        words = ANOTHER_ADOPT_DONE if more else ADOPT_DONE
+    elif more:
+        words = ANOTHER_DONE_NEW if ("dir", real) in made else ANOTHER_DONE  # the yes made the folder itself, or only what goes in it
+    else:
+        words = FIRST_DONE
+    return {"folder": real, "id": one["id"], "made": not adopting, "made_project": ("dir", real) in made, "source": one["source"],
+            "card": None if adopting else card, "next": words.format(folder=real, card=card), "files": {}}
+
+
+def _settle_moved(product: str, owner_yes: str, real: str, business: str | None = None) -> dict:
+    """The moved yes, with the lock held. The place the owner names is the answer to the move. When it holds the mark of a recorded business,
+    the mark says which and the record changes; when it holds no mark at all, it is one question naming both places
+    (_settle_moved_unmarked), never an adopt; when its mark is one this record does not know, it is the adopt question, as before. business,
+    when given, has to be the business whose mark is there."""
+    mark = _read_mark(real)
+    if mark is None:  # no mark of any business there: the same business moves, on the yes to a question that names both places
+        return _settle_moved_unmarked(owner_yes, real, business)
+    one = next((item for item in businesses() if item["id"] == mark["id"]), None)
+    if one is None:
+        return _ask_adopt(real, said=NO_MARK.format(folder=real))
+    if business is not None and business != one["id"]:  # the owner named one business and the mark there is another's: nothing is changed
+        return {"error": OTHERS_MARK.format(folder=real, other=one["folder"]), "files": {}}
+    key = _business_key(one["id"])
+    if _same_file(one["folder"], real):
+        return {"folder": one["folder"], "id": one["id"], "source": "record", "files": {}}
+    note = _ask_get(key)
+    folder_note = _ask_get(_folder_key(real))
+    open_key = key if note is not None and "moved" in note["kinds"] else _folder_key(real) if folder_note and "moved" in folder_note["kinds"] else None
+    if not _is_yes(owner_yes):
+        return {"ask": NOT_A_YES.format(folder=real), "kind": "moved", "folder": real, "files": {}, "open": open_key is not None}
+    if open_key is None:
+        _ask_for(one)
+        return {"ask": NO_QUESTION.format(folder=real), "kind": "moved", "folder": real, "files": {}, "open": False, "noted": True}
+    if not _ask_use(open_key):
+        return _used_by_another(real)
+    old = one["folder"]
+
+    def move(item):
+        item["moved"] = list(item.get("moved", [])) + [{"from": old, "at": _stamp()}]
+        item["folder"] = real
+
+    try:
+        changed = _change_business(one["id"], move)
+    except OSError as error:
+        return _could_not("The change to your record", error)
+    if changed is None:
+        return {"error": "The record changed while this was being answered, so nothing was changed. Ask again.", "files": {}}
+    return {"folder": real, "id": one["id"], "moved": True, "source": "record", "next": MOVED_DONE.format(folder=real, old=old), "files": {}}
+
+
+# What each kind of repair is for: a renew answers a folder that is gone, a mark one that is there without its mark, a moved either.
+_NEEDS = {"renew": ("gone",), "mark": ("unmarked",), "moved": ("gone", "unmarked")}
+
+
+def _waiting(kind: str) -> list:
+    """The recorded businesses in the state this kind of yes is for whose question is still open and takes this kind."""
+    found = []
+    for one in businesses():
+        if _state(one) not in _NEEDS[kind]:
+            continue
+        note = _ask_get(_business_key(one["id"]))
+        if note is not None and kind in note["kinds"]:
+            found.append(one)
+    return found
+
+
+def _no_question(one, owner_yes, folder: str, kind: str) -> dict:
+    """A yes with no question open for this business: nothing is changed, and on a yes the question is opened for the next yes. The reply
+    names the kind that belongs to what is wrong with the folder now, which is not always the kind that was called."""
+    state = _state(one) if one is not None else "ok"
+    if state != "ok":
+        if kind != "moved":  # a moved answer stays one: the question opened for it takes the same kind
+            kind = "mark" if state == "unmarked" else "renew"
+        if _is_yes(owner_yes):
+            _ask_for(one)
+    return {"ask": NO_QUESTION.format(folder=folder), "kind": kind, "folder": folder, "files": {}, "open": False, "noted": True}
+
+
+def _pick(kind: str, owner_yes, folder, business):
+    """The recorded business a renew or a mark yes is for: (it, None), or (None, the reply that says why none is, with nothing changed).
+    It is the one the caller names by id (business), or, for a mark, by its folder; or else the one business whose question is open. With
+    more than one waiting and none named, the reply is which: the folder given to a renew is where to make the new one, not which."""
+    ones = businesses()
+    waiting = _waiting(kind)
+    if business is not None:
+        chosen = next((one for one in ones if one["id"] == business), None)
+        if chosen is None:
+            return None, {"error": NO_SUCH_BUSINESS.format(business=business), "files": {}}
+    elif kind == "mark" and isinstance(folder, str):
+        chosen = next((one for one in ones if _same_file(one["folder"], folder)), None)
+        if chosen is None:
+            return None, {"error": NO_SUCH_BUSINESS.format(business=folder), "files": {}}
+    elif len(waiting) == 1:
+        return waiting[0], None
+    elif len(waiting) > 1:
+        return None, dict(_which(waiting), then=kind)
+    else:
+        broken = [one for one in ones if _state(one) != "ok"]
+        if len(broken) > 1:
+            return None, dict(_which(broken), then=kind)
+        shown = broken[0]["folder"] if broken else "your business folder"
+        return None, _no_question(broken[0] if broken else None, owner_yes, shown, kind)
+    if any(one["id"] == chosen["id"] for one in waiting):
+        return chosen, None
+    return None, _no_question(chosen, owner_yes, chosen["folder"], kind)
+
+
+def _settle_moved_unmarked(owner_yes: str, real: str, business: str | None) -> dict:
+    """A moved answer to a place that holds no mark of any business, with the lock held (when the business moved, the owner gives
+    the new place). Never an adopt, never a second business. The first yes puts one question that names both places. Its yes moves the same
+    business: its id stays, its old place is kept in moved, the mark goes in (with coreforged/ when there is none) and no card is made. The
+    business is the one named, or the one whose moved question is open; with two or more and none named, the reply is which."""
+    if not os.path.isdir(real):
+        return {"error": NOT_A_FOLDER.format(folder=real), "files": {}}
+    one, reply = _pick("moved", owner_yes, real, business)
+    if one is None:
+        return reply
+    if any(other["id"] != one["id"] and _same_file(other["folder"], real) for other in businesses()):
+        return {"error": TAKEN.format(folder=real), "files": {}}
+    if _same_file(one["folder"], real):  # the recorded folder itself, there without its mark: that is the mark question
+        return dict(_answer(one), files={})
+    old, key = one["folder"], _folder_key(real)
+    note = _ask_get(key)
+    asked = note is not None and "moved" in note["kinds"] and note.get("id") == one["id"]
+    if not _is_yes(owner_yes):
+        return {"ask": NOT_A_YES.format(folder=real), "kind": "moved", "folder": real, "id": one["id"], "files": {}, "open": asked}
+    if not asked:
+        _ask_put(key, ("moved",), id=one["id"], folder=real)
+        return {"ask": MOVED_UNMARKED_ASK.format(folder=real, old=old), "kind": "moved", "folder": real, "id": one["id"], "old": old,
+                "files": {}}
+    if not _ask_use(key):
+        return _used_by_another(real)
+    made, error = _mark_made(real, one["id"])
+    if error is not None:
+        return {"error": COULD_NOT.format(what=f"The mark in {real}", error=error), "files": {}}
+
+    def move(item):
+        item["moved"] = list(item.get("moved", [])) + [{"from": old, "at": _stamp()}]
+        item["folder"] = real
+
+    try:
+        changed = _change_business(one["id"], move)
+    except OSError as error:
+        return _could_not("The change to your record", error, made)
+    if changed is None:
+        _undo(made)
+        return {"error": "The record changed while this was being answered, so nothing was changed. Ask again.", "files": {}}
+    _drop(_note_file(_business_key(one["id"])))  # the moved question is answered
+    return {"folder": real, "id": one["id"], "moved": True, "marked": True, "source": "record",
+            "next": MOVED_MARKED_DONE.format(folder=real, old=old), "files": {}}
+
+
+def _settle_mark(product: str, owner_yes: str, folder, business) -> dict:
+    one, reply = _pick("mark", owner_yes, folder, business)
+    if one is None:
+        return reply
+    place = one["folder"]
+    if not _is_yes(owner_yes):
+        return {"ask": NOT_A_YES.format(folder=place), "kind": "mark", "folder": place, "id": one["id"], "files": {}, "open": True}
+    root = os.path.join(place, "coreforged")
+    if _is_link(root) or (os.path.lexists(root) and not os.path.isdir(root)):
+        return {"error": LINK_INSIDE.format(path=root), "files": {}}
+    held = _read_mark(place)
+    owner = next((item for item in businesses() if held is not None and item["id"] == held["id"] and item["id"] != one["id"]), None)
+    if owner is not None:  # the mark there is another recorded business's: a mark yes replaces nothing of that kind
+        return {"error": OTHERS_MARK.format(folder=place, other=owner["folder"]), "files": {}}
+    if not _ask_use(_business_key(one["id"])):
+        return _used_by_another(place)
+    error = _put_mark(place, one["id"])
+    if error is not None:
+        return {"error": COULD_NOT.format(what=f"The mark in {place}", error=error), "files": {}}
+    return {"folder": place, "id": one["id"], "made": False, "marked": True, "source": "record",
+            "next": MARK_DONE.format(folder=place), "files": {}}
+
+
+def _settle_renew(product: str, owner_yes: str, folder, business) -> dict:
+    one, reply = _pick("renew", owner_yes, folder, business)
+    if one is None:
+        return reply
+    place = one["folder"]
+    if folder is None and os.path.lexists(place):  # a link, or a file, is at the recorded place: nothing is made through it, and the question stays open
+        return {"error": (IS_A_LINK if _is_link(place) else NOT_A_FOLDER).format(folder=place), "files": {}}
+    if folder is not None:
+        real, refused = _given(folder)
+        if refused:
+            return {"error": refused}
+        if any(other["id"] != one["id"] and _same_file(other["folder"], real) for other in businesses()):
+            return {"error": TAKEN.format(folder=real), "files": {}}
+        if os.path.isdir(os.path.join(real, "coreforged")):
+            mark = _read_mark(real)
+            if mark is not None and mark["id"] == one["id"]:  # this business's own folder, moved there: that is the moved yes, nothing is made
+                return _settle_moved(product, owner_yes, real, one["id"])
+            return {"error": HAS_COREFORGED.format(folder=real), "files": {}}
+        place = real
+    if not _is_yes(owner_yes):
+        return {"ask": NOT_A_YES.format(folder=place), "kind": "renew", "folder": place, "id": one["id"], "files": {}, "open": True}
+    if folder is None and not os.path.isdir(os.path.dirname(place)):  # the folder above is gone too: the owner says where
+        return {"ask": RENEW_WHERE_ASK.format(folder=place), "kind": "renew", "folder": place, "id": one["id"], "files": {}}
+    if not _ask_use(_business_key(one["id"])):
+        return _used_by_another(place)
+    made, error = _make_folder(place, one["id"], card=True)
+    if error is not None:
+        return {"error": COULD_NOT.format(what=f"The folder {place}", error=error), "files": {}}
+    mark = _read_mark(place)
+    if mark is None or mark["id"] != one["id"]:  # a coreforged folder with a mark of its own came since: nothing of this business's is there
+        _undo(made)
+        return {"error": HAS_COREFORGED.format(folder=place), "files": {}}
+    old = one["folder"]
+
+    def renew(item):
+        if not _same_file(old, place):
+            item["moved"] = list(item.get("moved", [])) + [{"from": old, "at": _stamp()}]
+        item["folder"] = place
+        item["renewed_at"] = _stamp()
+
+    try:
+        changed = _change_business(one["id"], renew)
+    except OSError as error:
+        return _could_not(f"The record of {place}", error, made)
+    if changed is None:
+        _undo(made)
+        return {"error": "The record changed while this was being answered, so nothing was changed. Ask again.", "files": {}}
+    return {"folder": place, "id": one["id"], "made": True, "made_project": ("dir", place) in made, "renewed": True, "source": "record",
+            "card": card_places(place)[0], "next": RENEW_DONE.format(folder=place), "files": {}}
