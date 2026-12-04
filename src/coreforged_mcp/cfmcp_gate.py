@@ -3326,6 +3326,27 @@ def _answered_for_guard(gate) -> bool:
     return _answered_guard_reason(gate) is not None
 
 
+def _acted_on_note(gate):
+    """What the owner's store notes was acted on for a question in ASKED_ONCE_NOTES: its answer, "yes" or "no", else None (not such a question, no note, or a store that can't be read)."""
+    if (getattr(gate, "owner", ""), getattr(gate, "step", "")) not in ASKED_ONCE_NOTES:
+        return None
+    try:
+        from coreforged_mcp.cfmcp_buyer import buyer_answer
+        return buyer_answer(gate.owner, ACTED_ON_DOCUMENT, gate.step)
+    except Exception:
+        return None
+
+
+def _note_stamp(gate) -> str:
+    """When the note that a question was acted on was recorded, and how many times: a yes, a no and a yes again are three recordings, so a card made for one names no card made for another."""
+    try:
+        from coreforged_mcp.cfmcp_buyer import fact_stamps
+        at, rev = (fact_stamps(gate.owner, ACTED_ON_DOCUMENT) or {}).get(gate.step) or ("", 0)
+    except Exception:
+        at, rev = "", 0
+    return f"{at or ''}#{rev}"
+
+
 def _label_of(gate: Gate, value) -> str:
     """A recorded value in the product's own words."""
     return str(dict(gate.choices).get(value, value)) if gate.choices else str(value)
@@ -3439,6 +3460,19 @@ SITTING_RECORDED_HEAD_DRAFT = "Recorded in this sitting:"
 SITTING_NOT_RECORDED_HEAD_DRAFT = "Not recorded:"
 ALREADY_ANSWERED_LINE_DRAFT = "Already answered: {label}."
 ACTED_ON_DRAFT = "You already answered this one, and it has been acted on, so there's nothing left to answer here."
+KEEP_CLOUD_DRAFT = "You said yes, so DAM stopped the Google Cloud path. Choose No to keep Cloud after all."  # DRAFT: waits for the wording pass
+# The questions in ASKED_ONCE_NOTES whose yes a no takes back (DAM's _keep_cloud), with the words their card says in Your answers while the yes stands; the card offers that one no.
+# debt: a field on the kit's Gate says this, and the table goes with ASKED_ONCE_NOTES | revisit: the kit round that takes journey.py's copy with it
+NO_TAKES_IT_BACK = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_DRAFT}
+KEEP_CLOUD_PAGE_DRAFT = 'You said yes, so DAM stopped the Google Cloud path. You can return to the Cloud path by choosing "No" on the cloud card in the CoreForged menu.'  # the sentence as worded at 08:51:09 on 2026-12-04, word for word; tests/test_ff6q_stop_cloud_page_words.py holds it
+NO_TAKES_IT_BACK_ON_THE_PAGE = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_PAGE_DRAFT}  # the same questions, in the words Claude's page turns the AI away with while a yes stands
+
+
+def acted_on_words(gate) -> str:
+    """The sentence Claude's page turns the AI away with for a question that was acted on: ACTED_ON_DRAFT, except for a question whose card offers the no (NO_TAKES_IT_BACK) while the owner's note reads a yes,
+    where the sentence names the menu that takes it (KEEP_CLOUD_PAGE_DRAFT). After a no, or for any other question, it is ACTED_ON_DRAFT as before."""
+    words = NO_TAKES_IT_BACK_ON_THE_PAGE.get((getattr(gate, "owner", ""), getattr(gate, "step", "")))
+    return words if words is not None and _acted_on_note(gate) == "yes" else ACTED_ON_DRAFT
 ANSWERS_UNREADABLE_DRAFT = ("CoreForged couldn't read your saved answers just now, so it can't show or change them here, and nothing was changed. "
                             "Try again in a moment.")
 LEFT_AS_IT_IS_DRAFT = "Left as it is."
@@ -3524,13 +3558,15 @@ def run_sitting(product: str, ask=None, say=None) -> int:
 def keeps_answer(product: str, name: str, ask=None, say=None) -> bool:
     """`gate <product> <question>` for a question the owner already answered: says what is on record ("Already answered:
     ...") and asks whether to change it. True when the owner leaves it as it is, so nothing is asked again; False for a
-    question with no answer, a step, or an owner who says to change it."""
+    question with no answer, a step, or an owner who says to change it. A question in NO_TAKES_IT_BACK whose yes was acted on says its card's words first, and is then asked, where a no takes the yes back."""
     from coreforged_mcp import cfmcp_terminal as terminal
     kit = gate_kit(product)
     questions = getattr(kit[1], "QUESTIONS", None) if kit else None
     gate = questions.get(name) if isinstance(questions, dict) else None
     label = answered_label(gate) if gate is not None else None
     if label is None:
+        if gate is not None and (gate.owner, gate.step) in NO_TAKES_IT_BACK and _acted_on_note(gate) == "yes" and (ask is not None or terminal._at_a_terminal()):
+            (say or print)(NO_TAKES_IT_BACK[(gate.owner, gate.step)])  # a yes was acted on and a no takes it back, as the card in Your answers says; the question itself follows
         return False
     if ask is None:
         if not terminal._at_a_terminal():
@@ -3916,13 +3952,14 @@ def _answered_questions() -> list:
 
 
 def answered_question_cards() -> list:
-    """The cards for the questions already answered (_answered_questions), for the menu page's Your answers, and the two with no button (_read_only_answer_cards)."""
-    return [card for card, _name in _answered_questions()] + _read_only_answer_cards()
+    """The cards for the questions already answered (_answered_questions), for the menu page's Your answers, the one with a single No for a yes that was acted on and not taken back
+    (_taken_back_cards), and the one with no button (_read_only_answer_cards)."""
+    return [card for card, _name in _answered_questions()] + [card for card, _name in _taken_back_cards()] + _read_only_answer_cards()
 
 
 def _read_only_answer_cards() -> list:
-    """The cards Your answers draws with no button, for the two cases it had none for: DAM's stop_cloud once it has acted (ASKED_ONCE_NOTES: it keeps no fact of its own, so _answered_questions draws
-    nothing for it, and there is nothing left to answer), and, when the owner's store can't be read, one card that says so. No route takes an answer for either. They only read."""
+    """The card Your answers draws with no button, for the one case it had none for: when the owner's store can't be read, one card that says so. No route takes an answer for it. It only reads. (DAM's
+    stop_cloud, once a yes was acted on, has its own card with one button, _taken_back_cards.)"""
     try:
         from coreforged_mcp.cfmcp_product_install import catalog
         products = list(catalog())
@@ -3935,10 +3972,7 @@ def _read_only_answer_cards() -> list:
             questions = getattr(kit[1], "QUESTIONS", None) if kit else None
             if not isinstance(questions, dict) or kit[0].plugin != product.plugin:
                 continue
-            for name, one in questions.items():
-                if (one.owner, one.step) in ASKED_ONCE_NOTES and _answered_guard_reason(one) == "acted":
-                    cards.append({"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, "acted-on", "", 0), "product": product.plugin,
-                                  "text": asked_as(next(iter(one.paths.values()))) + "\n" + ACTED_ON_DRAFT, "choices": []})
+            for one in questions.values():
                 if (one.owner, one.document) not in seen:
                     seen.add((one.owner, one.document))
                     unreadable = unreadable or _on_record(one) is _UNREADABLE
@@ -3949,12 +3983,40 @@ def _read_only_answer_cards() -> list:
     return cards
 
 
+def _taken_back_cards() -> list:
+    """[(card, the question's name)] for each question in NO_TAKES_IT_BACK whose yes was acted on and still stands (the owner's store notes a yes, ASKED_ONCE_NOTES): a card for Your answers that
+    offers one choice, no, under the question's words and the question's own sentence (DAM's stop_cloud: KEEP_CLOUD_DRAFT). A press of it from the owner's own screen is taken by the question's own
+    gate route, which takes the yes back (a no keeps Cloud); the note then reads no and the card leaves, and a yes that comes back is a new card. A question with no note, or whose note reads no, has
+    none. It only reads."""
+    try:
+        from coreforged_mcp.cfmcp_product_install import catalog
+        products = list(catalog())
+    except Exception:
+        return []
+    found = []
+    for product in products:
+        try:
+            kit = gate_kit(product.plugin)
+            questions = getattr(kit[1], "QUESTIONS", None) if kit else None
+            if not isinstance(questions, dict) or kit[0].plugin != product.plugin:
+                continue
+            for name, one in questions.items():
+                words = NO_TAKES_IT_BACK.get((one.owner, one.step))
+                if words is None or _acted_on_note(one) != "yes":
+                    continue
+                found.append(({"gate": CHANGE_ANSWER_GATE, "id": change_answer_id(product.plugin, name, "acted-on:yes", _note_stamp(one)), "product": product.plugin,
+                               "text": asked_as(next(iter(one.paths.values()))) + "\n" + words, "choices": ["no"]}, name))
+        except Exception:
+            continue
+    return found
+
+
 def answered_question_for_card(card_id: object) -> tuple | None:
     """(the card, the question's name) for the card id of a question answered now, else None: an id of an answer since changed, of a question with no answer the terminal
-    would change, or never given."""
+    would change, or never given. A yes that was acted on and not taken back has its card too (_taken_back_cards): its one choice, no, goes to the question's own gate route."""
     if not isinstance(card_id, str) or not card_id:
         return None
-    return next(((card, name) for card, name in _answered_questions() if card["id"] == card_id), None)
+    return next(((card, name) for card, name in _answered_questions() + _taken_back_cards() if card["id"] == card_id), None)
 
 
 def _reopen_cards() -> list:
@@ -4114,14 +4176,56 @@ def _listed_card_id(salt: str, ask: dict) -> str:
     return hashlib.sha256(f"cfmcp-listed-ask:{salt}:{ask['product']}:{ask['gate']}:{ask['ask_id']}".encode("utf-8")).hexdigest()[:32]
 
 
+def _answered_asks(asks: list) -> set:
+    """{(product, gate name)} for each listed ask whose gate has an answer on record now (_on_record is not None; a store that can't be read counts, as it does for the page's guard), so the card of a
+    question answered since it was listed, by another kit that asks the same, is not drawn. A kit that isn't served, a name that isn't a question of it, and an ask nothing can read are left out."""
+    if not asks:
+        return set()
+    try:
+        journeys = {product.plugin: journey for product, journey in _kits_with_gates()}
+    except Exception:
+        return set()
+    found = set()
+    for ask in asks:
+        try:
+            one = (getattr(journeys.get(ask["product"]), "QUESTIONS", None) or {}).get(ask["gate"])
+            if one is not None and _on_record(one) is not None:
+                found.add((ask["product"], ask["gate"]))
+        except Exception:
+            continue
+    return found
+
+
+def _waiting_steps(journey, state: dict) -> list:
+    """[(name, gate)] for each step of a served kit's journey that waits on the owner now, in the journey's own order: a gate that is not a question, with no pass or refusal recorded in gate_verdicts (a step the owner refused stays off the menu; the gate tool lists it when the AI asks again), whose step
+    the journey has in progress, or has marked done with no pass (the gateway's own "waiting", human_step_state). A journey that has begun no step, or whose state can't be read, waits on none."""
+    gates, steps = getattr(journey, "GATES", None), state.get("steps") if isinstance(state, dict) else None
+    if not isinstance(gates, dict) or not isinstance(steps, dict):
+        return []
+    verdicts = state.get("gate_verdicts") if isinstance(state.get("gate_verdicts"), dict) else {}
+    found = []
+    for name, one in gates.items():
+        record = steps.get(getattr(one, "step", None))
+        if getattr(one, "question", False) or not isinstance(record, dict) or record.get("status") not in ("in_progress", "done"):
+            continue
+        if isinstance(verdicts.get(one.step), dict) and verdicts[one.step].get("verdict") in ("pass", "refuse"):  # answered, either way: a refused card does not come back at the next poll
+            continue
+        found.append((name, one))
+    return found
+
+
 def listed_ask_cards() -> list:
     """A card for each listed ask: its gate (LISTED_ASK_GATE), its opaque id, its words and its choices; ``words`` true on a card that takes typed words (a text
-    box and a send button) and has no choices. Read from disk, so the page needs no kit docked."""
+    box and a send button) and has no choices. Read from disk, so the page needs no kit docked, except to see that a question has not been answered since it was listed: an ask whose gate has an
+    answer on record (_on_record is not None, a store that can't be read included) is drawn no card, so a question two kits share leaves the menu once either's answer is on record."""
     data = _read_open_asks(open_asks_path())
     if not data["salt"]:
         return []
+    answered = _answered_asks(data["asks"])
     cards = []
     for ask in data["asks"]:
+        if (ask["product"], ask["gate"]) in answered:
+            continue
         card = {"gate": LISTED_ASK_GATE, "id": _listed_card_id(data["salt"], ask), "text": ask["text"], "choices": list(ask["choices"])}
         kind = ask.get("kind", "choice")
         if kind in ("words", "text"):
@@ -4136,21 +4240,28 @@ def list_waiting_questions() -> list:
     """List every question the owner can answer now in each served kit, as the gate tool lists one as it asks it (list_the_ask), so the menu page draws a card for each and not only for the ones the AI
     asked. A kit's waiting questions are what its journey says it waits on (_open_question_names: its waiting_on_owner, _waiting_on_owner or _asking, else the questions with no answer on record), in its
     own order. A question already listed stays as it is, with its ask id, and shows once. A name with a colon in a kit that draws its own cards (DAM's one name for each proposal in the ledger) is left to
-    those cards, and a question whose way doesn't take the page is not listed. The list's order then follows the kits'. Returns [(plugin, name)] as listed; a kit that can't be read is skipped."""
+    those cards, and a question whose way doesn't take the page is not listed. A question whose gate has an answer on record is not listed (another kit that asks the same took it). A step the journey waits
+    on (_waiting_steps: in progress, or marked done with no pass) is listed as a question is, after the kit's questions, when its way takes the page. The list's order then follows the kits'. Returns
+    [(plugin, name)] as listed; a kit that can't be read is skipped."""
     order = []
     for product, journey in _kits_with_gates():
         try:
             questions = getattr(journey, "QUESTIONS", None)
-            if not isinstance(questions, dict):
-                continue
+            questions = questions if isinstance(questions, dict) else {}
             state = read_journey(journey.JOURNEY_PATH)
             draws_its_own = callable(getattr(journey, "owner_cards", None))
-            for name in _open_question_names(journey, questions, state):
+            waiting = []
+            for name in _open_question_names(journey, questions, state) if questions else []:
                 if draws_its_own and ":" in name:
                     continue
-                gate = questions[name]
-                check = gate.paths.get(resolve_page_path(gate, state))
-                if check is not None and list_the_ask(gate, check, journey.JOURNEY_PATH):
+                if _on_record(questions[name]) is not None:  # answered, here or by another kit that asks the same: nothing is left to ask
+                    continue
+                waiting.append((name, questions[name]))
+            for name, gate in waiting + _waiting_steps(journey, state):
+                path = resolve_page_path(gate, state)
+                check = gate.paths.get(path)
+                paused = not gate.question and pause_pending(gate, path, state)  # a step whose first prompt stands is not listed: its card would show a question the answer doesn't take
+                if check is not None and list_the_ask(gate, check, journey.JOURNEY_PATH, paused):
                     order.append((product.plugin, name))
         except Exception:
             continue
@@ -4180,6 +4291,8 @@ def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
     found = owner[0] if owner else None
     if found is None or _fact_of(found) != ask["fact"]:
         return False
+    if found.question and _on_record(found) is not None:
+        return False  # a question with an answer on record asks no more (another kit that asks the same took it, or the store can't be read): a stale card takes nothing, and the answer stays
     kind = ask.get("kind", "choice")
     state = read_journey(owner[1])
     path = resolve_page_path(found, state)  # the way the page's answer is for, as _gate_answer picks it

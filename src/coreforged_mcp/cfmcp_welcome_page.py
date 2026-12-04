@@ -967,13 +967,17 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     listed ask has, answered or changed, takes nothing and is written in the owner's log. The answer is then taken by the gate route (_gate_answer) for the kit
     and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
     question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
-    CARD_CLOSED_DRAFT."""
-    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
+    CARD_CLOSED_DRAFT; while the saved answers can't be read, the ask stays and the answer is ANSWERS_UNREADABLE_DRAFT."""
+    from coreforged_mcp.cfmcp_gate import (ANSWERS_UNREADABLE_DRAFT, ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, _UNREADABLE, _on_record, drop_listed_ask, listed_ask_for_card,
+                                           listed_ask_still_asks, log_owner_event)
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
         ask = listed_ask_for_card(name)
-        if ask is not None and not listed_ask_still_asks(ask, _gate_owner(ask["gate"], ask["product"]), answer):
+        owner = _gate_owner(ask["gate"], ask["product"]) if ask is not None else None
+        if owner and owner[0].question and _on_record(owner[0]) is _UNREADABLE:  # the saved answers can't be read: the card was neither answered nor changed, so it stays, and the reply says the answers can't be read
+            return 200, {"verdict": "not_yet", "assumption": ANSWERS_UNREADABLE_DRAFT, "source": None}
+        if ask is not None and not listed_ask_still_asks(ask, owner, answer):
             drop_listed_ask(ask)  # its kit or question is gone, or the list's words aren't the question's: the card goes, and nothing is recorded
             ask = None
     except Exception:
@@ -1028,7 +1032,7 @@ def _page_log(owner_screen: bool) -> str | None:
 
 
 def _list_waiting(owner_screen: bool) -> None:
-    """List every question the owner can answer now in a served kit (cfmcp_gate.list_waiting_questions), so GET /status draws a card for each, asked through the gate tool or not. Only on a page the
+    """List every question and step the owner can answer now in a served kit (cfmcp_gate.list_waiting_questions), so GET /status draws a card for each, asked through the gate tool or not. Only on a page the
     gateway opened in the owner's own browser, the one place a card is drawn, and it never holds the page up."""
     if not owner_screen:
         return
@@ -1151,10 +1155,10 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-        from coreforged_mcp.cfmcp_gate import ACTED_ON_DRAFT, ANSWERS_UNREADABLE_DRAFT, _answered_for_guard, _answered_guard_reason, _asks_text
+        from coreforged_mcp.cfmcp_gate import ANSWERS_UNREADABLE_DRAFT, _answered_for_guard, _answered_guard_reason, _asks_text, acted_on_words
         if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or getattr(gate, "chat_needs_ask_id", False) or _answered_for_guard(gate)):  # the owner's own words are theirs to write; so is a question the chat takes only against the card the owner was shown (the findings ledger: a seal is never taken back); and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             reason = _answered_guard_reason(gate)  # the two cases the menu has no button for (an answer that was acted on, a store that can't be read) say so in words of their own
-            words = ANSWERS_UNREADABLE_DRAFT if reason == "unreadable" else ACTED_ON_DRAFT if reason == "acted" else ANSWERED_ELSEWHERE_DRAFT
+            words = ANSWERS_UNREADABLE_DRAFT if reason == "unreadable" else acted_on_words(gate) if reason == "acted" else ANSWERED_ELSEWHERE_DRAFT  # while a yes stands, an acted-on stop_cloud names the menu's No (acted_on_words)
             return 200, {"verdict": "not_yet", "assumption": words, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
