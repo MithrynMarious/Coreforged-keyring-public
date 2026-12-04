@@ -3464,7 +3464,7 @@ KEEP_CLOUD_DRAFT = "You said yes, so DAM stopped the Google Cloud path. Choose N
 # The questions in ASKED_ONCE_NOTES whose yes a no takes back (DAM's _keep_cloud), with the words their card says in Your answers while the yes stands; the card offers that one no.
 # debt: a field on the kit's Gate says this, and the table goes with ASKED_ONCE_NOTES | revisit: the kit round that takes journey.py's copy with it
 NO_TAKES_IT_BACK = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_DRAFT}
-KEEP_CLOUD_PAGE_DRAFT = "You said yes, so DAM stopped the Google Cloud path. To keep Cloud after all, choose No on its card in the CoreForged menu."  # DRAFT: waits for the wording pass
+KEEP_CLOUD_PAGE_DRAFT = 'You said yes, so DAM stopped the Google Cloud path. You can return to the Cloud path by choosing "No" on the cloud card in the CoreForged menu.'  # the sentence as worded at 08:51:09 on 2026-12-04, word for word; tests/test_ff6q_stop_cloud_page_words.py holds it
 NO_TAKES_IT_BACK_ON_THE_PAGE = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_PAGE_DRAFT}  # the same questions, in the words Claude's page turns the AI away with while a yes stands
 
 

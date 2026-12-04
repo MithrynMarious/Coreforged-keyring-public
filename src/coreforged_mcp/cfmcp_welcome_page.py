@@ -967,13 +967,17 @@ def _listed_ask_answer(answer: str, owner_screen: bool, name: object, kit_waits=
     listed ask has, answered or changed, takes nothing and is written in the owner's log. The answer is then taken by the gate route (_gate_answer) for the kit
     and gate the list names, which records it through answer_from_buyer as the page's, the path the terminal's `coreforged-mcp gate` records by. A card is taken only while the kit still declares that
     question with the list's words, choices and fact (cfmcp_gate.listed_ask_still_asks); otherwise nothing is recorded, the ask leaves the list and the answer is
-    CARD_CLOSED_DRAFT."""
-    from coreforged_mcp.cfmcp_gate import ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, drop_listed_ask, listed_ask_for_card, listed_ask_still_asks, log_owner_event
+    CARD_CLOSED_DRAFT; while the saved answers can't be read, the ask stays and the answer is ANSWERS_UNREADABLE_DRAFT."""
+    from coreforged_mcp.cfmcp_gate import (ANSWERS_UNREADABLE_DRAFT, ASK_TYPED_LIMIT, CARD_CLOSED_DRAFT, TEXT_ANSWER_LIMIT, _UNREADABLE, _on_record, drop_listed_ask, listed_ask_for_card,
+                                           listed_ask_still_asks, log_owner_event)
     if not owner_screen:  # first: only the owner's own page hears anything about a card
         return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
     try:
         ask = listed_ask_for_card(name)
-        if ask is not None and not listed_ask_still_asks(ask, _gate_owner(ask["gate"], ask["product"]), answer):
+        owner = _gate_owner(ask["gate"], ask["product"]) if ask is not None else None
+        if owner and owner[0].question and _on_record(owner[0]) is _UNREADABLE:  # the saved answers can't be read: the card was neither answered nor changed, so it stays, and the reply says the answers can't be read
+            return 200, {"verdict": "not_yet", "assumption": ANSWERS_UNREADABLE_DRAFT, "source": None}
+        if ask is not None and not listed_ask_still_asks(ask, owner, answer):
             drop_listed_ask(ask)  # its kit or question is gone, or the list's words aren't the question's: the card goes, and nothing is recorded
             ask = None
     except Exception:
