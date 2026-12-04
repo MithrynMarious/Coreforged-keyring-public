@@ -180,9 +180,9 @@ ANOTHER_ASK_MANY_NEW = ("Your business folders are {recorded}, and you gave me {
 ANOTHER_DONE_NEW = ("I added {folder} as another business folder: I made {folder}, and its coreforged folder, a small mark file and a blank "
                     "Brand Card at {card}. The business folders you had are still on your record.")
 
-# [needs his yes] a mark yes that finds the mark of another recorded business whose own folder is not fine: it says which business, and changes nothing
-MARK_OTHERS = ("The mark in {folder} belongs to the business whose folder was {other}, so I changed nothing in it. Ask the owner which "
-               "business {folder} is for.")
+# [needs his yes] a mark yes that finds the mark of another recorded business whose own folder is not fine: it says which business, names the way out, and changes nothing (CipherWard's words, S19-R1e N2)
+MARK_OTHERS = ("The mark in {folder} belongs to the business whose folder on your record is {other}, so I changed nothing in it. Ask the owner about "
+               "{other} first, then ask about {folder} again.")
 
 OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHER_ASK_NEW", "ANOTHER_ASK_MANY_NEW", "ANOTHER_DONE_NEW", "UNMARKED_ASK",
                "ANOTHER_ASK_MANY", "ANOTHER_ADOPT_DONE", "MARK_DONE", "TAKEN", "HAS_COREFORGED", "NO_SUCH_BUSINESS",
@@ -602,7 +602,12 @@ def _ask_another(real: str, listed: list) -> dict:
     if not listed:  # no business is on record, so there is nothing for this to be another to: that is the first question
         return _ask_new(real)
     text, ours = _another_text(real, listed)
-    _ask_put(_folder_key(real), ("another", "moved") if ours else ("another",), folder=real)
+    key = _folder_key(real)
+    pending = _ask_get(key)  # a moved question already put for this folder (_settle_moved_unmarked): the kit's own read before its yes must not drop it
+    if pending is not None and "moved" in pending["kinds"] and isinstance(pending.get("id"), str) and pending["id"]:
+        _ask_put(key, ("another", "moved"), folder=real, id=pending["id"])  # moved added, the business's id kept
+    else:
+        _ask_put(key, ("another", "moved") if ours else ("another",), folder=real)
     return {"ask": text, "kind": "another", "folder": real, "recorded": [one["folder"] for one in listed], "holds_mark": ours,
             "files": {}}
 
@@ -784,13 +789,17 @@ def _add_business(product: str, real: str, business_id: str, source: str, seen: 
     return one
 
 
-def _change_business(business_id: str, change) -> dict | None:
-    """Change one business in the record. The caller holds the lock (_locked)."""
+def _change_business(business_id: str, change, folder: str | None = None) -> dict | None:
+    """Change one business in the record. The caller holds the lock (_locked). With folder, the change puts the business there: another business at that
+    folder, in the record as it is read here, refuses it (None) before anything is changed, so two are never at one folder even when a hold left the
+    caller's own read of the record empty."""
     data = read_record()
     if not data:
         return None
     found = next((item for item in data["businesses"] if item["id"] == business_id), None)
     if found is None:
+        return None
+    if folder is not None and any(item["id"] != business_id and _same_file(item["folder"], folder) for item in data["businesses"]):
         return None
     change(found)
     _write_json(record_path(), data)
@@ -902,6 +911,9 @@ def _settle_moved(product: str, owner_yes: str, real: str, business: str | None 
     one = next((item for item in businesses() if item["id"] == mark["id"]), None)
     if one is None:
         return _ask_adopt(real, said=NO_MARK.format(folder=real))
+    named = next((item for item in businesses() if item["id"] == business), None) if business else None
+    if named is not None and _same_file(named["folder"], real):  # the folder is the named business's own recorded folder, holding another's mark: its mark question, never a move to another business
+        return dict(_answer(named), files={})
     if business is not None and business != one["id"]:  # the owner named one business and the mark there is another's: nothing is changed
         return {"error": OTHERS_MARK.format(folder=real, other=one["folder"]), "files": {}}
     if any(other["id"] != one["id"] and _same_file(other["folder"], real) for other in businesses()):  # that folder is another business's
@@ -926,7 +938,7 @@ def _settle_moved(product: str, owner_yes: str, real: str, business: str | None 
         item["folder"] = real
 
     try:
-        changed = _change_business(one["id"], move)
+        changed = _change_business(one["id"], move, folder=real)
     except OSError as error:
         return _could_not("The change to your record", error)
     if changed is None:
@@ -1025,7 +1037,7 @@ def _settle_moved_unmarked(owner_yes: str, real: str, business: str | None) -> d
         item["folder"] = real
 
     try:
-        changed = _change_business(one["id"], move)
+        changed = _change_business(one["id"], move, folder=real)
     except OSError as error:
         return _could_not("The change to your record", error, made)
     if changed is None:
@@ -1101,7 +1113,7 @@ def _settle_renew(product: str, owner_yes: str, folder, business) -> dict:
         item["renewed_at"] = _stamp()
 
     try:
-        changed = _change_business(one["id"], renew)
+        changed = _change_business(one["id"], renew, folder=place)
     except OSError as error:
         return _could_not(f"The record of {place}", error, made)
     if changed is None:
@@ -1196,13 +1208,12 @@ def _card_for(note: dict, listed: list):
         return _card(note, "first", (FIRST_ASK_NEW if not os.path.isdir(real) else FIRST_ASK).format(folder=real), ["first", "mistake"])
     if kinds == ("adopt",) and not listed:
         return _card(note, "adopt", ADOPT_ASK.format(folder=real), ["adopt", "mistake"])
+    pending = next((item for item in listed if "moved" in kinds and isinstance(note.get("id"), str) and item["id"] == note["id"]), None)
+    if pending is not None and kinds in (("moved",), ("another", "moved")):  # the move to a place with no mark is asked, and a kit's own read of the folder keeps it open
+        return _card(note, "moved_unmarked", MOVED_UNMARKED_ASK.format(folder=real, old=pending["folder"]), ["moved", "mistake"], business=pending["id"])
     if kinds in (("another",), ("another", "moved")) and listed:
         text, _ours = _another_text(real, listed)
         return _card(note, "another", text, (["moved"] if "moved" in kinds else []) + ["another", "mistake"])
-    if kinds == ("moved",) and isinstance(note.get("id"), str):
-        one = next((item for item in listed if item["id"] == note["id"]), None)
-        if one is not None:
-            return _card(note, "moved_unmarked", MOVED_UNMARKED_ASK.format(folder=real, old=one["folder"]), ["moved", "mistake"], business=one["id"])
     return None
 
 
