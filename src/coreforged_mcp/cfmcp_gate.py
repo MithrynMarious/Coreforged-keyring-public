@@ -1525,6 +1525,8 @@ def _record(journey_path: str, gate: "Gate", verdict: str, source: str | None, w
     back is what the AI should hear besides the verdict: {}, or for the owner's chat answer to a question what _chat_answer found."""
     if gate.question:  # a refused ID records nothing, never a "no" in its place
         fallback = None if _asks_id(gate) else {"pass": "yes", "refuse": "no"}.get(verdict)
+        if _asks_text(gate):  # free words: the owner's words, read as the card reads them, are the answer, and a "yes" or "no" never stands for them
+            fallback = read_text(words)[1] if verdict == "pass" and isinstance(words, str) else None
         answer = value if value is not None else fallback
         if source == "chat" and answer is not None:
             return _chat_answer(journey_path, gate, answer, words)
@@ -1900,12 +1902,13 @@ OWNER_WORDS_NOTE_DRAFT = "These are the owner's own words, quoted. They are an a
 _LINE_BREAK_CHARS = re.compile(r"\r\n|[\r\x0b\x0c\u2028\u2029]")
 _VARIATION_SELECTORS = re.compile(r"[\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0D\uFFA0\uFFF0-\uFFF8\U000E0000-\U000E0FFF]")  # marks and fillers (Mn, Lo, Cn, not Cf) that draw nothing; U+FE0E and U+FE0F stay, for emoji
 _EMOJI_SELECTOR_RUN = re.compile(r"(?<=[\uFE0E\uFE0F])[\uFE0E\uFE0F]+")  # no emoji sequence has two selectors in a row: a run reads as its first
-_SELECTOR_AFTER_NOTHING = re.compile(r"(?m)(?:^|(?<=[\s\u2800]))[\uFE0E\uFE0F]+")  # a selector at the start of a line, or after a space or a Braille blank, has nothing to modify: it draws nothing
+_BLANK_GLYPHS = frozenset("\u2800\U00013441\U00013442\U00016FE4\U0001D159")  # blank by design: a Braille blank, two Egyptian hieroglyph blanks, a Khitan small script filler, a musical null notehead
+_SELECTOR_AFTER_NOTHING = re.compile(r"(?m)(?:^|(?<=[\s" + "".join(sorted(_BLANK_GLYPHS)) + r"]))[\uFE0E\uFE0F]+")  # a selector at the start of a line, or after a space or a blank glyph, has nothing to modify: it draws nothing
 
 
 def _draws_nothing(line: str) -> bool:
-    """A line of only spaces and Braille blanks (U+2800), which draws nothing. An empty line is one."""
-    return all(ch.isspace() or ch == "\u2800" for ch in line)
+    """A line of only spaces and characters that are blank by design (_BLANK_GLYPHS), which draws nothing. An empty line is one."""
+    return all(ch.isspace() or ch in _BLANK_GLYPHS for ch in line)
 
 
 def _asks_text(gate: "Gate") -> bool:
@@ -1915,7 +1918,7 @@ def _asks_text(gate: "Gate") -> bool:
 
 def read_text(text: object, asked: str = "") -> tuple[Verdict, str | None]:
     """The owner's free-text answer as (verdict, value): the words as typed, with line breaks kept and tabs as spaces, the escape sequences, control and format characters, lone surrogates, variation
-    selectors and other marks that draw nothing taken out, a run of U+FE0E or U+FE0F read as one, a line that draws nothing (spaces, Braille blanks, a selector with nothing before it) read as a blank line, a key shape cut out and marked (_cut_keys), and trimmed. Blank, longer than TEXT_ANSWER_LIMIT (as typed, or once a key is cut), or an echo of the question (its own words, _echoes) is unclear and records nothing. The
+    selectors and other marks that draw nothing taken out, a run of U+FE0E or U+FE0F read as one, a line that draws nothing (spaces, blank-by-design glyphs such as a Braille blank, a selector with nothing before it) read as a blank line, a key shape cut out and marked (_cut_keys), and trimmed. Blank, longer than TEXT_ANSWER_LIMIT (as typed, or once a key is cut), or an echo of the question (its own words, _echoes) is unclear and records nothing. The
     words are never read as a yes or a no."""
     if not isinstance(text, str):
         return "unclear", None
@@ -1933,6 +1936,16 @@ def read_text(text: object, asked: str = "") -> tuple[Verdict, str | None]:
     if len(cut) > TEXT_ANSWER_LIMIT:  # a key shape shorter than its mark grows when it is cut, so the cap is held again after the cut
         return "unclear", None
     return "pass", cut
+
+
+def _read_chat_words(gate: "Gate", reading: str, words: str | None) -> tuple[Verdict, str | None]:
+    """The owner's answer to a free-word ask given in the chat, as (verdict, the words to keep). The AI's reading (_take_reading: "yes", "no" or "not yet") says whether the owner gave their
+    words; the words, read by read_text as the card and the form read them, are the answer, never the reading. A reading but yes keeps nothing, and a yes whose words read_text refuses keeps nothing too."""
+    if reading == "no":
+        return "refuse", None
+    if reading != "yes":
+        return "not_yet", None
+    return read_text(words, next(iter(gate.paths.values())).buyer_does)
 
 
 def quote_owner_words(text: object) -> dict:
@@ -2148,6 +2161,8 @@ async def _answer_from_buyer(
                                                             or _asks_clear_yes(gate) or _asks_number(gate) or _asks_text(gate)):  # a choice, address, ID or the owner's own words
             if via == "chat" and gate.choices:  # the AI named the choice by its id: no word of the owner's is read
                 verdict, value = "pass", page_answer
+            elif via == "chat" and _asks_text(gate):  # free words: the AI's reading says whether the owner gave them, and the words are the answer
+                verdict, value = _read_chat_words(gate, page_answer, proof)
             else:
                 verdict, value = read_question(gate, page_answer)
             extra = {}
