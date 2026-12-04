@@ -1151,10 +1151,10 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         way = gate.paths.get(path)
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
-        from coreforged_mcp.cfmcp_gate import ACTED_ON_DRAFT, ANSWERS_UNREADABLE_DRAFT, _answered_for_guard, _answered_guard_reason, _asks_text
+        from coreforged_mcp.cfmcp_gate import ANSWERS_UNREADABLE_DRAFT, _answered_for_guard, _answered_guard_reason, _asks_text, acted_on_words
         if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or getattr(gate, "chat_needs_ask_id", False) or _answered_for_guard(gate)):  # the owner's own words are theirs to write; so is a question the chat takes only against the card the owner was shown (the findings ledger: a seal is never taken back); and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             reason = _answered_guard_reason(gate)  # the two cases the menu has no button for (an answer that was acted on, a store that can't be read) say so in words of their own
-            words = ANSWERS_UNREADABLE_DRAFT if reason == "unreadable" else ACTED_ON_DRAFT if reason == "acted" else ANSWERED_ELSEWHERE_DRAFT
+            words = ANSWERS_UNREADABLE_DRAFT if reason == "unreadable" else acted_on_words(gate) if reason == "acted" else ANSWERED_ELSEWHERE_DRAFT  # while a yes stands, an acted-on stop_cloud names the menu's No (acted_on_words)
             return 200, {"verdict": "not_yet", "assumption": words, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:

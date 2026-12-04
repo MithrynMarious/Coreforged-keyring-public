@@ -3464,6 +3464,15 @@ KEEP_CLOUD_DRAFT = "You said yes, so DAM stopped the Google Cloud path. Choose N
 # The questions in ASKED_ONCE_NOTES whose yes a no takes back (DAM's _keep_cloud), with the words their card says in Your answers while the yes stands; the card offers that one no.
 # debt: a field on the kit's Gate says this, and the table goes with ASKED_ONCE_NOTES | revisit: the kit round that takes journey.py's copy with it
 NO_TAKES_IT_BACK = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_DRAFT}
+KEEP_CLOUD_PAGE_DRAFT = "You said yes, so DAM stopped the Google Cloud path. To keep Cloud after all, choose No on its card in the CoreForged menu."  # DRAFT: waits for the wording pass
+NO_TAKES_IT_BACK_ON_THE_PAGE = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_PAGE_DRAFT}  # the same questions, in the words Claude's page turns the AI away with while a yes stands
+
+
+def acted_on_words(gate) -> str:
+    """The sentence Claude's page turns the AI away with for a question that was acted on: ACTED_ON_DRAFT, except for a question whose card offers the no (NO_TAKES_IT_BACK) while the owner's note reads a yes,
+    where the sentence names the menu that takes it (KEEP_CLOUD_PAGE_DRAFT). After a no, or for any other question, it is ACTED_ON_DRAFT as before."""
+    words = NO_TAKES_IT_BACK_ON_THE_PAGE.get((getattr(gate, "owner", ""), getattr(gate, "step", "")))
+    return words if words is not None and _acted_on_note(gate) == "yes" else ACTED_ON_DRAFT
 ANSWERS_UNREADABLE_DRAFT = ("CoreForged couldn't read your saved answers just now, so it can't show or change them here, and nothing was changed. "
                             "Try again in a moment.")
 LEFT_AS_IT_IS_DRAFT = "Left as it is."
@@ -4188,7 +4197,7 @@ def _answered_asks(asks: list) -> set:
 
 
 def _waiting_steps(journey, state: dict) -> list:
-    """[(name, gate)] for each step of a served kit's journey that waits on the owner now, in the journey's own order: a gate that is not a question, with no pass recorded in gate_verdicts, whose step
+    """[(name, gate)] for each step of a served kit's journey that waits on the owner now, in the journey's own order: a gate that is not a question, with no pass or refusal recorded in gate_verdicts (a step the owner refused stays off the menu; the gate tool lists it when the AI asks again), whose step
     the journey has in progress, or has marked done with no pass (the gateway's own "waiting", human_step_state). A journey that has begun no step, or whose state can't be read, waits on none."""
     gates, steps = getattr(journey, "GATES", None), state.get("steps") if isinstance(state, dict) else None
     if not isinstance(gates, dict) or not isinstance(steps, dict):
@@ -4199,7 +4208,7 @@ def _waiting_steps(journey, state: dict) -> list:
         record = steps.get(getattr(one, "step", None))
         if getattr(one, "question", False) or not isinstance(record, dict) or record.get("status") not in ("in_progress", "done"):
             continue
-        if isinstance(verdicts.get(one.step), dict) and verdicts[one.step].get("verdict") == "pass":
+        if isinstance(verdicts.get(one.step), dict) and verdicts[one.step].get("verdict") in ("pass", "refuse"):  # answered, either way: a refused card does not come back at the next poll
             continue
         found.append((name, one))
     return found
@@ -4282,6 +4291,8 @@ def listed_ask_still_asks(ask: dict, owner, answer: str) -> bool:
     found = owner[0] if owner else None
     if found is None or _fact_of(found) != ask["fact"]:
         return False
+    if found.question and _on_record(found) is not None:
+        return False  # a question with an answer on record asks no more (another kit that asks the same took it, or the store can't be read): a stale card takes nothing, and the answer stays
     kind = ask.get("kind", "choice")
     state = read_journey(owner[1])
     path = resolve_page_path(found, state)  # the way the page's answer is for, as _gate_answer picks it
