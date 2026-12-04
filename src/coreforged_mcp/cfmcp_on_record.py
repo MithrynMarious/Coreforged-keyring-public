@@ -17,9 +17,18 @@ Who writes: only the product that asks, at the moment the owner answers. A produ
 and a file with its own writer. This module writes nothing, makes no folder and copies no product's answer into another's.
 
 Where it reads: facts only through the store's own reader, which answers a product the buyer owns and no other (``None``
-here, as in ``facts_for``). Files only under the project's coreforged/ folder, and only their name and modified time: it never
-opens one. A path that leaves that folder, by a link or by "..", is reported and never touched. A link that stays inside the
+here, as in ``facts_for``). Files only under the project's coreforged/ folder, and only their name and modified time: it opens
+none, but a Brand Card, and that only to see whether it is still the blank one, which reads as no card; it keeps nothing it reads.
+A path that leaves that folder, by a link or by "..", is reported and never touched. A link that stays inside the
 folder is reported too, since the file it points at belongs to another product. This module logs nothing.
+
+Which folder: the one given. With none given it reads the business folder record (cfmcp_business_folder): one business is its
+recorded folder, read and asked about nothing; two or more are never picked between, and every file comes back not read, with
+``which_business``; none is as before, ``no_project_folder``. It reads the record only through ``businesses()``, never through
+``business_folder``, which notes a question: this reader asks nothing and writes nothing.
+
+The Brand Card has three places, the one card first: the top of coreforged/, then the two places it was kept before, business-plan/
+and eom/. Each is looked at as it is, and no card is moved.
 
 The words in this catalog, and the reasons below, are read by an AI. They are drafts (``_DRAFT``) until the owner of the words
 says yes.
@@ -30,6 +39,7 @@ import os
 import time
 from dataclasses import dataclass
 
+from coreforged_mcp import cfmcp_business_folder as business
 from coreforged_mcp import cfmcp_buyer
 
 # Why a file was not read: tokens, never sentences, so that no reply carries words nobody agreed.
@@ -37,6 +47,8 @@ NO_PROJECT_FOLDER = "no_project_folder"
 LEAVES_COREFORGED = "leaves_the_coreforged_folder"
 A_LINK = "a_link"
 NOT_A_FILE = "not_a_file"
+# [needs his yes] a new reason, read by an AI: two or more businesses are on record and no folder was given, so no file was looked for
+WHICH_BUSINESS = "which_business"
 
 # What each shared key and file means (drafts). Each is a plain sentence about the business, never a value.
 SITE_URL_MEANS_DRAFT = "The address of the owner's website, as the owner typed it."
@@ -77,16 +89,24 @@ class SharedFact:
 
 @dataclass(frozen=True)
 class SharedFile:
-    """A file the business owns, in the project at coreforged/<product>/<name>. ``written`` is whether ``product`` writes it at
-    that place today; where it is False, the product keeps it elsewhere or doesn't make it yet."""
+    """A file the business owns, in the project at coreforged/<product>/<name>, or at coreforged/<name> when ``at_top``. ``written`` is
+    whether ``product`` writes it at that place today; where it is False, the product keeps it elsewhere or doesn't make it yet.
+    ``card`` marks a Brand Card: one still equal to the blank template reads as no card."""
     name: str
-    product: str  # the product that writes it, and the name of its folder under coreforged/
+    product: str  # the product that writes it, and the name of its folder under coreforged/ unless it is at the top
     means: str
     written: bool = True
+    at_top: bool = False  # in coreforged/ itself, not in a product's folder
+    card: bool = False
 
     @property
     def relative(self) -> str:
-        return f"coreforged/{self.product}/{self.name}"
+        return f"coreforged/{self.name}" if self.at_top else f"coreforged/{self.product}/{self.name}"
+
+    @property
+    def parts(self) -> tuple[str, ...]:
+        """Where it is under coreforged/, one part at a time."""
+        return (self.name,) if self.at_top else (self.product, self.name)
 
 
 # The catalog starts with DAM's site address, the business plan's five choices and its Brand Card, and EOM's two standing
@@ -100,7 +120,10 @@ FACTS: tuple[SharedFact, ...] = (
     SharedFact("crawler_policy", "discovery", "eom", CRAWLER_POLICY_MEANS_DRAFT, written=False),
 )
 FILES: tuple[SharedFile, ...] = (
-    SharedFile("brand_card.md", "business-plan", BRAND_CARD_MEANS_DRAFT),
+    # The Brand Card: the one card at the top of coreforged/ first, then the two places it was kept before, both still read.
+    SharedFile("brand_card.md", "business-plan", BRAND_CARD_MEANS_DRAFT, at_top=True, card=True),
+    SharedFile("brand_card.md", "business-plan", BRAND_CARD_MEANS_DRAFT, card=True),
+    SharedFile("brand_card.md", "eom", BRAND_CARD_MEANS_DRAFT, card=True),
     SharedFile("rivals.json", "eom", RIVALS_MEANS_DRAFT, written=False),
     SharedFile("eom_policy.json", "eom", POLICY_MEANS_DRAFT, written=False),
     SharedFile("keyword_ledger.csv", "eom", LEDGER_MEANS_DRAFT, written=False),
@@ -125,11 +148,25 @@ def _coreforged(project_dir) -> str | None:
     return os.path.join(os.path.realpath(project_dir), "coreforged")
 
 
+_CARD_READ = 64 * 1024  # a card equal to the blank one is about a kilobyte: one longer than this is not it, and is not read to its end
+
+
+def _blank(path: str) -> bool:
+    """Whether a Brand Card is still the blank template (the business folder module's is_blank_card): the one thing this reader opens a
+    file for. It keeps nothing it reads. A card that can't be read, is not text or is long is not blank: it is there, so it is on record."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(_CARD_READ + 1)
+    except OSError:
+        return False
+    return len(data) <= _CARD_READ and business.is_blank_card(data.decode("utf-8", "replace"))
+
+
 def _look_for(root: str, entry: SharedFile) -> tuple[str, dict]:
     """Where one catalogued file stands: ("files" | "not_found" | "not_read", its line in the reply). Nothing is opened. A path
     is looked at only after its real path is checked to be under ``root`` and to be the very path asked for, so a link, out or
     in, and a "..", are reported without a file behind them being touched."""
-    path = os.path.join(root, entry.product, entry.name)
+    path = os.path.join(root, *entry.parts)
     named = {"path": path, "product": entry.product}
     real = os.path.realpath(path)
     if not _under(real, root):
@@ -140,10 +177,32 @@ def _look_for(root: str, entry: SharedFile) -> tuple[str, dict]:
         return "not_found", {"kind": "file", **named, "means": entry.means, "written_today": entry.written}
     if not os.path.isfile(path):
         return "not_read", {**named, "reason": NOT_A_FILE}
+    if entry.card and _blank(path):  # a card still equal to the blank template is no card yet
+        return "not_found", {"kind": "file", **named, "means": entry.means, "written_today": entry.written}
     return "files", {**named, "changed": _stamp(os.stat(path).st_mtime), "means": entry.means}
 
 
-def on_record(product: str, project_dir: str) -> dict | None:
+def _where(project_dir) -> tuple[str | None, str | None]:
+    """(the project's coreforged/ folder, None), or (None, why no file was looked for). A folder given is used as it always was, and one
+    that can't be used is not swapped for the record. With none given, the record: one business is its recorded folder; two or more are
+    not picked between; none, or a recorded folder that is gone or is a link, is no project folder. Nothing is asked and nothing is
+    written: the record is read through businesses(), never through business_folder, which notes a question."""
+    if project_dir is not None:
+        root = _coreforged(project_dir)
+        return (root, None) if root is not None else (None, NO_PROJECT_FOLDER)
+    recorded = business.businesses()
+    if not recorded:
+        return None, NO_PROJECT_FOLDER
+    if len(recorded) > 1:
+        return None, WHICH_BUSINESS
+    folder = recorded[0]["folder"]
+    if business._is_link(folder):  # a link is never a business folder: nothing behind it is read
+        return None, NO_PROJECT_FOLDER
+    root = _coreforged(folder)
+    return (root, None) if root is not None else (None, NO_PROJECT_FOLDER)
+
+
+def on_record(product: str, project_dir: str | None = None) -> dict | None:
     """What is on record for ``product``, which is one the buyer owns (None for any other caller, as ``facts_for`` answers).
 
     {"facts": [...], "files": [...], "not_found": [...], "not_read": [...]}:
@@ -153,10 +212,13 @@ def on_record(product: str, project_dir: str) -> dict | None:
     - ``files``: each catalogued file the project has: its ``path``, ``product`` and when it ``changed``. Never its text.
     - ``not_found``: each catalogued fact and file looked for and not found, with ``written_today``: whether its product writes
       it yet, so that a missing answer from a product that doesn't record it is not read as the owner's no.
-    - ``not_read``: each catalogued file left alone, with a ``reason``: the project folder wasn't given or doesn't exist, the path
-      leaves the project's coreforged/ folder or runs through a link, or what is there is not a file.
+    - ``not_read``: each catalogued file left alone, with a ``reason``: the project folder wasn't given or doesn't exist
+      (``no_project_folder``), two or more businesses are on record and none was given (``which_business``), the path leaves the
+      project's coreforged/ folder or runs through a link, or what is there is not a file.
+    - A Brand Card still equal to the blank template is ``not_found``, not ``files``: it is no card yet.
 
-    ``project_dir`` is the full path of the project folder that holds coreforged/. It writes nothing."""
+    ``project_dir`` is the full path of the project folder that holds coreforged/. With none (``None``) it is the business folder on
+    record: see "Which folder" above. It writes nothing."""
     if type(product) is not str or not cfmcp_buyer.owned(product):
         return None
     reply: dict = {"facts": [], "files": [], "not_found": [], "not_read": []}
@@ -171,10 +233,10 @@ def on_record(product: str, project_dir: str) -> dict | None:
         else:
             reply["facts"].append({"key": fact.key, "document": fact.document, "recorded_by": mark["product"],
                                    "source": mark["source"], "at": mark["at"], "means": fact.means})
-    root = _coreforged(project_dir)
+    root, why = _where(project_dir)
     for entry in FILES:
         if root is None:
-            reply["not_read"].append({"path": entry.relative, "product": entry.product, "reason": NO_PROJECT_FOLDER})
+            reply["not_read"].append({"path": entry.relative, "product": entry.product, "reason": why})
         else:
             where, line = _look_for(root, entry)
             reply[where].append(line)
