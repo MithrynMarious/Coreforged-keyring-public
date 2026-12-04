@@ -632,3 +632,5 @@ input:disabled { cursor: not-allowed; opacity: 0.6; background: var(--raised); }
 
 /* A card for typed words: its box takes the row's room beside the send button. */
 .ask .actions .ask-input { flex: 1 1 16rem; min-width: 0; }
+
+textarea.ask-input { min-height: 6rem; font: inherit; resize: vertical; }

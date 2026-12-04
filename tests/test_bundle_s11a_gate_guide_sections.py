@@ -1,3 +1,4 @@
+# INTENT: code does leave eom out of KITS_WITH_GATES, so the ratchet passes with EOM's gates empty; check expects only business-plan, digital-analytics, financial-foundation and paid-media to yield a gate; spec says CipherWard's E15f judgment, finding 1: EOM declares four gates since E15f, so the ratchet holds it to yield them too
 r"""BUNDLE S-11a (EPIC-BUNDLEWALKB-292): every gate names a section of its kit's Human Readable guide, and the section is there.
 
 DEC-001 (the Magistrate, 2026-11-21): every choice of how to proceed ends at the Human Readable guide. Gate.guide_section
@@ -81,7 +82,7 @@ AMBIGUOUS = "names more than one heading"
 # never there from one that has gone from the checkout, and a kit that isn't found isn't measured. So each of the first must be found
 # and load, and each of the second must yield a gate. Add a kit here when it joins; never take one off.
 KITS_WITH_A_JOURNEY = frozenset({"agent-keyring", "business-plan", "digital-analytics", "eom", "financial-foundation", "paid-media"})
-KITS_WITH_GATES = frozenset({"business-plan", "digital-analytics", "financial-foundation", "paid-media"})
+KITS_WITH_GATES = frozenset({"business-plan", "digital-analytics", "eom", "financial-foundation", "paid-media"})
 
 # Today's gates that don't resolve, S-11c's work list: one (kit, gate key) each. Take an entry off when its gate's section
 # resolves, which the ratchet insists on. Never add one: a new gate ships with its section, and the ceiling and FROZEN_GAPS, below the
