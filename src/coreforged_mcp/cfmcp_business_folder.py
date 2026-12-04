@@ -162,10 +162,11 @@ NO_SUCH_BUSINESS = "{business} is not one of the businesses on your record, so n
 # [needs his yes] a moved answer to a place that holds no mark of the business: one question that names both places (CipherWard's words)
 MOVED_UNMARKED_ASK = ("{folder} doesn't hold the small mark file that lets me recognize your business folder, so I can't tell by myself "
                       "that it is the one that was at {old}. Is {folder} where your business folder moved to? If you say yes, your "
-                      "products will use {folder} from now on, and I will change nothing in it but add the mark file.")
+                      "products will use {folder} from now on, and I will change nothing in it but add the mark file, in a coreforged folder that I make "
+                      "if there is none.")
 # [needs his yes] the yes to it: the same business, moved, with its mark put in (CipherWard's words)
 MOVED_MARKED_DONE = ("Your business folder is now {folder}. I kept {old} in your record as where it used to be, and I added a small mark "
-                     "file to {folder} so I can recognize it.")
+                     "file to {folder}, with a coreforged folder to hold it if there was none, so I can recognize it.")
 # [needs his yes] a folder that is not there yet was given, and one business is on record: the yes makes the folder itself
 ANOTHER_ASK_NEW = ("Your business folder is {recorded}, and you gave me {folder}. It is not there yet. Is {folder} another business, or a "
                    "mistake? If it is another business, I will add it to your record: I will make {folder}, and the coreforged folder in "
@@ -179,7 +180,11 @@ ANOTHER_ASK_MANY_NEW = ("Your business folders are {recorded}, and you gave me {
 ANOTHER_DONE_NEW = ("I added {folder} as another business folder: I made {folder}, and its coreforged folder, a small mark file and a blank "
                     "Brand Card at {card}. The business folders you had are still on your record.")
 
-OWNER_WORDS = ("MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHER_ASK_NEW", "ANOTHER_ASK_MANY_NEW", "ANOTHER_DONE_NEW", "UNMARKED_ASK",
+# [needs his yes] a mark yes that finds the mark of another recorded business whose own folder is not fine: it says which business, and changes nothing
+MARK_OTHERS = ("The mark in {folder} belongs to the business whose folder was {other}, so I changed nothing in it. Ask the owner which "
+               "business {folder} is for.")
+
+OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHER_ASK_NEW", "ANOTHER_ASK_MANY_NEW", "ANOTHER_DONE_NEW", "UNMARKED_ASK",
                "ANOTHER_ASK_MANY", "ANOTHER_ADOPT_DONE", "MARK_DONE", "TAKEN", "HAS_COREFORGED", "NO_SUCH_BUSINESS",
                "FIRST_ASK", "FIRST_ASK_NEW", "ADOPT_ASK", "MOVED_ASK", "ANOTHER_ASK", "ANOTHER_HOLDS", "WHICH_ASK", "WHERE_ASK",
                "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
@@ -649,11 +654,30 @@ def business_folder(product: str, project_dir: str | None = None) -> dict:
 # --- Settling: the owner's yes ---------------------------------------------------------------------------------------------------------
 
 
+def _restore(path: str, data: bytes) -> None:
+    """Put a file back as it was: its old bytes, from a file of its own, by the gate's replace."""
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+    try:
+        _replace(tmp, path)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def _undo(made: list) -> None:
-    """Take away what a failed call made, the newest first: its files, then its folders (a folder only when it is empty again)."""
+    """Take away what a failed call made, the newest first: its files, then its folders (a folder only when it is empty again), and put
+    back a file it wrote over (("restore", (path, its old bytes)))."""
     for kind, path in reversed(made):
         try:
-            os.remove(path) if kind == "file" else os.rmdir(path)
+            if kind == "restore":
+                _restore(*path)
+            elif kind == "file":
+                os.remove(path)
+            else:
+                os.rmdir(path)
         except OSError:
             pass
 
@@ -688,7 +712,8 @@ def _make_folder(real: str, business_id: str, card: bool = True):
 def _mark_made(real: str, business_id: str):
     """Put a business's mark in its folder, over one that is gone, damaged or another business's: the one thing a mark yes writes. It
     makes coreforged/ when that is not there, for the mark to sit in, and changes nothing else. Returns (what it made, None), or (None, the
-    error): what it made is a list of ("dir" or "file", path) that _undo takes away again if the record can't be written."""
+    error): what it made is a list of ("dir" or "file", path) that _undo takes away again if the record can't be written, and ("restore", (path, old bytes)) for a mark it
+    wrote over, which _undo puts back."""
     root = os.path.join(real, "coreforged")
     path = os.path.join(root, MARK)
     tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
@@ -698,6 +723,10 @@ def _mark_made(real: str, business_id: str):
             os.mkdir(root)
             made.append(("dir", root))
         fresh = not os.path.lexists(path)
+        before = None
+        if not fresh and os.path.isfile(path) and not _is_link(path):  # a mark there that is damaged or another's: its bytes are kept to put back
+            with open(path, "rb") as handle:
+                before = handle.read()
         _write_new(tmp, json.dumps({"id": business_id, "at": _stamp()}, sort_keys=True) + "\n")
         try:
             _replace(tmp, path)
@@ -707,6 +736,8 @@ def _mark_made(real: str, business_id: str):
             raise
         if fresh:  # a mark that was not there is the yes's own, and goes with the rest if the record can't be written
             made.append(("file", path))
+        elif before is not None:  # one that was there goes back as it was, byte for byte
+            made.append(("restore", (path, before)))
     except OSError as error:
         _undo(made)
         return None, error
@@ -726,9 +757,11 @@ def _locked():
     return journey_lock(path)
 
 
-def _add_business(product: str, real: str, business_id: str, source: str) -> dict:
+def _add_business(product: str, real: str, business_id: str, source: str, seen: list | None = None) -> dict:
     """Add a business to the record. The caller holds the lock (_locked). A record that can't be read for the moment, or one of a version this
-    gateway does not change, is never written over: that raises OSError, and the caller undoes what the yes made and says so."""
+    gateway does not change, is never written over: that raises OSError, and the caller undoes what the yes made and says so. seen, when
+    given, is the businesses the caller listed before it made anything: a record that holds others by now was changed meanwhile (a hold longer
+    than the tries made the first read come back empty), and that raises OSError too."""
     one = {"id": business_id, "folder": real, "made_by": product, "source": source, "at": _stamp(), "moved": [], "renewed_at": None}
     try:
         data = _load_record()
@@ -737,6 +770,8 @@ def _add_business(product: str, real: str, business_id: str, source: str) -> dic
     if isinstance(data, dict) and isinstance(data.get("version"), int) and data["version"] > VERSION:
         raise OSError(f"the record is version {data['version']}, which this gateway does not change")
     data = data if _shaped(data) else {"version": VERSION, "businesses": []}
+    if seen is not None and sorted(item["id"] for item in data["businesses"]) != sorted(item["id"] for item in seen):
+        raise OSError("the record changed while this was being answered")
     data["businesses"] = [item for item in data["businesses"] if item["id"] != business_id and not _same_file(item["folder"], real)]
     data["businesses"].append(one)
     _write_json(record_path(), data)
@@ -835,7 +870,7 @@ def _settle_new(product: str, kind: str, owner_yes: str, real: str) -> dict:
     if error is not None:
         return {"error": COULD_NOT.format(what=f"The folder {real}", error=error), "files": {}}
     try:
-        one = _add_business(product, real, business_id, "adopted" if adopting else ("another" if kind == "another" else "made"))
+        one = _add_business(product, real, business_id, "adopted" if adopting else ("another" if kind == "another" else "made"), seen=listed)
     except OSError as error:
         return _could_not(f"The record of {real}", error, made)
     card = card_places(real)[0]
@@ -863,6 +898,8 @@ def _settle_moved(product: str, owner_yes: str, real: str, business: str | None 
         return _ask_adopt(real, said=NO_MARK.format(folder=real))
     if business is not None and business != one["id"]:  # the owner named one business and the mark there is another's: nothing is changed
         return {"error": OTHERS_MARK.format(folder=real, other=one["folder"]), "files": {}}
+    if any(other["id"] != one["id"] and _same_file(other["folder"], real) for other in businesses()):  # that folder is another business's
+        return {"error": TAKEN.format(folder=real), "files": {}}  # whatever mark is in it: two businesses at one folder is never made
     key = _business_key(one["id"])
     if _same_file(one["folder"], real):
         return {"folder": one["folder"], "id": one["id"], "source": "record", "files": {}}
@@ -1004,9 +1041,10 @@ def _settle_mark(product: str, owner_yes: str, folder, business) -> dict:
     if _is_link(root) or (os.path.lexists(root) and not os.path.isdir(root)):
         return {"error": LINK_INSIDE.format(path=root), "files": {}}
     held = _read_mark(place)
-    owner = next((item for item in businesses() if held is not None and item["id"] == held["id"] and item["id"] != one["id"]), None)
-    if owner is not None:  # the mark there is another recorded business's: a mark yes replaces nothing of that kind
-        return {"error": OTHERS_MARK.format(folder=place, other=owner["folder"]), "files": {}}
+    owner = next((item for item in businesses()
+                  if held is not None and item["id"] == held["id"] and item["id"] != one["id"] and _state(item) != "ok"), None)
+    if owner is not None:  # the mark is a recorded business's whose own folder is not fine, so it may be that one's, moved here: nothing is replaced
+        return {"error": MARK_OTHERS.format(folder=place, other=owner["folder"]), "files": {}}
     if not _ask_use(_business_key(one["id"])):
         return _used_by_another(place)
     error = _put_mark(place, one["id"])
