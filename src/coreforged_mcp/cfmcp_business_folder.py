@@ -949,7 +949,7 @@ def _pick(kind: str, owner_yes, folder, business):
 
 
 def _settle_moved_unmarked(owner_yes: str, real: str, business: str | None) -> dict:
-    """A moved answer to a place that holds no mark of any business, with the lock held (his words of 2026-12-03 22:27:14: the owner gives
+    """A moved answer to a place that holds no mark of any business, with the lock held (when the business moved, the owner gives
     the new place). Never an adopt, never a second business. The first yes puts one question that names both places. Its yes moves the same
     business: its id stays, its old place is kept in moved, the mark goes in (with coreforged/ when there is none) and no card is made. The
     business is the one named, or the one whose moved question is open; with two or more and none named, the reply is which."""
