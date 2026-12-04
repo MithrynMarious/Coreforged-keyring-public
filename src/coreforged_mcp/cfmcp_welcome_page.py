@@ -1069,7 +1069,8 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
 
     ``owner_screen`` says whether the page's cookie came from a visit by an address the gateway launched in the buyer's own browser
     and no reply held. A way that spends, publishes, sends, deletes or uses a key, or declares nothing, takes the answer only then:
-    on any other page it comes back with ANSWERED_ELSEWHERE_DRAFT and nothing is recorded. A way marked pacing takes it as before.
+    on any other page it comes back with ANSWERED_ELSEWHERE_DRAFT and nothing is recorded. A way marked pacing takes it as before, except a text question, a question the chat
+    takes only against its card (Gate.chat_needs_ask_id: the findings ledger's keep or drop, DAM's PageSpeed key offer) and a change to an answer on record, which only the owner's own screen answers.
 
     ``kit_waits``, the gateway's hook (open_page), says for a kit's plugin the words its gate answer waits with while the copy the gateway runs
     isn't the one installed (a kit installed again or removed since it docked, or a record that can't be read now): the answer comes back 200
@@ -1139,7 +1140,7 @@ def _gate_answer(payload: dict | None, *, owner_screen: bool, kit_waits=None) ->
         if way is not None and not owner_screen and consequential_way(way):  # the answer is the owner's, on their own screen
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         from coreforged_mcp.cfmcp_gate import _answered_for_guard, _asks_text
-        if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or _answered_for_guard(gate)):  # the owner's own words are theirs to write, and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
+        if not owner_screen and getattr(gate, "question", False) and (_asks_text(gate) or getattr(gate, "chat_needs_ask_id", False) or _answered_for_guard(gate)):  # the owner's own words are theirs to write; so is a question the chat takes only against the card the owner was shown (the findings ledger: a seal is never taken back); and a change to an answer on record is the owner's own screen's alone, as on Your answers (an unreadable store counts as one)
             return 200, {"verdict": "not_yet", "assumption": ANSWERED_ELSEWHERE_DRAFT, "source": None, "elsewhere": True}
         result = asyncio.run(answer_from_buyer(None, gate, path, journey_path, page_answer=answer))
     except Exception:
