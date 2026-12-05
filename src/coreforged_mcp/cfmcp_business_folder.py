@@ -177,6 +177,16 @@ ANOTHER_ASK_MANY_NEW = ("Your business folders are {recorded}, and you gave me {
                         "business, or a mistake? If it is another business, I will add it to your record: I will make {folder}, and the "
                         "coreforged folder in it with a small mark file and a blank Brand Card. If it is a mistake, I will keep your "
                         "business folders as they are and change nothing.")
+# [needs his yes] the another question for a folder that is there but holds no recorded business's mark, one business on record: moved is not an answer there (S19-R2g)
+ANOTHER_ASK_UNMARKED = ("Your business folder is {recorded}, and you gave me {folder}. Is {folder} another business, or a mistake? If it is another "
+                        "business, I will add it to your record: I will make a coreforged folder in it with a small mark file and a blank Brand Card, or, if "
+                        "it already has a coreforged folder, change nothing in it but add the mark file. If it is a mistake, I will keep {recorded} and "
+                        "change nothing.")
+# [needs his yes] the same, when more than one business is on record
+ANOTHER_ASK_MANY_UNMARKED = ("Your business folders are {recorded}, and you gave me {folder}. Is {folder} another business, or a mistake? If it is "
+                             "another business, I will add it to your record: I will make a coreforged folder in it with a small mark file and a "
+                             "blank Brand Card, or, if it already has a coreforged folder, change nothing in it but add the mark file. If it is a "
+                             "mistake, I will keep your business folders as they are and change nothing.")
 # [needs his yes] the yes to either, which made the folder itself
 ANOTHER_DONE_NEW = ("I added {folder} as another business folder: I made {folder}, and its coreforged folder, a small mark file and a blank "
                     "Brand Card at {card}. The business folders you had are still on your record.")
@@ -191,7 +201,7 @@ OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHE
                "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
                "NOT_FULL_PATH", "NOT_A_FOLDER", "IS_A_LINK", "NO_PARENT", "LINK_INSIDE", "NOT_A_PRODUCT", "OTHERS_MARK", "NO_MARK",
                "COULD_NOT", "LABELS_FIRST", "LABELS_ADOPT", "LABELS_ANOTHER", "LABELS_MOVED", "LABELS_MARK", "LABELS_MOVED_UNMARKED", "ROW_GONE", "ROW_UNMARKED",
-               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD", "WHICH_PICKED", "WHICH_CARD_LEAD")
+               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD", "WHICH_PICKED", "WHICH_CARD_LEAD", "ANOTHER_ASK_UNMARKED", "ANOTHER_ASK_MANY_UNMARKED")
 
 _ASK_LIFE = 24 * 60 * 60 * 10 ** 9  # how long a question holds, in nanoseconds
 _ASK_SKEW = 60 * 10 ** 9  # how far ahead of this computer's clock a note may be dated
@@ -628,30 +638,47 @@ def _ask_new(real: str) -> dict:
     return _ask_adopt(real) if os.path.isdir(os.path.join(real, "coreforged")) else _ask_first(real)
 
 
+def _pending_move(key: str, listed: list):
+    """The recorded business that a moved question already put for this folder (_settle_moved_unmarked) is about, while that business is not fine, so the
+    move can still be taken: its record. None when no such question is pending, its note has lapsed, or the business is fine again or is not on the record."""
+    note = _ask_get(key)
+    if note is None or "moved" not in note["kinds"] or not isinstance(note.get("id"), str) or not note["id"]:
+        return None
+    one = next((item for item in listed if item["id"] == note["id"]), None)
+    return one if one is not None and _state(one) != "ok" else None
+
+
 def _ask_another(real: str, listed: list) -> dict:
     if not listed:  # no business is on record, so there is nothing for this to be another to: that is the first question
         return _ask_new(real)
-    text, ours = _another_text(real, listed)
     key = _folder_key(real)
-    pending = _ask_get(key)  # a moved question already put for this folder (_settle_moved_unmarked): the kit's own read before its yes must not drop it
-    if pending is not None and "moved" in pending["kinds"] and isinstance(pending.get("id"), str) and pending["id"]:
+    pending = _pending_move(key, listed)  # a moved question already put for this folder: the kit's own read before its yes must not drop it
+    text, ours, takes_moved = _another_text(real, listed, pending)
+    if pending is not None:
         _ask_put(key, ("another", "moved"), folder=real, id=pending["id"])  # moved added, the business's id kept
     else:
         _ask_put(key, ("another", "moved") if ours else ("another",), folder=real)
     return {"ask": text, "kind": "another", "folder": real, "recorded": [one["folder"] for one in listed], "holds_mark": ours,
-            "files": {}}
+            "takes_moved": takes_moved, "files": {}}
 
 
-def _another_text(real: str, listed: list):
-    """The words of the another question for a folder not on record, and whether the folder holds a recorded business's mark. It writes nothing."""
+def _another_text(real: str, listed: list, pending=None):
+    """The words of the another question for a folder not on record, whether the folder holds a recorded business's mark, and whether settle can take moved
+    for it (takes_moved): the folder is there and holds a recorded business's mark, or a move to it is pending for a business that is not fine. Where
+    moved can be taken the question offers it; where it can't, the question is another business or a mistake. It writes nothing."""
     holds = _read_mark(real)
     ours = next((one for one in listed if holds and one["id"] == holds["id"]), None)
+    there = os.path.isdir(real)
+    takes_moved = there and (bool(ours) or pending is not None)
     recorded = _listing([one["folder"] for one in listed])
-    if not os.path.isdir(real):  # the folder given is not there yet: the yes makes the folder itself, and the words say so
-        template = ANOTHER_ASK_NEW if len(listed) == 1 else ANOTHER_ASK_MANY_NEW
+    many = len(listed) > 1
+    if not there:  # the folder given is not there yet: the yes makes the folder itself, and the words say so
+        template = ANOTHER_ASK_MANY_NEW if many else ANOTHER_ASK_NEW
+    elif takes_moved:
+        template = ANOTHER_ASK_MANY if many else ANOTHER_ASK
     else:
-        template = ANOTHER_ASK if len(listed) == 1 else ANOTHER_ASK_MANY
-    return template.format(recorded=recorded, folder=real) + (ANOTHER_HOLDS if ours else ""), bool(ours)
+        template = ANOTHER_ASK_MANY_UNMARKED if many else ANOTHER_ASK_UNMARKED
+    return template.format(recorded=recorded, folder=real) + (ANOTHER_HOLDS if ours else ""), bool(ours), takes_moved
 
 
 def _answer(one: dict) -> dict:
@@ -1262,7 +1289,7 @@ def _card_for(note: dict, listed: list):
     if pending is not None and kinds in (("moved",), ("another", "moved")):  # the move to a place with no mark is asked, and a kit's own read of the folder keeps it open
         return _card(note, "moved_unmarked", MOVED_UNMARKED_ASK.format(folder=real, old=pending["folder"]), ["moved", "mistake"], business=pending["id"])
     if kinds in (("another",), ("another", "moved")) and listed:
-        text, ours = _another_text(real, listed)
+        text, ours, _taken = _another_text(real, listed)
         return _card(note, "another", text, (["moved"] if "moved" in kinds and ours else []) + ["another", "mistake"])  # moved only while the folder holds a recorded business's mark
     return None
 
