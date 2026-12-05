@@ -1,3 +1,4 @@
+# INTENT: code does say MARK_OTHERS in CipherWard's words, naming the business whose folder on your record is {other} and asking the owner about {other} first and then about {folder} again, where it said "whose folder was {other}" and "which business {folder} is for"; check expects the old words in the one assertion that pins that sentence's text, and nothing else of the file changes; spec says CipherWard's N2 of S19-R1d (the old sentence leads nowhere: A's mark refuses again and B's is TAKEN), with the mark above the constant as before
 """S-19 round R1d, CipherWard's S19-R1c findings. Written before the code, and run red first.
 
 Finding 1 (MEDIUM): a marked moved answer naming another recorded business's folder is TAKEN, with or without business=, and the record is
@@ -268,8 +269,8 @@ def test_the_moved_sentences_say_the_coreforged_folder_the_yes_makes_when_there_
 
 
 def test_the_mark_yes_sentence_for_another_businesss_mark_is_his_and_is_an_owner_word_with_the_mark_above_it_and_the_other_sentence_is_as_it_was():
-    assert bf.MARK_OTHERS == ("The mark in {folder} belongs to the business whose folder was {other}, so I changed nothing in it. Ask the "
-                              "owner which business {folder} is for.")
+    assert bf.MARK_OTHERS == ("The mark in {folder} belongs to the business whose folder on your record is {other}, so I changed nothing in it. Ask "
+                              "the owner about {other} first, then ask about {folder} again.")
     assert bf.OTHERS_MARK == "The mark in {folder} belongs to the business folder at {other}. Tell me that it moved there, or give another folder."
     source = Path(bf.__file__).read_text(encoding="utf-8").splitlines()
     assert "MARK_OTHERS" in bf.OWNER_WORDS
