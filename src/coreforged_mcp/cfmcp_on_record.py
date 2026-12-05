@@ -113,14 +113,14 @@ class SharedFile:
 
 
 # The catalog starts with DAM's site address, the business plan's five choices and its Brand Card, and EOM's two standing
-# answers. EOM doesn't import the store yet, so its two answers and its three files are catalogued and not yet written (its
-# own story stores them): until then each is named in the reply as one nobody writes yet.
+# answers. EOM records its two answers; its three files are catalogued and not yet written (their own story stores them):
+# until then each file is named in the reply as one nobody writes yet.
 FACTS: tuple[SharedFact, ...] = (
     SharedFact("site_url", "discovery", "digital-analytics", SITE_URL_MEANS_DRAFT),
     *(SharedFact(key, cfmcp_buyer.PLAN, "business-plan", _PLAN_MEANS_DRAFT.get(key, ""))
       for key in cfmcp_buyer.PLAN_CHOICES),
-    SharedFact("found_by", "discovery", "eom", FOUND_BY_MEANS_DRAFT, written=False),
-    SharedFact("crawler_policy", "discovery", "eom", CRAWLER_POLICY_MEANS_DRAFT, written=False),
+    SharedFact("found_by", "discovery", "eom", FOUND_BY_MEANS_DRAFT),
+    SharedFact("crawler_policy", "discovery", "eom", CRAWLER_POLICY_MEANS_DRAFT),
 )
 FILES: tuple[SharedFile, ...] = (
     # The Brand Card: the one card at the top of coreforged/ first, then the two places it was kept before, both still read.

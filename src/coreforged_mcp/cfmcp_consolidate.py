@@ -8,7 +8,7 @@ Security: values are held in memory for file generation and hashed for
 conflict detection. They are NEVER printed to stdout/stderr.
 """
 
-import hashlib
+import hmac
 import json
 import os
 import re
@@ -264,8 +264,12 @@ def _source_scope(relpath):
     return stem if stem else None
 
 
+# Made once, when the module is imported: a tag tells values apart within one run, and it matches no plain hash of a value a reader might guess.
+_RUN_KEY = os.urandom(16)
+
+
 def vhash(val):
-    return hashlib.sha256(val.encode()).hexdigest()[:8]
+    return hmac.new(_RUN_KEY, val.encode(), "sha256").hexdigest()[:8]
 
 
 # ── Scanner ──
