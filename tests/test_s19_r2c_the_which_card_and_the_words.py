@@ -1,3 +1,4 @@
+# INTENT: code does draw the which card with the question's words alone and say in WHICH_PICKED that "a product" will use the pick, and three tests pin that; check expects the product's name and "asks: " before the question and the product's name in the pick's reply, in those three tests, and nothing else of the file changes; spec says his word at 18:39:32 ("Yes, these words") and CipherWard's S19-R2c finding 1: the card names its product and the pick's reply names it too
 """S19-R2c: the which question as a card on Claude's menu (his word, "On the page too"), and R2b's three wordings. Written before the code.
 
 INTENT: code does leave no note when business_folder asks which business a call is for, draw no card for it, and give a call with no folder no way to use the owner's answer from the page; say ROW_UNMARKED "is gone", MISTAKE_KEPT "stays open for a day" and the renew button "Make a new one"; check expects (the merged tests stand, but R2b's test_which_is_no_card_the_row_lists_every_business_and_each_card_names_its_own pins that the page has no card for which, so it fails and a .proposed copy carries the new check); spec says (CipherWard's S19-R2b findings 1 to 4, on his word at 17:30:54): a which question leaves a note with the business ids, the owner's page shows it as a card with one choice for each business, labelled with its folder, the page's pick is stored on the note with no settle call, and a call with no folder uses a live pick for its product once and then asks again, so nothing is ever picked by recency; and the three wordings are CipherWard's. Every folder is made up.
@@ -83,7 +84,7 @@ def test_a_which_question_leaves_a_note_and_the_owners_page_shows_a_card_with_on
     assert asked["kind"] == "which" and [one["id"] for one in asked["businesses"]] == [a_id, b_id]
     url, owner, ai = owner_page()
     (card,) = which_cards(url, owner)
-    assert card["gate"] == bf.FOLDER_GATE and card["text"] == asked["ask"] and card["choices"] == [a_id, b_id]
+    assert card["gate"] == bf.FOLDER_GATE and card["text"] == bf.WHICH_CARD_LEAD.format(product=bf.product_name(KIT)) + asked["ask"] and card["choices"] == [a_id, b_id]
     assert card["labels"] == {a_id: folders[a_id], b_id: folders[b_id]}  # the folders are the buttons' words, on the owner's page only
     assert "business" not in card and "folder" not in card and "note" not in card and card["typed"] is False
     assert len(card["id"]) == 32 and all(folder not in card["id"] for folder in folders.values())  # an id, never a path
@@ -118,7 +119,7 @@ def test_a_pick_on_the_page_routes_the_next_call_with_no_folder_once_and_the_cal
     (card,) = which_cards(url, owner)
     before_record, before_tree = record_bytes(home), tree(biz)
     code, said = press(url, owner, card, a_id)  # the owner picks the first business, not the newer one
-    assert (code, said["verdict"], said["source"]) == (200, "pass", "page") and said["assumption"] == bf.WHICH_PICKED.format(folder=folders[a_id])
+    assert (code, said["verdict"], said["source"]) == (200, "pass", "page") and said["assumption"] == bf.WHICH_PICKED.format(folder=folders[a_id], product=bf.product_name(KIT))
     assert calls == [] and record_bytes(home) == before_record and tree(biz) == before_tree  # no settle call: only the note changed
     assert which_cards(url, owner) == []  # answered: the card goes
     assert bf.business_folder(KIT) == {"folder": folders[a_id], "id": a_id, "source": "record"}  # the next call with no folder is the pick's business
@@ -191,7 +192,7 @@ def test_the_three_wordings_are_cipherwards_and_each_new_sentence_carries_the_ma
     assert bf.ROW_UNMARKED == "This folder is there, but the small mark file that lets me recognize it is missing, damaged or another business's."
     assert bf.MISTAKE_KEPT == "Nothing was changed. You can answer this question here until a day after it was asked."
     assert bf.LABELS_MOVED == {"moved": "It moved: use the folder I typed", "renew": "Make a new one (where I typed, or where it was)", "mistake": "Leave it for now"}
-    assert bf.WHICH_PICKED == "I will use {folder} the next time a product asks which business this is for. After that I ask again."
+    assert bf.WHICH_PICKED == "I will use {folder} the next time {product} asks which business this is for. After that I ask again."
     source = Path(bf.__file__).read_text(encoding="utf-8").splitlines()
     for name in ("ROW_UNMARKED", "MISTAKE_KEPT", "LABELS_MOVED", "WHICH_PICKED"):
         at = next(i for i, line in enumerate(source) if line.startswith(name + " = "))

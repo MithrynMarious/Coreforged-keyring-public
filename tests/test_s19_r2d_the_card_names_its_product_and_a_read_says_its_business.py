@@ -1,3 +1,4 @@
+# INTENT: code does say "on the menu" in the sentence an AI reads when a read used the owner's pick, and the one assertion that pins it expects those words; check expects the sentence without them in that one assertion, and nothing else of the file changes; spec says test_ff6b_the_menu_name.py, which lets no reply send the owner to the menu without the command, and the AI needs only the folder to pass
 """S19-R2d: the which card names its product, and a read that used the owner's pick says which business it read (his word at 18:39:32, "Yes, these words"). Written before the code.
 
 INTENT: code does draw the which card with the question's words alone, say in WHICH_PICKED that "a product" will use the pick, and answer an on_record read that used the owner's pick with no word of which business it read, so the write after it asks which again in chat; check expects (R2b's and R2c's merged tests pin the card's text as the question alone and WHICH_PICKED without a product, so they fail and .proposed copies carry the new words); spec says (CipherWard's S19-R2c findings 1 and 2, on his word): the card reads "{product} asks: " before the question, WHICH_PICKED names the product, and when a pick decided the business on_record's reply carries business {id, folder} and a next sentence that tells the AI to pass project_dir set to that folder on the write that follows, the pick staying single use and never serving another product. Every folder is made up.
@@ -168,7 +169,7 @@ def test_the_folder_is_named_only_in_the_reply_about_the_businesss_files_and_nev
 def test_the_new_words_are_his_with_the_mark_above_each():
     assert bf.WHICH_CARD_LEAD == "{product} asks: "
     assert bf.WHICH_PICKED == "I will use {folder} the next time {product} asks which business this is for. After that I ask again."
-    assert rec.PICKED_READ_DRAFT == ("This read used the business folder the owner picked on the menu: {folder}. For the write that follows, call the tool with "
+    assert rec.PICKED_READ_DRAFT == ("This read used the business folder the owner picked: {folder}. For the write that follows, call the tool with "
                                      "project_dir set to {folder}, so the write goes to the same business.")
     for module, names in ((bf, ("WHICH_CARD_LEAD", "WHICH_PICKED")), (rec, ("PICKED_READ_DRAFT",))):
         source = Path(module.__file__).read_text(encoding="utf-8").splitlines()

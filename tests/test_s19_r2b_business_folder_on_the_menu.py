@@ -1,4 +1,5 @@
-# INTENT: code does draw no card for the which question, and this test pins that the page has nothing for it; check expects no card for which in that one test, and nothing else of the file changes; spec says CipherWard's S19-R2b finding 1 on his word at 17:30:54 ("On the page too"): a which question is a card on the page with one choice for each business, answered there with no settle call
+# INTENT: code does draw the which card with the question's words alone, and the which test pins that text; check expects the card's text to be that product's name and "asks: " before the question in that one test, and nothing else of the file changes; spec says his word at 18:39:32 ("Yes, these words") and CipherWard's S19-R2c finding 1: the card reads "{product} asks: " before the question
+# The header it landed with: code does draw no card for the which question, and this test pins that the page has nothing for it; check expects no card for which in that one test, and nothing else of the file changes; spec says CipherWard's S19-R2b finding 1 on his word at 17:30:54 ("On the page too"): a which question is a card on the page with one choice for each business, answered there with no settle call
 """S19-R2b: the business folder on Claude's menu (DEC-015: everything can be done through the menu, in every product).
 
 INTENT: code does show no business folder on the menu page and answer no folder question there (the questions go through chat only); check expects (the merged business folder
@@ -259,7 +260,7 @@ def test_which_is_a_card_with_a_choice_for_each_business_and_the_row_lists_every
     asked = bf.business_folder(KIT)
     assert asked["kind"] == "which"  # chat asks which, and the page asks it too: a card with one choice for each business (S19-R2c)
     card = card_of(url, owner, "which")
-    assert card["text"] == asked["ask"] and card["choices"] == [one["id"] for one in bf.businesses()]
+    assert card["text"] == bf.WHICH_CARD_LEAD.format(product=bf.product_name(KIT)) + asked["ask"] and card["choices"] == [one["id"] for one in bf.businesses()]
     assert len(status(url, owner)["folder"]["businesses"]) == 2
 
 
