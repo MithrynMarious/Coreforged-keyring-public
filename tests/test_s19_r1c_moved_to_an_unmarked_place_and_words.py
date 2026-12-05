@@ -1,4 +1,5 @@
-# INTENT: code does say in MOVED_UNMARKED_ASK and MOVED_MARKED_DONE that the yes makes a coreforged folder when there is none, and refuse a mark yes with MARK_OTHERS only when the business whose mark is in the folder has a folder of its own that is not fine; check expects the two moved sentences as they were, without that clause, and a mark yes to refuse with OTHERS_MARK while that business is fine; spec says CipherWard's S19-R1c judgment (finding 3 and the words he suggested), which need his yes.
+# INTENT: code does word the another question for a folder that is there and holds no business's mark with "where one of your businesses moved to", and this test pins that for two businesses; check expects ANOTHER_ASK_MANY_UNMARKED, the words without moved, in that one assertion and the comment beside it, and nothing else of the file changes; spec says his words at 23:16:10 and CipherWard's finding 2 on R5d with R2f: settle cannot take moved at such a place, so the question does not offer it
+# The header it landed with: code does say in MOVED_UNMARKED_ASK and MOVED_MARKED_DONE that the yes makes a coreforged folder when there is none, and refuse a mark yes with MARK_OTHERS only when the business whose mark is in the folder has a folder of its own that is not fine; check expects the two moved sentences as they were, without that clause, and a mark yes to refuse with OTHERS_MARK while that business is fine; spec says CipherWard's S19-R1c judgment (finding 3 and the words he suggested), which need his yes.
 """S-19 round R1c, CipherWard's S19-R1b finding 3 and the two LOWs. Written before the code, and run red first.
 
 Finding 3 (his words of 2026-12-03 22:27:14, "unless it gets moved in which case the user should provide the new folder location"): a moved
@@ -298,8 +299,8 @@ def test_the_another_question_for_a_folder_that_is_not_there_yet_says_the_yes_ma
     two = bf.business_folder(P, str(y))
     assert two["ask"] == bf.ANOTHER_ASK_MANY_NEW.format(recorded=f"{real(a)} and {real(x)}", folder=real(y))
     assert "It is not there yet" in two["ask"] and f"I will make {real(y)}" in two["ask"]
-    z.mkdir()  # a folder that is there keeps the words it had
-    assert bf.business_folder(P, str(z))["ask"] == bf.ANOTHER_ASK_MANY.format(recorded=f"{real(a)} and {real(x)}", folder=real(z))
+    z.mkdir()  # a folder that is there, with no mark: another business or a mistake, and no moved (S19-R2g)
+    assert bf.business_folder(P, str(z))["ask"] == bf.ANOTHER_ASK_MANY_UNMARKED.format(recorded=f"{real(a)} and {real(x)}", folder=real(z))
     assert bf.settle(P, "another", "yes", str(z))["next"] == bf.ANOTHER_DONE.format(folder=real(z), card=bf.card_places(real(z))[0])
 
 
