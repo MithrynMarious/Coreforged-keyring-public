@@ -190,7 +190,7 @@ OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHE
                "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
                "NOT_FULL_PATH", "NOT_A_FOLDER", "IS_A_LINK", "NO_PARENT", "LINK_INSIDE", "NOT_A_PRODUCT", "OTHERS_MARK", "NO_MARK",
                "COULD_NOT", "LABELS_FIRST", "LABELS_ADOPT", "LABELS_ANOTHER", "LABELS_MOVED", "LABELS_MARK", "LABELS_MOVED_UNMARKED", "ROW_GONE", "ROW_UNMARKED",
-               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD", "WHICH_PICKED")
+               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD", "WHICH_PICKED", "WHICH_CARD_LEAD")
 
 _ASK_LIFE = 24 * 60 * 60 * 10 ** 9  # how long a question holds, in nanoseconds
 _ASK_SKEW = 60 * 10 ** 9  # how far ahead of this computer's clock a note may be dated
@@ -1190,8 +1190,17 @@ NOT_OFFERED = "That is not one of the answers to this question, so nothing was c
 MISTAKE_KEPT = "Nothing was changed. You can answer this question here until a day after it was asked."
 # [needs his yes] the menu page's reply when the answer finds the folder already on the record.
 ON_RECORD = "{folder} is already your business folder, so nothing was changed."
-# [needs his yes] the menu page's reply when the owner picks the business a which question is for (S19-R2c): used once, then the question is asked again.
-WHICH_PICKED = "I will use {folder} the next time a product asks which business this is for. After that I ask again."
+# [needs his yes] the menu page's which card names the product that asks (S19-R2d): this opens the question's own words.
+WHICH_CARD_LEAD = "{product} asks: "
+# [needs his yes] the menu page's reply when the owner picks the business a product's which question is for (S19-R2d): used once, then the question is asked again.
+WHICH_PICKED = "I will use {folder} the next time {product} asks which business this is for. After that I ask again."
+
+
+def product_name(product: str) -> str:
+    """The name the menu shows for a product: the product table's (cfmcp_product_identity), else the name as it was given."""
+    from coreforged_mcp import cfmcp_product_identity
+    identity = cfmcp_product_identity.identity_for(product)
+    return identity.name if identity is not None else str(product)
 
 
 def _card_id(key: str, asked_at) -> str:
@@ -1240,7 +1249,8 @@ def _card_for(note: dict, listed: list):
     if key.startswith("which:"):  # a call with no folder asked which business it is for: one choice for each, labelled with its folder
         if kinds != ("which",) or "pick" in note or len(listed) < 2 or note.get("ids") != [item["id"] for item in listed]:  # a pick waits to be used, or the record changed since
             return None
-        return _card(note, "which", _which(listed)["ask"], [item["id"] for item in listed], labels={item["id"]: item["folder"] for item in listed})
+        return _card(note, "which", WHICH_CARD_LEAD.format(product=product_name(key[len("which:"):])) + _which(listed)["ask"], [item["id"] for item in listed],
+                     labels={item["id"]: item["folder"] for item in listed})
     if not key.startswith("folder:") or not isinstance(real, str) or any(_same_file(item["folder"], real) for item in listed):
         return None
     if kinds == ("first",) and not listed:
@@ -1337,7 +1347,7 @@ def _pick_which(card: dict, choice):
     if one is None or note is None:
         return None
     _ask_put(card["note"], ("which",), ids=note.get("ids"), pick=choice)
-    return {"verdict": "pass", "words": WHICH_PICKED.format(folder=one["folder"])}
+    return {"verdict": "pass", "words": WHICH_PICKED.format(folder=one["folder"], product=product_name(card["note"][len("which:"):]))}
 
 
 def page_where(typed):

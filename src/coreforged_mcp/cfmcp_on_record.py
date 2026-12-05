@@ -49,6 +49,9 @@ A_LINK = "a_link"
 NOT_A_FILE = "not_a_file"
 # [needs his yes] a new reason, read by an AI: two or more businesses are on record and no folder was given, so no file was looked for
 WHICH_BUSINESS = "which_business"
+# [needs his yes] the sentence an AI reads when a read used the business the owner picked on the menu: which business it was, and what to pass on the write that follows (S19-R2d)
+PICKED_READ_DRAFT = ("This read used the business folder the owner picked on the menu: {folder}. For the write that follows, call the tool with "
+                     "project_dir set to {folder}, so the write goes to the same business.")
 
 # What each shared key and file means (drafts). Each is a plain sentence about the business, never a value.
 SITE_URL_MEANS_DRAFT = "The address of the owner's website, as the owner typed it."
@@ -182,7 +185,7 @@ def _look_for(root: str, entry: SharedFile) -> tuple[str, dict]:
     return "files", {**named, "changed": _stamp(os.stat(path).st_mtime), "means": entry.means}
 
 
-def _where(project_dir, product=None) -> tuple[str | None, str | None]:
+def _where(project_dir, product=None, used=None) -> tuple[str | None, str | None]:
     """(the project's coreforged/ folder, None), or (None, why no file was looked for). A folder given is used as it always was, and one
     that can't be used is not swapped for the record. With none given, the record: one business is its recorded folder; two or more are
     not picked between, unless the owner picked one on the menu page for this product (used once); none, or a recorded folder that is gone or is a
@@ -199,6 +202,8 @@ def _where(project_dir, product=None) -> tuple[str | None, str | None]:
         if picked is None:
             return None, WHICH_BUSINESS
         recorded = [picked]
+        if used is not None:
+            used.append(picked)  # the caller says which business this read was
     folder = recorded[0]["folder"]
     if business._is_link(folder):  # a link is never a business folder: nothing behind it is read
         return None, NO_PROJECT_FOLDER
@@ -220,6 +225,8 @@ def on_record(product: str, project_dir: str | None = None) -> dict | None:
       (``no_project_folder``), two or more businesses are on record and none was given (``which_business``), the path leaves the
       project's coreforged/ folder or runs through a link, or what is there is not a file.
     - A Brand Card still equal to the blank template is ``not_found``, not ``files``: it is no card yet.
+    - ``business`` ({"id", "folder"}) and ``next``: only when the owner's pick on the menu page decided which business was read (used once, for this
+      product). ``next`` tells the AI to pass that folder as project_dir on the write that follows.
 
     ``project_dir`` is the full path of the project folder that holds coreforged/. With none (``None``) it is the business folder on
     record: see "Which folder" above. It writes nothing."""
@@ -237,11 +244,15 @@ def on_record(product: str, project_dir: str | None = None) -> dict | None:
         else:
             reply["facts"].append({"key": fact.key, "document": fact.document, "recorded_by": mark["product"],
                                    "source": mark["source"], "at": mark["at"], "means": fact.means})
-    root, why = _where(project_dir, product)
+    used: list = []  # the business a pick of the owner's decided, when one did
+    root, why = _where(project_dir, product, used)
     for entry in FILES:
         if root is None:
             reply["not_read"].append({"path": entry.relative, "product": entry.product, "reason": why})
         else:
             where, line = _look_for(root, entry)
             reply[where].append(line)
+    if used:  # a pick the owner made on the menu decided the business: say which, so the write that follows goes to the same one
+        reply["business"] = {"id": used[0]["id"], "folder": used[0]["folder"]}
+        reply["next"] = PICKED_READ_DRAFT.format(folder=used[0]["folder"])
     return reply
