@@ -182,11 +182,12 @@ def _look_for(root: str, entry: SharedFile) -> tuple[str, dict]:
     return "files", {**named, "changed": _stamp(os.stat(path).st_mtime), "means": entry.means}
 
 
-def _where(project_dir) -> tuple[str | None, str | None]:
+def _where(project_dir, product=None) -> tuple[str | None, str | None]:
     """(the project's coreforged/ folder, None), or (None, why no file was looked for). A folder given is used as it always was, and one
     that can't be used is not swapped for the record. With none given, the record: one business is its recorded folder; two or more are
-    not picked between; none, or a recorded folder that is gone or is a link, is no project folder. Nothing is asked and nothing is
-    written: the record is read through businesses(), never through business_folder, which notes a question."""
+    not picked between, unless the owner picked one on the menu page for this product (used once); none, or a recorded folder that is gone or is a
+    link, is no project folder. Nothing is asked and nothing is written but that pick being used up: the record is read through businesses(), never
+    through business_folder, which notes a question."""
     if project_dir is not None:
         root = _coreforged(project_dir)
         return (root, None) if root is not None else (None, NO_PROJECT_FOLDER)
@@ -194,7 +195,10 @@ def _where(project_dir) -> tuple[str | None, str | None]:
     if not recorded:
         return None, NO_PROJECT_FOLDER
     if len(recorded) > 1:
-        return None, WHICH_BUSINESS
+        picked = business.take_pick(product, recorded) if product is not None else None  # the owner's pick on the menu page for this product, used once
+        if picked is None:
+            return None, WHICH_BUSINESS
+        recorded = [picked]
     folder = recorded[0]["folder"]
     if business._is_link(folder):  # a link is never a business folder: nothing behind it is read
         return None, NO_PROJECT_FOLDER
@@ -233,7 +237,7 @@ def on_record(product: str, project_dir: str | None = None) -> dict | None:
         else:
             reply["facts"].append({"key": fact.key, "document": fact.document, "recorded_by": mark["product"],
                                    "source": mark["source"], "at": mark["at"], "means": fact.means})
-    root, why = _where(project_dir)
+    root, why = _where(project_dir, product)
     for entry in FILES:
         if root is None:
             reply["not_read"].append({"path": entry.relative, "product": entry.product, "reason": why})

@@ -190,7 +190,7 @@ OWNER_WORDS = ("MARK_OTHERS", "MOVED_UNMARKED_ASK", "MOVED_MARKED_DONE", "ANOTHE
                "RENEW_WHERE_ASK", "FIRST_DONE", "ADOPT_DONE", "MOVED_DONE", "RENEW_DONE", "ANOTHER_DONE", "NOT_A_YES", "NO_QUESTION",
                "NOT_FULL_PATH", "NOT_A_FOLDER", "IS_A_LINK", "NO_PARENT", "LINK_INSIDE", "NOT_A_PRODUCT", "OTHERS_MARK", "NO_MARK",
                "COULD_NOT", "LABELS_FIRST", "LABELS_ADOPT", "LABELS_ANOTHER", "LABELS_MOVED", "LABELS_MARK", "LABELS_MOVED_UNMARKED", "ROW_GONE", "ROW_UNMARKED",
-               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD")
+               "NOT_OFFERED", "MISTAKE_KEPT", "ON_RECORD", "WHICH_PICKED")
 
 _ASK_LIFE = 24 * 60 * 60 * 10 ** 9  # how long a question holds, in nanoseconds
 _ASK_SKEW = 60 * 10 ** 9  # how far ahead of this computer's clock a note may be dated
@@ -593,6 +593,35 @@ def _which(ones: list) -> dict:
             "businesses": [{"id": one["id"], "folder": one["folder"]} for one in ones], "files": {}}
 
 
+def _which_key(product: str) -> str:
+    return "which:" + product
+
+
+def _ask_which(product: str, ones: list) -> dict:
+    """The which question a call with no folder gets when more than one business is on record, with a note of it for this product (with the business ids)
+    so the menu page can show it as a card. A question already open for the same businesses, with no pick on it, keeps its note as it is, so its card
+    keeps its id while the product asks again. Nothing is ever picked: the businesses come back in the order they are recorded."""
+    ids = [one["id"] for one in ones]
+    note = _ask_get(_which_key(product))
+    if note is None or note.get("ids") != ids or "pick" in note:
+        _ask_put(_which_key(product), ("which",), ids=ids)
+    return _which(ones)
+
+
+def take_pick(product: str, listed=None):
+    """The business the owner picked on the menu page for this product's which question, used up (once): the business's record, or None when there is
+    no live pick (none was made, 24 hours have gone, the business is no longer on the record, or another call used it first). A call with no folder asks
+    this before it asks which, so nothing is ever chosen by recency."""
+    if not isinstance(product, str):
+        return None
+    note = _ask_get(_which_key(product))
+    pick = note.get("pick") if note is not None and tuple(note["kinds"]) == ("which",) else None
+    if not isinstance(pick, str) or not pick:
+        return None
+    one = next((item for item in (businesses() if listed is None else listed) if item["id"] == pick), None)
+    return one if one is not None and _ask_use(_which_key(product)) else None
+
+
 def _ask_new(real: str) -> dict:
     """The first question for a folder when no business is on record: take the coreforged folder that is there, or make one."""
     return _ask_adopt(real) if os.path.isdir(os.path.join(real, "coreforged")) else _ask_first(real)
@@ -659,7 +688,10 @@ def business_folder(product: str, project_dir: str | None = None) -> dict:
         return _ask_another(real, listed)
     if len(listed) == 1:
         return _answer(listed[0])
-    return _which(listed)
+    picked = take_pick(product, listed)  # the owner's pick on the menu page for this product's question, used once
+    if picked is not None:
+        return _answer(picked)
+    return _ask_which(product, listed)
 
 
 # --- Settling: the owner's yes ---------------------------------------------------------------------------------------------------------
@@ -1141,23 +1173,25 @@ LABELS_ADOPT = {"adopt": "Yes, that is my business folder", "mistake": "No, that
 # [needs his yes] the buttons on a card for a folder given beside the business already on record (another).
 LABELS_ANOTHER = {"moved": "It is my business folder, moved here", "another": "It is another business", "mistake": "No, that was a mistake"}
 # [needs his yes] the buttons on a card for a recorded folder that is gone (moved): its typed place, a new one, or leave it.
-LABELS_MOVED = {"moved": "It moved: use the folder I typed", "renew": "Make a new one", "mistake": "Leave it for now"}
+LABELS_MOVED = {"moved": "It moved: use the folder I typed", "renew": "Make a new one (where I typed, or where it was)", "mistake": "Leave it for now"}
 # [needs his yes] the buttons on a card for a recorded folder that has lost its mark (mark): the mark back, its typed place, or leave it.
 LABELS_MARK = {"mark": "Yes, put the mark back", "moved": "It moved: use the folder I typed", "mistake": "Leave it for now"}
 # [needs his yes] the buttons on the card that names both places when the folder the owner gave holds no mark (moved_unmarked).
 LABELS_MOVED_UNMARKED = {"moved": "Yes, my business folder moved there", "mistake": "No, that was a mistake"}
 CARD_LABELS = {"first": LABELS_FIRST, "adopt": LABELS_ADOPT, "another": LABELS_ANOTHER, "moved": LABELS_MOVED, "mark": LABELS_MARK,
-               "moved_unmarked": LABELS_MOVED_UNMARKED}
+               "moved_unmarked": LABELS_MOVED_UNMARKED, "which": {}}
 # [needs his yes] under a recorded folder on the menu page's row when the folder is not there.
 ROW_GONE = "This folder is not there any more."
 # [needs his yes] under a recorded folder on the menu page's row when the folder is there but its small mark file is gone or is another business's.
-ROW_UNMARKED = "This folder is there, but the small mark file that lets me recognize it is gone."
+ROW_UNMARKED = "This folder is there, but the small mark file that lets me recognize it is missing, damaged or another business's."
 # [needs his yes] the menu page's reply to an answer the question did not offer.
 NOT_OFFERED = "That is not one of the answers to this question, so nothing was changed."
 # [needs his yes] the menu page's reply to "mistake": nothing changes and the question stays open.
-MISTAKE_KEPT = "Nothing was changed. The question stays open for a day, and you can answer it here any time before then."
+MISTAKE_KEPT = "Nothing was changed. You can answer this question here until a day after it was asked."
 # [needs his yes] the menu page's reply when the answer finds the folder already on the record.
 ON_RECORD = "{folder} is already your business folder, so nothing was changed."
+# [needs his yes] the menu page's reply when the owner picks the business a which question is for (S19-R2c): used once, then the question is asked again.
+WHICH_PICKED = "I will use {folder} the next time a product asks which business this is for. After that I ask again."
 
 
 def _card_id(key: str, asked_at) -> str:
@@ -1184,9 +1218,10 @@ def _live_notes() -> list:
     return found
 
 
-def _card(note: dict, kind: str, text: str, choices: list, typed: bool = False, business=None) -> dict:
-    return {"id": _card_id(note["key"], note["asked_at"]), "kind": kind, "text": text, "choices": choices, "labels": dict(CARD_LABELS[kind]),
-            "typed": typed, "business": business, "folder": note.get("folder")}
+def _card(note: dict, kind: str, text: str, choices: list, typed: bool = False, business=None, labels=None) -> dict:
+    return {"id": _card_id(note["key"], note["asked_at"]), "kind": kind, "text": text, "choices": choices,
+            "labels": dict(CARD_LABELS[kind]) if labels is None else labels, "typed": typed, "business": business, "folder": note.get("folder"),
+            "note": note["key"]}
 
 
 def _card_for(note: dict, listed: list):
@@ -1202,6 +1237,10 @@ def _card_for(note: dict, listed: list):
         if kinds == ("mark", "moved") and state == "unmarked":
             return _card(note, "mark", UNMARKED_ASK.format(folder=one["folder"]), ["mark", "moved", "mistake"], typed=True, business=one["id"])
         return None
+    if key.startswith("which:"):  # a call with no folder asked which business it is for: one choice for each, labelled with its folder
+        if kinds != ("which",) or "pick" in note or len(listed) < 2 or note.get("ids") != [item["id"] for item in listed]:  # a pick waits to be used, or the record changed since
+            return None
+        return _card(note, "which", _which(listed)["ask"], [item["id"] for item in listed], labels={item["id"]: item["folder"] for item in listed})
     if not key.startswith("folder:") or not isinstance(real, str) or any(_same_file(item["folder"], real) for item in listed):
         return None
     if kinds == ("first",) and not listed:
@@ -1235,7 +1274,7 @@ def open_questions() -> list:
 
 def page_cards() -> list:
     """The cards as the menu page gets them: no folder and no business id beyond the question's own words and its card id."""
-    return [{key: value for key, value in card.items() if key not in ("business", "folder")} for card in open_questions()]
+    return [{key: value for key, value in card.items() if key not in ("business", "folder", "note")} for card in open_questions()]
 
 
 def folder_row() -> dict:
@@ -1268,6 +1307,8 @@ def page_answer(card_id, choice, typed=None):
     card = next((item for item in open_questions() if item["id"] == card_id), None) if isinstance(card_id, str) else None
     if card is None:
         return None
+    if card["kind"] == "which":
+        return _pick_which(card, choice)
     if choice not in card["choices"]:
         return {"verdict": "unclear", "words": NOT_OFFERED}
     if choice == "mistake":
@@ -1284,6 +1325,19 @@ def page_answer(card_id, choice, typed=None):
     else:
         reply = settle(MENU, choice, "yes", folder=card["folder"])
     return _page_reply(reply)
+
+
+def _pick_which(card: dict, choice):
+    """The owner's pick of the business a which question is for, from their own screen: kept on the question's note with no settle call, for the next
+    call with no folder from that product to use once (take_pick)."""
+    if choice not in card["choices"]:
+        return {"verdict": "unclear", "words": NOT_OFFERED}
+    one = next((item for item in businesses() if item["id"] == choice), None)
+    note = _ask_get(card["note"])
+    if one is None or note is None:
+        return None
+    _ask_put(card["note"], ("which",), ids=note.get("ids"), pick=choice)
+    return {"verdict": "pass", "words": WHICH_PICKED.format(folder=one["folder"])}
 
 
 def page_where(typed):
