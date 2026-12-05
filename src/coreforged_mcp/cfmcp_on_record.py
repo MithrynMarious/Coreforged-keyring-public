@@ -49,8 +49,8 @@ A_LINK = "a_link"
 NOT_A_FILE = "not_a_file"
 # [needs his yes] a new reason, read by an AI: two or more businesses are on record and no folder was given, so no file was looked for
 WHICH_BUSINESS = "which_business"
-# [needs his yes] the sentence an AI reads when a read used the business the owner picked on the menu: which business it was, and what to pass on the write that follows (S19-R2d)
-PICKED_READ_DRAFT = ("This read used the business folder the owner picked on the menu: {folder}. For the write that follows, call the tool with "
+# [needs his yes] the sentence an AI reads when a read used the business the owner picked: which business it was, and what to pass on the write that follows (S19-R2d)
+PICKED_READ_DRAFT = ("This read used the business folder the owner picked: {folder}. For the write that follows, call the tool with "
                      "project_dir set to {folder}, so the write goes to the same business.")
 
 # What each shared key and file means (drafts). Each is a plain sentence about the business, never a value.
