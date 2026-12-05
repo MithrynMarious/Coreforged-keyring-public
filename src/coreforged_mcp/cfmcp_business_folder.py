@@ -134,10 +134,11 @@ ANOTHER_ADOPT_DONE = ("I added {folder} as another business folder. It already h
                       "except to add a small mark file that lets me recognize it. The business folders you had are still on your record.")
 # [needs his yes] a recorded folder that was there without its mark has its mark again
 MARK_DONE = "I put your business's mark in {folder}, in its coreforged folder, and changed nothing else there."
-# [needs his yes] a reply that is not a yes, and a yes with no question open
+# [needs his yes] a reply that is not a yes: it names the question still open and asks the owner for a plain yes or no (S19-R2f)
 NOT_A_YES = ("That reply was not taken as a yes, so nothing was changed. The question about {folder} is still open: ask the owner "
-             "again, and call again with owner_yes set to what they say.")
-NO_QUESTION = ("That yes came when no question about {folder} was open (it may have been more than 24 hours ago), so nothing was "
+             "again for a plain yes or no, and call again with owner_yes set to what they say.")
+# [needs his yes] a reply that comes when no question is open: it begins "That reply came when" (S19-R2f)
+NO_QUESTION = ("That reply came when no question about {folder} was open (it may have been more than 24 hours ago), so nothing was "
                "changed. The question is open now: ask the owner, and call again with owner_yes set to what they say.")
 # [needs his yes] the folder given is not a place for a business folder
 NOT_FULL_PATH = "The business folder has to be given as a full path, such as C:/Users/you/My Business."
