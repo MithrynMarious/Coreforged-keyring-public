@@ -1,3 +1,4 @@
+# INTENT: code does draw no card for the which question, and this test pins that the page has nothing for it; check expects no card for which in that one test, and nothing else of the file changes; spec says CipherWard's S19-R2b finding 1 on his word at 17:30:54 ("On the page too"): a which question is a card on the page with one choice for each business, answered there with no settle call
 """S19-R2b: the business folder on Claude's menu (DEC-015: everything can be done through the menu, in every product).
 
 INTENT: code does show no business folder on the menu page and answer no folder question there (the questions go through chat only); check expects (the merged business folder
@@ -250,13 +251,16 @@ def test_a_lapsed_question_is_no_card(tmp_path, monkeypatch):
     assert cards(url, owner) == []
 
 
-def test_which_is_no_card_the_row_lists_every_business_and_each_card_names_its_own(tmp_path, monkeypatch):
+def test_which_is_a_card_with_a_choice_for_each_business_and_the_row_lists_every_business(tmp_path, monkeypatch):
     home, biz = world(tmp_path, monkeypatch, "which")
     record_one(biz, "one")
     two, _ = record_one_more(biz)
     url, owner, _ai = owner_page()
-    assert bf.business_folder(KIT)["kind"] == "which"  # chat asks which; the page has nothing to ask: its row names both
-    assert cards(url, owner) == [] and len(status(url, owner)["folder"]["businesses"]) == 2
+    asked = bf.business_folder(KIT)
+    assert asked["kind"] == "which"  # chat asks which, and the page asks it too: a card with one choice for each business (S19-R2c)
+    card = card_of(url, owner, "which")
+    assert card["text"] == asked["ask"] and card["choices"] == [one["id"] for one in bf.businesses()]
+    assert len(status(url, owner)["folder"]["businesses"]) == 2
 
 
 def record_one_more(biz):
