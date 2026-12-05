@@ -1247,12 +1247,12 @@ def _card_for(note: dict, listed: list):
         return _card(note, "first", (FIRST_ASK_NEW if not os.path.isdir(real) else FIRST_ASK).format(folder=real), ["first", "mistake"])
     if kinds == ("adopt",) and not listed:
         return _card(note, "adopt", ADOPT_ASK.format(folder=real), ["adopt", "mistake"])
-    pending = next((item for item in listed if "moved" in kinds and isinstance(note.get("id"), str) and item["id"] == note["id"]), None)
+    pending = next((item for item in listed if "moved" in kinds and isinstance(note.get("id"), str) and item["id"] == note["id"] and _state(item) != "ok"), None)  # not once the business is fine again (J1)
     if pending is not None and kinds in (("moved",), ("another", "moved")):  # the move to a place with no mark is asked, and a kit's own read of the folder keeps it open
         return _card(note, "moved_unmarked", MOVED_UNMARKED_ASK.format(folder=real, old=pending["folder"]), ["moved", "mistake"], business=pending["id"])
     if kinds in (("another",), ("another", "moved")) and listed:
-        text, _ours = _another_text(real, listed)
-        return _card(note, "another", text, (["moved"] if "moved" in kinds else []) + ["another", "mistake"])
+        text, ours = _another_text(real, listed)
+        return _card(note, "another", text, (["moved"] if "moved" in kinds and ours else []) + ["another", "mistake"])  # moved only while the folder holds a recorded business's mark
     return None
 
 
