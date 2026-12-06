@@ -1,3 +1,4 @@
+# INTENT: code does put the another question for a place with no mark, in its one-business and several-business forms, under comments with no [needs his yes] mark; check expects a mark directly above each; spec says his yes sheet of 2026-12-05 approved them, so the copy expects no mark above either
 """S19-R2g: a takes_moved key in the another answer, and his words (23:16:10) for the another question at a place with no business mark. Written before the code.
 
 INTENT: code does word the another question for a place that holds no business's mark as "Is {folder} where your business moved to, another business, or a mistake?", though settle cannot take moved there, and say nothing of when a move can be taken; check expects (the merged tests stand, but R1c's test of the several-business words pins them for a place with no mark, so it fails and a .proposed copy carries the new words); spec says (his words at 23:16:10 and CipherWard's finding 2 on R5d with R2f): the another answer carries takes_moved, true when the place holds a recorded business's mark or a move to it is pending for a business that is not fine, and where it is false and the folder is there the question reads "Is {folder} another business, or a mistake?" in the one-business and the several-business form, holds_mark staying as it is. Every folder is made up.
@@ -124,7 +125,7 @@ def test_the_another_question_for_a_place_with_no_mark_is_his_words_in_the_one_a
     source = Path(bf.__file__).read_text(encoding="utf-8").splitlines()
     for name in ("ANOTHER_ASK_UNMARKED", "ANOTHER_ASK_MANY_UNMARKED"):
         at = next(i for i, line in enumerate(source) if line.startswith(name + " = "))
-        assert "[needs his yes]" in source[at - 1], name  # a mark directly above each
+        assert "[needs his yes]" not in source[at - 1], name  # his yes of 2026-12-05 took the mark off each
         assert name in bf.OWNER_WORDS
 
 

@@ -1,4 +1,5 @@
-# INTENT: code does word the another question for a folder that is there and holds no business's mark with "where one of your businesses moved to", and this test pins that for two businesses; check expects ANOTHER_ASK_MANY_UNMARKED, the words without moved, in that one assertion and the comment beside it, and nothing else of the file changes; spec says his words at 23:16:10 and CipherWard's finding 2 on R5d with R2f: settle cannot take moved at such a place, so the question does not offer it
+# INTENT: code does put MOVED_UNMARKED_ASK, MOVED_MARKED_DONE and the three ANOTHER words under comments with no [needs his yes] mark; check expects the mark on the line above each; spec says his yes sheet of 2026-12-05 approved them, so the copy expects no mark on the line above
+# The header before this copy: code does word the another question for a folder that is there and holds no business's mark with "where one of your businesses moved to", and this test pins that for two businesses; check expects ANOTHER_ASK_MANY_UNMARKED, the words without moved, in that one assertion and the comment beside it, and nothing else of the file changes; spec says his words at 23:16:10 and CipherWard's finding 2 on R5d with R2f: settle cannot take moved at such a place, so the question does not offer it
 # The header it landed with: code does say in MOVED_UNMARKED_ASK and MOVED_MARKED_DONE that the yes makes a coreforged folder when there is none, and refuse a mark yes with MARK_OTHERS only when the business whose mark is in the folder has a folder of its own that is not fine; check expects the two moved sentences as they were, without that clause, and a mark yes to refuse with OTHERS_MARK while that business is fine; spec says CipherWard's S19-R1c judgment (finding 3 and the words he suggested), which need his yes.
 """S-19 round R1c, CipherWard's S19-R1b finding 3 and the two LOWs. Written before the code, and run red first.
 
@@ -117,7 +118,7 @@ def test_the_new_words_are_listed_as_owner_words_and_carry_the_mark_above_them()
     for name in NEW_WORDS:
         assert name in bf.OWNER_WORDS, name
         at = next(i for i, line in enumerate(source) if line.startswith(f"{name} = "))
-        assert "[needs his yes]" in source[at - 1], f"{name} has no mark above it"
+        assert "[needs his yes]" not in source[at - 1], f"{name} still has the mark above it"
 
 
 # --- Finding 3: a moved answer to a place that holds no mark ----------------------------------------------------------------------------

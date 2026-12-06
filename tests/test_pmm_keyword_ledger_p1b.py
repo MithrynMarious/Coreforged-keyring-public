@@ -1,3 +1,4 @@
+# INTENT: code does carry the S-13a review comment above the ledger paragraph of journey/03-keywords.md with no [needs his yes] mark, as the kit's file at 2c5c53e1c does; check expects that comment with the mark; spec says his yes sheet of 2026-12-05 approved its words (Y-513), so the copy expects the comment unmarked
 """Paid Media's ledger paragraph after CipherWard's notes on round P1 (round P1b, EPIC-PMMWALKB-287 S-13a).
 
 Three changes to the paragraph that begins "The keyword ledger." in Phase 3, in both copies of 03-keywords.md (the gateway's, and the kit's beside this
@@ -16,7 +17,7 @@ COPIES = {
     "gateway": ROOT / "src" / "coreforged_mcp" / "plugins" / "paid-media" / "journey" / "03-keywords.md",
     "kit": KIT / "paid-media" / "journey" / "03-keywords.md",
 }
-MARKER = re.compile(r"^<!-- \[needs his yes\] (S-\d+a?): .+ -->$")
+MARKER = re.compile(r"^<!-- (S-\d+a?): .+ -->$")
 ORGANIC_STAYS_OUT = 'A term whose Owner is "organic" stays out of the paid search plan.'
 ASK_WHERE = "If you can't find it, ask the human where the site's folder is, and create it there with those columns if there is none."
 NO_LEDGER_YET = "If there is no ledger yet, create it with those columns."

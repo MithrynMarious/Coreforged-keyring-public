@@ -1,3 +1,4 @@
+# INTENT: code does put NOT_A_YES and NO_QUESTION under comments with no [needs his yes] mark; check expects a mark directly above each; spec says his yes sheet of 2026-12-05 approved both (Y-534, Y-535), so the copy expects no mark above either
 """S19-R2f: NOT_A_YES and NO_QUESTION in his new words (his yes at 21:10:52, "Yes, these words" and "Yes, 'That reply came'"). Written before the code.
 
 INTENT: code does end NOT_A_YES with "ask the owner again, and call again with owner_yes set to what they say." and begin NO_QUESTION with "That yes came when", with one mark above the pair; check expects (no merged test pins either sentence beyond NOT_A_YES's first, which stays); spec says (his yes at 21:10:52, from CipherWard's S19-R5b, R5c and R2e check, findings 2 and 4): NOT_A_YES keeps its first sentence and from "is still open:" reads "ask the owner again for a plain yes or no, and call again with owner_yes set to what they say.", NO_QUESTION begins "That reply came when" with the rest unchanged, and each carries its own [needs his yes] mark. Every folder is made up.
@@ -41,7 +42,7 @@ def test_the_two_sentences_are_his_words_and_each_carries_its_own_mark_above_it(
     source = Path(bf.__file__).read_text(encoding="utf-8").splitlines()
     for name in ("NOT_A_YES", "NO_QUESTION"):
         at = next(i for i, line in enumerate(source) if line.startswith(name + " = "))
-        assert "[needs his yes]" in source[at - 1], name  # a mark directly above each, not one comment for the pair
+        assert "[needs his yes]" not in source[at - 1], name  # his yes of 2026-12-05 took the mark off each
     assert "NOT_A_YES" in bf.OWNER_WORDS and "NO_QUESTION" in bf.OWNER_WORDS
 
 

@@ -1,4 +1,5 @@
-# INTENT: code does (1) tell a recorded folder that is gone from one that is there without its mark, asking the second a question of its own (kind mark, UNMARKED_ASK) where the first is asked MOVED_ASK (kind moved), and (2) answer a moved answer that names a place holding no mark with one question that names both places (kind moved, MOVED_UNMARKED_ASK), never the adopt question; check expects (1) a mark that is gone and a mark that holds another id both to ask kind moved, and (2) a moved answer to a place with no mark to be the adopt question (kind adopt); spec says his words of 2026-12-03 22:27:14, "unless it gets moved in which case the user should provide the new folder location", read by CipherWard's S19-R1b judgment (item 7): a move to an unmarked place moves the same business and is never an adopt, and a folder there without its mark is its own question, not the one for a folder that is gone.
+# INTENT: code does put each sentence in OWNER_WORDS under a comment that no longer carries the [needs his yes] mark; check expects the mark in that comment until he signs; spec says he signed them on his yes sheet of 2026-12-05 (Y-519 to Y-559), so the copy expects the comment above each with no mark
+# The header before this copy: code does (1) tell a recorded folder that is gone from one that is there without its mark, asking the second a question of its own (kind mark, UNMARKED_ASK) where the first is asked MOVED_ASK (kind moved), and (2) answer a moved answer that names a place holding no mark with one question that names both places (kind moved, MOVED_UNMARKED_ASK), never the adopt question; check expects (1) a mark that is gone and a mark that holds another id both to ask kind moved, and (2) a moved answer to a place with no mark to be the adopt question (kind adopt); spec says his words of 2026-12-03 22:27:14, "unless it gets moved in which case the user should provide the new folder location", read by CipherWard's S19-R1b judgment (item 7): a move to an unmarked place moves the same business and is never an adopt, and a folder there without its mark is its own question, not the one for a folder that is gone.
 """S-19 round R1: the business folder record (cfmcp_business_folder), written before the code.
 
 One record of where the business's files live, ~/.coreforged/business/folders.json, read by every kit through business_folder() and
@@ -540,7 +541,7 @@ def test_ac15_every_owner_facing_sentence_carries_the_mark_in_code_until_he_sign
         above = at - 1
         while above >= 0 and not lines[above].lstrip().startswith("#"):
             above -= 1
-        assert above >= 0 and "[needs his yes]" in lines[above], f"{name} has no mark above it"
+        assert above >= 0 and "[needs his yes]" not in lines[above], f"{name} still has the mark above it"
 
 
 def test_ac15_the_two_sentences_gauge_wrote_are_his_words_verbatim():

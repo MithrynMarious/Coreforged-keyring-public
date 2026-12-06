@@ -1,4 +1,5 @@
-# INTENT: code does say "on the menu" in the sentence an AI reads when a read used the owner's pick, and the one assertion that pins it expects those words; check expects the sentence without them in that one assertion, and nothing else of the file changes; spec says test_ff6b_the_menu_name.py, which lets no reply send the owner to the menu without the command, and the AI needs only the folder to pass
+# INTENT: code does put WHICH_CARD_LEAD and the other new words of the which card and the read under comments with no [needs his yes] mark; check expects the mark on the line above each; spec says his yes sheet of 2026-12-05 approved them, so the copy expects no mark on the line above
+# The header before this copy: code does say "on the menu" in the sentence an AI reads when a read used the owner's pick, and the one assertion that pins it expects those words; check expects the sentence without them in that one assertion, and nothing else of the file changes; spec says test_ff6b_the_menu_name.py, which lets no reply send the owner to the menu without the command, and the AI needs only the folder to pass
 """S19-R2d: the which card names its product, and a read that used the owner's pick says which business it read (his word at 18:39:32, "Yes, these words"). Written before the code.
 
 INTENT: code does draw the which card with the question's words alone, say in WHICH_PICKED that "a product" will use the pick, and answer an on_record read that used the owner's pick with no word of which business it read, so the write after it asks which again in chat; check expects (R2b's and R2c's merged tests pin the card's text as the question alone and WHICH_PICKED without a product, so they fail and .proposed copies carry the new words); spec says (CipherWard's S19-R2c findings 1 and 2, on his word): the card reads "{product} asks: " before the question, WHICH_PICKED names the product, and when a pick decided the business on_record's reply carries business {id, folder} and a next sentence that tells the AI to pass project_dir set to that folder on the write that follows, the pick staying single use and never serving another product. Every folder is made up.
@@ -175,5 +176,5 @@ def test_the_new_words_are_his_with_the_mark_above_each():
         source = Path(module.__file__).read_text(encoding="utf-8").splitlines()
         for name in names:
             at = next(i for i, line in enumerate(source) if line.startswith(name + " = "))
-            assert "[needs his yes]" in source[at - 1], name
+            assert "[needs his yes]" not in source[at - 1], name
     assert "WHICH_CARD_LEAD" in bf.OWNER_WORDS

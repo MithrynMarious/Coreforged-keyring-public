@@ -1,3 +1,4 @@
+# INTENT: code does carry the S-08 and S-13a review comments of journey/03-keywords.md with no [needs his yes] mark, as the kit's file at 2c5c53e1c does; check expects each with the mark; spec says his yes sheet of 2026-12-05 approved both (Y-512, Y-513), so the copy expects them unmarked
 """Paid Media's Phase 3 names Keyword Planner's two routes, and the keyword ledger decides what reaches the paid plan
 (EPIC-PMMWALKB-287 S-08 and S-13a, EOM wave 3 round P1; Jester's G-5 to G-10).
 
@@ -21,7 +22,7 @@ COPIES = {
 }
 EOM_GUIDE = KIT / "eom" / "EOM_RefinedWisdom1.md"
 COLUMNS = ["Term", "Intent", "Source", "Volume (date)", "Cost per click", "Page", "Owner", "Status"]
-MARKER = re.compile(r"^<!-- \[needs his yes\] (S-\d+a?): .+ -->$")
+MARKER = re.compile(r"^<!-- (S-\d+a?): .+ -->$")
 
 
 def read(path: Path) -> str:
