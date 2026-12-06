@@ -483,7 +483,7 @@ WORDS_DRAFT.update({"asks_head": ASKS_HEAD_DRAFT, "ask_yes": ASK_YES_DRAFT, "ask
                     "ask_sending": ASK_SENDING_DRAFT, "ask_later": ASK_LATER_DRAFT, "ask_type": ASK_TYPE_DRAFT, "ask_send": ASK_SEND_DRAFT,
                     "answers_head": ANSWERS_HEAD_DRAFT, "answers_note": ANSWERS_NOTE_DRAFT,
                     "ask_too_long": ASK_TOO_LONG_DRAFT})
-# The menu page's Your business folder: the row's heading (S19-R2b). New, awaiting his yes. [needs his yes]
+# The menu page's Your business folder: the row's heading (S19-R2b). New, awaiting his yes.
 FOLDER_HEAD_DRAFT = "Your business folder"
 WORDS_DRAFT.update({"folder_head": FOLDER_HEAD_DRAFT})
 WORDS_DRAFT.update(menu_extras.WORDS_DRAFT)
