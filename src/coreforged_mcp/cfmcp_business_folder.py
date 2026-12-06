@@ -84,63 +84,63 @@ The businesses customers compare you with, each with one line on how you differ.
 """
 
 # --- What the owner is told. Each is a draft for his sheet until he signs it. ------------------------------------------------------
-# [needs his yes] the first yes: there is no business folder yet
+# the first yes: there is no business folder yet
 FIRST_ASK = ("You have no business folder yet. It is where your products keep your business's files, and every product will use it from "
              "then on. May I make it at {folder}, with a blank Brand Card in it?")
-# [needs his yes] the same, when the project folder itself is not there yet: one yes makes both
+# the same, when the project folder itself is not there yet: one yes makes both
 FIRST_ASK_NEW = ("You have no business folder yet. It is where your products keep your business's files, and every product will use it "
-                 "from then on. May I make {folder}, and the coreforged folder in it with a blank Brand Card?")
-# [needs his yes] a coreforged folder that is already there and is not on record
+                 "from then on. May I make {folder}, and the coreforged folder in it with a blank Brand Card (which keeps track of your business's brand and the answers you give)?")
+# a coreforged folder that is already there and is not on record
 ADOPT_ASK = ("{folder} already has a coreforged folder in it. Is that your business folder? If you say yes, your products will use it "
              "from now on, and I will change nothing in it but add a small mark file that lets me recognize it.")
-# [needs his yes] the recorded folder is not there: Gauge's words, verbatim
+# the recorded folder is not there: Gauge's words, verbatim
 MOVED_ASK = ("Your business folder isn't at {folder} any more. If you moved it, tell me where it is now. If it's gone, I can make a new "
              "one.")
-# [needs his yes] a folder that is not the recorded one was given, and one business is on record
+# a folder that is not the recorded one was given, and one business is on record
 ANOTHER_ASK = ("Your business folder is {recorded}, and you gave me {folder}. Is {folder} where your business moved to, another "
                "business, or a mistake? If it is another business, I will add it to your record: I will make a coreforged folder in it "
                "with a small mark file and a blank Brand Card, or, if it already has a coreforged folder, change nothing in it but add "
                "the mark file. If it is a mistake, I will keep {recorded} and change nothing.")
-# [needs his yes] the same, when more than one business is on record
+# the same, when more than one business is on record
 ANOTHER_ASK_MANY = ("Your business folders are {recorded}, and you gave me {folder}. Is {folder} where one of your businesses moved to, "
                     "another business, or a mistake? If it is another business, I will add it to your record: I will make a coreforged "
                     "folder in it with a small mark file and a blank Brand Card, or, if it already has a coreforged folder, change "
                     "nothing in it but add the mark file. If it is a mistake, I will keep your business folders as they are and change "
                     "nothing.")
-# [needs his yes] a recorded folder that is there, but does not hold its business's mark
+# a recorded folder that is there, but does not hold its business's mark
 UNMARKED_ASK = ("{folder} is there, but it does not hold the small mark file that tells me it is your business folder (the mark is "
                 "missing, or it is another business's). May I put your business's mark in it? I will change nothing else in it. If "
                 "your business folder moved, tell me where it is now.")
-# [needs his yes] the same, when the folder given holds the mark of the recorded business
+# the same, when the folder given holds the mark of the recorded business
 ANOTHER_HOLDS = " It holds the mark of your business folder, so it looks like the same folder, moved."
-# [needs his yes] more than one business is on record
+# more than one business is on record
 WHICH_ASK = "You have more than one business folder: {folders}. Which one is this for?"
-# [needs his yes] no folder was given and none is on record
+# no folder was given and none is on record
 WHERE_ASK = ("Where should your business's files live? Choose a folder of the business's own, not your home folder or a drive root, "
              "and tell me its full path.")
-# [needs his yes] the folder above the old one is gone too
+# the folder above the old one is gone too
 RENEW_WHERE_ASK = "The folder above {folder} is gone too. Where should I make your new business folder? Tell me its full path."
-# [needs his yes] what the owner is told once each yes has done its work
+# what the owner is told once each yes has done its work
 FIRST_DONE = "I made your business folder at {folder}, with a blank Brand Card at {card}."
 ADOPT_DONE = "Your business folder is now {folder}. I changed nothing in it except to add a small mark file that lets me recognize it."
 MOVED_DONE = "Your business folder is now {folder}. I kept {old} in your record as where it used to be."
-# [needs his yes] Gauge's words, verbatim
+# Gauge's words, verbatim
 RENEW_DONE = ("I made a new business folder at {folder}. What your products had saved in the old one is gone, so some of their sections "
               "may need doing again.")
 ANOTHER_DONE = ("I added {folder} as another business folder: I made its coreforged folder, a small mark file and a blank Brand Card "
                 "at {card}. The business folders you had are still on your record.")
-# [needs his yes] the same, when the folder already had a coreforged folder: nothing in it was changed but the mark file
+# the same, when the folder already had a coreforged folder: nothing in it was changed but the mark file
 ANOTHER_ADOPT_DONE = ("I added {folder} as another business folder. It already had a coreforged folder, and I changed nothing in it "
                       "except to add a small mark file that lets me recognize it. The business folders you had are still on your record.")
-# [needs his yes] a recorded folder that was there without its mark has its mark again
+# a recorded folder that was there without its mark has its mark again
 MARK_DONE = "I put your business's mark in {folder}, in its coreforged folder, and changed nothing else there."
-# [needs his yes] a reply that is not a yes: it names the question still open and asks the owner for a plain yes or no (S19-R2f)
+# a reply that is not a yes: it names the question still open and asks the owner for a plain yes or no (S19-R2f)
 NOT_A_YES = ("That reply was not taken as a yes, so nothing was changed. The question about {folder} is still open: ask the owner "
              "again for a plain yes or no, and call again with owner_yes set to what they say.")
-# [needs his yes] a reply that comes when no question is open: it begins "That reply came when" (S19-R2f)
+# a reply that comes when no question is open: it begins "That reply came when" (S19-R2f)
 NO_QUESTION = ("That reply came when no question about {folder} was open (it may have been more than 24 hours ago), so nothing was "
                "changed. The question is open now: ask the owner, and call again with owner_yes set to what they say.")
-# [needs his yes] the folder given is not a place for a business folder
+# the folder given is not a place for a business folder
 NOT_FULL_PATH = "The business folder has to be given as a full path, such as C:/Users/you/My Business."
 NOT_A_FOLDER = "{folder} is not a folder, so nothing was changed. Ask the owner for the business folder they meant."
 IS_A_LINK = "{folder} is a link to somewhere else, so nothing was changed there. Ask the owner for the business folder itself."
@@ -152,46 +152,46 @@ OTHERS_MARK = "The mark in {folder} belongs to the business folder at {other}. T
 NO_MARK = "{folder} holds no mark of your business folder, so I can't tell that it is the one you moved."
 COULD_NOT = "{what} could not be made: {error}. Nothing was left behind, and the owner's yes for it is used up, so the owner has to be asked again."
 
-# [needs his yes] a place for a renew that is another business's folder, or that holds a coreforged folder that is not this business's
+# a place for a renew that is another business's folder, or that holds a coreforged folder that is not this business's
 TAKEN = ("{folder} is already the business folder of another business on your record, so nothing was made there. Ask the owner where "
          "this business's new folder should go.")
 HAS_COREFORGED = ("{folder} already has a coreforged folder in it that is not this business's, so nothing was made there. If it is your "
                   "business folder, tell me that it moved there. If not, ask the owner for a folder with no coreforged folder in it.")
-# [needs his yes] a business id that is not on record
+# a business id that is not on record
 NO_SUCH_BUSINESS = "{business} is not one of the businesses on your record, so nothing was changed."
 
-# [needs his yes] a moved answer to a place that holds no mark of the business: one question that names both places (CipherWard's words)
+# a moved answer to a place that holds no mark of the business: one question that names both places (CipherWard's words)
 MOVED_UNMARKED_ASK = ("{folder} doesn't hold the small mark file that lets me recognize your business folder, so I can't tell by myself "
                       "that it is the one that was at {old}. Is {folder} where your business folder moved to? If you say yes, your "
                       "products will use {folder} from now on, and I will change nothing in it but add the mark file, in a coreforged folder that I make "
                       "if there is none.")
-# [needs his yes] the yes to it: the same business, moved, with its mark put in (CipherWard's words)
+# the yes to it: the same business, moved, with its mark put in (CipherWard's words)
 MOVED_MARKED_DONE = ("Your business folder is now {folder}. I kept {old} in your record as where it used to be, and I added a small mark "
                      "file to {folder}, with a coreforged folder to hold it if there was none, so I can recognize it.")
-# [needs his yes] a folder that is not there yet was given, and one business is on record: the yes makes the folder itself
+# a folder that is not there yet was given, and one business is on record: the yes makes the folder itself
 ANOTHER_ASK_NEW = ("Your business folder is {recorded}, and you gave me {folder}. It is not there yet. Is {folder} another business, or a "
                    "mistake? If it is another business, I will add it to your record: I will make {folder}, and the coreforged folder in "
                    "it with a small mark file and a blank Brand Card. If it is a mistake, I will keep {recorded} and change nothing.")
-# [needs his yes] the same, when more than one business is on record
+# the same, when more than one business is on record
 ANOTHER_ASK_MANY_NEW = ("Your business folders are {recorded}, and you gave me {folder}. It is not there yet. Is {folder} another "
                         "business, or a mistake? If it is another business, I will add it to your record: I will make {folder}, and the "
                         "coreforged folder in it with a small mark file and a blank Brand Card. If it is a mistake, I will keep your "
                         "business folders as they are and change nothing.")
-# [needs his yes] the another question for a folder that is there but holds no recorded business's mark, one business on record: moved is not an answer there (S19-R2g)
+# the another question for a folder that is there but holds no recorded business's mark, one business on record: moved is not an answer there (S19-R2g)
 ANOTHER_ASK_UNMARKED = ("Your business folder is {recorded}, and you gave me {folder}. Is {folder} another business, or a mistake? If it is another "
                         "business, I will add it to your record: I will make a coreforged folder in it with a small mark file and a blank Brand Card, or, if "
                         "it already has a coreforged folder, change nothing in it but add the mark file. If it is a mistake, I will keep {recorded} and "
                         "change nothing.")
-# [needs his yes] the same, when more than one business is on record
+# the same, when more than one business is on record
 ANOTHER_ASK_MANY_UNMARKED = ("Your business folders are {recorded}, and you gave me {folder}. Is {folder} another business, or a mistake? If it is "
                              "another business, I will add it to your record: I will make a coreforged folder in it with a small mark file and a "
                              "blank Brand Card, or, if it already has a coreforged folder, change nothing in it but add the mark file. If it is a "
                              "mistake, I will keep your business folders as they are and change nothing.")
-# [needs his yes] the yes to either, which made the folder itself
+# the yes to either, which made the folder itself
 ANOTHER_DONE_NEW = ("I added {folder} as another business folder: I made {folder}, and its coreforged folder, a small mark file and a blank "
                     "Brand Card at {card}. The business folders you had are still on your record.")
 
-# [needs his yes] a mark yes that finds the mark of another recorded business whose own folder is not fine: it says which business, names the way out, and changes nothing (CipherWard's words, S19-R1e N2)
+# a mark yes that finds the mark of another recorded business whose own folder is not fine: it says which business, names the way out, and changes nothing (CipherWard's words, S19-R1e N2)
 MARK_OTHERS = ("The mark in {folder} belongs to the business whose folder on your record is {other}, so I changed nothing in it. Ask the owner about "
                "{other} first, then ask about {folder} again.")
 
@@ -1194,33 +1194,33 @@ MENU = "menu"  # the caller the menu page gives business_folder and settle
 FOLDER_GATE = "business_folder"  # the gate name a folder card carries on the menu page's card path
 WHERE_ID = hashlib.sha256(b"cfmcp-folder-where").hexdigest()[:32]  # the where control's one id
 
-# [needs his yes] the buttons on a card for a new business folder (first).
+# the buttons on a card for a new business folder (first).
 LABELS_FIRST = {"first": "Yes, make it there", "mistake": "No, that was a mistake"}
-# [needs his yes] the buttons on a card for a folder that already has a coreforged folder (adopt).
+# the buttons on a card for a folder that already has a coreforged folder (adopt).
 LABELS_ADOPT = {"adopt": "Yes, that is my business folder", "mistake": "No, that was a mistake"}
-# [needs his yes] the buttons on a card for a folder given beside the business already on record (another).
+# the buttons on a card for a folder given beside the business already on record (another).
 LABELS_ANOTHER = {"moved": "It is my business folder, moved here", "another": "It is another business", "mistake": "No, that was a mistake"}
-# [needs his yes] the buttons on a card for a recorded folder that is gone (moved): its typed place, a new one, or leave it.
+# the buttons on a card for a recorded folder that is gone (moved): its typed place, a new one, or leave it.
 LABELS_MOVED = {"moved": "It moved: use the folder I typed", "renew": "Make a new one (where I typed, or where it was)", "mistake": "Leave it for now"}
-# [needs his yes] the buttons on a card for a recorded folder that has lost its mark (mark): the mark back, its typed place, or leave it.
+# the buttons on a card for a recorded folder that has lost its mark (mark): the mark back, its typed place, or leave it.
 LABELS_MARK = {"mark": "Yes, put the mark back", "moved": "It moved: use the folder I typed", "mistake": "Leave it for now"}
-# [needs his yes] the buttons on the card that names both places when the folder the owner gave holds no mark (moved_unmarked).
+# the buttons on the card that names both places when the folder the owner gave holds no mark (moved_unmarked).
 LABELS_MOVED_UNMARKED = {"moved": "Yes, my business folder moved there", "mistake": "No, that was a mistake"}
 CARD_LABELS = {"first": LABELS_FIRST, "adopt": LABELS_ADOPT, "another": LABELS_ANOTHER, "moved": LABELS_MOVED, "mark": LABELS_MARK,
                "moved_unmarked": LABELS_MOVED_UNMARKED, "which": {}}
-# [needs his yes] under a recorded folder on the menu page's row when the folder is not there.
+# under a recorded folder on the menu page's row when the folder is not there.
 ROW_GONE = "This folder is not there any more."
-# [needs his yes] under a recorded folder on the menu page's row when the folder is there but its small mark file is gone or is another business's.
+# under a recorded folder on the menu page's row when the folder is there but its small mark file is gone or is another business's.
 ROW_UNMARKED = "This folder is there, but the small mark file that lets me recognize it is missing, damaged or another business's."
-# [needs his yes] the menu page's reply to an answer the question did not offer.
+# the menu page's reply to an answer the question did not offer.
 NOT_OFFERED = "That is not one of the answers to this question, so nothing was changed."
-# [needs his yes] the menu page's reply to "mistake": nothing changes and the question stays open.
+# the menu page's reply to "mistake": nothing changes and the question stays open.
 MISTAKE_KEPT = "Nothing was changed. You can answer this question here until a day after it was asked."
-# [needs his yes] the menu page's reply when the answer finds the folder already on the record.
+# the menu page's reply when the answer finds the folder already on the record.
 ON_RECORD = "{folder} is already your business folder, so nothing was changed."
-# [needs his yes] the menu page's which card names the product that asks (S19-R2d): this opens the question's own words.
+# the menu page's which card names the product that asks (S19-R2d): this opens the question's own words.
 WHICH_CARD_LEAD = "{product} asks: "
-# [needs his yes] the menu page's reply when the owner picks the business a product's which question is for (S19-R2d): used once, then the question is asked again.
+# the menu page's reply when the owner picks the business a product's which question is for (S19-R2d): used once, then the question is asked again.
 WHICH_PICKED = "I will use {folder} the next time {product} asks which business this is for. After that I ask again."
 
 

@@ -1,3 +1,4 @@
+# INTENT: code does put MARK_OTHERS under a comment with no [needs his yes] mark; check expects the mark on the line above it; spec says his yes sheet of 2026-12-05 approved it (Y-546), so the copy expects no mark there and MARK_OTHERS still among the owner's words
 """S19-R1e: the moved-to-an-unmarked-place loop every kit hits (CipherWard's G1 in S19-R4b), and his three R1d LOWs (N1 to N3). Written before the code.
 
 INTENT: code does overwrite the folder's pending moved question with an another question when a kit's own business_folder call comes first (so a yes to a move to a place with no mark loops and the record never changes), do the two-at-one-folder check of a move on a second read of the record that a hold can empty, say in MARK_OTHERS "whose folder was" and "which business {folder} is for", and answer a moved yes that names a business for its own recorded folder with OTHERS_MARK's "tell me that it moved there"; check expects (the merged business folder tests stand, but test_s19_r1d_taken_hold_mark_and_words.py pins MARK_OTHERS's old words, so it fails and a .proposed copy carries the new ones); spec says (CipherWard's G1, N1, N2 and N3): the pending moved question stays open when a kit reads first, so the owner's second yes moves the business once and writes only its mark; the rule holds under a hold because _change_business checks the folder inside the record's own read; MARK_OTHERS is his sentence; and a moved yes naming a business for its own folder is that business's mark question. Every folder is made up.
@@ -209,7 +210,7 @@ def test_mark_others_is_his_sentence_with_the_mark_above_it_and_names_the_way_ou
                               "the owner about {other} first, then ask about {folder} again.")
     source = Path(bf.__file__).read_text(encoding="utf-8").splitlines()
     at = next(i for i, line in enumerate(source) if line.startswith("MARK_OTHERS = "))
-    assert "[needs his yes]" in source[at - 1] and "MARK_OTHERS" in bf.OWNER_WORDS
+    assert "[needs his yes]" not in source[at - 1] and "MARK_OTHERS" in bf.OWNER_WORDS
     home, biz = world(tmp_path, monkeypatch)
     a, a_id, b, b_id = two_with_the_second_gone(biz)
     assert bf.business_folder("eom", str(a))["kind"] == "mark"

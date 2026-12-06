@@ -1,3 +1,4 @@
+# INTENT: code does put the new reason an AI reads (two or more businesses on record, no folder given) under a comment with no [needs his yes] mark; check expects the mark on the line above it; spec says his yes sheet of 2026-12-05 approved it (Y-560), so the copy expects no mark there
 """S-19 round R2a: on_record (bundle S-06a's one reader) reads the business folder record when no folder is given, and names the one Brand Card
 at the top of coreforged/ first. Written before the code, and run red first.
 
@@ -231,7 +232,7 @@ def test_the_signature_the_token_and_who_is_answered(home, tmp_path):
     assert rec.WHICH_BUSINESS == "which_business"
     source = Path(rec.__file__).read_text(encoding="utf-8").splitlines()
     at = next(i for i, line in enumerate(source) if line.startswith("WHICH_BUSINESS = "))
-    assert "[needs his yes]" in source[at - 1]
+    assert "[needs his yes]" not in source[at - 1]
     assert rec.on_record("pinax") is None and rec.on_record(None) is None  # only a product the buyer owns is answered, folder or not
 
 
