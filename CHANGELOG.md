@@ -3,13 +3,13 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.5.4] — 2026-11-15
+## [1.5.5] — <release date>
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`).
 The KeyRing, Digital Analytics Manager, Paid Media Manager, Engine Optimization
-Manager, Business Plan Builder and Financial Foundation are each at 1.5.4 now,
-and each needs gateway 1.5.4 or later. Your keys, your claimed products and the
-products you have installed carry over. The first time 1.5.4 starts, an
+Manager, Business Plan Builder and Financial Foundation are each at 1.5.5 now,
+and each needs gateway 1.5.5 or later. Your keys, your claimed products and the
+products you have installed carry over. The first time 1.5.5 starts, an
 Activation code that is still kept in a plain file moves onto your KeyRing and
 leaves that file. What you will notice: a product you claimed docks every time
 CoreForged starts, a claim can unlock the kit's guide with no decode step, and
@@ -17,14 +17,14 @@ the messages name your CoreForged menu first and the terminal last. Read
 Changed first, and Known limits before you rely on this release.
 
 If you are coming from 1.5.2 or earlier, read 1.5.3's entry below as
-well. Its first-run steps happen the first time 1.5.4 runs.
+well. Its first-run steps happen the first time 1.5.5 runs.
 
 ### Added
 
 - **A product you claimed docks every time CoreForged starts.** Your claim
   is your standing yes, so the product's tools are in the list Claude reads when
   it connects, and a restart no longer undocks them. This holds for products you
-  claimed before 1.5.4, too. The switch under the product in your CoreForged
+  claimed before 1.5.5, too. The switch under the product in your CoreForged
   menu turns it off: Off undocks it at once and keeps it off at every start,
   and the menu's On turns it back on, with no code to type. Claude can't dock a
   product you turned off.
@@ -53,6 +53,82 @@ well. Its first-run steps happen the first time 1.5.4 runs.
   the browser that opened your menu can change your product switches. An
   address that was already used says so, and a page that timed out says: "This
   page has expired. Go back to Claude and say: Open my CoreForged menu."
+- **Every question you answer has a card on your CoreForged menu.** [needs his yes]
+  A choice, a step to approve, typed words and the confirm after a reopen each
+  show as a card, and Your answers lists what you already answered, so you can
+  change it. [needs his yes] The AI can't answer a card for you. [needs his yes]
+- **A log on your computer records your answers, so an edit to it shows.** [needs his yes]
+  It holds each answer you give and each attempt that was refused. [needs his yes]
+  Your menu, and `coreforged-mcp gate` at a terminal, say whether the log is
+  whole, or where it first breaks. [needs his yes]
+- **EOM's tracker asks before it spends with an AI assistant's key, and your yes
+  is the ceiling.** [needs his yes] Your yes covers one plan for one site folder
+  and is kept in memory only. [needs his yes] Each request counts against it
+  once, a run stops before the request that would pass it, and the KeyRing
+  refuses a spend-limited key outside a run you approved. [needs his yes]
+- **Your products share one business folder.** [needs his yes] CoreForged keeps
+  one record, on your computer, of where your business's files are, makes the
+  folder only on your yes, and asks you on your CoreForged menu which business it
+  is when there are two. [needs his yes] A product asks only what is new, because
+  CoreForged lists what each product has recorded, and it never returns an
+  answer's text. [needs his yes]
+- **`install-bundle` installs every kit in a release zip, or in a folder of kit
+  zips.** [needs his yes] It installs them one after another, and a kit that
+  can't be installed stops nothing else. [needs his yes] It ends with the steps
+  in order: claim every kit in one visit to your CoreForged menu, then restart
+  only once, at the end. [needs his yes]
+- **Your CoreForged menu can install a kit.** [needs his yes] You choose the file,
+  see what it holds, and confirm, all on your own page. [needs his yes] The menu
+  takes only a CoreForged kit that CoreForged's release key signed, and refuses
+  any other file in one sentence, so install that one at the terminal. [needs his yes]
+- **A new tool, `coreforged_stage_box`, makes the AI follow a stage's own manual
+  before the journey goes on.** [needs his yes] The AI opens the stage's part of
+  the manual, then checks its output against the stage's list, and the kit moves
+  on only after a recorded pass that follows the opening. [needs his yes] It is a
+  soft gate: it slows the AI so you can follow along, and it doesn't stop a
+  program that edits the journey file. [needs his yes]
+- **`keyring list` shows what is on your KeyRing, never a value.** [needs his yes]
+  It gives each key's name, who may use it and when it was added. [needs his yes]
+- **`keyring add --from-clipboard` and your menu's Add a key form are new ways to
+  put a key on your KeyRing.** [needs his yes] `--from-clipboard` reads the key
+  and then clears your clipboard, and the form works only on the page that opened
+  in your own browser. [needs his yes] `keyring add` ends by saying Stored and the
+  key's name, or why it didn't. [needs his yes]
+- **Paid Media can build and change your Google Ads, but only with your yes to the
+  exact list.** [needs his yes] `pmm_ads_build` makes budgets, Search campaigns,
+  ad groups, keywords, responsive search ads, sitelinks, callouts and structured
+  snippets, all paused, `pmm_ads_negatives` adds negative keywords, and
+  `pmm_ads_remove` removes what Paid Media made. [needs his yes] Nothing goes to
+  Google until you approve the list, on Paid Media's approval form or with
+  `coreforged-mcp paid-media apply` in your own terminal; a remove is final, and a
+  change to a published campaign takes effect as soon as you approve it. [needs his yes]
+- **You set a daily total for Paid Media's budgets, and you can switch its writes
+  off.** [needs his yes] The total is the most your account's daily budgets may
+  add up to, and only your own answer sets it. [needs his yes] `pmm_ads_writes_off`
+  stops every write, only you switch writes back on, with
+  `coreforged-mcp paid-media writes-on`, and `pmm_ads_ledger` lists each batch
+  with what it made and removed. [needs his yes]
+- **`dam_ga4_report` reads a report 500 rows at a time and says when a reply is
+  only part of the data.** [needs his yes] A truncated reply says where the next
+  page starts, with `next_offset`. [needs his yes] DAM checks a filter before it
+  sends it, and refuses a filter or a breakdown that could pick out one visitor,
+  such as an email, an ID number or a user field. [needs his yes]
+- **DAM builds the consent setup for Tag Manager and checks it against its
+  sources.** [needs his yes] The import file holds one consent tag, Consent Mode
+  v2 with regional defaults, the event for the visitor's choice, and blocks that
+  keep every other tag off your privacy page and your sign-in pages. [needs his yes]
+  The engine refuses a standard it can't use, and a visitor's Global Privacy
+  Control signal wins over a saved choice. [needs his yes]
+- **DAM keeps a findings ledger of what you have confirmed about your numbers.** [needs his yes]
+  Each entry is sealed by your own yes, a line is never edited or removed, and
+  `ledger.md` beside it is a copy you can read. [needs his yes] `dam_ledger` lists
+  it, an entry is only a proposal until you say yes, and
+  `coreforged-mcp import-seeds` puts a file's entries on it as proposals. [needs his yes]
+- **DAM's dashboard has a Period drop-down and a compare calendar, and PageSpeed
+  needs a key of your own.** [needs his yes] The drop-down offers a one-day view,
+  called Yesterday when the newest day is yesterday, and the calendar picks the
+  two weeks the tiles compare. [needs his yes] PageSpeed refuses scans without a
+  free key of your own, so DAM asks whether to put one on your KeyRing. [needs his yes]
 
 ### Changed
 
@@ -79,33 +155,55 @@ well. Its first-run steps happen the first time 1.5.4 runs.
   it, say what each refusal means when the menu doesn't take your Activation
   code, and say what to do when a guide stays locked. When Paid Media can't
   reach the KeyRing, it tells you to open your CoreForged menu and press Dock.
+- **`keyring remove` asks you first.** [needs his yes] At a real terminal you
+  type the key's name, and Enter alone keeps the key. [needs his yes] An agent's
+  shell, a pipe or a test runner gives no terminal, so nothing is asked and
+  nothing is removed, and the AI's own tool for removing a key asks you on your
+  CoreForged menu. [needs his yes]
+- **`claim` tells you where your guide is.** [needs his yes] When a kit's guide
+  comes inside its zip and `claim` opened nothing, it no longer sends you to
+  download a guidebook: it names the guide, says it is in the folder you unzipped
+  the kit into, and gives the command that opens it. [needs his yes] When `claim`
+  has opened the guide, it says the guide is open and ready to read. [needs his yes]
+- **`install-plugin` replaces a kit's own skills without asking.** [needs his yes]
+  A skill that an earlier install of the kit put in `~/.claude/skills` is
+  replaced when a signed record of the kit on your computer lists it. [needs his yes]
+  A skill you wrote or changed is never replaced unless you add
+  `--replace-skills`. [needs his yes]
+- **The Digital Analytics and Paid Media INSTALL.md files open with your CoreForged
+  menu.** [needs his yes] They tell you to ask your AI assistant: Open my CoreForged
+  menu, and keep the terminal install for when it can't open it. [needs his yes]
+  They also cover three Windows failures: an ARM computer (install the x64 Python,
+  and what a `cryptography`, Rust or `link.exe` error means), `WinError 32` (quit
+  everything that runs CoreForged before you install), and the `~oreforged_mcp`
+  folder an interrupted install leaves. [needs his yes]
 
 ### Fixed
 
 - **In 1.5.3, `init --client claude-desktop` could write a file Claude
   Desktop doesn't read.** On some Windows Store builds of Desktop, the tools
   never appeared after the restart, and `init` had written the bare name
-  `coreforged-mcp` as the command. In 1.5.4, `init` finds the file your Desktop
+  `coreforged-mcp` as the command. In 1.5.5, `init` finds the file your Desktop
   reads, writes an absolute command, and says which file it wrote and why it
   chose it. If it can't find where CoreForged is installed, it writes nothing
   for Desktop and says so.
 - **In 1.5.3, a product you claimed could be missing from Claude's tool
   list.** A product docked only when a task needed it, and Claude Desktop
   didn't take the later change to the tool list, so Business Plan Builder's
-  tools never reached Claude, even while docked. In 1.5.4 a claimed product
+  tools never reached Claude, even while docked. In 1.5.5 a claimed product
   docks at start (see Added).
 - **In 1.5.3, a claim also wrote your Activation code into a plain file.**
-  The KeyRing kept the code, and so did `identity.json`. In 1.5.4 the code stays
+  The KeyRing kept the code, and so did `identity.json`. In 1.5.5 the code stays
   on the KeyRing, and `identity.json` keeps only what isn't secret: the product,
   the masked email, the time and its capabilities.
 - **In 1.5.3, `keyring add` took a value equal to the key's own name, and a
   grant to a caller named like the key, then printed a restart line that named
-  that caller.** In 1.5.4, `keyring add` and `keyring oauth` refuse a value that
+  that caller.** In 1.5.5, `keyring add` and `keyring oauth` refuse a value that
   is the key's own name, a grant to the key's own name, and a caller named like
   any key on your KeyRing. Each refusal says how to get out and saves nothing.
 - **In 1.5.3, a guide that your Activation code opened at its start, but
   that was damaged further in, read as locked, and the message sent you to check
-  your Activation code.** In 1.5.4, a guide that your claimed Activation code
+  your Activation code.** In 1.5.5, a guide that your claimed Activation code
   opens at its start, but that then fails to decrypt, reads damaged. `decode`
   lists it as `damaged (unzip the kit again into the same folder and replace the
   files when asked)` and leaves the guide exactly as it was. The warning that
@@ -116,13 +214,20 @@ well. Its first-run steps happen the first time 1.5.4 runs.
 - **In 1.5.3, some lines sent you the wrong way.** INSTALL.md's loadout
   lines for Business Plan Builder and Financial Foundation matched no loadout,
   so they loaded the KeyRing alone, and `keyring add` told you to restart a
-  gateway you never started. In 1.5.4 those lines name the menu step, and the
+  gateway you never started. In 1.5.5 those lines name the menu step, and the
   one restart sentence.
+- **In 1.5.3, a connection the KeyRing made from a fresh Windows computer could
+  fail with "unable to get local issuer certificate."** [needs his yes] A fresh
+  Windows adds a trusted root only when one of its own programs needs it, and
+  Python reads the store without ever causing that. [needs his yes] In 1.5.5 the
+  operating system checks each connection's certificate, as Windows does for its
+  own programs, and CoreForged installs the `truststore` package for it. [needs his yes]
 
 ### Known limits
 
-- **1.5.3's limits still hold**, and each one is in 1.5.3's entry below.
-  These come with 1.5.4:
+- **1.5.3's limits still hold, except that removing a key now asks you.** [needs his yes]
+  Each one is in 1.5.3's entry below, and its "Removing a key asks nothing" no
+  longer holds. [needs his yes] These come with 1.5.5:
   - **A damaged Digital Analytics or Paid Media guide still reads
     locked.** Those two guides are sealed in a way that can't tell a wrong
     Activation code from a damaged file, so `decode` and the menu say the guide
