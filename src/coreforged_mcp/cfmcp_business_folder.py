@@ -52,8 +52,8 @@ BRAND_CARD_TEMPLATE = """# Brand Card
 
 Your business's approved answers, in your own words. EOM's guide reads this card. Fill in what you know and leave the rest blank. Your AI assistant asks about a blank answer when a step needs it.
 
-## One-breath statement
-What you do, for whom, and why it matters, said in one breath.
+## One-sentence statement
+What you do, for whom, and why it matters, in a single sentence.
 
 ## Who it's for
 The customers you serve best.
@@ -82,6 +82,11 @@ What you want people to say about your business when you're not in the room.
 ## Competitor map
 The businesses customers compare you with, each with one line on how you differ.
 """
+# The blank card as earlier releases wrote it: the same but for the heading and the line under it in its first section. A card already made
+# from it still holds them, and is as blank as one made from this release's, so is_blank_card reads both.
+OLD_BRAND_CARD_TEMPLATE = BRAND_CARD_TEMPLATE.replace(
+    "## One-sentence statement\nWhat you do, for whom, and why it matters, in a single sentence.\n",
+    "## One-breath statement\nWhat you do, for whom, and why it matters, said in one breath.\n")
 
 # --- What the owner is told. Each is a draft for his sheet until he signs it. ------------------------------------------------------
 # the first yes: there is no business folder yet
@@ -238,8 +243,9 @@ def _normal(text: str) -> str:
 
 
 def is_blank_card(text) -> bool:
-    """Whether a card still equals the blank template: every reader counts such a card as no card yet."""
-    return isinstance(text, str) and _normal(text) == _normal(BRAND_CARD_TEMPLATE)
+    """Whether a card still equals the blank template, this release's or the one an earlier release wrote (OLD_BRAND_CARD_TEMPLATE): every
+    reader counts such a card as no card yet."""
+    return isinstance(text, str) and _normal(text) in (_normal(BRAND_CARD_TEMPLATE), _normal(OLD_BRAND_CARD_TEMPLATE))
 
 
 # --- Small file helpers ---------------------------------------------------------------------------------------------------------------
