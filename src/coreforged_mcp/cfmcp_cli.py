@@ -173,7 +173,7 @@ INIT_STANDING_NOT_YET_DRAFT = ("'{caller}' is not a standing caller yet. At a re
 
 
 # --- Paid Media's Google Ads changes, approved in the buyer's own terminal ------------------------------------------
-# DRAFT: the lines these print and ask wait for the wording pass.
+# The lines these print and ask are the words his yes on the third 2026-12-06 sheet covers.
 
 def _paid_media_keyring():
     """(the KeyRing's module, Paid Media's manifest), found as the gateway's discovery finds them, with the KeyRing
@@ -223,6 +223,7 @@ def _ask_at_the_console(prompt: str, *, context: str = "") -> str:
 
 
 def _paid_media_apply(keyring, batch) -> int:
+    # what approving a batch prints and asks
     shown = keyring.ads_terminal_batch(batch)
     listed = shown.get("batch") if isinstance(shown, dict) else None
     if not (isinstance(listed, dict) and listed.get("id") == batch):
@@ -248,6 +249,7 @@ def _paid_media_apply(keyring, batch) -> int:
 
 
 def _paid_media_writes_on(keyring) -> int:
+    # what switching writes back on prints and asks
     if keyring.ads_writes() is True:
         print("Paid Media's Google Ads writes are already on.")
         return 0
@@ -263,7 +265,7 @@ def _paid_media_writes_on(keyring) -> int:
     return 1
 
 
-# DRAFT: the two sentences below wait for the wording pass. The total counts every budget that isn't removed, paused
+# the two sentences below. The total counts every budget that isn't removed, paused
 # campaigns included (LIVE_DAILY_QUERY), so the line before the prompt and the prompt itself say so.
 DAILY_RUNNING_DRAFT = "Your account's daily budgets, paused campaigns included: {running}."
 DAILY_PROMPT_DRAFT = ("New daily total, the most your account's daily budgets may add up to, such as 60 or 60.50. "
@@ -271,6 +273,7 @@ DAILY_PROMPT_DRAFT = ("New daily total, the most your account's daily budgets ma
 
 
 def _paid_media_daily_total(keyring, version) -> int:
+    # what setting the daily total prints and asks, beside the two sentences above it
     if not isinstance(version, str):
         print("error: Paid Media's Google Ads API version couldn't be found. Install Paid Media again.", file=sys.stderr)
         return 1
@@ -307,6 +310,7 @@ def cmd_paid_media(args):
     real terminal (an agent's shell, a pipe, a test runner). Code that runs as the owner can step around that check, as around any
     check in a process. Each answer goes to the KeyRing as the buyer's own (source tty)."""
     from coreforged_mcp import cfmcp_terminal as terminal
+    # what the command prints when it can't go on
     if not terminal._at_a_terminal():
         print("Run this in your own terminal, not through an agent: it asks for your yes.", file=sys.stderr)
         return 1

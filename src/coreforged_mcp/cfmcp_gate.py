@@ -3460,7 +3460,7 @@ SITTING_RECORDED_HEAD_DRAFT = "Recorded in this sitting:"
 SITTING_NOT_RECORDED_HEAD_DRAFT = "Not recorded:"
 ALREADY_ANSWERED_LINE_DRAFT = "Already answered: {label}."
 ACTED_ON_DRAFT = "You already answered this one, and it has been acted on, so there's nothing left to answer here."
-KEEP_CLOUD_DRAFT = "You said yes, so DAM stopped the Google Cloud path. Choose No to keep Cloud after all."  # DRAFT: waits for the wording pass
+KEEP_CLOUD_DRAFT = "You said yes, so DAM stopped the Google Cloud path. Choose No to return to Cloud setup."  # his yes on the third 2026-12-06 sheet covers it
 # The questions in ASKED_ONCE_NOTES whose yes a no takes back (DAM's _keep_cloud), with the words their card says in Your answers while the yes stands; the card offers that one no.
 # debt: a field on the kit's Gate says this, and the table goes with ASKED_ONCE_NOTES | revisit: the kit round that takes journey.py's copy with it
 NO_TAKES_IT_BACK = {("digital-analytics", "stop_cloud"): KEEP_CLOUD_DRAFT}

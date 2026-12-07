@@ -52,8 +52,8 @@ BRAND_CARD_TEMPLATE = """# Brand Card
 
 Your business's approved answers, in your own words. EOM's guide reads this card. Fill in what you know and leave the rest blank. Your AI assistant asks about a blank answer when a step needs it.
 
-## One-breath statement
-What you do, for whom, and why it matters, said in one breath.
+## One-sentence statement
+What you do, for whom, and why it matters, in a single sentence.
 
 ## Who it's for
 The customers you serve best.
@@ -68,7 +68,7 @@ Each offer, with its price or price range.
 The receipts behind your claims: reviews, results, years in business, licenses, awards. Say where each can be checked.
 
 ## Customer words
-How your customers describe the problem you solve, in their words, not yours.
+How your customers describe the problem you solve, in their words as they might explain it, not yours.
 
 ## Service area
 Where you serve: towns, regions, or online.
@@ -82,8 +82,15 @@ What you want people to say about your business when you're not in the room.
 ## Competitor map
 The businesses customers compare you with, each with one line on how you differ.
 """
+# The blank card as earlier releases wrote it: the same but for its first section's heading and the line under it, and the line under
+# Customer words. A card already made from it still holds them, and is as blank as one made from this release's, so is_blank_card reads
+# both.
+OLD_BRAND_CARD_TEMPLATE = BRAND_CARD_TEMPLATE.replace(
+    "## One-sentence statement\nWhat you do, for whom, and why it matters, in a single sentence.\n",
+    "## One-breath statement\nWhat you do, for whom, and why it matters, said in one breath.\n").replace(
+    "in their words as they might explain it, not yours.\n", "in their words, not yours.\n")
 
-# --- What the owner is told. Each is a draft for his sheet until he signs it. ------------------------------------------------------
+# --- What the owner is told. His yes on the 2026-12-05 sheet covers each. ----------------------------------------------------------
 # the first yes: there is no business folder yet
 FIRST_ASK = ("You have no business folder yet. It is where your products keep your business's files, and every product will use it from "
              "then on. May I make it at {folder}, with a blank Brand Card in it?")
@@ -238,8 +245,9 @@ def _normal(text: str) -> str:
 
 
 def is_blank_card(text) -> bool:
-    """Whether a card still equals the blank template: every reader counts such a card as no card yet."""
-    return isinstance(text, str) and _normal(text) == _normal(BRAND_CARD_TEMPLATE)
+    """Whether a card still equals the blank template, this release's or the one an earlier release wrote (OLD_BRAND_CARD_TEMPLATE): every
+    reader counts such a card as no card yet."""
+    return isinstance(text, str) and _normal(text) in (_normal(BRAND_CARD_TEMPLATE), _normal(OLD_BRAND_CARD_TEMPLATE))
 
 
 # --- Small file helpers ---------------------------------------------------------------------------------------------------------------
