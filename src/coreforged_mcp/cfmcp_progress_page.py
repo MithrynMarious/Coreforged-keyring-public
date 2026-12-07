@@ -416,9 +416,13 @@ def send_off_html(m: dict, end: dict) -> list[str]:
 def send_off_words_draft(product: str, gained: list, next_lines: list, help_lines: list, say: str) -> dict:
     """DRAFT: the words of a product's send-off (the writer's sheet has not seen them), the same for every product: its headline, the titles
     of its three parts, and the lines the product gives for each. The headline is the owner's own wording."""
+    # [needs his yes] the send-off's words, the same for every product
     return {"headline": f"Congratulations, the CoreForged {product} is now installed and running for your AI!",
             "gained_title": "What you just gained", "gained": list(gained), "next_title": "What happens next", "next": list(next_lines),
-            "help_title": "How to get help", "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
+            # his yes on the 2026-12-05 and 2026-12-06 sheets covers the help title, as the other products' send-offs say it
+            "help_title": "How to get help",
+            # [needs his yes] the help part's lead
+            "help": list(help_lines), "say_lead": "Say this to any AI assistant:", "say": say}
 
 
 send_off_words_draft.features = ("send_off",)  # and of the send-off's words
@@ -486,12 +490,16 @@ def open_page(path) -> bool:
 def phase_words_draft(product: str) -> dict:
     """DRAFT: the words of a phased product's page (the writer's sheet has not seen them). Same keys as EOM's WORDS. It has
     no proof lines and no change log: the page shows the phases and their steps, and none of the buyer's own words."""
+    # [needs his yes] the words of a phased product's page
     return {
         "title": f"Your {product} progress", "summary": "{done} of {total} phases done. Updated {updated}.",
         "where": "Where you stand", "standing": "{done} of {total} phases done, {skipped} skipped.",
         "next": "What's next",
         "next_text": "Phase {id}: {title}. To go on, tell your AI assistant: Go on with the next step.",
-        "guide": "Your set\u2011up, phase by phase", "proof": "", "no_proof": "", "still_to_do": "Still to do:",
+        "guide": "Your set\u2011up, phase by phase", "proof": "", "no_proof": "",
+        # his yes on the 2026-12-06 sheet covers this label, as Financial Foundation's page says it
+        "still_to_do": "Still to do:",
+        # [needs his yes] the rest of the page's words
         "waiting": "Waiting on you", "changes": "", "columns": (), "no_changes": "",
         "about": "About this page",
         "about_text": "This page is a file on your computer. Your AI assistant updates it as you go. It sends nothing "
@@ -506,7 +514,7 @@ def phase_words_draft(product: str) -> dict:
         "stone": "Phase {id}, {label}", "setup": "", "setup_count": "", "setup_note": ""}
 
 
-# DRAFT: what each status means on a phased product's page, which shows no proof lines (the writer's sheet has not seen it).
+# [needs his yes] what each status means on a phased product's page, which shows no proof lines (the writer's sheet has not seen it).
 PHASE_LABELS_DRAFT = {"done": ("Done", "Finished."), "partly done": ("Partly done", "Some of it ran. What's left is listed."),
                       "skipped": ("Skipped", "Left out for the path you chose. You can come back to it."),
                       "next": ("Next", "The phase to do next."), "not started": ("Later", "Not started.")}
