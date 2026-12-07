@@ -1,4 +1,5 @@
-# INTENT: code does start Digital Analytics' server only on gateway 1.5.4 or later and refuse an older one with DAM 1.5.4 needs coreforged-mcp 1.5.4 or later; check expects 1.5.3 as DAM's floor, its version, the message and the gateway every fixture states; spec says his go of 2026-11-15 to 1.5.4's release steps (lifecycle step 0, business/products/AGENTS.md) and the release record dam-pmm-eom@1.5.4.
+# INTENT: code does read 1.5.5 where release 1.5.4 was read, so the gateway every DAM fixture states is 1.5.5, DAM's new floor; check expects the number 1.5.4 and this copy expects 1.5.5 and nothing else; spec says release 1.5.5 is the number because 1.5.4 never shipped (his word, 2026-12-07, release 1.5.5's version bump)
+# Earlier INTENT line, kept as a plain comment: code does start Digital Analytics' server only on gateway 1.5.4 or later and refuse an older one with DAM 1.5.4 needs coreforged-mcp 1.5.4 or later; check expects 1.5.3 as DAM's floor, its version, the message and the gateway every fixture states; spec says his go of 2026-11-15 to 1.5.4's release steps (lifecycle step 0, business/products/AGENTS.md) and the release record dam-pmm-eom@1.5.4.
 """Shared loaders for Digital Analytics Manager (DAM) plugin tests (EPIC-BIAB-261 S-02).
 
 Every DAM module is loaded straight from src/ by file path via importlib, never
@@ -43,7 +44,7 @@ def load_credentials(name="_dam_credentials_test"):
     return load_module(name, DAM_DIR / "credentials.py")
 
 
-GATEWAY_VERSION = "1.5.4"   # DAM's floor (it opens DAM_RefinedWisdom1.md): what a gateway that can host it says it is
+GATEWAY_VERSION = "1.5.5"   # DAM's floor (it opens DAM_RefinedWisdom1.md): what a gateway that can host it says it is
 
 
 @contextlib.contextmanager
