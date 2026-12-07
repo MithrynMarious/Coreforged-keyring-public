@@ -53,13 +53,15 @@ well. Its first-run steps happen the first time 1.5.5 runs.
   the browser that opened your menu can change your product switches. An
   address that was already used says so, and a page that timed out says: "This
   page has expired. Go back to Claude and say: Open my CoreForged menu."
-- **Every question you answer has a card on your CoreForged menu.** [needs his yes]
+- **Your CoreForged menu shows a card for each question you can answer there.** [needs his yes]
   A choice, a step to approve, typed words and the confirm after a reopen each
   show as a card, and Your answers lists what you already answered, so you can
-  change it. [needs his yes] The AI can't answer a card for you. [needs his yes]
+  change it. [needs his yes] Only the browser that opened your menu can answer a
+  card, so the AI's own tools can't. [needs his yes]
 - **A log on your computer records your answers, so an edit to it shows.** [needs his yes]
-  It holds each answer you give and each attempt that was refused. [needs his yes]
-  Your menu, and `coreforged-mcp gate` at a terminal, say whether the log is
+  It holds each answer you give to a step that spends, publishes, sends, deletes
+  or uses a key, and each attempt that was refused. [needs his yes] Your menu, and
+  `coreforged-mcp gate <product> --all` at a terminal, say whether the log is
   whole, or where it first breaks. [needs his yes]
 - **EOM's tracker asks before it spends with an AI assistant's key, and your yes
   is the ceiling.** [needs his yes] Your yes covers one plan for one site folder
@@ -98,10 +100,11 @@ well. Its first-run steps happen the first time 1.5.5 runs.
   exact list.** [needs his yes] `pmm_ads_build` makes budgets, Search campaigns,
   ad groups, keywords, responsive search ads, sitelinks, callouts and structured
   snippets, all paused, `pmm_ads_negatives` adds negative keywords, and
-  `pmm_ads_remove` removes what Paid Media made. [needs his yes] Nothing goes to
-  Google until you approve the list, on Paid Media's approval form or with
-  `coreforged-mcp paid-media apply` in your own terminal; a remove is final, and a
-  change to a published campaign takes effect as soon as you approve it. [needs his yes]
+  `pmm_ads_remove` removes what Paid Media made. [needs his yes] Nothing is made
+  or changed in Google Ads until you approve the list (Google only checks the
+  batch first), on Paid Media's approval form or with `coreforged-mcp paid-media
+  apply` in your own terminal; a remove is final, and a change to a published
+  campaign takes effect as soon as you approve it. [needs his yes]
 - **You set a daily total for Paid Media's budgets, and you can switch its writes
   off.** [needs his yes] The total is the most your account's daily budgets may
   add up to, and only your own answer sets it. [needs his yes] `pmm_ads_writes_off`
@@ -110,7 +113,8 @@ well. Its first-run steps happen the first time 1.5.5 runs.
   with what it made and removed. [needs his yes]
 - **`dam_ga4_report` reads a report 500 rows at a time and says when a reply is
   only part of the data.** [needs his yes] A truncated reply says where the next
-  page starts, with `next_offset`. [needs his yes] DAM checks a filter before it
+  page starts, with `next_offset`, up to 5,000 rows; past that it says to
+  narrow the report. [needs his yes] DAM checks a filter before it
   sends it, and refuses a filter or a breakdown that could pick out one visitor,
   such as an email, an ID number or a user field. [needs his yes]
 - **DAM builds the consent setup for Tag Manager and checks it against its
@@ -225,9 +229,10 @@ well. Its first-run steps happen the first time 1.5.5 runs.
 
 ### Known limits
 
-- **1.5.3's limits still hold, except that removing a key now asks you.** [needs his yes]
-  Each one is in 1.5.3's entry below, and its "Removing a key asks nothing" no
-  longer holds. [needs his yes] These come with 1.5.5:
+- **1.5.3's limits still hold, except two: removing a key now asks you, and
+  `install-plugin` now catches a damaged plugin file before it can use an
+  activation.** [needs his yes] 1.5.3's entry below has two of them and points to
+  1.5.2's entry for the rest. [needs his yes] These come with 1.5.5:
   - **A damaged Digital Analytics or Paid Media guide still reads
     locked.** Those two guides are sealed in a way that can't tell a wrong
     Activation code from a damaged file, so `decode` and the menu say the guide
@@ -241,10 +246,11 @@ well. Its first-run steps happen the first time 1.5.5 runs.
     `decode` and the menu say it is locked, not damaged. Unzip the kit again into
     the same folder and replace the files when asked. If it happens again, write
     to corporate@coreforged.com.
-  - **The menu counts a damaged guide as locked.** After an install,
+  - **The menu can count a damaged guide as locked.** [needs his yes] After an install,
     the menu's note about the guides it installed counts a damaged guide as
-    locked, so it asks for your Activation code and doesn't say the guide may be
-    damaged. If the guide stays locked after you add the right code, install the
+    locked until your claim is saved, and after it for the damage above, so it
+    asks for your Activation code and doesn't say the guide may be
+    damaged. [needs his yes] If the guide stays locked after you add the right code, install the
     kit again, as the note says. If it stays locked, write to
     corporate@coreforged.com.
   - **The KeyRing kit gives two cures for a damaged guide.** Its
@@ -261,13 +267,15 @@ well. Its first-run steps happen the first time 1.5.5 runs.
     The claim doesn't open `CFKR_RefinedWisdom1.md` by itself. After you claim,
     go inside the folder the unzip made for the KeyRing kit, a folder of its own,
     and run `coreforged-mcp decode .`.
-  - **Digital Analytics can still send you to its `.mcp.json` entry.**
-    When it finds no KeyRing docked, or the wrong caller, its messages name the
-    `coreforged` entry in `.mcp.json` (INSTALL.md step 4) and the loadout and
-    caller it sets.
-  - **Your Activation codes on the KeyRing are safe from a copy, a
-    backup or a sync of your `.coreforged` folder. They are not safe from a
-    program running as you,** which can ask your system's keystore for the key.
+  - **Digital Analytics and Paid Media can still send you to `.mcp.json`.** [needs his yes]
+    When either finds the wrong caller, its messages tell you to set the caller
+    in `.mcp.json` (INSTALL.md step 4), and Digital Analytics names that file
+    when it finds no KeyRing docked as well. [needs his yes]
+  - **Where your system has a keystore, your Activation codes on the KeyRing
+    are safe from a copy, a backup or a sync of your `.coreforged` folder.** [needs his yes]
+    Without one, the KeyRing's key is a file in that folder, and a copy of the
+    folder carries it with the codes. [needs his yes] They are not safe from a program
+    running as you, which can ask your system's keystore for the key. [needs his yes]
     Run only commands and scripts you trust under your account.
 
 ## [1.5.3] — 2026-11-12
