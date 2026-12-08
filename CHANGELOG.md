@@ -3,7 +3,7 @@
 All notable changes to `coreforged-mcp` are recorded here. This project follows
 semantic versioning.
 
-## [1.5.5] — <release date>
+## [1.5.5] — 2026-12-07
 
 Run `pipx upgrade coreforged-mcp` (or `pip install -U coreforged-mcp`).
 The KeyRing, Digital Analytics Manager, Paid Media Manager, Engine Optimization

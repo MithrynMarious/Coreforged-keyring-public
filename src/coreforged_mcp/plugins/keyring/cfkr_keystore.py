@@ -22,6 +22,10 @@ tell "no key yet" from "the keystore is broken" and never deletes the one copy
 of a key it could not read back. ``get_master_key_store`` returns ``None`` when
 no OS keystore is usable, and the caller keeps the key in a file instead -- the
 master key is never lost to a keystore that is not there.
+
+The OS store keeps the key out of a file anyone can read. It still serves any
+process running as the same user, so it doesn't stop code that already runs as
+the buyer (guides/keyring/RUN_CLI.md, "Process-level trust").
 """
 from __future__ import annotations
 
