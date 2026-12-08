@@ -31,7 +31,7 @@ This adds CoreforgedMCP to your `.mcp.json`. Restart the program you use to acce
 
 ### KeyRing — Free Secret Management
 
-KeyRing's tools never put your API keys in the conversation. The encrypted store and its master key sit in `~/.coreforged/keyring/`, and an agent that can read files there can decrypt the store without any KeyRing tool. Keep your agent and its file tools out of `~/.coreforged/`. KeyRing is bundled with the gateway:
+KeyRing's tools never put your API keys in the conversation. The encrypted store sits in `~/.coreforged/keyring/`, and its master key in your OS keystore (DPAPI on Windows, the Keychain on macOS, the Secret Service on Linux), or in a file beside the store where no keystore is usable. Any process running as you can still reach the key, so keep your agent and its file tools out of `~/.coreforged/`. KeyRing is bundled with the gateway:
 
 ```bash
 pip install coreforged-mcp
