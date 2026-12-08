@@ -41,6 +41,9 @@ In a sandboxed run on a Mac, 6,105 tests pass and 172 skip, in about four and a 
   The sandbox withheld the Keychain, and they weren't run against a real one.
 - **Three, in `test_f129_remove_drops_empty_caller.py`:** they expect the removal tool to remove a key at once. In 1.5.5 the tool waits for the owner to confirm, and these tests haven't caught up.
 
+## Secret scanning
+gitleaks finds no leaks in this repo's history or in its files. Its matches, all in `tests/`, are synthetic fixtures. This product scrubs and detects secrets, so its tests feed it secret-shaped strings: private-key header prefixes, made-up crypto vectors, `curl -u` strings and placeholder keys. Each one is listed by its fingerprint in `.gitleaksignore`, so any new finding, even in `tests/`, still fails the scan.
+
 ## What this copy leaves out
 The paid products that dock into the gateway, with their tests and their guides, ship separately from [coreforged.com](https://coreforged.com).
 
